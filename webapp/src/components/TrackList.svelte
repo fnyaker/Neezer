@@ -1,7 +1,8 @@
 <script>
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { player } from "../lib/stores.js";
   import { playThenRadio } from "../lib/actions.js";
+  import { isMobile, onMobileChange } from "../lib/viewport.js";
   import TrackRow from "./TrackRow.svelte";
 
   export let tracks = [];
@@ -150,7 +151,12 @@
   // A row without a number but with a cover drops its first column (the play
   // glyph sits on the cover): the headings must drop it too, or every label
   // shifts one column left of its value.
-  $: over = !numbered && showCover;
+  // A phone keeps the number where there is no sleeve (an album): beside one it
+  // took 44 px from a title already cut at 148 of 412.
+  let phone = isMobile();
+  onDestroy(onMobileChange((m) => (phone = m)));
+  $: number = numbered && !(phone && showCover);
+  $: over = !number && showCover;
 
   function playFrom(i) {
     if (radio) return playThenRadio(tracks[i]);
@@ -182,7 +188,7 @@
         <div class="vrow">
           <TrackRow
             {track}
-            index={numbered ? start + i + 1 : null}
+            index={number ? start + i + 1 : null}
             {showAlbum}
             {showCover}
             onplay={() => playFrom(start + i)}

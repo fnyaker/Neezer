@@ -33,7 +33,7 @@
       out.push({ artist: a });
     }
     if (feat.length && main.length) {
-      out.push({ sep: " feat. ", quiet: true });
+      out.push({ sep: " feat. " });
       let first = true;
       for (const a of feat) {
         if (!first) out.push({ sep: ", " });
@@ -69,7 +69,7 @@
   is also why the loop is one unbroken line: a newline between two inline
   elements renders as a stray space.
 -->
-{#each parts as p, i (i)}{#if p.sep}<span class="sep" class:quiet={p.quiet}>{p.sep}</span>{:else}<button class="one" class:plain={!linked || !entityRef(p.artist)} tabindex={linked && entityRef(p.artist) ? 0 : -1} aria-haspopup={linked && entityRef(p.artist) ? "menu" : undefined} on:click={(e) => go(p.artist, e)} on:contextmenu={(e) => menu(e, p.artist)} on:keydown={(e) => menuKey(e, (ev) => menu(ev, p.artist))}>{p.artist.name}</button>{/if}{/each}
+{#each parts as p, i (i)}{#if p.sep}<span class="sep">{p.sep}</span>{:else}<button class="one" class:plain={!linked || !entityRef(p.artist)} tabindex={linked && entityRef(p.artist) ? 0 : -1} aria-haspopup={linked && entityRef(p.artist) ? "menu" : undefined} on:click={(e) => go(p.artist, e)} on:contextmenu={(e) => menu(e, p.artist)} on:keydown={(e) => menuKey(e, (ev) => menu(ev, p.artist))}>{p.artist.name}</button>{/if}{/each}
 
 <style>
   /* Inherit everything: the wrapper decides how the credit line looks, this
@@ -101,10 +101,5 @@
     /* Separators must survive the wrapper's `white-space: nowrap` collapsing
        AND stay visible on their own. */
     white-space: pre;
-  }
-  /* "feat." is connective tissue, not a name — keep it a notch quieter so the
-     eye lands on the artists. */
-  .quiet {
-    opacity: 0.65;
   }
 </style>

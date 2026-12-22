@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
@@ -99,13 +100,8 @@ fun AudioFxSections(modifier: Modifier = Modifier) {
         return
     }
     val model = remember(backend) { AudioFxModel(backend) }
-    // The meter is the CARD's: it starts with the composition and is stopped and
-    // joined when the card leaves the screen (0 analysis CPU afterwards).
-    DisposableEffect(model) {
-        model.start()
-        model.openMeter()
-        onDispose { model.closeMeter() }
-    }
+    LaunchedEffect(model) { model.start() }
+    MeterWhileSeen(model)
     // The route watcher had no caller: the engine's route stayed `default` for the
     // life of the process, so no headset ever showed and a verdict taken on a
     // speaker still applied to it. It is the card's for now (the media service
@@ -120,6 +116,19 @@ fun AudioFxSections(modifier: Modifier = Modifier) {
         onDispose { watcher.stop() }
     }
     AudioFxPanel(model, modifier)
+}
+
+/**
+ * The meter is the CARD's: it runs while the card is SEEN and is stopped and
+ * joined when the card leaves or the screen goes off — 25 frames a second for
+ * nobody otherwise.
+ */
+@Composable
+internal fun MeterWhileSeen(model: AudioFxModel) {
+    LifecycleStartEffect(model) {
+        model.openMeter()
+        onStopOrDispose { model.closeMeter() }
+    }
 }
 
 /** The cards themselves, over a model — what the screenshot test renders. */

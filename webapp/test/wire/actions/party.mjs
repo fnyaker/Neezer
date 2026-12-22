@@ -37,13 +37,13 @@ function partyPost(page, suffix, pred = () => true, timeout = 20000) {
   );
 }
 
-/** « Listen party » in the player bar, then « Démarrer la party »: the party is
+/** « Soirée d'écoute » in the player bar, then « Démarrer la soirée »: the party is
  *  created, and its first line (nothing plays: `{track: null, playing: false}`)
  *  goes out once the clock knows the server. */
 async function startParty(page) {
-  await page.getByRole("button", { name: "Listen party" }).first().click();
+  await page.getByRole("button", { name: "Soirée d'écoute" }).first().click();
   const first = partyPost(page, "/state", (b) => b && "track" in b);
-  await page.getByRole("button", { name: /Démarrer la party/ }).click();
+  await page.getByRole("button", { name: /Démarrer la soirée/ }).click();
   await first;
   await page.getByText(/En direct/).first().waitFor();
 }
@@ -94,7 +94,7 @@ async function openAsGuest(ctx) {
 export const actions = [
   {
     name: "start",
-    web: "webapp/src/components/PartySheet.svelte:79 start (« Démarrer la party ») → host.js:66 startParty → api.partyStart; host.js#measure, nothing playing → flush {track: null, playing: false}",
+    web: "webapp/src/components/PartySheet.svelte:79 start (« Démarrer la soirée ») → host.js:66 startParty → api.partyStart; host.js#measure, nothing playing → flush {track: null, playing: false}",
     server,
     ignore: hostIgnore,
     async run({ page }) {
@@ -151,14 +151,14 @@ export const actions = [
   },
   {
     name: "end",
-    web: "webapp/src/components/PartySheet.svelte:92 end (« Terminer la party », then « Confirmer ») → host.js:97 endParty → api.partyEnd",
+    web: "webapp/src/components/PartySheet.svelte:92 end (« Terminer la soirée », then « Confirmer ») → host.js:97 endParty → api.partyEnd",
     server,
     ignore: hostIgnore,
     async setup({ page }) {
       await startParty(page);
     },
     async run({ page }) {
-      await page.getByRole("button", { name: /Terminer la party/ }).click();
+      await page.getByRole("button", { name: /Terminer la soirée/ }).click();
       const gone = page.waitForRequest((r) => r.method() === "DELETE" && /\/api\/party\/[^/]+$/.test(new URL(r.url()).pathname));
       await page.getByRole("button", { name: /Confirmer/ }).click();
       await gone;
@@ -180,7 +180,7 @@ export const actions = [
       // A poll that carries the seat (`?l=`) has been answered: the guest is in.
       await page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).searchParams.has("l"), { timeout: 20000 });
       const left = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/leave"));
-      await page.getByRole("button", { name: "Quitter la party" }).click();
+      await page.getByRole("button", { name: "Quitter la soirée" }).click();
       await left;
     },
   },

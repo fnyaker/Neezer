@@ -211,8 +211,8 @@
   // -- selection --------------------------------------------------------------
   function toggle(i) {
     const r = toggleLine(selected, i);
-    if (r.reason === "max") notice = "Trois lignes au maximum : retirez-en une.";
-    else if (r.reason === "min") notice = "Gardez au moins une ligne.";
+    if (r.reason === "max") notice = "Trois lignes au maximum : retires-en une.";
+    else if (r.reason === "min") notice = "Garde au moins une ligne.";
     else notice = "";
     if (r.reason) return;
     selected = r.indices;
@@ -819,7 +819,7 @@
         {/if}
         {#if nativeBlocked}
           <p class="lc-note" role="status">
-            Indisponible ici : ouvrez dans un navigateur.
+            Indisponible ici : ouvre dans un navigateur.
           </p>
         {/if}
         {#if renderError}

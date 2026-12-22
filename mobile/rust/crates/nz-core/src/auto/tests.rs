@@ -58,6 +58,7 @@ fn publish_download(core: &Core, id: &str, title: &str, artist: &str) {
     let set = crate::offline::QueuedSet {
         title: "Mes téléchargements".to_owned(),
         tracks: vec![label],
+        ..Default::default()
     };
     let context = format!("track:{id}");
     cache

@@ -444,7 +444,7 @@ fn accounts(screen: &mut Screen, window: &mut Window, cx: &mut Context<Screen>) 
             "L'ARL est la clé de session de votre compte Deezer. Il est vérifié auprès de \
              Deezer avant d'être enregistré, chiffré, sur le serveur — jamais sur cet \
              appareil, et il ne vous sera plus jamais réaffiché. Le compte du serveur ne peut \
-             pas être relié une seconde fois : demandez à son titulaire de vous le prêter.",
+             pas être relié une seconde fois : demande à son titulaire de te le prêter.",
             cx,
         ))
         .child(
@@ -611,7 +611,7 @@ fn account_row(
 pub fn account_status(account: &Account) -> String {
     if let Some(error) = &account.error {
         return match error.as_str() {
-            "auth" => "Deezer refuse la clé de ce compte : reliez-le à nouveau.".to_owned(),
+            "auth" => "Deezer refuse la clé de ce compte : relie-le à nouveau.".to_owned(),
             "unreachable" => {
                 "Le fournisseur ne répond pas : nouvelle tentative plus tard.".to_owned()
             }
@@ -1586,7 +1586,7 @@ mod tests {
         account.lossless = Some(false);
         assert!(account_status(&account).contains("compte gratuit"));
         account.error = Some("auth".into());
-        assert!(account_status(&account).contains("reliez-le à nouveau"));
+        assert!(account_status(&account).contains("relie-le à nouveau"));
         account.error = Some("unreachable".into());
         assert!(account_status(&account).contains("ne répond pas"));
     }

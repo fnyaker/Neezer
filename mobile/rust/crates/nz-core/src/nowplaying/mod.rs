@@ -51,7 +51,7 @@
 //! when music starts.
 
 pub mod card;
-mod speed;
+pub(crate) mod speed;
 mod store;
 mod wire;
 

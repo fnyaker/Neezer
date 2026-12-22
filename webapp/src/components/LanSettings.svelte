@@ -339,7 +339,7 @@
   </section>
 {:else if failed}
   <section class="card">
-    <LoadFailed error={failed} notFound="Impossible de lire vos appareils et vos amis" on:retry={load} />
+    <LoadFailed error={failed} notFound="Impossible de lire tes appareils et tes amis" on:retry={load} />
   </section>
 {:else}
   {#if disabled}
@@ -348,7 +348,7 @@
       <div>
         <h2>Échange entre appareils désactivé</h2>
         <p class="muted sub">
-          {#if isAdmin}Réactivable dans « Serveur ».{:else}Demandez à un administrateur.{/if}
+          {#if isAdmin}Réactivable dans « Serveur ».{:else}Demande à un administrateur.{/if}
         </p>
       </div>
     </section>
@@ -526,9 +526,9 @@
                     <button class="link" on:click={() => ((choices = null), openPicker(f))}>Réessayer</button>
                   </p>
                 {:else if !choices}
-                  <p class="muted small">Lecture de vos listes…</p>
+                  <p class="muted small">Lecture de tes listes…</p>
                 {:else if !choices.length}
-                  <p class="muted small">Vous n'avez aucune liste de lecture à partager.</p>
+                  <p class="muted small">Tu n'as aucune liste de lecture à partager.</p>
                 {:else}
                   <p class="picker-title label-mono">Ce qu'il peut prendre</p>
                   <ul class="picker-list">
@@ -563,12 +563,12 @@
 
     {#if trustedBy.length}
       <div class="trusted">
-        <p class="label-mono">Qui partage avec vous</p>
+        <p class="label-mono">Qui partage avec toi</p>
         <ul class="trusted-list">
           {#each trustedBy as t (t.user_id)}
             <li>
               <Icon name="share" size={15} />
-              <span><strong>{t.name}</strong> vous ouvre ses sons</span>
+              <span><strong>{t.name}</strong> t'ouvre ses sons</span>
             </li>
           {/each}
         </ul>
@@ -627,7 +627,7 @@
 
         <p class="key-line muted small">
           <Icon name="shield" size={14} />
-          Clé du serveur {lan.keyLabel(feature)} · elle signe les clés de vos appareils.
+          Clé du serveur {lan.keyLabel(feature)} · elle signe les clés de tes appareils.
         </p>
 
         {#if rotated}
@@ -654,26 +654,6 @@
 {/if}
 
 <style>
-  /* The cards carry Réglages' inner gabarit: 22 px of padding, 16 px of gap to
-     the next card, a 16 px/600 title and a 0.85 rem subtitle (Settings.svelte's
-     own `.card`, `.card h2`, `.sub`). Svelte scopes CSS per component, so those
-     rules do not reach these sections: without this block the title and every
-     paragraph sat flush against the card's border while the rows were indented. */
-  .card {
-    padding: 22px;
-    margin-bottom: 16px;
-  }
-  .card:last-of-type {
-    margin-bottom: 0;
-  }
-  h2 {
-    margin: 0 0 8px;
-    font-family: var(--font-body);
-    font-size: 16px;
-    font-weight: 600;
-    letter-spacing: 0;
-    line-height: 1.3;
-  }
   .sub {
     font-size: 0.85rem;
     line-height: 1.5;
@@ -866,40 +846,6 @@
     min-width: 0;
   }
 
-  /* A switch, drawn the one way the design system draws one: a --btn track
-     with an --onbtn knob, an --s2 track ringed by --dim when off. The label is
-     a column (title over its explanation) and the row is a GRID, not
-     `justify-content: space-between`: the text column must be told it may
-     shrink (`minmax(0, 1fr)`), or the explanation runs under the knob — a
-     `flex` button kept both children on one line at 1280 px (measured: the
-     title and its hint shared a line, and the hint's first line ended outside
-     the card's content box). */
-  .toggle {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 16px;
-    width: 100%;
-    min-height: 44px;
-    padding: 6px 0;
-    text-align: left;
-    background: none;
-    border: 0;
-    color: var(--tx);
-  }
-  .tg-txt {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-  .tg-title {
-    font-weight: 600;
-  }
-  .tg-hint {
-    font-size: 0.78rem;
-    line-height: 1.45;
-  }
   /* In a member row the switch is one of the row's actions, so it keeps its
      own width and its short label. */
   .member .toggle {
@@ -913,43 +859,6 @@
   .member .tg-title {
     font-size: 0.86rem;
     white-space: nowrap;
-  }
-  .sw {
-    flex: none;
-    width: 44px;
-    height: 26px;
-    border-radius: 999px;
-    background: var(--s2);
-    border: 1px solid var(--dim);
-    position: relative;
-    transition:
-      background var(--dur-instant) var(--ease-standard),
-      border-color var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on {
-    background: var(--btn);
-    border-color: var(--btn);
-  }
-  .knob {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--tx);
-    transition:
-      transform var(--dur-instant) var(--ease-standard),
-      background var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on .knob {
-    background: var(--onbtn);
-    transform: translateX(16px);
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .knob {
-      transition: none;
-    }
   }
 
   .picker {

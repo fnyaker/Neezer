@@ -768,7 +768,7 @@ def track_candidates(user, taste, rng, with_catalog=True):
             for tid, aid in fresh(Track.select(Track.id, Track.artist).where(
                 Track.id.in_(wanted[i : i + 500])
             )).tuples():
-                c = Cand(tid, 0.0, liked(tid, taste.tracks.get(tid, 0.0)), "Vous l'aimez",
+                c = Cand(tid, 0.0, liked(tid, taste.tracks.get(tid, 0.0)), "Tu l'aimes",
                          track=tid, artist=aid)
                 c.plays = hist.plays.get(tid, 0)
                 _offer(pool, c)
@@ -811,7 +811,7 @@ def track_candidates(user, taste, rng, with_catalog=True):
         ), rng, 400, taste.played):
             name = names.get(aid)
             _offer(pool, Cand(tid, 0.12, taste.artists.get(aid, 0.0),
-                              f"De {name}" if name else "Un artiste que vous aimez",
+                              f"De {name}" if name else "Un artiste que tu aimes",
                               track=tid, artist=aid))
 
     # The provider's close artists and theirs: their titles in the library,
@@ -905,7 +905,7 @@ def _genre_cand(tid, aid, style, genres, styles):
     """An unplayed library title, at the distance of its genre from the
     taste's (``styles`` memoises that distance per genre)."""
     if style is None:
-        return Cand(tid, 0.75, 0.2, "Au hasard de votre bibliothèque", track=tid, artist=aid)
+        return Cand(tid, 0.75, 0.2, "Au hasard de ta bibliothèque", track=tid, artist=aid)
     g = styles.get(style)
     if g is None:
         if genres:
@@ -1687,7 +1687,7 @@ def _offer_aimed(pool, user, taste, aim, rng, info, skip):
             continue
         w = taste.tracks.get(tid)
         if w:
-            c = Cand(tid, 0.0, math.sqrt(w), "Vous l'aimez", track=tid, artist=aid)
+            c = Cand(tid, 0.0, math.sqrt(w), "Tu l'aimes", track=tid, artist=aid)
             c.plays = hist.plays.get(tid, 0)
         else:
             c = _genre_cand(tid, aid, info.style.get(tid), genres, styles)
@@ -1786,7 +1786,7 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
             # kept in the session's pool, at the distance the person just
             # asked for: it stays a candidate for what follows
             pool[nid] = Cand(nid, dist, max(0.6, got.rel if got else 0.0),
-                             "Comme ce que vous avez aimé", track=nid, artist=aid)
+                             "Comme ce que tu as aimé", track=nid, artist=aid)
 
     if memo.origin_energy is None:
         through = [energies.get(t) for t, o in session.heard if o > 0][:IMPLICIT_AFTER]

@@ -43,6 +43,18 @@ pub(super) fn pump_while(
     }
 }
 
+/// Renders as fast as the decoder fills, until `done`: for a test that needs
+/// seconds HEARD, which a busy machine takes far longer than real time to pump.
+pub(super) fn hear(sink: &mut nz_audio::ExternalSink, what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut buffer = vec![0.0f32; 480 * 2];
+    while !done() {
+        assert!(Instant::now() < deadline, "never happened: {what}");
+        sink.render(&mut buffer);
+        thread::yield_now();
+    }
+}
+
 pub(super) fn sounds(player: &Player, id: &str) -> bool {
     player.engine.current_id().as_deref() == Some(id)
         && (0.02..2.0).contains(&player.position().position_s)

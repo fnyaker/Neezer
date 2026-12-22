@@ -859,13 +859,7 @@ impl Core {
     /// What the saved queue says: the resume card, the row after the playing
     /// one, and whether the queue is this device's Flow. Disk only.
     fn queue_view(&self) -> (Option<ResumeCard>, Option<FlowNext>, bool) {
-        let Some(snapshot) = self
-            .cache()
-            .queue()
-            .load::<nz_player::Entry>()
-            .ok()
-            .flatten()
-        else {
+        let Some(snapshot) = self.saved_queue() else {
             return (None, None, false);
         };
         if snapshot.is_empty() {
@@ -906,7 +900,7 @@ impl Core {
 
     /// The playing entry, for the feedback's `more`/`less` ids.
     fn playing_row(&self) -> Option<nz_player::Entry> {
-        let snapshot = self.cache().queue().load::<nz_player::Entry>().ok()??;
+        let snapshot = self.saved_queue()?;
         snapshot.entries.get(snapshot.index).cloned()
     }
 
@@ -922,7 +916,7 @@ impl Core {
     /// What the queue holds, so a Flow does not hand back what it already has
     /// (`flow.js#body`'s `exclude`, the SPA's own 400).
     fn queued_keys(&self) -> Vec<String> {
-        let Ok(Some(snapshot)) = self.cache().queue().load::<nz_player::Entry>() else {
+        let Some(snapshot) = self.saved_queue() else {
             return Vec::new();
         };
         let mut keys: Vec<String> = snapshot
@@ -1160,7 +1154,10 @@ impl Core {
         if !home_session(self, |session| session.prefs_read) {
             let level_mark = self.edits().mark(prefs::KEY_LEVEL, "");
             let energy_mark = self.edits().mark(prefs::KEY_ENERGY, "");
+            let account = self.account();
             match wire::fetch_prefs(api).await {
+                // Another person signed in meanwhile: not their level.
+                Ok(_) if self.account() != account => {}
                 Ok(answer) => {
                     home_session(self, |session| session.prefs_read = true);
                     // The account's copy wins over the device's, but for a

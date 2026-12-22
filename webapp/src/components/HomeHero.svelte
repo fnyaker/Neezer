@@ -33,7 +33,7 @@
     try {
       await startFlow();
     } catch {
-      toasts.push("Le Flow ne répond pas, réessayez", "error");
+      toasts.push("Le Flow ne répond pas, réessaie", "error");
     } finally {
       flowLoading = false;
     }

@@ -27,8 +27,8 @@
       <strong>Le navigateur refuse l'accélération graphique</strong>
       <span>
         Seules les barres et l'oscilloscope peuvent s'afficher. Cela arrive après un
-        plantage du GPU&nbsp;: rechargez l'application, et si rien ne change,
-        redémarrez le navigateur.
+        plantage du GPU&nbsp;: recharge l'application, et si rien ne change,
+        redémarre le navigateur.
       </span>
     </div>
     <button class="btn" on:click={go} disabled={busy}>

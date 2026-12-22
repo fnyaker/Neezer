@@ -67,8 +67,8 @@ export function readRefusal(frame) {
 // (transcribe.py): the refusals a person can act on, in their words. Anything
 // else is left to api.js#failureCause (HTTP status and message).
 const KNOWN = [
-  [(e) => e.code === "export_running" || /export already running/i.test(e.message), "un export est déjà en cours : réessayez quand il sera terminé"],
-  [(e) => e.code === "rate_limited", "trop de demandes : réessayez dans un instant"],
+  [(e) => e.code === "export_running" || /export already running/i.test(e.message), "un export est déjà en cours : réessaie quand il sera terminé"],
+  [(e) => e.code === "rate_limited", "trop de demandes : réessaie dans un instant"],
   [(e) => e.code === "not_ready", "aucune transcription n'est encore prête"],
   [(e) => /ffmpeg unavailable/i.test(e.message), "la conversion audio est indisponible sur le serveur"],
   [(e) => e.status === 404 && /^empty$/i.test(e.message), "rien à exporter"],

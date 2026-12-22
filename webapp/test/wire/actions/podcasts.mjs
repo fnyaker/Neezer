@@ -42,6 +42,15 @@ async function openShow(page, base, id) {
   await markers;
 }
 
+/** The show's « … », then its settings sheet (archiving, transcription, export). */
+async function openMore(page) {
+  await page.locator(".actions").getByRole("button", { name: "Plus d'actions" }).click();
+}
+async function openSettings(page) {
+  await openMore(page);
+  await page.getByRole("menuitem", { name: "Réglages de l'émission" }).click();
+}
+
 /** An episode's transcript open in the player's « À propos » panel: playing it
  *  is the web's only door (the bench has no audio: silence is served here). The
  *  show page is left first: its own 15 s re-read is row 18's contract. */
@@ -134,7 +143,7 @@ export const actions = [
     },
   },
   {
-    // [9] « Archiver automatiquement les nouveaux épisodes »: ONE
+    // [9] « Archiver les nouveaux épisodes »: ONE
     // `POST /api/podcast/<id>/auto_archive {on}`. Every episode is archived
     // already, so nothing is queued and no archive poll starts.
     name: "auto-archive",
@@ -146,7 +155,8 @@ export const actions = [
     },
     async run({ page, ids }) {
       const sent = answered(page, "POST", `/api/podcast/${ids.podcast.show}/auto_archive`);
-      await page.getByRole("switch", { name: /Archiver automatiquement/ }).click();
+      await openSettings(page);
+      await page.getByRole("switch", { name: /Archiver les nouveaux/ }).click();
       await sent;
     },
   },
@@ -163,7 +173,8 @@ export const actions = [
     async run({ page, ids }) {
       const sent = answered(page, "DELETE", `/api/podcast/${ids.podcast.show}`);
       const list = answered(page, "GET", "/api/podcasts");
-      await page.getByRole("button", { name: "Se désabonner" }).first().click();
+      await openMore(page);
+      await page.getByRole("menuitem", { name: "Se désabonner" }).click();
       await page.getByRole("alertdialog").getByRole("button", { name: "Se désabonner" }).click();
       await sent;
       await list;
@@ -196,12 +207,13 @@ export const actions = [
     },
     async run({ page, ids }) {
       const sent = answered(page, "POST", `/api/podcast/${ids.podcast.show}/transcribe`);
+      await openSettings(page);
       await page.getByLabel("Langue de l'émission").selectOption("en");
       await sent;
     },
   },
   {
-    // [10] « Transcrire automatiquement les nouveaux épisodes » on: ONE
+    // [10] « Transcrire les nouveaux épisodes » on: ONE
     // `POST /api/podcast/<id>/transcribe {auto, backlog, language}`.
     name: "show-transcribe-on",
     web: "webapp/src/routes/Show.svelte:176 toggleShowTranscribe (on)",
@@ -212,7 +224,8 @@ export const actions = [
     },
     async run({ page, ids }) {
       const sent = answered(page, "POST", `/api/podcast/${ids.podcast.show}/transcribe`);
-      await page.getByRole("switch", { name: /Transcrire automatiquement/ }).click();
+      await openSettings(page);
+      await page.getByRole("switch", { name: /Transcrire les nouveaux/ }).click();
       await sent;
     },
   },

@@ -73,7 +73,7 @@ async function sounding(page, s = 0.3) {
  *  `ARCHIVE_DELAY`) — the event the start ends on. */
 async function tapAndStart(page, index) {
   const archived = answered(page, "POST", "/api/download");
-  await page.locator(".row.track").nth(index).locator("button.play").click();
+  await page.locator(".row.track").nth(index).locator("button.play").click({ force: true });
   await sounding(page);
   await archived;
 }

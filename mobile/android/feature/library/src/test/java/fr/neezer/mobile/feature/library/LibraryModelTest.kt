@@ -287,6 +287,7 @@ class LibraryModelTest {
 
         override suspend fun deleteTracks(keys: List<String>): uniffi.nz_ffi.MutationReport {
             deleteCalls += keys
+            if (failDeleteTracks.isNotEmpty()) throw failDeleteTracks.removeAt(0)
             val job = "job-${deleteCalls.size}"
             jobs[job] = keys
             return report(job = job, running = true, total = keys.size)
@@ -334,7 +335,14 @@ class LibraryModelTest {
             return report(job = job, running = false, ok = true).copy(playlists = 2u, favorites = 1u)
         }
 
+        /** Status reads that fail, in order, before one answers. */
+        val failDeleteStatus = ArrayDeque<Throwable>()
+
+        /** What `POST /api/tracks/delete` throws, in order, before it is accepted. */
+        val failDeleteTracks = ArrayDeque<Throwable>()
+
         override suspend fun deleteStatus(job: String): uniffi.nz_ffi.MutationReport {
+            if (failDeleteStatus.isNotEmpty()) throw failDeleteStatus.removeAt(0)
             val keys = jobs.getValue(job)
             return report(
                 job = job,
@@ -556,7 +564,7 @@ class LibraryModelTest {
             listOf(
                 "448 titres retirés de la bibliothèque",
                 "1 titre conservé : archivé sur le serveur",
-                "1 titre non supprimé : Deezer n'a pas pu confirmer qu'ils ont disparu, réessayez plus tard",
+                "1 titre non supprimé : introuvable sur le serveur",
             ),
             toasts,
         )
@@ -567,6 +575,55 @@ class LibraryModelTest {
         model.deleteDead()
         model.cancelDeadDelete()
         assertTrue(!model.state.value.deadConfirming)
+    }
+
+    /**
+     * A lost read is asked again, never taken for the end; a job the server
+     * forgot is said for what it is, and the list is read again: some of it may
+     * be gone. Deezer is not accused of a tunnel.
+     */
+    @Test
+    fun aDeletionWhoseReadsAreLostIsFollowedOrSaysWhy() {
+        val dead = LibraryFixtures.rows(3).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        val toasts = mutableListOf<String>()
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = { toasts += it },
+            causeText = { "cause" },
+            deletePollMs = 0,
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        fun delete() {
+            model.toggleAllDead()
+            model.deleteDead()
+            model.deleteDead()
+        }
+
+        repeat(8) { service.failDeleteStatus += java.io.IOException("tunnel") }
+        delete()
+        assertEquals("one deletion, followed through the tunnel", 1, service.deleteCalls.size)
+        assertEquals(listOf("3 titres retirés de la bibliothèque"), toasts)
+
+        toasts.clear()
+        service.failDeleteStatus += uniffi.nz_ffi.NzException.Server(404u, "job")
+        val reads = service.unavailableCalls
+        delete()
+        assertEquals(
+            listOf("3 titres non supprimés : le serveur a perdu la suppression en cours (redémarrage ?)"),
+            toasts,
+        )
+        assertEquals("the list is read again", reads + 1, service.unavailableCalls)
+
+        toasts.clear()
+        service.failDeleteTracks += uniffi.nz_ffi.NzException.Conflict("a deletion is already running")
+        delete()
+        assertEquals(listOf("3 titres non supprimés : une autre suppression est déjà en cours"), toasts)
+        assertEquals(null, model.state.value.deadProgress)
     }
 
     /** The system's back on « Indisponibles »: the question, the selection, then the page. */
@@ -811,9 +868,12 @@ class LibraryModelTest {
     /** With the provider off, the server cannot verify: the toast says so. */
     @Test
     fun aDeletionTheServerCannotVerifySaysWhy() {
-        val toasts = deletionToasts(0, listOf(uniffi.nz_ffi.KeptTitle("k", "no provider")), 1)
+        val toasts = deletionToasts(0, listOf(uniffi.nz_ffi.KeptTitle("k", "no provider")), listOf("introuvable sur le serveur"))
         assertEquals(
-            listOf("2 titres non supprimés : le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu"),
+            listOf(
+                "1 titre non supprimé : le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu",
+                "1 titre non supprimé : introuvable sur le serveur",
+            ),
             toasts,
         )
     }

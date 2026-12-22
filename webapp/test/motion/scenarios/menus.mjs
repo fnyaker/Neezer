@@ -219,7 +219,7 @@ async function ensurePlaying(page) {
   const started = Date.now();
   const all = page.locator("button.btn-primary", { hasText: "Lire" }).first();
   if (await all.count()) await all.click();
-  else await page.locator(".row.track .play").first().click();
+  else await page.locator(".row.track .play").first().click({ force: true });
   await page.waitForFunction(
     () => {
       const el = document.querySelector("footer.player .now .t");

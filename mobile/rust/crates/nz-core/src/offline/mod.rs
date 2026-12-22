@@ -406,7 +406,13 @@ impl Offline {
             .collect();
         // A set the worker has not refreshed yet (a click one frame ago) is
         // drawn from its optimistic row instead of vanishing (rule 4).
+        let owner = self.owner().unwrap_or_default();
         for (context, queued) in &labels {
+            // Another account's set is not this one's download, and it said
+            // « en cours » for ever: nobody fetches it.
+            if queued.owner != owner {
+                continue;
+            }
             if sets.iter().any(|set| &set.context == context) {
                 continue;
             }
@@ -879,6 +885,7 @@ impl Offline {
                         .iter()
                         .map(|wanted| wanted.label.clone())
                         .collect(),
+                    owner: self.owner().unwrap_or_default(),
                 },
             );
             save_labels(

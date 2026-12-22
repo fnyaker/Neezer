@@ -116,18 +116,22 @@
 <div>
   {#if !embedded}
     <div class="head">
-      <h1><Icon name="mic" size={26} /> Podcasts</h1>
+      <h1 class="page-title">Podcasts</h1>
     </div>
   {/if}
 
   {#if $isAdmin && CAN_KEEP}
     <form class="search" on:submit|preventDefault={onSubmit} aria-busy={adding}>
-      <input
-        placeholder="Nom du podcast ou lien Deezer…"
-        bind:value={q}
-        readonly={adding}
-        on:input={onInput}
-      />
+      <label class="field">
+        <Icon name="search" size={16} />
+        <input
+          placeholder="Nom du podcast ou lien Deezer…"
+          aria-label="Chercher ou ajouter un podcast"
+          bind:value={q}
+          readonly={adding}
+          on:input={onInput}
+        />
+      </label>
       {#if adding}
         <span class="adding" role="status" transition:fadeIn>
           <span class="spin" data-motion="status" aria-hidden="true"></span>Ajout…
@@ -190,13 +194,6 @@
 </div>
 
 <style>
-  .head h1 {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: clamp(1.6rem, 4vw, 2.4rem);
-    margin-bottom: 16px;
-  }
   h2 {
     margin: 20px 0 12px;
   }
@@ -205,7 +202,11 @@
   }
   .search {
     position: relative;
-    margin-bottom: 6px;
+    margin-bottom: 18px;
+  }
+  .search .field:focus-within {
+    border-color: var(--ac-text);
+    color: var(--tx);
   }
   .search[aria-busy="true"] input {
     padding-right: 104px;
@@ -234,16 +235,19 @@
     }
   }
   .search input {
-    width: 100%;
-    padding: 11px 14px;
-    border-radius: var(--radius);
-    border: 1px solid transparent;
-    background: var(--bg-card);
-    color: var(--text);
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--tx);
+    font: inherit;
     outline: none;
   }
-  .search input:focus {
-    border-color: var(--accent);
+  @media (pointer: coarse) {
+    .search .field {
+      height: 44px;
+    }
   }
   .empty {
     margin-top: 20px;
@@ -258,8 +262,7 @@
   }
   .card {
     padding: 12px;
-    border-radius: var(--radius);
-    background: var(--bg-card);
+    border-radius: var(--r-card);
     cursor: pointer;
     transition: background-color var(--dur-instant) var(--ease-standard);
   }
@@ -283,7 +286,7 @@
     padding: 1px 7px;
     border-radius: 999px;
     background: color-mix(in srgb, var(--accent) 16%, transparent);
-    color: var(--accent);
+    color: var(--ac-text);
     font-size: 0.72rem;
     font-weight: 700;
     vertical-align: 1px;

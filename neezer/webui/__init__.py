@@ -728,7 +728,7 @@ def _deezer_disabled():
         # Only the public API serves this person, and this page needs an account.
         resp = jsonify(
             {
-                "error": "Cette page demande un compte Deezer, et aucun ne vous est prêté",
+                "error": "Cette page demande un compte Deezer, et aucun ne t'est prêté",
                 "code": DEEZER_DENIED,
             }
         )
@@ -738,7 +738,7 @@ def _deezer_disabled():
     if getattr(current_app, "deezer", None) is not None and not _deezer_allowed():
         # Deezer runs, but not for this person: a refusal, not an outage.
         resp = jsonify(
-            {"error": "Vous n'avez pas accès à Deezer sur ce serveur", "code": DEEZER_DENIED}
+            {"error": "Tu n'as pas accès à Deezer sur ce serveur", "code": DEEZER_DENIED}
         )
         resp.status_code = 403
         resp.headers[NO_RETRY_HEADER] = DEEZER_DENIED
@@ -2321,7 +2321,7 @@ def search():
     try:
         named = pastedlink.answer(query, dzapi, request.webuser)
     except pastedlink.TooMany as exc:
-        resp = jsonify({"error": "Trop de liens ouverts. Réessayez dans un instant."})
+        resp = jsonify({"error": "Trop de liens ouverts. Réessaie dans un instant."})
         resp.status_code = 429
         resp.headers["Retry-After"] = str(exc.retry_in)
         return resp
@@ -5355,7 +5355,7 @@ def set_settings():
                 message = (
                     "Deezer a refusé cet ARL (expiré ou incorrect)"
                     if status["reason"] == "arl"
-                    else "Deezer est injoignable, réessayez plus tard"
+                    else "Deezer est injoignable, réessaie plus tard"
                 )
                 return jsonify({"error": message, "reason": status["reason"]}), 400
             store_arl(arl)
@@ -5433,10 +5433,10 @@ def deezer_status():
         return jsonify({"ok": True, "reason": None, "account": status["account"]})
     if status["reason"] == "arl":
         message = (
-            "L'identifiant Deezer (ARL) n'est plus valide. Ouvrez Réglages → Compte "
+            "L'identifiant Deezer (ARL) n'est plus valide. Ouvre Réglages → Compte "
             "pour en saisir un nouveau."
             if _is_admin()
-            else "La connexion au compte Deezer a expiré. Prévenez l'administrateur."
+            else "La connexion au compte Deezer a expiré. Préviens l'administrateur."
         )
     else:
         message = "Deezer est momentanément injoignable."

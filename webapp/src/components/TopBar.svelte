@@ -115,6 +115,12 @@
     </button>
   {/if}
 
+  {#if $location.startsWith("/search")}
+    <!-- Explorer holds the real box, so the field leaves the bar: on a phone the
+         page's name takes the place it leaves (Search.svelte hides its own). -->
+    <span class="page-title here" aria-hidden="true" in:fade={{ duration: DUR.fast }}>Explorer</span>
+  {/if}
+
   <span class="grow"></span>
 
   <a
@@ -183,6 +189,11 @@
     min-width: 0;
     text-align: left;
   }
+  .here {
+    display: none;
+    margin: 0;
+    font-size: 26px;
+  }
   .hint {
     flex: 1;
     min-width: 0;
@@ -229,6 +240,9 @@
     .search {
       flex: 1 1 auto;
       max-width: none;
+    }
+    .here {
+      display: block;
     }
     .kbd {
       display: none;

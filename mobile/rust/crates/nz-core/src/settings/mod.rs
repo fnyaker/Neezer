@@ -624,7 +624,7 @@ impl Core {
         let headers = headers.trim();
         if headers.is_empty() {
             return Err(CoreError::Invalid {
-                detail: "Collez les en-têtes de la requête.".to_owned(),
+                detail: "Colle les en-têtes de la requête.".to_owned(),
             });
         }
         let _edit = self.edits().begin("settings.services", "");

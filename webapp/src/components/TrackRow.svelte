@@ -143,7 +143,9 @@
     swiped = false;
     // Multi-touch, or a gesture that starts on a control, belongs to that
     // control (or to a pinch) — not to us.
-    if (e.touches.length !== 1 || e.target.closest("button")) {
+    // The artist's name is a button only to be tapped: half the row's width would
+    // refuse the swipe (its click after a swipe is swallowed below).
+    if (e.touches.length !== 1 || e.target.closest("button:not(.one)")) {
       armed = false;
       return;
     }
@@ -315,14 +317,14 @@
           {#if unavailable}
             <button
               class="gonebadge"
-              title="Titre indisponible — cliquez pour le remplacer"
+              title="Titre indisponible — clique pour le remplacer"
               aria-label="Titre indisponible, remplacer"
               on:click|stopPropagation={() => openReplace(track)}><Icon name="alert" size={13} /></button>
           {/if}
           {#if track.source === "youtube"}
             <span class="ytbadge" title={YT_TITLE}>YT</span>
           {:else if offMain(track.source)}<span class="local" title={sourceTitle(track.source)}><Icon name={iconOf(track.source)} size={13} /></span>{:else if track.local}<span class="local" title={sourceTitle("local")}><Icon name="cloudOff" size={13} /></span>{/if}
-          {#if downloaded}<span class="dlbadge" title="Disponible hors-ligne" in:swap><Icon name="downloaded" size={13} /></span>{/if}
+          {#if downloaded}<span class="dlbadge" title="Disponible hors ligne" in:swap><Icon name="downloaded" size={13} /></span>{/if}
           {track.title}
           {#if track.explicit}<span class="explicit">E</span>{/if}
         </div>
@@ -520,6 +522,8 @@
     cursor: pointer;
   }
   .track.over .play {
+    /* Drawn over the sleeve, never touched: a swipe refuses to start on a
+       button, and the row plays from the sleeve itself. */
     position: absolute;
     left: 15px;
     top: 50%;

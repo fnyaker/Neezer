@@ -407,7 +407,7 @@ export function isDeezerDenied(err) {
 export function failureCause(err) {
   if (!err) return "";
   if (err.status === 0) return "le serveur ne répond pas (réseau)";
-  if (err.status === 401) return "session expirée : reconnectez-vous";
+  if (err.status === 401) return "session expirée : reconnecte-toi";
   if (err.status === 403) return "accès refusé";
   const msg = err.message && err.message !== "network" ? ` : ${err.message}` : "";
   if (err.status >= 500) return `erreur du serveur (HTTP ${err.status}${msg})`;

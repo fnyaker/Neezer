@@ -952,7 +952,7 @@ fn video_error(cause: CoreError) -> CoreError {
 }
 
 /// The fallback's two refusals, as `SearchScreen.kt#sentenceOf` says them.
-const DENIED: &str = "Vous n'avez pas accès à YouTube sur ce serveur.";
+const DENIED: &str = "Tu n'as pas accès à YouTube sur ce serveur.";
 const UNAVAILABLE: &str = "YouTube ne répond pas pour le moment.";
 
 /// The cause of a failed fallback, as the screen's state.

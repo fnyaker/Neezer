@@ -647,6 +647,12 @@ fn a_command_takes_one_lock() {
     player.shutdown();
 }
 
+/// The CPU this thread has spent, in seconds.
+fn thread_cpu_s() -> f64 {
+    let spent = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    spent.tv_sec as f64 + spent.tv_nsec as f64 / 1e9
+}
+
 /// **A 4 000-entry queue costs ≤ 4 MB counted** (worker rule 4: counted bytes,
 /// never a process's RSS).
 #[test]
@@ -682,19 +688,28 @@ fn a_queue_of_4000_rows_costs_less_than_4_mb_counted() {
             source: None,
         })
         .collect();
-    let started = std::time::Instant::now();
-    player.command(
-        Command::PlayQueue {
-            tracks,
-            start: 0,
-            context: None,
-        },
-        1,
-    );
-    let took = started.elapsed();
+    // The tap's own cost, against a copy of the same rows made right beside it.
+    // Both on this thread's own CPU clock: a preempted thread spends none.
+    let mut ratios: Vec<f64> = (0..21u64)
+        .map(|tap| {
+            let started = thread_cpu_s();
+            let copy = tracks.clone();
+            let copied = thread_cpu_s() - started;
+            let queue = Command::PlayQueue {
+                tracks: copy,
+                start: 0,
+                context: None,
+            };
+            let started = thread_cpu_s();
+            player.command(queue, tap);
+            (thread_cpu_s() - started) / copied
+        })
+        .collect();
+    ratios.sort_by(f64::total_cmp);
+    let ratio = ratios[ratios.len() / 2];
     let bytes = player.memory_bytes();
     println!(
-        "4 000 rows: {bytes} B counted ({} B/row), command took {took:?}",
+        "4 000 rows: {bytes} B counted ({} B/row), the tap costs {ratio:.2} copies",
         bytes / 4_000
     );
     assert_eq!(player.snapshot().len, 4_000);
@@ -703,8 +718,8 @@ fn a_queue_of_4000_rows_costs_less_than_4_mb_counted() {
         "the queue counts {bytes} B, past the 4 MB the note holds it to"
     );
     assert!(
-        took < std::time::Duration::from_millis(50),
-        "enqueuing 4 000 rows took {took:?}"
+        ratio < 6.0,
+        "enqueuing 4 000 rows costs {ratio:.2} copies of them: {ratios:.2?}"
     );
     // …and the app's own total reports it, a moment later: `NzCore::memory()`
     // is read on the worker (it must never take the player's lock), so the test

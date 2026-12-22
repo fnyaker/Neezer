@@ -152,7 +152,7 @@ object OnboardingCopy {
             }
         }
         if (account.status == "auth") {
-            return Summary("Le compte refuse la connexion : reliez-le à nouveau.", Tone.Error)
+            return Summary("Le compte refuse la connexion : relie-le à nouveau.", Tone.Error)
         }
         if (account.status == "network") {
             return Summary("Le fournisseur ne répond pas : l'import reprendra plus tard.", Tone.Error)

@@ -335,7 +335,7 @@ const clock = (page) =>
   const raw = (await meterOf(page)).reduction;
   check(raw >= 10, "the +9 dB curve drives the limiter hard", `limiteur mesuré ${raw} dB`);
   check(net >= 4 && net <= 8, "the banner reports the band's share, not the raw reduction", `${net} dB of ${raw} dB`);
-  check(/de plus depuis votre réglage/.test(nine), "and says it is the share above the setting's baseline");
+  check(/de plus depuis ton réglage/.test(nine), "and says it is the share above the setting's baseline");
   check(cutOf(nine) <= 8, "and the button offers that measured share", `${cutOf(nine)} dB`);
 
   await page.locator(".eq-card .warn-btn").click();

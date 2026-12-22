@@ -309,7 +309,7 @@
     } catch (e) {
       writing.delete(track.id);
       if (e?.superseded) return; // « Annuler » has it back already
-      toasts.push(`« ${track.title} » n'a pas pu être étiqueté : ${failureCause(e) || "réessayez"}`, "error");
+      toasts.push(`« ${track.title} » n'a pas pu être étiqueté : ${failureCause(e) || "réessaie"}`, "error");
       if (lastAction === action) lastAction = null;
       // Back in the queue it came from, right after the title on screen: it is
       // met again without moving anything under the finger.
@@ -526,7 +526,7 @@
     }
     const withVec = keep.filter((r) => vectors.has(trackRef(r)));
     if (!withVec.length)
-      throw new Error("aucun vecteur disponible — lancez « Calculer les empreintes »");
+      throw new Error("aucun vecteur disponible — lance « Calculer les empreintes »");
     // What would bias the head or its score is taken out BEFORE it trains
     // (lib/genre/health.js): duplicates, a recording tagged two ways, an artist
     // making up most of a genre, a genre too thin to learn.
@@ -540,7 +540,7 @@
     const names = [...new Set(usable.map((r) => r.tag.name))].sort();
     if (names.length < 2)
       throw new Error(
-        `il faut au moins deux genres de ${MIN_EXAMPLES} titres ou plus — ${prep.excluded.length ? "trop peu d'exemples pour " + prep.excluded.slice(0, 4).join(", ") : "étiquetez encore un peu"}`
+        `il faut au moins deux genres de ${MIN_EXAMPLES} titres ou plus — ${prep.excluded.length ? "trop peu d'exemples pour " + prep.excluded.slice(0, 4).join(", ") : "étiquette encore un peu"}`
       );
     // v3 vectors carry the loud half of the track after the v2 ones (which they
     // begin with, value for value). One matrix has one width: the loud block is
@@ -1141,12 +1141,7 @@
 
 <div class="page">
   <header class="head">
-    <button class="icon-btn" on:click={() => pop()} aria-label="Retour">
-      <Icon name="chevronLeft" size={20} />
-    </button>
-    <div class="titles">
-      <h1>Studio de genres</h1>
-    </div>
+    <h1 class="page-title">Studio de genres</h1>
   </header>
 
   {#if loading}
@@ -1216,7 +1211,7 @@
 
         {#if !tags.length}
           <p class="muted empty">
-            Les genres du moteur n'ont pas encore été chargés : rechargez la page.
+            Les genres du moteur n'ont pas encore été chargés : recharge la page.
           </p>
         {:else if noMore}
           <div class="empty-state">
@@ -1866,18 +1861,10 @@
   .page {
     max-width: 920px;
     margin: 0 auto;
-    padding: 0 16px 120px;
+    padding: 0 0 120px;
   }
   .head {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 20px 0 8px;
-  }
-  .titles h1 {
-    margin: 0;
-    font-size: 1.5rem;
-    letter-spacing: -0.02em;
+    padding: 0;
   }
   .muted {
     color: var(--text-dim, #9aa0a6);
@@ -1954,6 +1941,9 @@
     border-bottom-color: var(--accent, #22d3ee);
   }
   .pill {
+    /* The global .pill is the accent's: this one is a count on --s2, and
+       inherited --onbtn at 1.1:1. */
+    color: var(--tx);
     background: var(--surface-2, #1b1d21);
     border-radius: 999px;
     padding: 1px 7px;
@@ -2904,9 +2894,6 @@
     }
     .head {
       padding: 14px 0 4px;
-    }
-    .titles h1 {
-      font-size: 1.28rem;
     }
     .tabs {
       margin: 12px 0 14px;

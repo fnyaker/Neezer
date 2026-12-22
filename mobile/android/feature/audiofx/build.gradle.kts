@@ -63,6 +63,7 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.lifecycle.runtime.compose)
 
     // --- JVM tests -----------------------------------------------------------
     // `AudioFxModelTest` is plain Kotlin over the screen's port: no JNA, no

@@ -166,7 +166,7 @@ def parse(data):
     except (TypeError, ValueError):
         version = 0
     if version < 1 or version > FORMAT_VERSION:
-        raise ValueError("version de fichier inconnue (mettez le serveur à jour)")
+        raise ValueError("version de fichier inconnue (mets le serveur à jour)")
     raw_tags = data.get("tags") or []
     if not isinstance(raw_tags, list):
         raise ValueError("liste d'étiquettes illisible")
@@ -224,7 +224,7 @@ def parse(data):
 #: exception's own text would carry it straight into the response.
 _PARSE_REFUSALS = (
     "ce fichier n'est pas un modèle de genres Neezer",
-    "version de fichier inconnue (mettez le serveur à jour)",
+    "version de fichier inconnue (mets le serveur à jour)",
     "liste d'étiquettes illisible",
     "trop d'étiquettes dans ce fichier",
     "modèle illisible",

@@ -234,7 +234,7 @@ def onboarding_account_link():
         return failure
     provider = data.get("provider")
     if provider not in ("deezer", "youtube"):
-        return _failure(400, "invalid_provider", "Choisissez Deezer ou YouTube Music.")
+        return _failure(400, "invalid_provider", "Choisis Deezer ou YouTube Music.")
     if provider == "deezer" and not pool.deezer_enabled(current_app._get_current_object()):
         return _failure(400, "deezer_disabled", "Deezer n'est pas configuré sur ce serveur.")
     if provider == "youtube":
@@ -291,7 +291,7 @@ def onboarding_account_import():
         )
     if link["source"] == "deezer" and not access.can(user, "deezer", "links"):
         return _failure(
-            403, "deezer_denied", "Vous n'avez pas accès aux liens Deezer sur ce serveur."
+            403, "deezer_denied", "Tu n'as pas accès aux liens Deezer sur ce serveur."
         )
     status, payload = playlist_import.start_link(text, user)
     if status != 200:

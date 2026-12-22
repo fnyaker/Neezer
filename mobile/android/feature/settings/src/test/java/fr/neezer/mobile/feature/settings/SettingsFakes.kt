@@ -494,8 +494,14 @@ class FakeSettingsService(
         throw IllegalStateException("un handle ne se fabrique pas sur la JVM")
     }
 
+    val restored = mutableListOf<String>()
+    var dislikeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun setDisliked(rowId: String, on: Boolean) {
         record("setDisliked")
+        restored += rowId
+        dislikeGate?.await()
+        failures["setDisliked $rowId"]?.let { throw it }
     }
 
     /** The device's copies a warm open paints from (the SPA's `localStorage`). */

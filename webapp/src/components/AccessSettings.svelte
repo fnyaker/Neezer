@@ -5,10 +5,11 @@
   import { onMount } from "svelte";
   import { api, failureCause } from "../lib/api.js";
   import { collapse } from "../lib/motion.js";
-  import { toasts } from "../lib/stores.js";
+  import { toasts, isAdmin } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
   import { iconOf, sources } from "../lib/sources.js";
   import WhoPicker from "./WhoPicker.svelte";
+  import Hold from "./Hold.svelte";
 
   let data = null;
   let failed = "";
@@ -38,7 +39,7 @@
 
   function holderLine(a) {
     if (a.server) return a.owner ? `Compte du serveur · tenu par ${a.owner.name}` : "Compte du serveur";
-    return a.mine ? "Votre compte" : a.owner ? `Compte de ${a.owner.name}` : "Compte";
+    return a.mine ? "Ton compte" : a.owner ? `Compte de ${a.owner.name}` : "Compte";
   }
 
   async function setWho(p, accountId, feature, subjects) {
@@ -114,11 +115,9 @@
 
 <section class="card">
   <h2>Sources et accès</h2>
-
+  <Hold name="s.access" ready={!!data || !!failed}>
   {#if failed}
     <p class="muted" role="alert">Impossible de lire les accès&nbsp;: {failed}. <button class="link" on:click={load}>Réessayer</button></p>
-  {:else if !data}
-    <p class="muted">Chargement…</p>
   {:else}
     {#each sound as p (p.id)}
       <article class="prov">
@@ -128,7 +127,7 @@
             <span class="nm">{p.name}{#if placeOf(p.id)}<span class="tag">{placeOf(p.id)}</span>{/if}</span>
             <span class="muted st">
               {#if !p.allowed.length && !p.accounts.length && !p.anonymous_use}Aucun compte relié
-              {:else if !p.allowed.length}Pas accessible pour vous{/if}
+              {:else if !p.allowed.length}Pas accessible pour toi{/if}
             </span>
           </span>
         </header>
@@ -226,11 +225,18 @@
       </ul>
     {/if}
   {/if}
+  </Hold>
 </section>
 
-{#if data?.admin}
+{#if !data && !failed && $isAdmin}
   <section class="card">
     <h2>Groupes</h2>
+    <Hold name="s.groups" />
+  </section>
+{:else if data?.admin}
+  <section class="card">
+    <h2>Groupes</h2>
+    <Hold name="s.groups" ready>
     <p class="muted sub">
       Prêter un compte à plusieurs.
     </p>
@@ -269,25 +275,11 @@
       <input type="text" bind:value={newGroup} placeholder="Nouveau groupe" maxlength="64" aria-label="Nom du nouveau groupe" />
       <button class="pill" type="submit" disabled={busy || !newGroup.trim()}>Créer</button>
     </form>
+    </Hold>
   </section>
 {/if}
 
 <style>
-  .card {
-    background: var(--bg-card);
-    border-radius: var(--radius);
-    padding: 20px;
-    margin-bottom: 18px;
-  }
-  .card h2 {
-    margin-top: 0;
-    font-size: 1.05rem;
-  }
-  .card h3 {
-    font-size: 0.9rem;
-    font-weight: 700;
-    margin: 24px 0 4px;
-  }
   .sub {
     font-size: 0.85rem;
     line-height: 1.5;
@@ -299,7 +291,7 @@
     margin: 8px 0 0;
   }
   .link {
-    color: var(--accent);
+    color: var(--ac-text);
     font-weight: 600;
   }
   .prov {
@@ -325,7 +317,7 @@
     display: grid;
     place-items: center;
     background: var(--bg-hover);
-    color: var(--accent);
+    color: var(--ac-text);
   }
   .glyph.sm {
     width: 32px;
@@ -385,7 +377,7 @@
     background: var(--bg-hover);
   }
   .need.acc {
-    color: var(--accent);
+    color: var(--ac-text);
     background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
   .feats li.perso {
@@ -505,7 +497,7 @@
     font-weight: 600;
   }
   .chip.on {
-    color: var(--accent);
+    color: var(--ac-text);
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 12%, transparent);
   }

@@ -4,7 +4,8 @@
   // the world is chosen first (Musique / Podcasts, a segmented control), then
   // the leaf inside it — and the leaf is still what the URL names, so every
   // deep link (`#/library/artists`, `#/library/podcasts`…) keeps working.
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
+  import { isMobile, onMobileChange } from "../lib/viewport.js";
   import Icon from "./Icon.svelte";
 
   export let category = "music"; // music | podcasts
@@ -22,7 +23,12 @@
   ];
 
   $: pod = category === "podcasts";
-  $: leaves = pod ? podcastTabs : musicTabs;
+  // Pinned at the right of a phone's strip, « Indisponibles » hid a third of the
+  // leaves for a list that is empty most of the time: there it is the last leaf.
+  let phone = isMobile();
+  onDestroy(onMobileChange((m) => (phone = m)));
+  const GONE = { id: "gone", label: "Indisponibles" };
+  $: leaves = pod ? podcastTabs : phone && showGone ? [...musicTabs, GONE] : musicTabs;
   $: selectedLeaf = pod ? podcastTabs[0]?.id : tab;
 
   // The leaf row scrolls on its own with faded edges (a phone holds two or
@@ -153,10 +159,10 @@
           tabindex={selectedLeaf === t.id ? 0 : -1}
           on:click={() => onpick(t.id)}
           on:keydown={onKey}
-        >{t.label}</button>
+        >{t.label}{#if t.id === "gone" && goneCount}<span class="badge">{goneCount}</span>{/if}</button>
       {/each}
     </div>
-    {#if showGone && !pod}
+    {#if showGone && !pod && !phone}
       <button
         type="button"
         role="tab"
@@ -186,6 +192,11 @@
   @media (min-width: 641px) {
     .library-nav {
       margin-top: 6px;
+    }
+  }
+  @media (max-width: 640px) {
+    .library-nav {
+      margin-top: 12px;
     }
   }
 
@@ -396,6 +407,9 @@
     font-weight: 500;
     line-height: 1.4;
   }
+  .subtab .badge {
+    margin-left: 6px;
+  }
   .gone.on .badge {
     background: var(--onac);
     color: var(--ac);
@@ -433,16 +447,6 @@
     .subtab::after {
       left: 10px;
       right: 10px;
-    }
-    .gone {
-      height: 40px;
-      padding: 0 10px;
-      font-size: 12.5px;
-    }
-    /* The alert glyph costs a whole label's width on a 390 px screen; the
-       word and its count already say what the filter is. */
-    .gone .icn {
-      display: none;
     }
   }
 

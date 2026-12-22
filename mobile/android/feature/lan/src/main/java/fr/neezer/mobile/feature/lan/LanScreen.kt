@@ -1,8 +1,14 @@
 package fr.neezer.mobile.feature.lan
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzDur
 import androidx.compose.ui.focus.focusRequester
@@ -60,6 +67,7 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzSwitch
+import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.Sillon
 import kotlinx.coroutines.launch
 import uniffi.nz_ffi.LanDeviceFfi
@@ -717,19 +725,62 @@ private fun LocalNetworkPermissionLine(enabled: Boolean) {
     val permission = localNetworkPermission() ?: return
     val context = LocalContext.current
     var granted by remember { mutableStateOf(isGranted(context, permission)) }
+    val refusals = remember(context) { context.getSharedPreferences("nz_lan", Context.MODE_PRIVATE) }
+    val rationale = { context.findActivity()?.shouldShowRequestPermissionRationale(permission) == true }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { answered ->
         granted = answered
+        // Only a real « Refuser » brings the rationale; a dialog swiped away does not.
+        if (!answered && rationale()) refusals.edit().putBoolean(REFUSED, true).apply()
+    }
+    // Back from the system's settings, where it may just have been given.
+    LifecycleStartEffect(permission) {
+        granted = isGranted(context, permission)
+        onStopOrDispose { }
     }
     if (granted) return
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
         NzButton(
             text = "Autoriser l'accès au réseau local",
-            onClick = { if (enabled) launcher.launch(permission) },
+            onClick = {
+                if (enabled) {
+                    if (dialogIsBlocked(refusals.getBoolean(REFUSED, false), rationale())) {
+                        openAppSettings(context)
+                    } else {
+                        launcher.launch(permission)
+                    }
+                }
+            },
             kind = NzButtonKind.Secondary,
             glyph = NzGlyph.Shield,
             modifier = Modifier.semantics { contentDescription = "Autoriser l'accès au réseau local" },
         )
     }
+}
+
+private const val REFUSED = "local_network_refused"
+
+/**
+ * After a second « Refuser » Android answers no at once and shows nothing: the
+ * button would do nothing. It is known by a refusal already given for which no
+ * rationale is owed any more.
+ */
+internal fun dialogIsBlocked(refusedOnce: Boolean, rationale: Boolean): Boolean = refusedOnce && !rationale
+
+/** This app's page in the system's settings: the one door left to its permissions. */
+internal fun openAppSettings(context: Context) {
+    val page = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(page) }
+        .onFailure { NzToasts.show("Impossible d'ouvrir les réglages d'Android.") }
+}
+
+private fun Context.findActivity(): Activity? {
+    var cursor: Context = this
+    while (cursor is ContextWrapper) {
+        if (cursor is Activity) return cursor
+        cursor = cursor.baseContext
+    }
+    return null
 }
 
 /** The permission a local-network feature must hold on this OS, or `null`. */

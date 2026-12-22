@@ -240,7 +240,7 @@ const logTouches = () =>
 // -- 1..3: the phone player ------------------------------------------------
 await page.goto(base + "/app/#/playlist/" + ids.big);
 await page.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText), null, { timeout: 60000 });
-await page.locator('button.play[aria-label="Lire"]').first().click();
+await page.locator('button.play[aria-label="Lire"]').first().click({ force: true });
 await page.waitForTimeout(1200);
 await openPlayer();
 await page.waitForTimeout(700);

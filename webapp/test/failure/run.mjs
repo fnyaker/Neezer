@@ -5,7 +5,7 @@
 //
 //   npm run build && node test/failure/run.mjs    (SHOTS=<dir> keeps pictures)
 import { join } from "node:path";
-import { loadPlaywright, startServer, login, checker } from "../harness.mjs";
+import { loadPlaywright, startServer, login, checker, pressAction } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const { base, ids, stop } = await startServer(["--podcasts"]);
@@ -303,8 +303,8 @@ await (async () => {
 
 await (async () => {
   const { ctx, page } = await fresh({ path: "#/playlist/" + ids.small });
-  await page.waitForSelector('button:has-text("Ajouter des titres")', { timeout: 30000 });
-  await page.click('button:has-text("Ajouter des titres")');
+  await page.waitForSelector(".row.track", { timeout: 30000 });
+  await pressAction(page, "Ajouter des titres");
   await page.waitForSelector("[role=dialog][aria-modal=true]", { timeout: 5000 });
   check(
     await page.evaluate(() => {

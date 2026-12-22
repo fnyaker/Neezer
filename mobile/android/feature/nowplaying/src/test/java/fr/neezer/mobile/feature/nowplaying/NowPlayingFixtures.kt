@@ -188,8 +188,12 @@ class FakeService(
         return cachedLyrics
     }
 
+    /** An answer the test releases: a slow link. */
+    val lyricGates = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
+
     override suspend fun lyrics(key: String): LyricsData {
         lyricCalls += 1
+        lyricGates[key]?.await()
         failLyrics?.let { throw IllegalStateException(it) }
         return fresh
     }

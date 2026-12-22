@@ -1017,7 +1017,7 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
     if device is None and live_device_count(user) >= MAX_DEVICES:
         raise Refused(
             "too_many_devices",
-            "Trop d'appareils enrôlés (20 au plus) : révoquez-en un dans Réglages.",
+            "Trop d'appareils enrôlés (20 au plus) : révoques-en un dans Réglages.",
             409,
         )
     if device is None and (
@@ -1028,7 +1028,7 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
     ):
         raise Refused(
             "too_many_devices",
-            "Trop d'appareils enrôlés puis révoqués : réessayez dans quelques jours.",
+            "Trop d'appareils enrôlés puis révoqués : réessaie dans quelques jours.",
             409,
         )
 
@@ -1307,13 +1307,13 @@ def _shared_track_total(user, target, wanted):
 def set_scope(user, friend_id, *, all_=None, playlists=None):
     """What one friend may fetch: everything, or the listed playlists."""
     if not isinstance(friend_id, str) or not UUID_RE.match(friend_id):
-        raise Refused("unknown_friend", "Cet ami n'est pas dans votre liste.", 404)
+        raise Refused("unknown_friend", "Cet ami n'est pas dans ta liste.", 404)
     row = LanFriend.get_or_none(
         (LanFriend.owner == user) & (LanFriend.friend == friend_id)
     )
     target = User.get_or_none(User.id == friend_id)
     if row is None or target is None:
-        raise Refused("unknown_friend", "Cet ami n'est pas dans votre liste.", 404)
+        raise Refused("unknown_friend", "Cet ami n'est pas dans ta liste.", 404)
 
     wanted = None
     if playlists is not None:
@@ -1357,12 +1357,12 @@ def set_scope(user, friend_id, *, all_=None, playlists=None):
 
 def remove_friend(user, friend_id):
     if not isinstance(friend_id, str) or not UUID_RE.match(friend_id):
-        raise Refused("unknown_friend", "Cet ami n'est pas dans votre liste.", 404)
+        raise Refused("unknown_friend", "Cet ami n'est pas dans ta liste.", 404)
     row = LanFriend.get_or_none(
         (LanFriend.owner == user) & (LanFriend.friend == friend_id)
     )
     if row is None:
-        raise Refused("unknown_friend", "Cet ami n'est pas dans votre liste.", 404)
+        raise Refused("unknown_friend", "Cet ami n'est pas dans ta liste.", 404)
     target = User.get_or_none(User.id == friend_id)
     with db.atomic():
         LanFriendPlaylist.delete().where(

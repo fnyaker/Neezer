@@ -390,7 +390,7 @@
                   class="pl-row"
                   class:active={isOn("/playlist/" + p.id)}
                   in:fadeIn={{ duration: fadeMs(p) }}
-                  title={p.owner ? `Partagée par ${p.owner}` : "Partagée avec vous"}
+                  title={p.owner ? `Partagée par ${p.owner}` : "Partagée avec toi"}
                 >
                   <span
                     class="thumb"

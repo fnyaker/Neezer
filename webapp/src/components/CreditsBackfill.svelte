@@ -89,11 +89,9 @@
       <input type="checkbox" bind:checked={force} />
       Tout recommencer
     </label>
-    {#if job?.tracks}
-      <span class="muted small">
-        {job.tracks} titre{job.tracks > 1 ? "s" : ""} avec crédits
-      </span>
-    {/if}
+    <span class="muted small said">
+      {#if job?.tracks}{job.tracks} titre{job.tracks > 1 ? "s" : ""} avec crédits{/if}
+    </span>
   {/if}
 </div>
 {#if lost && !denied}
@@ -108,6 +106,11 @@
 <JobFailures {job} label="crédits" />
 
 <style>
+  /* Its line is there before the server has said what goes on it. */
+  .said {
+    flex: 1 0 100%;
+    min-height: 1.5em;
+  }
   .bar {
     display: flex;
     align-items: center;

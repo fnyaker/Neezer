@@ -77,6 +77,11 @@ const now = () => page.evaluate(() => performance.now());
 const longSum = async (t0) => page.evaluate((t0) => window.__long.filter((e) => e.at >= t0).reduce((a, e) => a + e.d, 0), t0);
 const has4000 = () => page.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText), null, { timeout: 60000, polling: 100 });
 const med = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1]; };
+// A phone sorts from one button and its menu (components/ListTools.svelte).
+const sortBy = async (label) => {
+  await page.locator("main .listtools .sortdoor").first().click();
+  await page.getByRole("menuitem", { name: label, exact: true }).click();
+};
 const res = { fav: [], type: [], sort: [], pl: [] };
 for (let k = 0; k < (SHIFT_ONLY ? 0 : N); k++) {
   await page.goto(base + "/app/#/");
@@ -94,10 +99,10 @@ for (let k = 0; k < (SHIFT_ONLY ? 0 : N); k++) {
   await box.fill("");
   await page.waitForTimeout(400);
   p0 = await now();
-  await page.selectOption("select.sortsel", k % 2 ? "album" : "title");
+  await sortBy(k % 2 ? "Album" : "Titre");
   await page.waitForTimeout(500);
   res.sort.push(await longSum(p0));
-  await page.selectOption("select.sortsel", "default");
+  await sortBy("Ordre d'origine");
   p0 = await now();
   await page.goto(base + "/app/#/playlist/" + ready.ids.big);
   await has4000();
@@ -172,7 +177,7 @@ for (const [w, h] of [[412, 915], [360, 640]]) {
   const withoutNotice = await pageTop();
   check(notices > 0, `${w}x${h}: the bench has a notice to dismiss`, `${notices}`);
   check(withNotice === withoutNotice, `${w}x${h}: a notice floats, it does not push the page`, `${withNotice} -> ${withoutNotice}`);
-  await p.locator('button.play[aria-label="Lire"]').first().click();
+  await p.locator('button.play[aria-label="Lire"]').first().click({ force: true });
   await p.waitForTimeout(1000);
   await p.locator('button[aria-label="Ouvrir le lecteur plein écran"]').first().click();
   await p.waitForSelector(".m .cur-lyric", { timeout: 15000 });

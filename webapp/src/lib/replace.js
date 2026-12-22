@@ -166,7 +166,7 @@ export async function pollJob(job, onProgress, { every = 1000, max = 600, maxFai
 // cause, never a count alone).
 function deletionCause(err) {
   if (!err || err.status === 0) return "le serveur ne répond pas (réseau)";
-  if (err.status === 401) return "session expirée : reconnectez-vous";
+  if (err.status === 401) return "session expirée : reconnecte-toi";
   if (err.status === 403) return "accès refusé";
   if (err.status === 404) return "le serveur a perdu la suppression en cours (redémarrage ?)";
   if (err.status === 409) return "une autre suppression est déjà en cours";

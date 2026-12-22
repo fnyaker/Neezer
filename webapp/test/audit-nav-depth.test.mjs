@@ -58,7 +58,7 @@ test("a reload keeps the depth: it lives in history.state", () => {
 });
 
 test("no back arrow reads history.length any more", () => {
-  for (const f of ["components/BackButton.svelte", "routes/ReleaseShelf.svelte"]) {
+  for (const f of ["components/BackButton.svelte"]) {
     const src = readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /history\.length/, f);
     assert.match(src, /canGoBack\(\)/, f);

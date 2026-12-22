@@ -852,7 +852,7 @@ class SettingsModelTest {
         model.linkService("youtube")
         assertTrue(model.state.youtubeOpen)
         model.connectYoutube("   ")
-        assertEquals("Collez les en-têtes de la requête.", model.state.youtubeError)
+        assertEquals("Colle les en-têtes de la requête.", model.state.youtubeError)
         assertEquals(0, service.calls.count { it == "connectYoutube" })
 
         service.failures["connectYoutube"] = IllegalArgumentException("Ces en-têtes ne donnent pas accès à YouTube Music.")
@@ -1233,6 +1233,30 @@ class SettingsModelTest {
         advanceUntilIdle()
         assertTrue("the tick was answered", picker.state.pending.isEmpty())
         assertEquals("a refusal is still said", 1, toasts.size)
+    }
+
+    /**
+     * « Retirer » tapped down a list: every row leaves at its tap and every write
+     * is sent, one after the other. The second was ignored while the first was on
+     * its way. A refused one comes back, alone.
+     */
+    @Test
+    fun removingSeveralDislikesInARowDropsNone() = runTest {
+        val service = FakeSettingsService()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.dislikeGate = gate
+        service.failures["setDisliked id-2"] = IllegalStateException("refus")
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        val rows = (0..2).map { DislikesListTest.row(it) }
+        rows.forEach(model::undislike)
+        assertEquals("each at its tap", rows.map { it.key }, model.hiddenDislikes.toList())
+        assertEquals("one write at a time", listOf(rows[0].id), service.restored)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(rows.map { it.id }, service.restored)
+        assertEquals(rows.take(2).map { it.key }, model.hiddenDislikes.toList())
+        assertEquals(1, toasts.size)
     }
 }
 

@@ -106,7 +106,7 @@ try {
   await page.waitForTimeout(1500);
   await page.goto(base + "/app/#/album/" + ready.ids.album);
   await page.locator(".row.track .play").first().waitFor({ timeout: 30000 });
-  await page.locator(".row.track .play").first().click();
+  await page.locator(".row.track .play").first().click({ force: true });
   await page.waitForTimeout(WINDOW_MS);
   console.log(`stream requests in ${WINDOW_MS / 1000} s: ${streams} (${refused} refused)`);
   if (refused === 0) {

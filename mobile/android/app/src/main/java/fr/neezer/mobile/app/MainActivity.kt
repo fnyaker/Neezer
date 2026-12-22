@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
         // Encre first.
         NzAppearance.load(AppSettings.service())
 
-        // A share is ACTED ON once: a process restored from the recents, or an
+        // A share or a link is ACTED ON once: a process restored from the recents, or an
         // activity re-created from saved state, hands back the SAME intent, and
         // replaying it would start the shared video again.
         handleIntent(intent, replayed = savedInstanceState != null || launchedFromHistory(intent))
@@ -191,25 +191,24 @@ class MainActivity : ComponentActivity() {
     private fun launchedFromHistory(intent: Intent?): Boolean =
         intent != null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
 
-    /** A share or a deep link, whichever the intent carries. */
-    private fun handleIntent(intent: Intent?, replayed: Boolean) {
-        if (intent == null) return
-        when (intent.action) {
-            Intent.ACTION_SEND -> {
-                if (replayed) return
-                // `getCharSequenceExtra`: a browser may share a styled text, which
-                // `getStringExtra` reads as null.
-                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-                if (text.isNullOrBlank()) {
-                    NzToasts.show(SharedLinks.NOT_A_VIDEO)
-                    return
-                }
-                shared.handle(text)
-            }
-            Intent.ACTION_VIEW -> intent.dataString
-                ?.takeIf { it.isNotBlank() }
-                ?.let(graph::openLinkLater)
-        }
+    private fun handleIntent(intent: Intent?, replayed: Boolean) =
+        actOn(intent, replayed, share = { text ->
+            if (text == null) NzToasts.show(SharedLinks.NOT_A_VIDEO) else shared.handle(text)
+        }, link = graph::openLinkLater)
+}
+
+/**
+ * A share or a deep link, whichever [intent] carries — ONCE: a [replayed] one
+ * opened an old party or an already claimed invite over the restored screens.
+ */
+internal fun actOn(intent: Intent?, replayed: Boolean, share: (String?) -> Unit, link: (String) -> Unit) {
+    if (intent == null || replayed) return
+    when (intent.action) {
+        // `getCharSequenceExtra`: a browser may share a styled text, which
+        // `getStringExtra` reads as null.
+        Intent.ACTION_SEND ->
+            share(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() })
+        Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.isNotBlank() }?.let(link)
     }
 }
 

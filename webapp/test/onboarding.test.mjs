@@ -197,18 +197,18 @@ test("le compteur, l'aide et les messages de fin sont ceux du plan", () => {
   assert.equal(O.artistCountLabel(1), "1 artiste");
   assert.equal(O.artistCountLabel(3), "3 artistes");
   assert.equal(O.artistCountLabel(1200), "1\u202f200 artistes");
-  assert.equal(O.progressHint(0), "Choisissez-en au moins un.");
+  assert.equal(O.progressHint(0), "Choisis-en au moins un.");
   assert.equal(O.progressHint(1), "Encore 2 pour un bon départ.");
   assert.equal(O.progressHint(3), "C'est un bon départ.");
-  assert.equal(O.progressHint(5), "Vous pouvez continuer ou terminer.");
+  assert.equal(O.progressHint(5), "Tu peux continuer ou terminer.");
   assert.equal(O.finishBlocked({ liked: 0 }), "min");
   assert.equal(O.finishBlocked({ liked: 1, online: false }), "offline");
   assert.equal(O.finishBlocked({ liked: 1, pending: 1 }), "pending");
   assert.equal(O.finishBlocked({ liked: 1, queued: 1 }), "pending");
   assert.equal(O.finishBlocked({ liked: 1 }), null);
-  assert.equal(O.finishMessage("min"), "Choisissez au moins un artiste pour terminer.");
-  assert.equal(O.finishMessage("offline"), "Hors ligne : reconnectez-vous pour terminer.");
-  assert.equal(O.finishMessage("pending"), "Enregistrement de vos choix…");
+  assert.equal(O.finishMessage("min"), "Choisis au moins un artiste pour terminer.");
+  assert.equal(O.finishMessage("offline"), "Hors ligne : reconnecte-toi pour terminer.");
+  assert.equal(O.finishMessage("pending"), "Enregistrement de tes choix…");
   assert.equal(O.finishMessage(null), "");
 });
 
@@ -314,7 +314,7 @@ test("les phases d'un import de playlist se disent en français", () => {
   const matching = O.importProgress({ state: "matching", done: 42, total: 118 });
   assert.equal(matching.label, "Recherche des titres : 42 sur 118");
   assert.equal(matching.percent, 36);
-  assert.equal(O.importProgress({ state: "saving" }).label, "Ajout à votre bibliothèque…");
+  assert.equal(O.importProgress({ state: "saving" }).label, "Ajout à ta bibliothèque…");
   const done = O.importProgress({ state: "done", matched: 118, total: 120 });
   assert.equal(done.label, "118 titres trouvés sur 120.");
   assert.equal(done.percent, 100);
@@ -361,7 +361,7 @@ test("l'état d'un compte lié dit la vérité (jamais un import fini par défau
   );
   assert.equal(
     O.accountSummary({ status: "auth" }).text,
-    "Le compte refuse la connexion : reliez-le à nouveau."
+    "Le compte refuse la connexion : relie-le à nouveau."
   );
   assert.equal(
     O.accountSummary({ status: "network" }).text,
@@ -384,12 +384,12 @@ test("l'état d'un compte lié dit la vérité (jamais un import fini par défau
 
 test("les échecs de liaison et d'import gardent la cause du serveur", () => {
   assert.equal(O.linkFailure({ body: { error: "Deezer refuse cet ARL." } }), "Deezer refuse cet ARL.");
-  assert.equal(O.linkFailure({ status: 429 }), "Trop de tentatives. Réessayez dans quelques minutes.");
-  assert.equal(O.linkFailure({ offline: true }), "Vous êtes hors ligne : la liaison attend le retour du réseau.");
-  assert.equal(O.linkFailure({ status: 503 }), "Le fournisseur ne répond pas. Réessayez dans un instant.");
-  assert.equal(O.linkFailure({}), "La liaison a échoué. Réessayez dans un instant.");
+  assert.equal(O.linkFailure({ status: 429 }), "Trop de tentatives. Réessaie dans quelques minutes.");
+  assert.equal(O.linkFailure({ offline: true }), "Tu es hors ligne : la liaison attend le retour du réseau.");
+  assert.equal(O.linkFailure({ status: 503 }), "Le fournisseur ne répond pas. Réessaie dans un instant.");
+  assert.equal(O.linkFailure({}), "La liaison a échoué. Réessaie dans un instant.");
   assert.equal(O.importFailure({ body: { error: "Lien non reconnu" } }), "Lien non reconnu");
-  assert.equal(O.importFailure({ status: 429 }), "Un import est déjà en cours. Attendez qu'il finisse.");
+  assert.equal(O.importFailure({ status: 429 }), "Un import est déjà en cours. Attends qu'il finisse.");
   assert.equal(O.saveFailure({ body: { error: "Aucun titre à enregistrer" } }), "Aucun titre à enregistrer");
   assert.equal(O.saveFailure({ status: 400 }), "Aucun titre de cet import n'est disponible.");
 });

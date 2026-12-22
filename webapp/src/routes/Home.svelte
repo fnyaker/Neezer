@@ -424,6 +424,9 @@
   section {
     min-width: 0;
   }
+  .section-head {
+    margin-bottom: 14px;
+  }
   .section-title {
     display: inline-flex;
     align-items: baseline;

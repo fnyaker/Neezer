@@ -81,7 +81,7 @@ export async function checkDeezer({ force = false } = {}) {
           id: OFFLINE_ID,
           kind: "warn",
           message:
-            "Deezer est injoignable. Votre bibliothèque téléchargée reste disponible.",
+            "Deezer est injoignable. Ta bibliothèque téléchargée reste disponible.",
         });
         scheduleRecheck(status.retry_in);
         return status;

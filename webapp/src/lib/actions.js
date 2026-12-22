@@ -34,6 +34,7 @@ import { containerIds, idsOf, insertAt, orderContainer, orderFolders } from "./p
 import { createTrackMenus } from "./trackmenu.js";
 import { laneWrite } from "./writelane.js";
 import { createPendingHearts } from "./pendinghearts.js";
+import { endSet, publishSet, setKey } from "./setdownload.js";
 
 // The contextual menus' spec lives in lib/trackmenu.js (one place, every
 // surface); these two re-exports keep the existing importers — routes that
@@ -242,24 +243,24 @@ export function memberError(err, username = "") {
   const code = (err.body && err.body.error) || "";
   if (err.status === 429) {
     const seconds = Math.max(1, Math.trunc(Number(err.body && err.body.retry_after) || 1));
-    return `Trop d'invitations d'un coup — réessayez dans ${seconds} s.`;
+    return `Trop d'invitations d'un coup — réessaie dans ${seconds} s.`;
   }
   if (err.status === 409) {
     if (code === "owner") return "Cette personne est déjà propriétaire de la playlist.";
     if (code === "member limit") return "Cette playlist a atteint sa limite de 100 collaborateurs.";
     if (code === "playlist limit") return "Ce compte a atteint sa limite de playlists.";
     if (code === "conflict") return conflictNotice(err.body);
-    return "La playlist a changé entre-temps — réessayez.";
+    return "La playlist a changé entre-temps — réessaie.";
   }
   if (err.status === 404) {
     if (code === "unknown user") return `Aucun compte ne s'appelle « ${username} » sur ce serveur.`;
-    return "Cette playlist ne vous est plus accessible.";
+    return "Cette playlist ne t'est plus accessible.";
   }
-  if (err.status === 403) return "Vous n'avez plus le droit de gérer les collaborateurs.";
+  if (err.status === 403) return "Tu n'as plus le droit de gérer les collaborateurs.";
   if (err.status === 400) {
-    if (code === "self") return "C'est votre propre compte.";
+    if (code === "self") return "C'est ton propre compte.";
     if (code === "invalid role") return "Rôle invalide.";
-    if (code === "invalid username") return "Indiquez un nom d'utilisateur.";
+    if (code === "invalid username") return "Indique un nom d'utilisateur.";
     return "Demande invalide.";
   }
   return "Impossible de modifier les collaborateurs.";
@@ -854,13 +855,13 @@ export async function toggleDislike(track, { quiet = false } = {}) {
     if (quiet || !done.latest) return;
     if (on && r && r.artist_hint) {
       const h = r.artist_hint;
-      toasts.push(`${h.count} titres de ${h.name} que vous n'aimez pas`, "info", 8000, {
+      toasts.push(`${h.count} titres de ${h.name} que tu n'aimes pas`, "info", 8000, {
         label: "Ne plus le recommander",
         run: () =>
           api
             .muteArtist(h.provider, h.id)
             .then(() => toasts.push(`${h.name} ne sera plus recommandé`))
-            .catch((e) => toasts.push(`${h.name} n'a pas pu être écarté des recommandations : ${failureCause(e) || "réessayez"}.`, "error")),
+            .catch((e) => toasts.push(`${h.name} n'a pas pu être écarté des recommandations : ${failureCause(e) || "réessaie"}.`, "error")),
       });
     } else if (on) {
       toasts.push(
@@ -942,13 +943,13 @@ const pendingHearts = createPendingHearts({
     const name = title ? `« ${title} »` : "La playlist";
     if (error === null) {
       invalidatePlaylists();
-      toasts.push(`${name} est dans vos favoris`);
+      toasts.push(`${name} est dans tes favoris`);
       return;
     }
     const heart = entityHearts.get(`playlist:${id}`);
     if (heart) Object.assign(heart, { on: false, server: false, at: Date.now() });
     for (const fn of heartWatchers) fn("playlist", id, false);
-    toasts.push(`${name} n'a pas pu être ajoutée à vos favoris${error ? ` : ${error}` : ""}.`, "error", 8000, {
+    toasts.push(`${name} n'a pas pu être ajoutée à tes favoris${error ? ` : ${error}` : ""}.`, "error", 8000, {
       label: "Réessayer",
       run: () =>
         toggleEntityFavorite("playlist", id, true, title ? { title } : {}, (on) => {
@@ -986,7 +987,7 @@ export async function toggleEntityFavorite(kind, id, on, meta = {}, paint = () =
       else if (kind === "playlist") pendingHearts.remove(id);
     });
     if (done.latest)
-      toasts.push(importing ? "Ajout à vos favoris en cours…" : on ? "Ajouté à vos favoris" : "Retiré de vos favoris");
+      toasts.push(importing ? "Ajout à tes favoris en cours…" : on ? "Ajouté à tes favoris" : "Retiré de tes favoris");
     return true;
   } catch (err) {
     if (err?.superseded) return false; // a newer tap owns the heart
@@ -1151,7 +1152,7 @@ async function postNewPlaylist(title, refs, folder = null) {
   return r || null;
 }
 
-const countLabel = (n) => `${n} titre${n > 1 ? "s" : ""}`;
+const countLabel = (n) => counted(n, "titre");
 
 // Create a playlist from the picker (a title, or a title + the track being
 // added). Optimistic on the LIST, not on the tracks: the server is the one
@@ -1202,7 +1203,7 @@ export async function downloadTrackTo(track, quality = null) {
   toasts.push(`Téléchargement de « ${track.title} »…`);
   const ok = await downloadTrack(track, q);
   toasts.push(
-    ok ? `« ${track.title} » disponible hors-ligne` : "Échec du téléchargement",
+    ok ? `« ${track.title} » disponible hors ligne` : "Échec du téléchargement",
     ok ? "info" : "error"
   );
 }
@@ -1237,36 +1238,48 @@ export async function downloadTracks(tracks, quality = null, opts = {}) {
     (t) => t && trackKey(t) && !isDownloaded(trackKey(t))
   );
   if (!list.length) {
-    toasts.push("Déjà disponible hors-ligne");
+    toasts.push("Déjà disponible hors ligne");
     return;
   }
   toasts.push(`Téléchargement de ${counted(list.length, "titre")}…`);
   let ok = 0;
-  const queue = list.map((track) => ({ track, attempts: 0, due: 0, primed: false }));
-  while (queue.length) {
-    // The first title that is due; else wait for the soonest one.
-    const at = queue.findIndex((item) => item.due <= Date.now());
-    if (at < 0) {
-      const soonest = Math.min(...queue.map((item) => item.due));
-      await sleep(Math.max(0, soonest - Date.now()));
-      continue;
+  // The page's button counts the SET (lib/setdownload.js): what was already
+  // here is part of « 6/15 ».
+  const { set = null } = opts;
+  const total = tracks.length;
+  const said = () => publishSet(set, total - list.length + ok, total);
+  said();
+  try {
+    const queue = list.map((track) => ({ track, attempts: 0, due: 0, primed: false }));
+    while (queue.length) {
+      // The first title that is due; else wait for the soonest one.
+      const at = queue.findIndex((item) => item.due <= Date.now());
+      if (at < 0) {
+        const soonest = Math.min(...queue.map((item) => item.due));
+        await sleep(Math.max(0, soonest - Date.now()));
+        continue;
+      }
+      // The gains the downloads will be stored with (offline.js#downloadOnce
+      // primes each title's): ONE request for the next GAIN_BATCH titles, not
+      // one per title — a 12-title playlist was 12 `POST /gains` between its
+      // streams.
+      if (!queue[at].primed) {
+        const next = queue.slice(at).filter((item) => !item.primed).slice(0, GAIN_BATCH);
+        next.forEach((item) => (item.primed = true));
+        await primeGains(next.map((item) => item.track), { background: true }).catch(() => {});
+      }
+      const [item] = queue.splice(at, 1);
+      const r = await downloadOnce(item.track, q);
+      if (r.ok) {
+        ok++;
+        said();
+      } else if (r.later && ++item.attempts < DEFER_ATTEMPTS) {
+        item.due = Date.now() + deferDelay(item.attempts, r.later);
+        queue.push(item);
+      }
     }
-    // The gains the downloads will be stored with (offline.js#downloadOnce
-    // primes each title's): ONE request for the next GAIN_BATCH titles, not
-    // one per title — a 12-title playlist was 12 `POST /gains` between its
-    // streams.
-    if (!queue[at].primed) {
-      const next = queue.slice(at).filter((item) => !item.primed).slice(0, GAIN_BATCH);
-      next.forEach((item) => (item.primed = true));
-      await primeGains(next.map((item) => item.track), { background: true }).catch(() => {});
-    }
-    const [item] = queue.splice(at, 1);
-    const r = await downloadOnce(item.track, q);
-    if (r.ok) ok++;
-    else if (r.later && ++item.attempts < DEFER_ATTEMPTS) {
-      item.due = Date.now() + deferDelay(item.attempts, r.later);
-      queue.push(item);
-    }
+  } finally {
+    endSet(set);
   }
   toasts.push(
     ok === list.length ? counted(ok, "titre téléchargé", "titres téléchargés") : `${formatCount(ok)}/${counted(list.length, "téléchargé")}`,
@@ -1280,7 +1293,7 @@ export async function downloadEntity(kind, id, quality = null) {
     let tracks = [];
     if (kind === "album") tracks = (await api.album(id)).tracks;
     else if (kind === "playlist") tracks = (await api.playlist(id)).tracks;
-    await downloadTracks(tracks, quality);
+    await downloadTracks(tracks, quality, { set: setKey(kind, id) });
   } catch {
     toasts.push("Téléchargement impossible", "error");
   }

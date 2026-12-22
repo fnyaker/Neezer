@@ -52,7 +52,7 @@ def parse_headers(raw: str) -> str:
     """
     raw = str(raw or "").replace("\r\n", "\n").strip()
     if not raw:
-        raise ServiceError("Collez les en-têtes de la requête.")
+        raise ServiceError("Colle les en-têtes de la requête.")
     if len(raw) > MAX_HEADERS:
         raise ServiceError("Ces en-têtes sont bien trop longs.")
     if not installed():
@@ -91,7 +91,7 @@ class Client:
             try:
                 auth = json.loads(self.headers_json)
             except ValueError as exc:
-                raise ServiceAuthError("Session YouTube illisible : reconnectez le compte.") from exc
+                raise ServiceAuthError("Session YouTube illisible : reconnecte le compte.") from exc
             self._ytm = YTMusic(auth=auth, requests_session=_Session())
         return self._ytm
 
@@ -101,7 +101,7 @@ class Client:
         except Exception as exc:
             if _is_auth_failure(exc):
                 raise ServiceAuthError(
-                    "YouTube Music refuse cette session : reconnectez le compte."
+                    "YouTube Music refuse cette session : reconnecte le compte."
                 ) from exc
             logger.warning("YouTube Music account lookup failed: %s", exc)
             raise ServiceError("YouTube Music injoignable.") from exc
@@ -140,7 +140,7 @@ class Client:
         except Exception as exc:
             if _is_auth_failure(exc):
                 raise ServiceAuthError(
-                    "YouTube Music refuse cette session : reconnectez le compte."
+                    "YouTube Music refuse cette session : reconnecte le compte."
                 ) from exc
             logger.warning("YouTube Music refused the playlist: %s", exc)
             raise ServiceError("YouTube Music a refusé de créer la playlist.") from exc

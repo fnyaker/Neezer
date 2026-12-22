@@ -289,9 +289,9 @@
   // Why the fallback failed, in the person's words. A link's own verdicts
   // (not a video link, a video YouTube says is gone) are the server's.
   function fallbackFailure(e, otherwise) {
-    if (e?.status === 403) return `Vous n'avez pas accès à ${fb.name} sur ce serveur.`;
+    if (e?.status === 403) return `Tu n'as pas accès à ${fb.name} sur ce serveur.`;
     if (e?.status === 503) return `${fb.name} ne répond pas pour le moment.`;
-    if (e?.status === 429) return "Trop de recherches. Réessayez dans un instant.";
+    if (e?.status === 429) return "Trop de recherches. Réessaie dans un instant.";
     if (e?.status === 404) return "Cette vidéo n'est pas disponible.";
     if (e?.status === 400) return "Ce lien n'est pas une vidéo YouTube.";
     return otherwise;
@@ -776,7 +776,7 @@
   $: shelvesShown = scope === "library" && !loading && !!q.trim() && hasResults;
 </script>
 
-<h1 class="page-title">Explorer</h1>
+<h1 class="page-title xtitle">Explorer</h1>
 
 <div class="sources" role="group" aria-label="Source de la recherche">
   <button
@@ -933,7 +933,7 @@
     {:else if trError}
       <p class="muted hint">
         {trError?.status === 429
-          ? `Trop de recherches. Réessayez dans ${trRetryLeft} s.`
+          ? `Trop de recherches. Réessaie dans ${trRetryLeft} s.`
           : "La recherche dans les transcriptions a échoué."}
         {#if trError?.status !== 404}
           <button
@@ -1148,6 +1148,17 @@
 {/if}
 
 <style>
+  /* A phone reads the name in the top bar (TopBar.svelte): said once. */
+  @media (max-width: 640px) {
+    .xtitle {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
   .sources {
     display: flex;
     flex-wrap: wrap;

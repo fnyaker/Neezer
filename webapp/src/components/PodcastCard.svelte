@@ -67,8 +67,7 @@
     display: block;
     text-align: left;
     padding: 12px;
-    border-radius: var(--radius);
-    background: var(--bg-card);
+    border-radius: var(--r-card);
     transition:
       background-color var(--dur-instant) var(--ease-standard),
       transform var(--dur-instant) var(--ease-standard);

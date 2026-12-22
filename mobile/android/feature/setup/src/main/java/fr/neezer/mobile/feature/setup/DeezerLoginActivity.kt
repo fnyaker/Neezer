@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.webkit.RenderProcessGoneDetail
 import androidx.core.net.toUri
 import android.net.http.SslError
 import android.os.Bundle
@@ -207,6 +208,22 @@ class DeezerLoginActivity : ComponentActivity() {
                 return scheme != "http" && scheme != "https"
             }
 
+            /**
+             * The page's process died (memory). Unanswered, Android kills the
+             * whole app and its music with it; and a WebView left in the tree
+             * without its process is drawn from freed memory: out, first.
+             */
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                disposeWebView()
+                Toast.makeText(
+                    this@DeezerLoginActivity,
+                    "La page de Deezer s'est arrêtée, réessayez",
+                    Toast.LENGTH_LONG,
+                ).show()
+                cancel()
+                return true
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 // The post-login navigation usually lands before the next tick.
                 harvestArl()?.let { succeed(it) }
@@ -303,8 +320,15 @@ class DeezerLoginActivity : ComponentActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(poll)
-        // Detach before destroy, and never touch the WebView afterwards: a
-        // destroyed WebView left in the view tree is drawn from freed memory.
+        disposeWebView()
+        super.onDestroy()
+    }
+
+    /**
+     * Detach before destroy, and never touch the WebView afterwards: a
+     * destroyed WebView left in the view tree is drawn from freed memory.
+     */
+    private fun disposeWebView() {
         if (!webViewDead && ::webView.isInitialized) {
             webViewDead = true
             try {
@@ -314,6 +338,5 @@ class DeezerLoginActivity : ComponentActivity() {
                 /* already gone */
             }
         }
-        super.onDestroy()
     }
 }

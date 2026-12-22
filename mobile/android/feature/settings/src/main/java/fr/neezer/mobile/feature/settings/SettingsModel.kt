@@ -787,7 +787,7 @@ class SettingsModel(
     fun connectYoutube(headers: String) {
         if (state.youtubeBusy) return
         if (headers.isBlank()) {
-            state = state.copy(youtubeError = "Collez les en-têtes de la requête.")
+            state = state.copy(youtubeError = "Colle les en-têtes de la requête.")
             return
         }
         state = state.copy(youtubeBusy = true, youtubeError = null)
@@ -1027,15 +1027,29 @@ class SettingsModel(
         }
     }
 
-    /** *Retirer*: the row leaves the list at once, and comes back if the server refuses. */
-    fun undislike(row: uniffi.nz_ffi.TrackRow) = serverWrite {
+    /**
+     * *Retirer*: the row leaves the list at once, and comes back if the server
+     * refuses. A list is cleared tap after tap: the writes wait for each other,
+     * and no tap is dropped because the one before it is still on its way.
+     */
+    fun undislike(row: uniffi.nz_ffi.TrackRow) {
+        if (row.key in hiddenDislikes) return
         hiddenDislikes.add(row.key)
-        val answer = runCatching { service.setDisliked(row.id, false) }
-        if (answer.isFailure) {
-            hiddenDislikes.remove(row.key)
-            throw answer.exceptionOrNull()!!
+        writes.launch {
+            removals.withLock {
+                try {
+                    withContext(io) { service.setDisliked(row.id, false) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    hiddenDislikes.remove(row.key)
+                    toast(NzErrors.text(e))
+                }
+            }
         }
     }
+
+    private val removals = Mutex()
 
     // --- this device's settings --------------------------------------------
 

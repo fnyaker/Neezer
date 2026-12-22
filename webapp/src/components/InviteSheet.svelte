@@ -113,7 +113,7 @@
       return;
     }
     toasts.push(
-      "Copie impossible — copiez le lien manuellement.",
+      "Copie impossible — copie le lien manuellement.",
       "error",
       6000,
       { label: "Sélectionner le lien", run: selectLink },
@@ -271,7 +271,7 @@
             bind:this={noteEl}
             bind:value={note}
             maxlength="64"
-            placeholder="Prénom ou note, pour vous y retrouver"
+            placeholder="Prénom ou note, pour t'y retrouver"
             autocomplete="off"
             spellcheck="false"
           />
@@ -352,7 +352,7 @@
 
       <p class="warning">
         <Icon name="alert" size={15} />
-        Copiez ce lien maintenant.
+        Copie ce lien maintenant.
       </p>
 
       <div class="success-actions">
@@ -495,6 +495,9 @@
   }
   .note-wrap {
     position: relative;
+  }
+  .note-wrap + .label {
+    margin-top: 20px;
   }
   .field {
     width: 100%;

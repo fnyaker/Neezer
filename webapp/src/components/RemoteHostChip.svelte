@@ -48,7 +48,7 @@
       await cutAll();
       toasts.push("Contrôle à distance coupé");
     } catch {
-      toasts.push("Impossible de couper — réessayez", "error");
+      toasts.push("Impossible de couper — réessaie", "error");
     } finally {
       cutting = false;
     }
@@ -87,12 +87,12 @@
     gap: 2px;
     padding: 4px;
     border-radius: 999px;
-    background: rgba(18, 16, 24, 0.92);
-    border: 1px solid rgba(43, 212, 164, 0.35);
-    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45), 0 0 0 4px rgba(43, 212, 164, 0.06);
+    background: var(--glass-bg-strong);
+    border: 1px solid color-mix(in srgb, var(--ac-mark) 35%, transparent);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45), 0 0 0 4px color-mix(in srgb, var(--ac-mark) 6%, transparent);
     backdrop-filter: var(--glass-filter-2);
     max-width: calc(100vw - 24px);
-    color: #fff;
+    color: var(--tx);
   }
   button {
     display: inline-flex;
@@ -104,28 +104,28 @@
   .who {
     padding: 0 12px 0 12px;
     min-width: 0;
-    color: #e9fff8;
+    color: var(--tx);
   }
   .who:hover {
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--glass-hover);
   }
   .dot {
     width: 8px;
     height: 8px;
     flex: none;
     border-radius: 50%;
-    background: #2bd4a4;
+    background: var(--ac-mark);
     animation: pulse 1.8s ease-out infinite;
   }
   @keyframes pulse {
     0% {
-      box-shadow: 0 0 0 0 rgba(43, 212, 164, 0.55);
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--ac-mark) 55%, transparent);
     }
     70% {
-      box-shadow: 0 0 0 7px rgba(43, 212, 164, 0);
+      box-shadow: 0 0 0 7px color-mix(in srgb, var(--ac-mark) 0%, transparent);
     }
     100% {
-      box-shadow: 0 0 0 0 rgba(43, 212, 164, 0);
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--ac-mark) 0%, transparent);
     }
   }
   .txt {
@@ -144,16 +144,15 @@
   }
   .l2 {
     font-size: 0.72rem;
-    color: rgba(233, 255, 248, 0.62);
+    color: var(--dim);
   }
   .cut {
     flex: none;
     padding: 0 14px 0 11px;
     font-weight: 800;
     font-size: 0.84rem;
-    color: #06140f;
-    background: linear-gradient(90deg, #ff5c7a, #ff3b6b);
-    box-shadow: 0 6px 16px rgba(255, 59, 107, 0.3);
+    color: var(--onbtn);
+    background: var(--btn);
   }
   .cut:hover:not(:disabled) {
     filter: brightness(1.08);

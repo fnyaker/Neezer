@@ -370,7 +370,7 @@
       if (destroyed || seq !== listSeq) return;
       if (e && e.status === 429) {
         actionError = {
-          message: "Une reconstruction vient d'être demandée. Réessayez dans quelques minutes.",
+          message: "Une reconstruction vient d'être demandée. Réessaie dans quelques minutes.",
           retry: retryFeed,
         };
         return;
@@ -440,7 +440,7 @@
     const index = list.findIndex((artist) => idOf(artist) === key);
     const deeper = index >= 0 && list[index].via === "related";
     if (!deeper && budgetLeft(list, SIMILAR_TOTAL_MAX) > 0) setSlot(key, "pending");
-    else if (!deeper) similarNotice = "Vous avez assez de suggestions pour l'instant. Continuez à parcourir.";
+    else if (!deeper) similarNotice = "Tu as assez de suggestions pour l'instant. Continue à parcourir.";
     pendingIds = new Set(pendingIds).add(key);
     api.onboardingLike(key, seenIds()).then(
       (result) => settleLike(key, true, result),
@@ -476,7 +476,7 @@
     likedTotal += 1;
     persistLiked();
     actionError = {
-      message: "Votre choix n'a pas été enregistré.",
+      message: "Ton choix n'a pas été enregistré.",
       retry: () => toggle({ id: key, liked: true }),
     };
   }
@@ -492,7 +492,7 @@
       persistLiked();
       clearSlot(key);
       actionError = {
-        message: "Votre choix n'a pas été enregistré.",
+        message: "Ton choix n'a pas été enregistré.",
         retry: () => {
           if (!likedIds.has(key)) like(key);
         },
@@ -619,7 +619,7 @@
         finishWanted = false;
         actionError = {
           message:
-            "Votre choix n'a pas été enregistré. Vérifiez la connexion puis réessayez.",
+            "Ton choix n'a pas été enregistré. Vérifie la connexion puis réessaie.",
           retry: flushQueue,
         };
         announce("");
@@ -631,7 +631,7 @@
     }
     flushing = false;
     if (dropped && !destroyed)
-      actionError = { message: "Un choix n'a pas pu être enregistré. Choisissez-le à nouveau." };
+      actionError = { message: "Un choix n'a pas pu être enregistré. Choisis-le à nouveau." };
     // The count on screen was the server's BEFORE the queue went out (a reload
     // restores the queue, then `load()` reads a count that ignores it).
     if (flushed && !destroyed) {
@@ -804,8 +804,8 @@
       announce(
         body.error ||
           (e && e.offline
-            ? "Hors ligne : reconnectez-vous pour terminer."
-            : "L'étape n'a pas pu être enregistrée. Réessayez.")
+            ? "Hors ligne : reconnecte-toi pour terminer."
+            : "L'étape n'a pas pu être enregistrée. Réessaie.")
       );
     } finally {
       finishing = false;
@@ -826,7 +826,7 @@
       } else finishToHome();
     } catch (e) {
       const body = (e && e.body) || {};
-      announce(body.error || "Le serveur n'a pas pu terminer cette étape. Réessayez.");
+      announce(body.error || "Le serveur n'a pas pu terminer cette étape. Réessaie.");
     } finally {
       finishing = false;
     }
@@ -835,13 +835,13 @@
   async function finishAccount() {
     if (finishingAccount) return;
     if (!$online) {
-      announce("Hors ligne : terminez quand la connexion revient.");
+      announce("Hors ligne : termine quand la connexion revient.");
       return;
     }
     if (accountBusy && !accountFinishArmed) {
       accountFinishArmed = true;
       announce(
-        "Un import est en cours : il continuera sur le serveur. Cliquez sur Terminer pour quitter maintenant."
+        "Un import est en cours : il continuera sur le serveur. Clique sur Terminer pour quitter maintenant."
       );
       return;
     }
@@ -854,10 +854,10 @@
     } catch (e) {
       const body = (e && e.body) || {};
       if (body.code === "artists_not_done") {
-        announce("Choisissez au moins un artiste avant de terminer.");
-        actionError = { message: "Choisissez au moins un artiste avant de terminer.", retry: gotoArtists };
+        announce("Choisis au moins un artiste avant de terminer.");
+        actionError = { message: "Choisis au moins un artiste avant de terminer.", retry: gotoArtists };
       } else {
-        announce(body.error || "L'étape n'a pas pu être terminée. Réessayez.");
+        announce(body.error || "L'étape n'a pas pu être terminée. Réessaie.");
       }
     } finally {
       finishingAccount = false;
@@ -925,7 +925,7 @@
       <span>
         {accounts
           ? "Hors ligne : les liaisons et les imports attendent le retour du réseau."
-          : "Hors ligne : vos choix seront enregistrés au retour du réseau."}
+          : "Hors ligne : tes choix seront enregistrés au retour du réseau."}
       </span>
     </p>
   {/if}
@@ -951,7 +951,7 @@
         <div class="failedslot">
           <LoadFailed
             error={loadError}
-            notFound="Le serveur n'a pas répondu. Votre compte est créé : rien n'est perdu."
+            notFound="Le serveur n'a pas répondu. Ton compte est créé : rien n'est perdu."
             retryButton={false}
             on:retry={load}
           />
@@ -973,7 +973,7 @@
       <div class="flow">
         <header class="head">
           <div class="titles">
-            <h1>Quels artistes écoutez-vous ?</h1>
+            <h1>Quels artistes écoutes-tu ?</h1>
           </div>
           <div class="searchwrap">
             <label class="sr" for="ob-search">Chercher un artiste</label>
@@ -1039,7 +1039,7 @@
             <div class="failedslot">
               <LoadFailed
                 error={searchError}
-                notFound="Le serveur n'a pas répondu. Votre saisie est conservée."
+                notFound="Le serveur n'a pas répondu. Ta saisie est conservée."
                 retryButton={false}
                 on:retry={() => runSearch(q)}
               />
@@ -1065,7 +1065,7 @@
             <div class="failedslot">
               <LoadFailed
                 error={listError}
-                notFound="Le serveur n'a pas répondu. Vous pourrez réessayer sans perdre votre compte."
+                notFound="Le serveur n'a pas répondu. Tu pourras réessayer sans perdre ton compte."
                 retryButton={false}
                 on:retry={retryFeed}
               />
@@ -1101,7 +1101,7 @@
           </div>
         {:else}
           {#if searchNote}
-            <p class="note">{searchNote} Résultats de votre bibliothèque.</p>
+            <p class="note">{searchNote} Résultats de ta bibliothèque.</p>
           {/if}
           <div
             class="grid"
@@ -1142,7 +1142,7 @@
             {/if}
           {/if}
           {#if endOfList}
-            <p class="note end">Vous avez fait le tour des suggestions.</p>
+            <p class="note end">Tu as fait le tour des suggestions.</p>
           {/if}
           {#if loadingMore}
             <p class="label-mono loadingmore">Chargement…</p>
@@ -1286,7 +1286,7 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
-    padding-top: 8px;
+    padding-top: 24px;
   }
   .titles {
     display: flex;
@@ -1589,7 +1589,7 @@
       align-items: flex-end;
       justify-content: space-between;
       gap: 24px;
-      padding-top: 12px;
+      padding-top: 28px;
     }
     .titles {
       flex: 1;

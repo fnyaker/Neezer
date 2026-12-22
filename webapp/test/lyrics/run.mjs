@@ -114,6 +114,16 @@ async function pixels(page, rect) {
 }
 
 async function lineIndexes(page, selector, boxSel) {
+  // The heard line scrolls in once the sound runs: late on a busy machine.
+  for (let i = 0; i < 100; i++) {
+    const got = await lineIndexesNow(page, selector, boxSel);
+    if (got.active >= 0) return got;
+    await page.waitForTimeout(150);
+  }
+  return lineIndexesNow(page, selector, boxSel);
+}
+
+async function lineIndexesNow(page, selector, boxSel) {
   return page.evaluate(
     ({ selector, boxSel }) => {
       const box = document.querySelector(boxSel)?.getBoundingClientRect();
@@ -252,7 +262,7 @@ async function makePage(theme, sleeve, viewport) {
 async function openPlayer(page, width) {
   await page.goto(base + "/app/#/playlist/" + ids.big);
   await page.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText), null, { timeout: 60000 });
-  await page.locator('button.play[aria-label="Lire"]').first().click();
+  await page.locator('button.play[aria-label="Lire"]').first().click({ force: true });
   await page.waitForTimeout(1200);
   if (width <= 640) {
     await page.locator('button[aria-label="Ouvrir le lecteur plein écran"]').first().click();

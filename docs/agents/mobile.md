@@ -10450,6 +10450,17 @@ entrant) :
   comme « Terminé » (`position: 40`). Tout ce qui s'ÉCRIT ou se REDEMANDE pour une ligne passe par
   `playhead` ; un épisode pas encore entendu (`heard: false`) ne rapporte rien, et un échec garde la
   cible demandée. Un épisode enchaîné sur la ligne suivante est terminé (`episode_over`, comme le web).
+  Un épisode QUITTÉ (« Suivant », un autre titre, une erreur) envoie sa dernière place derrière la
+  ligne suivante (`Reports::podcast_left`) : jusqu'à 15 s en étaient perdues.
+- **La file enregistrée a un propriétaire** (`core/account.rs`, clé `account.last` = serveur et compte ;
+  la règle du web, `lib/account.js`). Session expirée : le lecteur se vide, le disque garde tout pour le
+  même compte. « Déconnexion », autre compte, autre serveur : purge, la mémoire AVANT que l'interface
+  l'apprenne (`AccountSink`), puis `player.session` et les choix sous une clé commune (`PERSONAL`).
+  Avant : le compte suivant avait la file du précédent, encore en train de jouer. `Core::saved_queue`
+  est la seule porte de lecture. **Tout nouveau choix personnel mis dans `kv` porte l'id du compte dans
+  sa clé, ou entre dans `PERSONAL`** ; une écoute garde le compte qui l'a faite (`Report::Listen`).
+- **Une file restaurée ne marche pas toute seule** : sans lien, la ligne reprise échoue et RESTE la
+  ligne (`Action::Stall` tant que rien ne joue). Elle sautait jusqu'à la dernière, et la reprise avec.
 - **La suite d'une station se demande hors du worker** (`need_more` → `ask` → `refilled`), une à la
   fois, et sa réponse est jetée si la liste a changé (`Machine.list`) ou a été vidée : un déplacement
   attendait la réponse du serveur, et la musique repartait dans une file que la personne avait vidée.

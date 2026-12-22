@@ -42,7 +42,7 @@ test("an APK with the in-place installer gets Installer, and the native side is 
   window.__nsUpdate({ state: "download", progress: 0.42 });
   assert.match(notice().message, /42 %/);
   window.__nsUpdate({ state: "install" });
-  assert.match(notice().message, /confirmez/);
+  assert.match(notice().message, /confirme/);
   window.__nsUpdate({ state: "error", reason: "network" });
   assert.equal(notice().actionLabel, "Réessayer");
   notice().action();
@@ -54,7 +54,7 @@ test("an APK with the in-place installer gets Installer, and the native side is 
 test("a signature mismatch says to reinstall and sends to the download page", () => {
   const n = A.updateNotice({ state: "error", reason: "signature" }, "v1.4.0", "https://g/r", () => {});
   assert.equal(n.kind, "warn");
-  assert.match(n.message, /Désinstallez/);
+  assert.match(n.message, /Désinstalle/);
   assert.equal(n.actionLabel, "Télécharger");
 });
 

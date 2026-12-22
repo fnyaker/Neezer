@@ -5,7 +5,7 @@
 //! the list it was asked for. Every wait is on a gate the test opens or on what
 //! the player says, never a clock.
 
-use super::latest::{asked, keys, play, pump_while, sounds};
+use super::latest::{asked, hear, keys, play, pump_while, sounds};
 use super::*;
 use crate::player::Command;
 
@@ -85,6 +85,131 @@ fn an_episode_still_opening_keeps_the_position_it_had() {
     let sent = bench.progress();
     assert!(sent.is_empty(), "sent before it was heard: {sent:?}");
     gate.open();
+    player.shutdown();
+}
+
+/// The positions the server got for « ep », in order.
+fn positions(bench: &Bench) -> Vec<f64> {
+    bench
+        .progress()
+        .iter()
+        .filter_map(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+        .filter(|body| body["episode_id"] == "ep" && body["finished"] == false)
+        .filter_map(|body| body["position"].as_f64())
+        .collect()
+}
+
+/// Leaving an episode in the middle sends where it was, BEHIND the row chosen:
+/// the server does not answer the position, and « b » is asked before it.
+/// Old code: nothing was sent, up to 15 s were lost.
+fn an_episode_left_by(tag: &str, leave: impl FnOnce(&Player)) {
+    let dir = TempDir::new(tag);
+    let bench = bench_of(&dir, &["ep", "b"]);
+    let (core, player) = core_and_player(&dir, bench.base());
+    let owner = core.me().expect("signed in").user.id.to_string();
+    let kept = || core.cache().pending_progress().pending(&owner).unwrap();
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![episode_ref("ep", 45), track_ref_of("b", 45)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    pump_while(&mut sink, "the episode heard", || sounds(&player, "ep"));
+    player.command(Command::Seek { s: 20.0 }, 2);
+    pump_while(&mut sink, "the seek heard", || {
+        player.position().position_s > 22.0
+    });
+    let left = player.position().position_s;
+    let gate = bench.hold("/api/podcast/progress");
+    let before = bench.requests();
+    leave(&player);
+    pump_while(&mut sink, "« b » heard", || sounds(&player, "b"));
+    pump_while(&mut sink, "the position asked", || {
+        asked(&bench, "/api/podcast/progress") > 0
+    });
+    let order: Vec<String> = bench
+        .since(before)
+        .iter()
+        .map(|request| request.target().split('?').next().unwrap().to_owned())
+        .collect();
+    let at = |path: &str| order.iter().position(|target| target == path);
+    assert!(
+        at("/api/stream/b").is_none_or(|b| Some(b) < at("/api/podcast/progress")),
+        "the position went before the row chosen: {order:?}"
+    );
+    assert_eq!(
+        kept().len(),
+        1,
+        "kept on the device until the server has it"
+    );
+    gate.open();
+    pump_while(&mut sink, "the position accepted", || kept().is_empty());
+    let sent = positions(&bench);
+    println!("MEASURE left at {left:.2} s, sent {sent:?}");
+    assert!(
+        sent.last().is_some_and(|last| (last - left).abs() < 1.5),
+        "left at {left:.2} s, sent {sent:?}"
+    );
+    player.shutdown();
+}
+
+#[test]
+fn next_in_the_middle_of_an_episode_sends_where_it_was() {
+    an_episode_left_by("playhead-left-next", |player| {
+        player.command(Command::Next, 3);
+    });
+}
+
+#[test]
+fn a_tap_elsewhere_in_the_middle_of_an_episode_sends_where_it_was() {
+    an_episode_left_by("playhead-left-tap", |player| {
+        player.command(play(&["b"]), 3);
+    });
+}
+
+/// The stream dies in the middle and never comes back: the place it reached.
+#[test]
+fn an_episode_that_stops_on_an_error_sends_where_it_was() {
+    let dir = TempDir::new("playhead-left-error");
+    let bench = bench_of(&dir, &["ep", "a"]);
+    let noise = Fixture::Noise45.write(dir.path());
+    bench.cut("ep", noise.metadata().unwrap().len() as usize / 4);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            // What follows takes the player before any other save.
+            tracks: vec![episode_ref("ep", 45), track_ref_of("a", 45)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let at = || player.engine.position_of("ep").unwrap_or(0.0);
+    pump_while(&mut sink, "the episode heard", || at() > 1.0);
+    bench.refuse("ep", "409");
+    // The periodic send first, the device pulling nothing meanwhile: the next
+    // one is 15 s away, the end of what came 2.
+    hear(&mut sink, "past the first seconds", || at() > 8.2);
+    let asked = Instant::now();
+    while positions(&bench).is_empty() {
+        assert!(asked.elapsed().as_secs() < 60, "no periodic position");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut reached = 0.0f64;
+    hear(&mut sink, "the stream dead", || {
+        reached = reached.max(at());
+        player.lock().faults.retries() > 0
+    });
+    pump_while(&mut sink, "the place it stopped at sent", || {
+        positions(&bench).len() > 1
+    });
+    let sent = positions(&bench);
+    println!("MEASURE stopped at {reached:.2} s, sent {sent:?}");
+    assert!((sent[1] - reached).abs() < 1.0, "at {reached:.2}: {sent:?}");
     player.shutdown();
 }
 

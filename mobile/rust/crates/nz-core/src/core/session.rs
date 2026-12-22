@@ -29,6 +29,7 @@ use std::sync::Arc;
 use nz_api::Lane;
 use nz_model::Me;
 
+use super::account::Left;
 use super::{Core, CoreError, KEY_ME, KEY_VERSION, Origin, SessionEvent, TAG_SESSION};
 
 /// The person kept on the device, with the server that vouched for them.
@@ -100,6 +101,7 @@ impl Core {
                     })?;
                 api.set_owner(Some(me.user.id.as_str().to_owned()));
                 self.adopt_positions(me.user.id.as_str());
+                self.claim_unnamed(&me);
                 self.set_me(Some(me.clone()));
                 Ok(Some(me))
             }
@@ -122,6 +124,8 @@ impl Core {
 
     /// `POST /api/logout`, then the cookie is gone whatever the link did.
     pub async fn logout(&self) -> Result<(), CoreError> {
+        // The music stops at the press, not after three requests.
+        self.account_leaves(Left::SignedOut);
         // The LAN identity is this session's: revoked and wiped while the session
         // can still say so (lan-nodes.md, *Logout*).
         crate::lan::end_session(self).await;
@@ -190,6 +194,18 @@ impl Core {
     /// same `Me` a launch always produced.
     pub(crate) fn set_me(&self, me: Option<Me>) {
         use std::sync::atomic::Ordering;
+        // A loan ended on this device alone (`Loan::end_locally`) still names
+        // the friend: not somebody signing in.
+        let loan_over = me.as_ref().is_some_and(|next| {
+            self.me().is_some_and(|now| {
+                now.remote.is_some() && next.remote.is_none() && now.user.id == next.user.id
+            })
+        });
+        match me.as_ref() {
+            Some(_) if loan_over => {}
+            Some(next) => self.account_enters(next),
+            None => self.account_leaves(Left::Expired),
+        }
         let was_confirmed = self.me_confirmed.swap(me.is_some(), Ordering::SeqCst);
         let changed = {
             let mut slot = self.me.write().unwrap_or_else(|err| err.into_inner());
@@ -218,6 +234,9 @@ impl Core {
         if store {
             self.remember_me(me.as_ref());
         }
+        if !loan_over && let Some(account) = self.account() {
+            self.account_entered(&account);
+        }
         if announce {
             // Theirs are asked for again; nobody's when they signed out.
             self.follow_pending_hearts();
@@ -228,6 +247,11 @@ impl Core {
     /// Forget the person, in memory and on the device; `announce` tells the
     /// shell (a new server does, a dead cookie at launch does not).
     pub(crate) fn forget_me(&self, announce: bool) {
+        self.account_leaves(if announce {
+            Left::SignedOut
+        } else {
+            Left::Expired
+        });
         // Another server, or a launch whose cookie died: nobody's hearts are
         // known any more (MOBILERS02-01).
         self.forget_liked();
@@ -262,6 +286,13 @@ impl Core {
         }
     }
 
+    /// The upgrade to the saved queue's owner (`account.rs`).
+    pub(super) fn claim_kept(&self) {
+        if let Some(kept) = self.cache().kv().get::<RememberedMe>(KEY_ME) {
+            self.claim_unnamed_at_launch(&kept.origin, &kept.me);
+        }
+    }
+
     /// The person kept by the last launch, when it is still this origin's and
     /// the session cookie is still in the jar: what `Core::new` restores with
     /// no network at all.
@@ -279,6 +310,8 @@ impl Core {
     fn classify(&self, error: nz_api::ApiError) -> CoreError {
         let error = CoreError::from(error);
         if error == CoreError::Session {
+            // The shell draws from the first event it hears.
+            self.account_leaves(Left::Expired);
             self.emit(SessionEvent::Ended(error.clone()));
             self.set_me(None);
         }

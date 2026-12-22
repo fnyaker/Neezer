@@ -16,6 +16,7 @@
 
 #![allow(dead_code)]
 
+mod account;
 mod audio;
 mod burst;
 mod credits;
@@ -187,6 +188,8 @@ pub struct BenchState {
     /// What a `?start=` slice of `id` answers: a body GENERATED from that
     /// point (no length, `X-NS-Start`), the server's slice of an archive.
     pub slices: Mutex<HashMap<String, Vec<u8>>>,
+    /// The server knows no session any more: `GET /api/me` answers `401`.
+    pub expired: AtomicBool,
 }
 
 /// A door a test opens: the server's answer waits on it.
@@ -465,6 +468,10 @@ impl Drop for Bench {
 const VERSION_BODY: &str = r#"{"version":"9.9.9","build":"bench"}"#;
 const ME_BODY: &str = r#"{"user":{"id":"u1","name":"bench","admin":true,"onboarding":"done","access":{},"sources":[]}}"#;
 
+fn other_me() -> String {
+    ME_BODY.replace("u1", "u2").replace("bench", "autre")
+}
+
 /// One request, one answer, one closed connection.
 fn serve(mut stream: TcpStream, state: &Arc<BenchState>) -> std::io::Result<()> {
     stream.set_nodelay(true)?;
@@ -627,12 +634,37 @@ fn route(
     }
     match (method, path) {
         ("GET", "/api/version") => json(200, VERSION_BODY.to_owned()),
-        ("POST", "/api/login") => Answer::Reply(
-            200,
-            "Content-Type: application/json\r\nSet-Cookie: session=good; Path=/".to_owned(),
-            ME_BODY.as_bytes().to_vec(),
-        ),
-        ("GET", "/api/me") => json(200, ME_BODY.to_owned()),
+        // « bench » is `u1`, any other name is `u2`: the cookie says which.
+        ("POST", "/api/login") => {
+            state.expired.store(false, Ordering::SeqCst);
+            let (session, me) = if body.contains(r#""bench""#) {
+                ("good", ME_BODY.to_owned())
+            } else {
+                ("other", other_me())
+            };
+            Answer::Reply(
+                200,
+                format!("Content-Type: application/json\r\nSet-Cookie: session={session}; Path=/"),
+                me.into_bytes(),
+            )
+        }
+        ("GET", "/api/me") if state.expired.load(Ordering::SeqCst) => {
+            json(401, r#"{"error":"login required"}"#.to_owned())
+        }
+        ("GET", "/api/me") => {
+            let other = headers
+                .iter()
+                .any(|(name, value)| name == "cookie" && value.contains("session=other"));
+            json(
+                200,
+                if other {
+                    other_me()
+                } else {
+                    ME_BODY.to_owned()
+                },
+            )
+        }
+        ("POST", "/api/logout") => Answer::Reply(204, String::new(), Vec::new()),
         ("POST", "/api/listen") => {
             let delay = state.listen_delay_ms.load(Ordering::SeqCst);
             if delay > 0 {

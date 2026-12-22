@@ -908,6 +908,39 @@ async fn a_cold_start_offline_lists_and_plays_what_is_downloaded() {
     assert!(again.me().is_none(), "a logged-out device keeps nobody");
 }
 
+/// The labels are one index for the device. Old code: the second person's
+/// Réglages said the first one's list was « en cours », for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_accounts_download_is_not_listed_as_running() {
+    let scratch = Scratch::new("two-accounts");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["301"], 4 * 1024),
+        playlist_json("5", "Avion", &["301"]),
+    );
+    let core = core_for(&server, &scratch).await;
+    sign_in(&core, &server);
+    let offline = Offline::start(Arc::clone(&core));
+    offline
+        .add_set("playlist", "5", "", "", "")
+        .await
+        .expect("queued");
+    let listed = |done| offline.state().sets.iter().any(|set| set.done == done);
+    assert!(wait_until(Duration::from_secs(30), || listed(1)).await);
+
+    let mut other = core.me().expect("signed in");
+    other.user.id = nz_model::UserId::new("8");
+    core.set_me(Some(other));
+    offline.configure();
+    offline.wake();
+    assert!(
+        wait_until(Duration::from_secs(10), || offline.state().sets.is_empty()).await,
+        "the other's: {:?}",
+        offline.state().sets
+    );
+    offline.shutdown();
+}
+
 /// **Defects 5 and 6.** A set whose last title FAILED is settled, not running
 /// (`done < tracks` said « running » for ever: the button's « Réessayer » was
 /// unreachable, the keep-alive job waited 6 h, the LAN host said
@@ -1231,6 +1264,7 @@ fn the_label_index_agrees_with_the_scan() {
             QueuedSet {
                 title: format!("set {set}"),
                 tracks,
+                ..Default::default()
             },
         );
     }

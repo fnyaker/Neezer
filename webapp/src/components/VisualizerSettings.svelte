@@ -53,7 +53,6 @@
   import Icon from "./Icon.svelte";
   import HardReload from "./HardReload.svelte";
   import { glAvailable } from "../lib/viz/glstatus.js";
-  import EcoToggle from "./EcoToggle.svelte";
   import WorldPicker from "./WorldPicker.svelte";
   import FlashWarning from "./FlashWarning.svelte";
   import TrimControl from "./TrimControl.svelte";
@@ -234,25 +233,19 @@
     <div class="block-head">
       <span class="block-title">Interface</span>
     </div>
-    <label class="sw">
-      <input
-        type="checkbox"
-        checked={!$motionOff && !$ecoMode}
-        disabled={$ecoMode}
-        on:change={(e) => motionOff.set(!e.target.checked)}
-      />
-      <span>Animations de l'interface</span>
+    <label class="toggle">
+      <span class="tg-title">Animations de l'interface</span>
+      <input type="checkbox" class="switch" checked={!$motionOff && !$ecoMode} disabled={$ecoMode} on:change={(e) => motionOff.set(!e.target.checked)} />
     </label>
   </div>
 
-  <div class="block eco-row">
+  <div class="block">
     <div class="block-head">
       <span class="block-title">Mode éco</span>
     </div>
-    <label class="sw">
-      <input type="checkbox" checked={$ecoMode} on:change={(e) => ecoMode.set(e.target.checked)} />
-      <span>Aucune animation sur cet appareil</span>
-      <EcoToggle size={17} />
+    <label class="toggle">
+      <span class="tg-title">Aucune animation sur cet appareil</span>
+      <input type="checkbox" class="switch" checked={$ecoMode} on:change={(e) => ecoMode.set(e.target.checked)} />
     </label>
   </div>
 
@@ -384,9 +377,9 @@
     <div class="block-head">
       <span class="block-title">Fond animé dans le lecteur</span>
     </div>
-    <label class="sw">
-      <input type="checkbox" checked={$vizFullBleed} on:change={(e) => vizFullBleed.set(e.target.checked)} />
-      <span>Plein écran</span>
+    <label class="toggle">
+      <span class="tg-title">Plein écran</span>
+      <input type="checkbox" class="switch" checked={$vizFullBleed} on:change={(e) => vizFullBleed.set(e.target.checked)} />
     </label>
   </div>
 </section>
@@ -395,9 +388,9 @@
   <h2><Icon name="activity" size={18} /> Analyse rythmique</h2>
 
   <div class="block">
-    <label class="sw">
-      <input type="checkbox" checked={$vizBeatDetect} on:change={(e) => vizBeatDetect.set(e.target.checked)} />
-      <span>Activer l'analyse</span>
+    <label class="toggle">
+      <span class="tg-title">Activer l'analyse</span>
+      <input type="checkbox" class="switch" checked={$vizBeatDetect} on:change={(e) => vizBeatDetect.set(e.target.checked)} />
     </label>
   </div>
 
@@ -471,9 +464,9 @@
   </div>
 
   <div class="block" class:off={!$vizBeatDetect}>
-    <label class="sw">
-      <input type="checkbox" checked={$vizShowStyle} on:change={(e) => vizShowStyle.set(e.target.checked)} />
-      <span>Afficher le style reconnu dans le lecteur</span>
+    <label class="toggle">
+      <span class="tg-title">Afficher le style reconnu dans le lecteur</span>
+      <input type="checkbox" class="switch" checked={$vizShowStyle} on:change={(e) => vizShowStyle.set(e.target.checked)} />
     </label>
   </div>
 
@@ -612,21 +605,6 @@
 {/if}
 
 <style>
-  .card {
-    background: var(--bg-card);
-    border-radius: var(--radius);
-    padding: 20px;
-    margin-bottom: 18px;
-  }
-  .card h2 {
-    /* The page's h2 margin (1.7em above) doubled the card's own padding over
-       the title: 46 px above it against 20 at the sides. */
-    margin-top: 0;
-    font-size: 1.05rem;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
   .sub {
     font-size: 0.85rem;
     margin: 4px 0 14px;
@@ -666,9 +644,6 @@
     aspect-ratio: auto;
     min-height: 92px;
     max-height: none;
-  }
-  .eco-row .sw {
-    gap: 12px;
   }
   .ph {
     position: relative;
@@ -850,18 +825,6 @@
     font-size: 0.82rem;
     color: var(--text-dim);
     font-variant-numeric: tabular-nums;
-  }
-  .sw {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .sw input {
-    width: 18px;
-    height: 18px;
-    accent-color: var(--accent);
   }
   .studio {
     display: flex;

@@ -609,7 +609,7 @@
                   </span>
                   <span class="names">
                     <span class="tt">{t.title}</span>
-                    <span class="aa">{t.display_artist || t.artist?.name || ""}</span>
+                    <span class="aa"><span class="why">Non archivé&nbsp;·&nbsp;</span>{t.display_artist || t.artist?.name || ""}</span>
                   </span>
                   <span class="chip">Non archivé</span>
                   <span class="dur">{fmtDuration(t.duration)}</span>
@@ -1024,7 +1024,17 @@
   }
   .row.off {
     cursor: default;
+    color: var(--dim);
+  }
+  .row.off .aa,
+  .row.off .dur {
+    color: var(--dim);
+  }
+  .row.off .tcover {
     opacity: 0.5;
+  }
+  .why {
+    display: none;
   }
   .num {
     flex: none;
@@ -1609,6 +1619,10 @@
     .num,
     .chip {
       display: none;
+    }
+    /* No room for the chip: the reason leads the second line. */
+    .why {
+      display: inline;
     }
     .row {
       gap: 12px;

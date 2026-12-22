@@ -800,7 +800,7 @@ export const actions = [
       const starred = answered(page, "POST", "/favorite/playlist");
       await pageHeart(page).click();
       await starred;
-      await page.getByText("Ajouté à vos favoris").waitFor();
+      await page.getByText("Ajouté à tes favoris").waitFor();
     },
   },
   {
@@ -817,8 +817,8 @@ export const actions = [
     },
     async run({ page, ids }) {
       await pageHeart(page).click();
-      await page.getByText("Ajout à vos favoris en cours…").waitFor();
-      await page.getByText(`« ${ids.pending_heart.title} » est dans vos favoris`).waitFor({ timeout: 30000 });
+      await page.getByText("Ajout à tes favoris en cours…").waitFor();
+      await page.getByText(`« ${ids.pending_heart.title} » est dans tes favoris`).waitFor({ timeout: 30000 });
     },
   },
   {

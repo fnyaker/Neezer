@@ -1579,7 +1579,7 @@
       important: true,
     });
     markUnavailable(trackKey(track));
-    failCurrentTrack("Titre indisponible — vous pouvez le remplacer");
+    failCurrentTrack("Titre indisponible — tu peux le remplacer");
   }
 
   // Apply a target time, immediately if the element can already seek, else once

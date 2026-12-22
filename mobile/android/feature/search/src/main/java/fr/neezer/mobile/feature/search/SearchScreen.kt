@@ -1258,7 +1258,7 @@ private fun WideFailedLine(failure: SearchFallback, actions: SearchActions) {
 
 /** The SPA's three sentences for a refused fallback, plus the offline one. */
 private fun sentenceOf(failure: SearchFallback): String = when (failure) {
-    SearchFallback.DENIED -> "Vous n'avez pas accès à YouTube sur ce serveur."
+    SearchFallback.DENIED -> "Tu n'as pas accès à YouTube sur ce serveur."
     SearchFallback.UNAVAILABLE -> "YouTube ne répond pas pour le moment."
     SearchFallback.OFFLINE -> "Hors ligne : YouTube n'a pas été interrogé."
     SearchFallback.FAILED -> "La recherche sur YouTube a échoué."

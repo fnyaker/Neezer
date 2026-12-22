@@ -120,6 +120,7 @@ internal fun LazyListScope.deadRows(
             selected = state.deadSelected.size,
             confirming = state.deadConfirming,
             progress = state.deadProgress,
+            stalled = state.deadStalled,
             actions = actions,
             modifier = enter,
         )
@@ -189,6 +190,7 @@ private fun DeadBar(
     selected: Int,
     confirming: Boolean,
     progress: Pair<Int, Int>?,
+    stalled: Boolean,
     actions: DeadActions,
     modifier: Modifier = Modifier,
 ) {
@@ -220,7 +222,11 @@ private fun DeadBar(
         when {
             progress != null -> {
                 Text(
-                    "Suppression… ${progress.first} / ${progress.second}",
+                    if (stalled) {
+                        "Connexion perdue, nouvelle tentative…"
+                    } else {
+                        "Suppression… ${progress.first} / ${progress.second}"
+                    },
                     style = Sillon.type.label,
                     color = colors.tx,
                     maxLines = 1,

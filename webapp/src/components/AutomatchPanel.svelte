@@ -303,38 +303,6 @@
     line-height: 1.4;
     color: var(--text-dim);
   }
-  .sw {
-    flex: none;
-    width: 44px;
-    height: 26px;
-    border-radius: 999px;
-    background: var(--s2);
-    border: 1px solid var(--dim);
-    position: relative;
-    transition:
-      background var(--dur-instant) var(--ease-standard),
-      border-color var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on {
-    background: var(--btn);
-    border-color: var(--btn);
-  }
-  .knob {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--tx);
-    transition:
-      transform var(--dur-instant) var(--ease-standard),
-      background var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on .knob {
-    background: var(--onbtn);
-    transform: translateX(16px);
-  }
 
   /* Reduced motion keeps the STATE and drops the displacement (M14): the knob
      is where it belongs at once, the track's colour still fades. */

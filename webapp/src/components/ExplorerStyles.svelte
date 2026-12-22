@@ -354,7 +354,7 @@
       loadCause = failureCause(e);
       // Nothing on screen and nothing on disk: say so, with a way to retry.
       if (!styles.length) loaded = false;
-      if (force) toasts.push("Impossible d'actualiser vos styles", "error");
+      if (force) toasts.push("Impossible d'actualiser tes styles", "error");
     } finally {
       loading = false;
     }
@@ -529,7 +529,7 @@
     stopCountdown();
     remember();
     if (polls >= MAX_POLLS) {
-      fail("La découverte prend plus de temps que prévu. Réessayez dans un moment.", mine, "post");
+      fail("La découverte prend plus de temps que prévu. Réessaie dans un moment.", mine, "post");
       return;
     }
     schedule();
@@ -744,8 +744,9 @@
         class="btn btn-ghost btn-sm allbtn"
         on:click={openStations}
         aria-haspopup="dialog"
+        aria-label="Toutes les stations"
       >
-        <Icon name="radio" size={15} /> Toutes les stations
+        <Icon name="radio" size={15} /> <span class="long">Toutes les stations</span><span class="short">Stations</span>
       </button>
     </div>
   </div>
@@ -798,15 +799,15 @@
     <div class="tiles" aria-hidden="true">
       {#each Array(6) as _}<span class="tile sk"></span>{/each}
     </div>
-    <p class="srx" role="status">Chargement de vos styles…</p>
+    <p class="srx" role="status">Chargement de tes styles…</p>
   {:else if loadFailed}
     <div class="state">
-      <p>Impossible de charger vos styles{loadCause ? ` (${loadCause})` : ""}.</p>
+      <p>Impossible de charger tes styles{loadCause ? ` (${loadCause})` : ""}.</p>
       <button type="button" class="btn btn-ghost" on:click={() => loadStyles(true)}>Réessayer</button>
     </div>
   {:else}
     <p class="state">
-      Votre historique d'écoute est encore vide.
+      Ton historique d'écoute est encore vide.
     </p>
   {/if}
 </section>
@@ -829,9 +830,9 @@
           <h2 id="discover-title">{picked.name}</h2>
           <p class="sub">
             {#if picked.tracks}
-              {countLabel(picked.tracks)} dans votre historique
+              {countLabel(picked.tracks)} dans ton historique
             {:else}
-              Un style de votre historique
+              Un style de ton historique
             {/if}
           </p>
         </div>
@@ -983,7 +984,7 @@
           </div>
         {:else if !shownStations.length}
           <p class="state">
-            Aucun style analysé ne correspond{allQuery ? " à cette recherche" : " à votre bibliothèque"}.
+            Aucun style analysé ne correspond{allQuery ? " à cette recherche" : " à ta bibliothèque"}.
           </p>
         {:else}
           <ul class="stations" in:fadeIn>
@@ -1053,6 +1054,18 @@
   .allbtn {
     white-space: nowrap;
     gap: 7px;
+  }
+  .allbtn .short {
+    display: none;
+  }
+  /* Beside its title, not alone on a line of its own. */
+  @media (max-width: 640px) {
+    .allbtn .long {
+      display: none;
+    }
+    .allbtn .short {
+      display: inline;
+    }
   }
   /* Two columns on the narrowest phone, five at a wide window: ten parents read
      as one shelf, never as a wall. */

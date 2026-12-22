@@ -9,10 +9,12 @@
   // which there's no nav entry to get back). Top-level routes stay clean — they
   // are one tap away in the nav, and a back arrow there would have nowhere to
   // go but Home, where you already are.
+  import { onDestroy } from "svelte";
   import { push } from "svelte-spa-router";
   import { canGoBack } from "../lib/nav.js";
   import { location } from "../lib/router.js";
   import { DUR, fade } from "../lib/motion.js";
+  import { isMobile, onMobileChange } from "../lib/viewport.js";
   import Icon from "./Icon.svelte";
 
   function back() {
@@ -20,8 +22,11 @@
     else push("/");
   }
 
-  const DETAIL = ["/album/", "/artist/", "/playlist/", "/podcast/"];
-  $: show = DETAIL.some((p) => $location.startsWith(p));
+  const DETAIL = ["/album/", "/artist/", "/playlist/", "/podcast/", "/credits/", "/releases/", "/import", "/recap", "/genres"];
+  // Nouveautés has its entry in the desktop's sidebar and none on a phone.
+  let phone = isMobile();
+  onDestroy(onMobileChange((m) => (phone = m)));
+  $: show = DETAIL.some((p) => $location.startsWith(p)) || (phone && $location === "/releases");
 </script>
 
 {#if show}

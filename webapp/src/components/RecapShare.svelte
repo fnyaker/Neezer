@@ -593,7 +593,7 @@
         <p class="rs-text">{shownText}</p>
         {#if nativeBlocked}
           <p class="rs-note" role="status" in:fadeIn>
-            Ouvrez le serveur dans un navigateur.
+            Ouvre le serveur dans un navigateur.
           </p>
         {/if}
         {#if renderError}

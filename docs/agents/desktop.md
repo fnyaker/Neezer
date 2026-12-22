@@ -1366,6 +1366,11 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
   (`TrackMeta::podcast` decides, not the app's current setting: music always plays at 1×), and the
   stage runs on the DECODE thread, in front of the voice ring, never in the callback. The timeline
   stays media time: the clock advances by `frames × speed`, so a 2× episode shows its real duration.
+  The speed of a frame is the one it was STRETCHED at (`VoiceProducer::set_speed`, queued with the
+  frames), never the setting's now: the ring holds 0.5 s of the old one, and at a 1×→2× change the
+  position ran that far ahead of the sound (4.54 s for 3.79 s heard).
+- **The saved queue belongs to an account** (`app/src/account.rs`, the phone's rule in mobile.md): an
+  expired session keeps it for the same account, « Déconnexion » or another account purges it.
 - **The rule, a cancelled decode says nothing**: the engine stops a voice the instant the person
   changes track, seeks or quits, and the read that voice was in the middle of then fails (a body
   closed by the server, `corps interrompu`, `Interrupted`). That failure is the person's own click,

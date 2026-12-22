@@ -158,9 +158,9 @@ pub fn snapshot(player: &Player, channel: &PartyChannel, gaps: &Gaps) -> Option<
 
 /// [`snapshot`], with the queue's rows kept in `rows` between ticks.
 ///
-/// Everything here is a hot read: `Player::snapshot()` takes the machine's lock
-/// once, `position()` and `audio()` are atomics or cheap copies, and the rows
-/// are rebuilt only when the queue changed — four times a second on a screen
+/// Everything here is a hot read: `Player::snapshot_at()` takes the machine's
+/// lock once, `audio()` is a cheap copy, and the rows are rebuilt only when the
+/// queue changed — four times a second on a screen
 /// that is drawing anyway.
 pub fn snapshot_with(
     player: &Player,
@@ -171,15 +171,14 @@ pub fn snapshot_with(
     // The version BEFORE the snapshot: a queue that changes in between is
     // rebuilt on the next tick, never kept under the newer version.
     let version = player.queue_version();
-    let state: PlayerSnapshot = player.snapshot();
+    let (state, heard): (PlayerSnapshot, _) = player.snapshot_at();
     let current = state.current.as_ref()?;
-    let position = player.position();
     let audio = player.audio();
     let rows = rows.rows(player, version);
     let duration = if current.duration_s > 0.0 {
         current.duration_s
     } else {
-        position.duration_s
+        player.position().duration_s
     };
     let fade = f64::from(audio.crossfade_s);
     Some(Snapshot {
@@ -189,7 +188,8 @@ pub fn snapshot_with(
         // holds between a skip and the new source being attached.
         carries: matches!(state.state, PlayState::Playing),
         playing: matches!(state.state, PlayState::Playing | PlayState::Buffering),
-        heard: position.position_s,
+        // Handed over already: it is where its next row starts.
+        heard: heard.unwrap_or((duration - fade).max(0.0)),
         fade,
         duration,
         norm: norm_of(audio.normalization.audio()),
@@ -370,6 +370,69 @@ mod tests {
         let empty = Player::open(Arc::clone(&empty_core)).expect("an empty player");
         assert!(snapshot(&empty, &empty.party(), &gaps).is_none());
         empty.shutdown();
+    }
+
+    /// **A title never travels with another title's position**: « a » is asked
+    /// at 30 s, « b » at its start, while the line is read without a pause. Old
+    /// code, two reads: a press between them published « b » at 30 s.
+    #[test]
+    fn a_press_never_falls_between_the_title_and_its_position() {
+        use crate::player::{Command, TrackRef};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (core, _dir) = crate::party::tests::TempCore::new("party-host-press").take();
+        let player = Player::open(Arc::new(core)).expect("the player starts");
+        let row = |id: &str| TrackRef {
+            key: id.to_owned(),
+            id: id.to_owned(),
+            title: id.to_owned(),
+            duration_s: 300,
+            ..TrackRef::default()
+        };
+        player.command(
+            Command::PlayQueue {
+                tracks: vec![row("a"), row("b")],
+                start: 0,
+                context: None,
+            },
+            0,
+        );
+        let done = AtomicBool::new(false);
+        let (reads, mixed) = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let (channel, gaps) = (player.party(), Gaps::default());
+                let mut rows = NextRows::default();
+                let (mut reads, mut mixed) = (0u32, 0u32);
+                while !done.load(Ordering::SeqCst) {
+                    let line = snapshot_with(&player, &channel, &gaps, &mut rows);
+                    reads += 1;
+                    mixed += u32::from(line.is_some_and(|l| l.id == "b" && l.heard > 5.0));
+                }
+                (reads, mixed)
+            });
+            for _ in 0..2_000 {
+                player.command(
+                    Command::Jump {
+                        index: 0,
+                        key: String::new(),
+                    },
+                    0,
+                );
+                player.command(Command::Seek { s: 30.0 }, 0);
+                player.command(
+                    Command::Jump {
+                        index: 1,
+                        key: String::new(),
+                    },
+                    0,
+                );
+            }
+            done.store(true, Ordering::SeqCst);
+            reader.join().expect("the reader")
+        });
+        println!("MEASURE a title with another's position: {mixed} of {reads} reads");
+        assert_eq!(mixed, 0, "of {reads} reads");
+        player.shutdown();
     }
 
     /// MOBILERS04-05: the queue's rows are rebuilt only when the queue CHANGES

@@ -30,9 +30,9 @@
 
 <div class="yt">
   <ol class="steps">
-    <li>Sur un ordinateur, ouvrez <b>music.youtube.com</b> connecté à votre compte.</li>
-    <li>Outils de développement (F12) → onglet <b>Réseau</b>, puis cliquez sur « Bibliothèque ».</li>
-    <li>Choisissez une requête <b>browse</b> (méthode POST) → <b>En-têtes de la requête</b> → copiez-les tous.</li>
+    <li>Sur un ordinateur, ouvre <b>music.youtube.com</b> connecté à ton compte.</li>
+    <li>Outils de développement (F12) → onglet <b>Réseau</b>, puis clique sur « Bibliothèque ».</li>
+    <li>Choisis une requête <b>browse</b> (méthode POST) → <b>En-têtes de la requête</b> → copie-les tous.</li>
   </ol>
   <textarea
     bind:value={headers}
@@ -45,7 +45,7 @@
   <p class="muted fine">
     <Icon name="shield" size={13} />
     Ces en-têtes valent une session YouTube : ils sont chiffrés sur le serveur et
-    ne servent qu'à créer vos playlists. Se déconnecter de ce navigateur les annule.
+    ne servent qu'à créer tes playlists. Se déconnecter de ce navigateur les annule.
   </p>
   {#if error}<p class="err" in:fadeIn>{error}</p>{/if}
   <div class="row">

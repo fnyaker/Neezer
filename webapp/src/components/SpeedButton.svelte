@@ -27,7 +27,7 @@
   }
   function toggle() {
     if (locked) {
-      toasts.push("La vitesse est fixée à 1× pendant une party", "info");
+      toasts.push("La vitesse est fixée à 1× pendant une soirée", "info");
       return;
     }
     open = !open;

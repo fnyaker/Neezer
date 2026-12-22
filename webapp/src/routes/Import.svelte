@@ -375,13 +375,13 @@
     padding-top: 8px;
   }
   h1 {
-    font-size: clamp(1.8rem, 5vw, 3rem);
     overflow-wrap: anywhere;
   }
   .bar {
     display: flex;
     gap: 10px;
     flex-wrap: wrap;
+    margin-top: 18px;
   }
   .bar input,
   .keep input {

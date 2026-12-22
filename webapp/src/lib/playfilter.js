@@ -31,11 +31,11 @@ export function initQueueFilter() {
 
     const avail = tracks.filter(available);
     if (!avail.length) {
-      toasts.push("Aucun titre disponible hors-ligne", "error");
+      toasts.push("Aucun titre disponible hors ligne", "error");
       return [];
     }
     if (avail.length < tracks.length) {
-      toasts.push(avail.length > 1 ? `Hors-ligne : lecture des ${counted(avail.length, "titre")} disponibles` : "Hors-ligne : lecture du seul titre disponible");
+      toasts.push(avail.length > 1 ? `Hors ligne : lecture des ${counted(avail.length, "titre")} disponibles` : "Hors ligne : lecture du seul titre disponible");
     }
     return avail;
   });

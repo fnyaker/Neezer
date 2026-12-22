@@ -272,6 +272,13 @@ pub struct AppState {
     pub instance: Option<Instance>,
     pub started: Instant,
     last_persist: Option<Instant>,
+    /// The queue in memory is the saved one's owner's (`account.rs`): without
+    /// it, nothing is saved.
+    pub(crate) keeps_queue: bool,
+    /// How many times the saved queue changed hands, held while it is written.
+    pub(crate) queue_saves: Arc<std::sync::Mutex<u64>>,
+    #[cfg(test)]
+    pub(crate) last_save: Option<tokio::task::JoinHandle<()>>,
     /// A one-shot for a test that wants to know when the engine boundary was
     /// crossed: the effect a command produced.
     pub last_effect: Option<String>,
@@ -368,11 +375,15 @@ impl AppState {
             instance,
             started: Instant::now(),
             last_persist: None,
+            keeps_queue: false,
+            queue_saves: Arc::default(),
+            #[cfg(test)]
+            last_save: None,
             last_effect: None,
             raise_requested: false,
         };
-        state.restore_queue();
         state.install_api(&server, /* persist */ false);
+        state.restore_kept_queue();
         if state.api.as_ref().is_some_and(|api| api.has_session()) {
             state.auth = Auth::Restoring;
             let api = state.api.clone().expect("an api was just installed");
@@ -462,7 +473,7 @@ impl AppState {
     /// The saved queue, paused at its last position. Restoring is one read
     /// (`nz-cache`, one statement), and the `Load` it produces waits for the
     /// engine like any other.
-    fn restore_queue(&mut self) {
+    pub(crate) fn restore_queue(&mut self) {
         let Some(cache) = self.cache.as_ref() else {
             return;
         };
@@ -503,7 +514,7 @@ impl AppState {
     /// engine's mixer clock. Called before every command and by the 4 Hz tick;
     /// a paused player has nothing to sync (the clock does not move). Only on
     /// the row's OWN voice: until it starts, the row is where `load` put it.
-    fn sync_playhead_from_engine(&mut self) {
+    pub(crate) fn sync_playhead_from_engine(&mut self) {
         if let Some(audio) = &self.audio
             && self.player.playing()
             && let Some(row) = self.player.current().and_then(Entry::reference)
@@ -854,7 +865,10 @@ impl AppState {
         });
     }
 
-    fn persist(&mut self) {
+    pub(crate) fn persist(&mut self) {
+        if !self.keeps_queue {
+            return;
+        }
         let now = Instant::now();
         if let Some(last) = self.last_persist
             && now.duration_since(last) < PERSIST_MIN_INTERVAL
@@ -865,16 +879,49 @@ impl AppState {
         let Some(cache) = self.cache.clone() else {
             return;
         };
-        let snapshot = self.player.snapshot();
-        let index = snapshot.index.max(0) as usize;
-        let position_ms = (snapshot.position * 1000.0).max(0.0) as u64;
-        let context = snapshot.context.map(|context| context.kind);
-        let queue = QueueSnapshot::new(index, position_ms, context, snapshot.queue);
-        self.runtime.spawn_blocking(move || {
+        let queue = self.queue_record();
+        let saves = Arc::clone(&self.queue_saves);
+        let whose = *saves.lock().unwrap_or_else(|e| e.into_inner());
+        let _task = self.runtime.spawn_blocking(move || {
+            // Its account left meanwhile: the queue is not put back.
+            let now = saves.lock().unwrap_or_else(|e| e.into_inner());
+            if *now != whose {
+                return;
+            }
             if let Err(error) = cache.queue().save(&queue) {
                 warn!(%error, "la file n'a pas pu être enregistrée");
             }
         });
+        #[cfg(test)]
+        {
+            self.last_save = Some(_task);
+        }
+    }
+
+    /// Nothing plays, and nothing of the row or its engine is left.
+    pub(crate) fn empty_player(&mut self) {
+        self.player = PlayerState::new();
+        self.pending_load = None;
+        self.pending_preload = None;
+        self.preload_wait = None;
+        // Another person's session keeps nothing of this one: the measured
+        // bounds are re-asked on the next play instead of being trusted.
+        self.edges = EdgesCache::default();
+        self.mpris_track = None;
+        if let Some(handle) = &self.mpris {
+            handle.set_status(nz_mpris::PlaybackStatus::Stopped);
+        }
+        self.audio = None;
+        self.viz = None;
+    }
+
+    /// The queue as it is written.
+    pub(crate) fn queue_record(&self) -> QueueSnapshot<Entry> {
+        let snapshot = self.player.snapshot();
+        let index = snapshot.index.max(0) as usize;
+        let position_ms = (snapshot.position * 1000.0).max(0.0) as u64;
+        let context = snapshot.context.map(|context| context.kind);
+        QueueSnapshot::new(index, position_ms, context, snapshot.queue)
     }
 
     /// End the session: the server forgets it, the local copy stops showing the
@@ -893,22 +940,7 @@ impl AppState {
         self.auth = Auth::LoggedOut;
         self.login = LoginUi::default();
         self.session_cause = None;
-        self.player = PlayerState::new();
-        self.pending_load = None;
-        self.pending_preload = None;
-        self.preload_wait = None;
-        // Another person's session keeps nothing of this one: the measured
-        // bounds are re-asked on the next play instead of being trusted.
-        self.edges = EdgesCache::default();
-        self.mpris_track = None;
-        if let Some(handle) = &self.mpris {
-            handle.set_status(nz_mpris::PlaybackStatus::Stopped);
-        }
-        self.audio = None;
-        self.viz = None;
-        if let Some(cache) = &self.cache {
-            let _ = cache.queue().clear();
-        }
+        self.account_leaves(true);
         self.nav.reset(Route::Login);
         cx.notify();
     }
@@ -1157,6 +1189,7 @@ impl AppState {
                     .start_route
                     .clone()
                     .unwrap_or_else(|| landing_route(&me));
+                self.account_enters(&me, true);
                 self.auth = Auth::LoggedIn { me };
                 self.session_cause = None;
                 self.nav.reset(landing);
@@ -1177,6 +1210,7 @@ impl AppState {
                 self.sync_mpris();
             }
             Err(ApiError::Unauthorized | ApiError::RemoteEnded { .. }) => {
+                self.account_leaves(false);
                 self.auth = Auth::LoggedOut;
                 self.nav.reset(Route::Login);
             }
@@ -1205,6 +1239,7 @@ impl AppState {
                     .unwrap_or_else(|| landing_route(&me));
                 self.login.error = None;
                 self.session_cause = None;
+                self.account_enters(&me, false);
                 self.auth = Auth::LoggedIn { me };
                 self.nav.reset(landing);
                 self.start_audio();
@@ -1839,6 +1874,7 @@ mod tests {
             .queue()
             .save(&QueueSnapshot::new(1, 42_500, None, entries))
             .expect("save");
+        nz_api::SessionJar::at(dir.join("session.json")).seed(net::DEFAULT_SERVER, "session=x");
         drop(cache);
 
         let (tx, _rx) = event_channel();

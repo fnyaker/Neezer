@@ -3,7 +3,8 @@
   import { push } from "svelte-spa-router";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
   import { api } from "../lib/api.js";
-  import { player, toasts, isAdmin, openExport, openGenreBulk } from "../lib/stores.js";
+  import { player, toasts, isAdmin, openExport, openGenreBulk, downloads } from "../lib/stores.js";
+  import { setDownloads, setKey, setState } from "../lib/setdownload.js";
   import { toggleEntityFavorite, entityHeart, entityMeta, downloadTracks } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu } from "../lib/trackmenu.js";
   import { counted, span } from "../lib/format.js";
@@ -12,7 +13,7 @@
   import Skeleton from "../components/Skeleton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import Icon from "../components/Icon.svelte";
-  import PlayAllButton from "../components/PlayAllButton.svelte";
+  import CollectionActions from "../components/CollectionActions.svelte";
   import { fadeIn } from "../lib/motion.js";
 
   export let params = {};
@@ -92,15 +93,9 @@
     });
   }
 
-  let dlBusy = false;
-  async function downloadAll() {
-    if (dlBusy || !data?.tracks?.length) return;
-    dlBusy = true;
-    try {
-      await downloadTracks(data.tracks);
-    } finally {
-      dlBusy = false;
-    }
+  $: dl = setState($setDownloads[setKey("album", id)], data?.tracks, $downloads);
+  function downloadAll() {
+    if (dl.phase !== "busy" && data?.tracks?.length) downloadTracks(data.tracks, null, { set: setKey("album", id) });
   }
 
   // A right click (a long press on a phone) on the band: the whole record into
@@ -148,23 +143,24 @@
       </div>
     </header>
 
-    <div class="actions">
-      <PlayAllButton context={{ kind: "album", id }} onPlay={playAll} />
-      <button class="btn btn-ghost" on:click={shufflePlay}><Icon name="shuffle" size={16} /> Mélanger</button>
-      {#if !REMOTE}
-        <button class="btn btn-ghost" on:click={downloadAll} disabled={dlBusy} aria-label="Télécharger l'album" title="Télécharger sur l'appareil (hors-ligne)"><Icon name="download" size={16} /> Télécharger</button>
-      {/if}
-      {#if CAN_KEEP}
-        <button class="btn btn-ghost" on:click={() => openExport("album", id, data.album.title)} aria-label="Exporter" title="Exporter : vers Spotify, YouTube Music…, en ZIP ou en liste"><Icon name="archive" size={16} /> Exporter</button>
-        <button class="btn btn-icon" class:on={fav} on:click={toggleFav} aria-label="Favori" aria-pressed={fav}><Icon name={fav ? "heartFilled" : "heart"} size={20} /></button>
-      {/if}
-      {#if $isAdmin && CAN_KEEP}
-        <button
-          class="btn btn-icon"
-          on:click={() => openGenreBulk({ kind: "album", title: data.album.title, cover: data.album.cover, tracks: data.tracks })}
-          aria-label="Donner un genre à l'album"
-          title="Donner un genre à tout l'album"><Icon name="tag" size={20} /></button>
-      {/if}
+    <div class="acts">
+      <CollectionActions
+        play={{ context: { kind: "album", id }, action: playAll }}
+        second={{ label: "Mélanger", icon: "shuffle", action: shufflePlay }}
+        download={REMOTE ? null : { state: dl, action: downloadAll, name: "Télécharger l'album", done: "Téléchargé", title: "Télécharger sur l'appareil (hors ligne)" }}
+        heart={CAN_KEEP ? { on: fav, action: toggleFav, name: "Favori" } : null}
+        extras={[
+          CAN_KEEP && { label: "Exporter", name: "Exporter", icon: "archive", action: () => openExport("album", id, data.album.title), title: "Exporter : vers Spotify, YouTube Music…, en ZIP ou en liste" },
+          $isAdmin && CAN_KEEP && {
+            label: "Donner un genre",
+            icon: "tag",
+            compact: true,
+            name: "Donner un genre à l'album",
+            title: "Donner un genre à tout l'album",
+            action: () => openGenreBulk({ kind: "album", title: data.album.title, cover: data.album.cover, tracks: data.tracks }),
+          },
+        ]}
+      />
     </div>
 
     <TrackList tracks={data.tracks} numbered showAlbum={false} showCover={false} context={{ kind: "album", id }} />
@@ -214,7 +210,7 @@
     font-family: var(--font-display);
     font-weight: 800;
     text-wrap: balance;
-    font-size: clamp(34px, 6vw, 72px);
+    font-size: var(--title-entity);
     line-height: 0.95;
     letter-spacing: -0.04em;
     overflow-wrap: anywhere;
@@ -224,6 +220,7 @@
        the artist from the title and the label above it. */
     align-self: flex-start;
     padding: 0;
+    text-align: left;
     font-family: var(--font-display);
     font-weight: 600;
     font-size: 16px;
@@ -233,16 +230,8 @@
   .artist:hover {
     text-decoration: underline;
   }
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
+  .acts {
     margin: 0 0 18px;
-  }
-  .btn-icon.on {
-    color: var(--hrt);
-    border-color: var(--hrt);
   }
   .more {
     margin: 28px 0 10px;
@@ -252,12 +241,6 @@
     font-size: 0.9rem;
   }
   @media (max-width: 640px) {
-    /* Same as the playlist page: one scrolling row of actions, not three. */
-    .actions {
-      flex-wrap: wrap;
-      overflow: visible;
-      padding-bottom: 2px;
-    }
     /* Spotify's phone header: the sleeve and the facts share one short band,
        so the tracklist is not pushed a screen and a half down. */
     .banner {
@@ -271,13 +254,6 @@
     }
     .meta {
       gap: 6px;
-    }
-    h1 {
-      /* §9: the entity title is 32–40 under a finger. It was 25–27 (a 7vw
-         clamp), which read as a caption beside the 96 px sleeve. The band
-         stays short because the sleeve is; a long title wraps to two or three
-         lines and grows the band by its own line-height, never sideways. */
-      font-size: clamp(32px, 8.5vw, 40px);
     }
     .kind {
       line-height: 1.5;

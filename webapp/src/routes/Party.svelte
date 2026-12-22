@@ -47,7 +47,7 @@
   $: listeners = st && st.listeners ? st.listeners.length : 0;
   $: dur = track ? track.duration || 0 : 0;
   $: pct = dur ? Math.min(100, (pos / dur) * 100) : 0;
-  $: if (track && phase === "live") document.title = `${track.title} — ${track.artist} · Listen party`;
+  $: if (track && phase === "live") document.title = `${track.title} — ${track.artist} · Soirée d'écoute`;
   $: status = statusLine($view, st);
   $: if ($view && !latencyTimer) latencyDraft = $view.latency;
 
@@ -62,7 +62,7 @@
 
   // Only the server's 404 says the party is gone (`peekParty` → null). A
   // request that did not get through, or the app core's file that did not
-  // load, is a failure with a way out — never "cette party n'existe plus" to
+  // load, is a failure with a way out — never "cette soirée n'existe plus" to
   // a guest on a bad link while the party plays.
   async function open() {
     phase = "loading";
@@ -159,9 +159,9 @@
 
   <div class="frame">
     <header class="top">
-      <span class="brand"><Icon name="party" size={18} /> Listen party</span>
+      <span class="brand"><Icon name="party" size={18} /> Soirée d'écoute</span>
       {#if phase === "live"}
-        <button class="leave" on:click={leave} aria-label="Quitter la party"><Icon name="logOut" size={17} /> Quitter</button>
+        <button class="leave" on:click={leave} aria-label="Quitter la soirée"><Icon name="logOut" size={17} /> Quitter</button>
       {/if}
     </header>
 
@@ -170,7 +170,7 @@
     {:else if phase === "missing" || phase === "ended"}
       <div class="center msg" in:fadeIn>
         <span class="big-ic"><Icon name="party" size={30} /></span>
-        <h1>{phase === "ended" ? "La party est terminée" : "Cette party n'existe plus"}</h1>
+        <h1>{phase === "ended" ? "La soirée est terminée" : "Cette soirée n'existe plus"}</h1>
         <p class="muted">
           {phase === "ended" ? "L'hôte l'a arrêtée." : "Lien expiré ou party arrêtée."}
         </p>
@@ -189,7 +189,7 @@
     {:else if phase === "left"}
       <div class="center msg" in:fadeIn>
         <span class="big-ic"><Icon name="party" size={30} /></span>
-        <h1>Vous avez quitté la party</h1>
+        <h1>Vous avez quitté la soirée</h1>
         <button class="primary" on:click={rejoin}><Icon name="party" size={18} /> Rejoindre à nouveau</button>
       </div>
     {:else}

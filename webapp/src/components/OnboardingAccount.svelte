@@ -81,7 +81,7 @@
           tone: "error",
         }
       : yt.denied
-        ? { text: "Votre compte n'a pas accès à ce service.", tone: "error" }
+        ? { text: "Ton compte n'a pas accès à ce service.", tone: "error" }
         : accountSummary(yt.account)
     : null;
   $: progress = importProgress(job);
@@ -194,14 +194,14 @@
     if (provider === "deezer") {
       const secret = arl.trim();
       if (!secret) {
-        error = { provider, message: "Collez votre ARL Deezer." };
+        error = { provider, message: "Colle ton ARL Deezer." };
         return;
       }
       payload.arl = secret;
     } else {
       const raw = headers.trim();
       if (!raw) {
-        error = { provider, message: "Collez les en-têtes d'une session YouTube Music." };
+        error = { provider, message: "Colle les en-têtes d'une session YouTube Music." };
         return;
       }
       payload.headers = raw;
@@ -217,8 +217,8 @@
       open = "";
       notice =
         provider === "deezer"
-          ? "Compte Deezer relié. L'import de vos favoris a démarré sur le serveur."
-          : "Compte YouTube Music relié. L'import de vos favoris a démarré sur le serveur.";
+          ? "Compte Deezer relié. L'import de tes favoris a démarré sur le serveur."
+          : "Compte YouTube Music relié. L'import de tes favoris a démarré sur le serveur.";
       watchAccounts(true);
     } catch (e) {
       error = { provider, message: linkFailure(e) };
@@ -231,7 +231,7 @@
     if (busy) return;
     const linkUrl = url.trim();
     if (!linkUrl) {
-      error = { provider: "playlist", message: "Collez le lien d'une playlist." };
+      error = { provider: "playlist", message: "Colle le lien d'une playlist." };
       return;
     }
     busy = "playlist";
@@ -366,7 +366,7 @@
       memo("import", job.state === "saved" ? null : { account: accountName(), id: job.id, url: lastUrl });
     } catch (e) {
       if (e && e.status === 404) {
-        job = { ...job, state: "error", error: "L'analyse a expiré : relancez-la." };
+        job = { ...job, state: "error", error: "L'analyse a expiré : relance-la." };
         memo("import", null);
         return;
       }
@@ -401,7 +401,7 @@
 
 <div class="account">
   <header class="intro">
-    <h1>Reliez ce que vous écoutez ailleurs</h1>
+    <h1>Relie ce que tu écoutes ailleurs</h1>
   </header>
 
   {#if notice}
@@ -488,7 +488,7 @@
               spellcheck="false"
               bind:value={arl}
               use:submitField={{ enter: () => link("deezer") }}
-              placeholder="Collez votre ARL"
+              placeholder="Colle ton ARL"
             />
             <button
               class="primary"

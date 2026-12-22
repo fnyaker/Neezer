@@ -73,6 +73,6 @@ test("Mes comptes drops a read older than a change made since, and follows a sta
 test("the party sheet asks for a failed QR again at the next opening and names a start failure", () => {
   const src = read("components/PartySheet.svelte");
   assert.match(src, /if \(qrFailed\) \{\s*qrFailed = false;\s*qrFor = null;/);
-  assert.match(src, /Impossible de démarrer la party : \$\{cause\}/);
+  assert.match(src, /Impossible de démarrer la soirée : \$\{cause\}/);
   assert.match(src, /QR indisponible hors ligne/);
 });

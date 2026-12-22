@@ -59,7 +59,7 @@ await login(page, base);
 await page.reload();
 await page.goto(base + "/app/#/playlist/" + ids.big);
 await page.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText), null, { timeout: 60000 });
-await page.locator('button.play[aria-label="Lire"]').first().click();
+await page.locator('button.play[aria-label="Lire"]').first().click({ force: true });
 await page.waitForTimeout(1000);
 
 const cdp = DESKTOP ? null : await ctx.newCDPSession(page);

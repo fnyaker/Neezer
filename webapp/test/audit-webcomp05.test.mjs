@@ -213,6 +213,6 @@ test("the slice's failure toasts carry failureCause, not e.message or a bare « 
     const src = script(read(`components/${f}.svelte`));
     assert.doesNotMatch(src, /toasts\.push\(e\?\.message \|\|/, `${f}: raw e.message`);
     assert.doesNotMatch(src, /"Échec"\)/, `${f}: bare Échec`);
-    assert.doesNotMatch(src, /ne répond pas, réessayez/, `${f}: a cause-less verdict`);
+    assert.doesNotMatch(src, /ne répond pas, réessa(yez|ie)/, `${f}: a cause-less verdict`);
   }
 });

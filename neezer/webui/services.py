@@ -258,10 +258,10 @@ place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center}}</s
 </head><body><p>{message}</p></body></html>"""
 
 _RESULTS = {
-    "spotify-ok": "Compte Spotify relié. Vous pouvez revenir à l'application.",
+    "spotify-ok": "Compte Spotify relié. Tu peux revenir à l'application.",
     "spotify-denied": "Autorisation refusée sur Spotify.",
-    "spotify-expired": "Ce lien d'autorisation a expiré : recommencez depuis l'application.",
-    "spotify-error": "Spotify n'a pas pu être relié : recommencez depuis l'application.",
+    "spotify-expired": "Ce lien d'autorisation a expiré : recommence depuis l'application.",
+    "spotify-error": "Spotify n'a pas pu être relié : recommence depuis l'application.",
 }
 
 
@@ -400,7 +400,7 @@ def _source(kind, ident):
 
 
 NOT_FOUND = "Introuvable sur ce serveur."
-EXPORT_FAILED = "L'export a échoué sur ce serveur. Réessayez."
+EXPORT_FAILED = "L'export a échoué sur ce serveur. Réessaie."
 
 # The list file is built inside the request, and an ISRC comes off the disk
 # (the sidecar, then the audio file's own tags: one or two files per track).

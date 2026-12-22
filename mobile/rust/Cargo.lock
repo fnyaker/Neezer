@@ -1655,6 +1655,7 @@ dependencies = [
  "nz-viz",
  "paranoid-android",
  "rhythm",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "serde",

@@ -94,7 +94,7 @@
     loading && !rows.length
       ? "Chargement des comptes…"
       : refreshError && term
-        ? "Recherche indisponible : réessayez."
+        ? "Recherche indisponible : réessaie."
         : term
         ? `${countLabel(total, "compte")} correspondant${total > 1 ? "s" : ""}${matchingInvites.length ? ` · ${countLabel(matchingInvites.length, "invitation")} correspondante${matchingInvites.length > 1 ? "s" : ""}` : ""}`
         : `${countLabel(total, "compte")} · ${countLabel(invites.length, "invitation")} en attente`;
@@ -479,7 +479,7 @@
       return;
     }
     toasts.push(
-      "Copie impossible — copiez le lien manuellement.",
+      "Copie impossible — copie le lien manuellement.",
       "error",
       6000,
       { label: "Afficher le lien", run: () => showLink(url) },
@@ -573,7 +573,7 @@
       kind: "state",
       row,
       title: `Désactiver ${row.name} ?`,
-      body: "Cette personne sera déconnectée de tous ses appareils. Ses playlists, sa bibliothèque et son historique sont conservés. Vous pourrez la réactiver à tout moment.",
+      body: "Cette personne sera déconnectée de tous ses appareils. Ses playlists, sa bibliothèque et son historique sont conservés. Tu pourras la réactiver à tout moment.",
       label: "Désactiver le compte",
       danger: true,
     });
@@ -606,7 +606,7 @@
       kind: "delete",
       row,
       title: `Supprimer ${row.name} ?`,
-      body: `Cette action est définitive. Ses playlists et son historique seront supprimés. L'audio déjà archivé reste sur le serveur. Tapez ${row.name} pour confirmer.`,
+      body: `Cette action est définitive. Ses playlists et son historique seront supprimés. L'audio déjà archivé reste sur le serveur. Tape ${row.name} pour confirmer.`,
       label: "Supprimer définitivement",
       danger: true,
     });
@@ -803,7 +803,7 @@
       <section class="state-block" role="alert">
         <span class="state-ico"><Icon name="shield" size={26} /></span>
         <h2>Accès administrateur perdu</h2>
-        <p>Votre compte n'a plus les droits d'administration. Reconnectez-vous pour vérifier.</p>
+        <p>Ton compte n'a plus les droits d'administration. Reconnecte-toi pour vérifier.</p>
         <button class="btn primary" on:click={() => replace("/settings")}>
           Retour aux réglages
         </button>
@@ -836,7 +836,7 @@
       {#if !$online}
         <div class="banner" role="status">
           <Icon name="cloudOff" size={16} />
-          <span>Vous êtes hors ligne. La dernière liste connue reste affichée.</span>
+          <span>Tu es hors ligne. La dernière liste connue reste affichée.</span>
         </div>
       {/if}
 
@@ -981,7 +981,7 @@
                     <th scope="col">Nom</th>
                     <th scope="col">Rôle</th>
                     <th scope="col">État</th>
-                    <th scope="col">Connexion</th>
+                    <th scope="col">Activité</th>
                     <th scope="col" aria-label="Actions"></th>
                   </tr>
                 </thead>
@@ -994,7 +994,7 @@
                           <span class="who-text">
                             <span class="who-line">
                               <span class="nm" title={row.name}>{row.name}</span>
-                              {#if isMe(row)}<span class="you">Vous</span>{/if}
+                              {#if isMe(row)}<span class="you">Toi</span>{/if}
                             </span>
                           </span>
                         </button>
@@ -1081,7 +1081,7 @@
                   <span class="card-main">
                     <span class="card-top">
                       <span class="nm" title={row.name}>{row.name}</span>
-                      {#if isMe(row)}<span class="you">Vous</span>{/if}
+                      {#if isMe(row)}<span class="you">Toi</span>{/if}
                       <span class="chev"><Icon name="chevronRight" size={17} /></span>
                     </span>
                     <span class="card-mid">
@@ -1180,7 +1180,7 @@
           <h2 id="admin-detail-title">{detail.name}</h2>
           <p class="dialog-sub">
             {roleLabel(detail)} · {stateLabel(detail)}
-            {#if isMe(detail)}<span class="you">Vous</span>{/if}
+            {#if isMe(detail)}<span class="you">Toi</span>{/if}
           </p>
         </div>
         <button class="icon-btn close" on:click={closeDetail} aria-label="Fermer">
@@ -1204,7 +1204,7 @@
           </div>
         </dl>
         {#if !$online}
-          <p class="guard">Vous êtes hors ligne : cette action demande le serveur.</p>
+          <p class="guard">Tu es hors ligne : cette action demande le serveur.</p>
         {/if}
         <div class="actions">
           {#if linkFor(detail)}
@@ -1260,7 +1260,7 @@
         {#if isMe(detail)}
           <p class="guard">Compte personnel : non modifiable ici.</p>
         {:else if !$online}
-          <p class="guard">Vous êtes hors ligne : ces actions demandent le serveur.</p>
+          <p class="guard">Tu es hors ligne : ces actions demandent le serveur.</p>
         {/if}
         <div class="actions">
           <button
@@ -1336,7 +1336,7 @@
               <dd>
                 {countLabel(confirm.uploads, "fichier")}
                 {#if confirm.uploads}
-                  <span class="muted">· attribués à votre compte, aucun fichier supprimé</span>
+                  <span class="muted">· attribués à ton compte, aucun fichier supprimé</span>
                 {/if}
               </dd>
             </div>
@@ -1347,7 +1347,7 @@
           </dl>
         {/if}
         <label class="typed-label" for="admin-confirm-typed">
-          Tapez <strong>{confirm.row.name}</strong> pour confirmer
+          Tape <strong>{confirm.row.name}</strong> pour confirmer
         </label>
         <input
           id="admin-confirm-typed"
@@ -1405,8 +1405,8 @@
       tabindex="-1"
       bind:this={linkFallbackEl}
     >
-      <h2 id="admin-link-title">Copiez le lien manuellement</h2>
-      <p class="confirm-body">La copie automatique a échoué. Sélectionnez le lien ci-dessous et copiez-le.</p>
+      <h2 id="admin-link-title">Copie le lien manuellement</h2>
+      <p class="confirm-body">La copie automatique a échoué. Sélectionne le lien ci-dessous et copie-le.</p>
       <input
         class="typed mono"
         readonly

@@ -6,9 +6,10 @@
   import { api, failureCause } from "../lib/api.js";
   import { online } from "../lib/net.js";
   import { get } from "svelte/store";
-  import { player, currentId, playing, isAdmin, toasts, seekTo, openExport, openTranscriptExport, immersiveOpen } from "../lib/stores.js";
+  import { player, currentId, playing, isAdmin, toasts, seekTo, openExport, openTranscriptExport, immersiveOpen, downloads } from "../lib/stores.js";
   import { podcastProgress, setResumePoint, whereToStart } from "../lib/podcastProgress.js";
-  import PlayAllButton from "../components/PlayAllButton.svelte";
+  import CollectionActions from "../components/CollectionActions.svelte";
+  import ShowSettings from "../components/ShowSettings.svelte";
   import { episodeMarkers, loadShowMarkers, removeMarker } from "../lib/markers.js";
   import { chaptersByEpisode, loadChapters, chapterAt, chapterCountLabel } from "../lib/chapters.js";
   import { buildTrackMenu } from "../lib/actions.js";
@@ -16,13 +17,13 @@
   import { downloadTrack } from "../lib/offline.js";
   import { isMobile } from "../lib/viewport.js";
   import { counted, duration as fmtDuration } from "../lib/format.js";
+  import { endSet, publishSet, setDownloads, setKey, setState } from "../lib/setdownload.js";
   import { onMount, onDestroy, tick } from "svelte";
   import { animate, fadeIn, DUR, EASE_CSS } from "../lib/motion.js";
   import {
     batchOptions,
     isActiveStatus,
     loadTranscribeSettings,
-    reasonText,
     requestEpisodePanel,
     transcribeSettings,
     transcriptNote,
@@ -49,6 +50,7 @@
   let chapterPos = {};
   let chapterCap = {};
   let sheet = null;
+  let settingsOpen = false;
   let backlogMode = "all";
   let batchCount = 5;
   let batchBusy = false;
@@ -98,6 +100,7 @@
     chapterPos = {};
     chapterCap = {};
     sheet = null;
+    settingsOpen = false;
     nextEpisodes = null;
     loadingEpisodes = false;
     try {
@@ -475,6 +478,23 @@
   $: audioHours = Math.round((audioSeconds / 3600) * 10) / 10;
   $: cpuHours = Math.round((audioHours / 2) * 10) / 10;
 
+  // The admin's settings live behind « … »: what stays in the page is one line,
+  // and only while something is on.
+  $: admin = $isAdmin && CAN_ADMIN;
+  $: status = !admin || !data
+    ? ""
+    : [
+        !data.local && data.auto_archive &&
+          (archiving ? `Archivage ${Math.min(data.archived_count, data.episode_count)}/${data.episode_count}` : "Archivage auto"),
+        activeTranscript
+          ? `Transcription ${Math.round((Number(activeTranscript.transcript?.progress) || 0) * 100)} %`
+          : queuedCount
+            ? `${queuedCount} en attente de transcription`
+            : data.auto_transcribe && "Transcription auto",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
   // -- "Archiver automatiquement les nouveaux épisodes" ------------------------
   // The show's own switch (Pocket Casts' per-podcast auto-download, design S16).
   // The click answers at once; the server then queues what this show is missing
@@ -615,13 +635,11 @@
   // an episode is tens of megabytes, and a show can hold hundreds of them —
   // firing them all at once would saturate the connection and the server's
   // archiver both. Already-downloaded episodes are skipped by downloadTrack.
-  let dlBusy = false;
-  let dlDone = 0;
-  let dlTotal = 0;
+  $: dl = setState($setDownloads[setKey("podcast", data?.id)], episodes, $downloads, !!nextEpisodes);
   async function downloadAll() {
-    if (dlBusy || !episodes.length || !data) return;
-    dlBusy = true;
-    dlDone = 0;
+    if (dl.phase === "busy" || !episodes.length || !data) return;
+    const key = setKey("podcast", data.id);
+    let done = 0;
     let failed = 0;
     // The list on screen is one page of the show: « tout » follows the cursor
     // to the end, one page then one episode at a time, on a list of its own
@@ -630,7 +648,8 @@
     let list = episodes.slice();
     let cursor = nextEpisodes;
     let unread = false; // a page that could not be read: the rest is unknown
-    dlTotal = showEpisodeCount(data, list.length);
+    let total = showEpisodeCount(data, list.length);
+    publishSet(key, 0, total);
     try {
       for (let i = 0; i < list.length; i++) {
         try {
@@ -638,30 +657,30 @@
         } catch {
           failed++;
         }
-        dlDone++;
+        publishSet(key, ++done, total);
         if (i === list.length - 1 && cursor) {
           try {
             const r = await api.podcast(show, { cursor, limit: 50 });
             list = list.concat(r.episodes || []);
             cursor = r.next || null;
-            dlTotal = Math.max(dlTotal, list.length);
+            total = Math.max(total, list.length);
           } catch {
             unread = true;
             cursor = null;
           }
         }
       }
-      const done = list.length - failed;
+      const got = counted(list.length - failed, "épisode téléchargé", "épisodes téléchargés");
       toasts.push(
         unread
-          ? `${counted(done, "épisode téléchargé", "épisodes téléchargés")} ; la suite de la liste n'a pas pu être lue`
+          ? `${got} ; la suite de la liste n'a pas pu être lue`
           : failed
-            ? `${counted(done, "épisode téléchargé", "épisodes téléchargés")}, ${failed} en échec`
-            : `${counted(list.length, "épisode disponible", "épisodes disponibles")} hors-ligne`,
+            ? `${got}, ${failed} en échec`
+            : got,
         failed || unread ? "error" : undefined
       );
     } finally {
-      dlBusy = false;
+      endSet(key);
     }
   }
 
@@ -775,174 +794,24 @@
       </div>
     </GradientHeader>
 
-    <div class="row actions">
-      <PlayAllButton
-        context={{ kind: "podcast", id }}
-        onPlay={() => playFrom(start.index)}
-        label={start.resumes ? "Reprendre" : "Lire"}
-        disabled={!episodes.length}
+    <div class="acts">
+      <CollectionActions
+        play={{ context: { kind: "podcast", id }, action: () => playFrom(start.index), label: start.resumes ? "Reprendre" : "Lire", disabled: !episodes.length }}
+        download={{ state: dl, action: downloadAll, name: "Tout télécharger", label: "Tout télécharger", done: "Téléchargé", title: "Télécharger tous les épisodes sur cet appareil", disabled: !episodes.length }}
+        extras={[
+          CAN_KEEP && { label: "Exporter", icon: "archive", action: () => openExport("podcast", data.id || id, data.title), title: "Exporter en ZIP (clé USB, autre lecteur…)", disabled: !episodes.length },
+        ]}
+        items={[
+          admin && { label: "Réglages de l'émission", icon: "settings", action: () => (settingsOpen = true) },
+          $isAdmin && CAN_KEEP && { label: "Se désabonner", icon: "trash", danger: true, action: unsubscribe },
+        ].filter(Boolean)}
       />
-      <button class="ghost-btn" on:click={downloadAll} disabled={!episodes.length || dlBusy}
-              title="Télécharger tous les épisodes sur cet appareil (écoute hors-ligne)">
-        <Icon name={dlBusy ? "downloaded" : "download"} size={17} />
-        {dlBusy ? `${dlDone}/${dlTotal}…` : "Tout télécharger"}
-      </button>
-      {#if CAN_KEEP}
-        <button class="ghost-btn" on:click={() => openExport("podcast", data.id || id, data.title)}
-                disabled={!episodes.length} title="Exporter en ZIP (clé USB, autre lecteur…)">
-          <Icon name="archive" size={17} /> Exporter
-        </button>
-      {/if}
-      {#if $isAdmin && CAN_KEEP}
-        <button class="icon-btn" on:click={unsubscribe} aria-label="Se désabonner">
-          <Icon name="trash" size={22} />
-        </button>
-      {/if}
     </div>
-
-    {#if $isAdmin && CAN_ADMIN && !data.local}
-      <button
-        class="auto"
-        role="switch"
-        aria-checked={!!data.auto_archive}
-        disabled={autoBusy}
-        on:click={toggleAuto}
-      >
-        <span class="auto-ico"><Icon name="archive" size={18} /></span>
-        <span class="auto-txt">
-          <span class="auto-title">Archiver automatiquement les nouveaux épisodes</span>
-          <span class="auto-hint muted">
-            {data.auto_archive ? (archiving ? "Archivage en cours" : "Activé") : "Désactivé"}
-            · {Math.min(data.archived_count, data.episode_count)} sur {data.episode_count} épisode{data.episode_count > 1 ? "s" : ""} archivé{data.archived_count > 1 ? "s" : ""} sur le serveur
-          </span>
-          {#if data.auto_archive && data.episode_count}
-            <span class="auto-bar" aria-hidden="true">
-              <span style={`transform:scaleX(${Math.min(1, data.archived_count / data.episode_count)})`}></span>
-            </span>
-          {/if}
-        </span>
-        <span class="sw" class:on={data.auto_archive}><span class="knob"></span></span>
+    {#if status}
+      <button class="show-state" on:click={() => (settingsOpen = true)} aria-label={`Réglages de l'émission : ${status}`} in:fadeIn>
+        <span>{status}</span>
+        <Icon name="chevronRight" size={14} />
       </button>
-    {/if}
-
-    {#if $isAdmin && CAN_ADMIN}
-      <section class="tr-card" aria-labelledby="tr-card-title">
-        <div class="tr-head">
-          <h2 id="tr-card-title">Transcription des épisodes</h2>
-          <span class="tr-count">{readyCount} sur {archivedEpisodes.length}</span>
-        </div>
-        {#if $transcribeSettings.state === "loading" && !transcribe}
-          <p class="tr-state" role="status" aria-busy="true">Vérification de la transcription…</p>
-        {:else if $transcribeSettings.state === "error" && !transcribe}
-          <p class="tr-state" role="alert">Impossible de vérifier la transcription.</p>
-          <button type="button" class="tr-btn ghost" on:click={() => loadTranscribeSettings(true)}>
-            <Icon name="refresh" size={15} /> Réessayer
-          </button>
-        {:else if !transcribe}
-          <p class="tr-state" role="status" aria-busy="true">Vérification de la transcription…</p>
-        {:else if transcribe.available === false}
-          <p class="tr-state warn">{reasonText(transcribe.reason)}</p>
-          <button type="button" class="tr-btn ghost" on:click={openSettings}>
-            <Icon name="settings" size={15} /> Ouvrir Réglages
-          </button>
-        {:else}
-          <button
-            type="button"
-            class="tr-switch"
-            role="switch"
-            aria-checked={!!data.auto_transcribe}
-            disabled={batchBusy}
-            on:click={toggleShowTranscribe}
-          >
-            <span class="tr-switch-text">
-              <span class="tr-switch-title">Transcrire automatiquement les nouveaux épisodes</span>
-              <span class="tr-switch-hint">
-                {data.auto_transcribe ? "Activé" : "Désactivé"} · {readyCount} sur {archivedEpisodes.length} épisode{archivedEpisodes.length > 1 ? "s" : ""} archivé{archivedEpisodes.length > 1 ? "s" : ""} transcrit{readyCount > 1 ? "s" : ""}
-              </span>
-            </span>
-            <span class="sw" class:on={data.auto_transcribe}><span class="knob"></span></span>
-          </button>
-
-          <div class="tr-fields">
-            <label class="tr-field">
-              <span>Rattrapage à l'activation</span>
-              <select value={backlogMode} on:change={(e) => (backlogMode = e.currentTarget.value)}>
-                <option value="all">Tout l'historique archivé</option>
-                <option value="recent">Les 10 épisodes archivés les plus récents</option>
-                <option value="none">Aucun rattrapage</option>
-              </select>
-            </label>
-            <label class="tr-field">
-              <span>Langue de l'émission</span>
-              <select
-                value={data.transcribe_language || "auto"}
-                on:change={(e) => setShowLanguage(e.currentTarget.value)}
-              >
-                {#each ["auto", "fr", "en", "es", "de", "it", "pt"] as code (code)}
-                  <option value={code}>
-                    {code === "auto" ? "Détection automatique" : code === "fr" ? "Français" : code === "en" ? "Anglais" : code === "es" ? "Espagnol" : code === "de" ? "Allemand" : code === "it" ? "Italien" : "Portugais"}
-                  </option>
-                {/each}
-              </select>
-            </label>
-          </div>
-
-          {#if eligible.length}
-            <p class="tr-estimate">
-              {eligible.length} épisode{eligible.length > 1 ? "s" : ""} · {audioHours} h d'audio,
-              environ {cpuHours} h de calcul.
-            </p>
-            <div class="tr-batch">
-              <label class="tr-batch-label">
-                Transcrire les
-                <select bind:value={batchCount}>
-                  {#each choices as count (count)}
-                    <option value={count}>{count}</option>
-                  {/each}
-                </select>
-                épisodes archivés les plus récents
-              </label>
-              <button type="button" class="tr-btn primary" on:click={startBatch} disabled={batchBusy}>
-                {batchBusy ? "Envoi…" : "Transcrire"}
-              </button>
-            </div>
-          {:else}
-            <p class="tr-state">Aucun épisode archivé à transcrire.</p>
-          {/if}
-        {/if}
-
-        {#if activeTranscript}
-          {@const pct = Math.round((Number(activeTranscript.transcript?.progress) || 0) * 100)}
-          <div class="tr-progress">
-            <span class="tr-progress-title">{activeTranscript.title}</span>
-            <span
-              class="tr-bar"
-              role="progressbar"
-              aria-label="Progression de la transcription"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              aria-valuenow={pct}
-            >
-              <span style={`transform:scaleX(${pct / 100})`}></span>
-            </span>
-            <span class="tr-pct">{pct} %</span>
-            <button type="button" class="tr-btn tiny" on:click={() => stopTranscript(activeTranscript)}>
-              Arrêter
-            </button>
-          </div>
-        {/if}
-        {#if queuedCount}
-          <p class="tr-help">{queuedCount} épisode{queuedCount > 1 ? "s" : ""} en attente de transcription.</p>
-        {/if}
-        <button
-          type="button"
-          class="tr-btn ghost"
-          on:click={() => openTranscriptExport(data.id || id, data.title)}
-          title="Télécharger le texte des épisodes prêts (TXT, SRT, WebVTT, Markdown)"
-        >
-          <Icon name="download" size={15} /> Exporter les transcriptions
-        </button>
-      </section>
     {/if}
 
     {#if showSearch}
@@ -976,7 +845,7 @@
         {#if searchError.offline}
           La recherche dans les transcriptions a besoin du serveur.
         {:else if searchError.status === 429}
-          Trop de recherches. Réessayez dans {searchRetryLeft} s.
+          Trop de recherches. Réessaie dans {searchRetryLeft} s.
         {:else}
           La recherche a échoué.
           <button type="button" class="tr-link" on:click={() => runShowSearch(searchFor || searchQ.trim(), true)}>
@@ -1212,6 +1081,37 @@
   </div>
 {/if}
 
+{#if settingsOpen && data}
+  <ShowSettings
+    show={data}
+    {archiving}
+    {autoBusy}
+    settings={$transcribeSettings}
+    {batchBusy}
+    bind:backlog={backlogMode}
+    bind:batchCount
+    {choices}
+    archived={archivedEpisodes.length}
+    ready={readyCount}
+    eligible={eligible.length}
+    hours={`${audioHours} h d'audio, environ ${cpuHours} h de calcul`}
+    active={activeTranscript}
+    queued={queuedCount}
+    onclose={() => (settingsOpen = false)}
+    onauto={toggleAuto}
+    onretry={() => loadTranscribeSettings(true)}
+    onserver={openSettings}
+    ontranscribe={toggleShowTranscribe}
+    onlanguage={setShowLanguage}
+    onbatch={startBatch}
+    onstop={stopTranscript}
+    onexport={() => {
+      settingsOpen = false;
+      openTranscriptExport(data.id || id, data.title);
+    }}
+  />
+{/if}
+
 {#if sheet}
   {@const skey = trackKey(sheet.ep)}
   {@const sEntry = $chaptersByEpisode[String(sheet.ep.id)] || null}
@@ -1231,93 +1131,27 @@
 {/if}
 
 <style>
-  /* The show's archive switch: a row of its own under the actions, the same
-     switch as Réglages, with what it has done said under its name. */
-  .auto {
-    display: flex;
+  .acts {
+    margin: 16px 0;
+  }
+  /* What the show does by itself, said only while it does it. */
+  .show-state {
+    display: inline-flex;
     align-items: center;
-    gap: 14px;
-    width: 100%;
-    margin: 4px 0 18px;
-    padding: 12px 16px;
-    border-radius: var(--radius);
-    background: var(--bg-card);
-    text-align: left;
-    color: var(--text);
+    gap: 4px;
+    max-width: 100%;
+    margin: -6px 0 14px;
+    padding: 4px 0;
+    color: var(--dim);
+    font-size: 13px;
   }
-  .auto:hover:not(:disabled) {
-    background: var(--bg-hover);
-  }
-  .auto-ico {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
-    color: var(--accent);
-  }
-  .auto-txt {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    flex: 1;
-    min-width: 0;
-  }
-  .auto-title {
-    font-weight: 650;
-  }
-  .auto-hint {
-    font-size: 0.82rem;
-  }
-  .auto-bar {
-    display: block;
-    height: 3px;
-    margin-top: 4px;
-    border-radius: 2px;
-    background: var(--bg-hover);
+  .show-state span {
     overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .auto-bar span {
-    display: block;
-    height: 100%;
-    background: var(--accent);
-    transform-origin: left;
-    /* I8: a job's progress is a scaleX on --dur-base linear, never a width. */
-    transition: transform var(--dur-base) linear;
-  }
-  .sw {
-    flex: none;
-    width: 44px;
-    height: 26px;
-    border-radius: 999px;
-    background: var(--s2);
-    border: 1px solid var(--dim);
-    position: relative;
-    transition:
-      background-color var(--dur-instant) var(--ease-standard),
-      border-color var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on {
-    background: var(--btn);
-    border-color: var(--btn);
-  }
-  .knob {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--tx);
-    transition:
-      transform var(--dur-instant) var(--ease-standard),
-      background-color var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on .knob {
-    background: var(--onbtn);
-    transform: translateX(16px);
+  .show-state:hover {
+    color: var(--tx);
   }
 
   .gone {
@@ -1346,7 +1180,13 @@
     letter-spacing: 0.06em;
   }
   h1 {
-    font-size: clamp(1.6rem, 4.5vw, 2.6rem);
+    margin: 0;
+    font-weight: 800;
+    font-size: var(--title-entity);
+    line-height: 0.95;
+    letter-spacing: -0.04em;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
   }
   .desc {
     color: var(--text-dim);
@@ -1356,41 +1196,6 @@
     -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
-  }
-  .actions {
-    margin: 16px 0 18px;
-    gap: 12px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  /* Same secondary action as the library/playlist pages, so "Tout télécharger"
-     and "Exporter" read identically wherever they appear. */
-  .ghost-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 9px 15px;
-    border-radius: 999px;
-    border: 1px solid var(--bg-hover);
-    color: var(--text-dim);
-    font-weight: 600;
-    font-size: 0.9rem;
-    white-space: nowrap;
-  }
-  .ghost-btn:hover:not(:disabled) {
-    color: var(--text);
-    border-color: var(--text-dim);
-  }
-  .ghost-btn:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .icon-btn {
-    color: var(--text-dim);
-    margin-left: auto;
-  }
-  .icon-btn:hover {
-    color: var(--text);
   }
   .episodes {
     list-style: none;
@@ -1545,7 +1350,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    color: var(--accent);
+    color: var(--ac-text);
   }
   .ch-retry {
     display: inline-flex;
@@ -1590,16 +1395,9 @@
     .chev {
       transition: none;
     }
-    /* M14: the switch's thumb is a displacement, and a job's bar grows by a
-       scale — both land as cuts under reduced motion. */
-    .sw,
-    .knob,
-    .auto-bar span {
-      transition: none;
-    }
   }
   .resume {
-    color: var(--accent);
+    color: var(--ac-text);
     font-weight: 600;
   }
   .doneb {
@@ -1650,7 +1448,7 @@
     background: var(--bg-hover);
   }
   .mjump :global(svg) {
-    color: var(--accent);
+    color: var(--ac-text);
     flex: none;
   }
   .mt {
@@ -1671,35 +1469,6 @@
   .mdel:hover {
     color: var(--text);
   }
-  .tr-card {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    margin: 4px 0 18px;
-    padding: 16px;
-    border-radius: var(--radius);
-    background: var(--bg-card);
-    min-width: 0;
-  }
-  .tr-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-  }
-  .tr-head h2 {
-    margin: 0;
-    font-family: var(--font-body);
-    font-size: 1rem;
-    font-weight: 700;
-  }
-  .tr-count {
-    flex: none;
-    color: var(--dim);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-  }
   .tr-help {
     margin: 0;
     color: var(--dim);
@@ -1712,103 +1481,6 @@
     color: var(--dim);
     font-size: 0.84rem;
     line-height: 1.45;
-  }
-  .tr-state.warn {
-    color: var(--accent-2, #e05252);
-  }
-  .tr-switch {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    width: 100%;
-    min-height: 56px;
-    padding: 8px 10px;
-    border-radius: 12px;
-    background: var(--s1);
-    text-align: left;
-    color: var(--text);
-  }
-  .tr-switch:hover:not(:disabled) {
-    background: var(--s2);
-  }
-  .tr-switch:disabled {
-    opacity: 0.65;
-    cursor: default;
-  }
-  .tr-switch:focus-visible {
-    outline: 2px solid var(--ac-text);
-    outline-offset: 2px;
-  }
-  .tr-switch-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    flex: 1;
-    min-width: 0;
-  }
-  .tr-switch-title {
-    font-weight: 650;
-    font-size: 0.9rem;
-  }
-  .tr-switch-hint {
-    color: var(--dim);
-    font-size: 0.78rem;
-  }
-  .tr-fields {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 10px 16px;
-  }
-  .tr-field {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    min-width: 0;
-    color: var(--dim);
-    font-size: 0.78rem;
-    font-weight: 600;
-  }
-  .tr-field select {
-    min-height: 44px;
-    padding: 0 10px;
-    border-radius: 10px;
-    border: 1px solid var(--bg-hover);
-    background: var(--bg);
-    color: var(--text);
-    font-size: 0.86rem;
-    font-weight: 600;
-    max-width: 100%;
-  }
-  .tr-estimate {
-    margin: 0;
-    color: var(--text-dim);
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    letter-spacing: 0.03em;
-    line-height: 1.5;
-  }
-  .tr-batch {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-  .tr-batch-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    color: var(--text-dim);
-    font-size: 0.86rem;
-  }
-  .tr-batch-label select {
-    min-height: 44px;
-    padding: 0 10px;
-    border-radius: 10px;
-    border: 1px solid var(--bg-hover);
-    background: var(--bg);
-    color: var(--text);
-    font-weight: 650;
   }
   .ep-more {
     display: flex;
@@ -1829,23 +1501,12 @@
     font-weight: 650;
     white-space: nowrap;
   }
-  .tr-btn.primary {
-    background: var(--btn);
-    color: var(--onbtn);
-  }
   .tr-btn.ghost {
     border-color: var(--ln);
     color: var(--ac-text);
   }
   .tr-btn.ghost:hover {
     background: var(--s2);
-  }
-  .tr-btn.tiny {
-    min-height: 44px;
-    padding: 0 12px;
-    border-color: var(--ln);
-    color: var(--ac-text);
-    font-size: 0.8rem;
   }
   .tr-btn:disabled {
     opacity: 0.55;
@@ -1858,44 +1519,6 @@
   .tr-search:focus-within {
     outline: 2px solid var(--ac-text);
     outline-offset: 2px;
-  }
-  .tr-progress {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: 8px;
-  }
-  .tr-progress-title {
-    grid-column: 1 / -1;
-    min-width: 0;
-    color: var(--text-dim);
-    font-size: 0.8rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .tr-bar {
-    display: block;
-    height: 4px;
-    border-radius: 999px;
-    background: var(--bg-hover);
-    overflow: hidden;
-  }
-  .tr-bar span {
-    display: block;
-    height: 100%;
-    border-radius: 999px;
-    background: var(--accent);
-    transform-origin: left;
-    /* I8: the transcription job's progress, on --dur-base linear. */
-    transition: transform var(--dur-base) linear;
-  }
-  .tr-pct {
-    flex: none;
-    color: var(--text-dim);
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    font-variant-numeric: tabular-nums;
   }
   .tr-search {
     display: flex;
@@ -2008,17 +1631,9 @@
       min-height: 44px;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .tr-bar span {
-      transition: none;
-    }
-  }
   @media (max-width: 640px) {
     .art {
-      width: 150px;
-    }
-    .tr-card {
-      padding: 14px;
+      width: 96px;
     }
   }
 </style>

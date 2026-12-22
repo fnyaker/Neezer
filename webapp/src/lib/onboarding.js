@@ -182,10 +182,10 @@ export function artistCountLabel(count) {
 
 export function progressHint(count) {
   const n = Math.max(0, Number(count) || 0);
-  if (n < 1) return "Choisissez-en au moins un.";
+  if (n < 1) return "Choisis-en au moins un.";
   if (n < 3) return `Encore ${3 - n} pour un bon départ.`;
   if (n < 5) return "C'est un bon départ.";
-  return "Vous pouvez continuer ou terminer.";
+  return "Tu peux continuer ou terminer.";
 }
 
 export function finishBlocked({ liked = 0, pending = 0, queued = 0, online = true, min = 1 } = {}) {
@@ -196,9 +196,9 @@ export function finishBlocked({ liked = 0, pending = 0, queued = 0, online = tru
 }
 
 export function finishMessage(reason) {
-  if (reason === "min") return "Choisissez au moins un artiste pour terminer.";
-  if (reason === "offline") return "Hors ligne : reconnectez-vous pour terminer.";
-  if (reason === "pending") return "Enregistrement de vos choix…";
+  if (reason === "min") return "Choisis au moins un artiste pour terminer.";
+  if (reason === "offline") return "Hors ligne : reconnecte-toi pour terminer.";
+  if (reason === "pending") return "Enregistrement de tes choix…";
   return "";
 }
 
@@ -283,7 +283,7 @@ export function importProgress(job) {
     };
   }
   if (job.state === "saving") {
-    return { label: "Ajout à votre bibliothèque…", percent: null, busy: true, failed: false };
+    return { label: "Ajout à ta bibliothèque…", percent: null, busy: true, failed: false };
   }
   if (job.state === "saved") {
     return {
@@ -343,7 +343,7 @@ export function accountSummary(account) {
     return { text: "Import en cours…", tone: "busy" };
   }
   if (account.status === "auth") {
-    return { text: "Le compte refuse la connexion : reliez-le à nouveau.", tone: "error" };
+    return { text: "Le compte refuse la connexion : relie-le à nouveau.", tone: "error" };
   }
   if (account.status === "network") {
     return { text: "Le fournisseur ne répond pas : l'import reprendra plus tard.", tone: "error" };
@@ -369,26 +369,26 @@ export function accountSummary(account) {
 export function linkFailure(error) {
   const body = (error && error.body) || {};
   if (body.error) return String(body.error);
-  if (error && error.status === 429) return "Trop de tentatives. Réessayez dans quelques minutes.";
-  if (error && error.offline) return "Vous êtes hors ligne : la liaison attend le retour du réseau.";
-  if (error && error.status === 503) return "Le fournisseur ne répond pas. Réessayez dans un instant.";
-  return "La liaison a échoué. Réessayez dans un instant.";
+  if (error && error.status === 429) return "Trop de tentatives. Réessaie dans quelques minutes.";
+  if (error && error.offline) return "Tu es hors ligne : la liaison attend le retour du réseau.";
+  if (error && error.status === 503) return "Le fournisseur ne répond pas. Réessaie dans un instant.";
+  return "La liaison a échoué. Réessaie dans un instant.";
 }
 
 export function importFailure(error) {
   const body = (error && error.body) || {};
   if (body.error) return String(body.error);
-  if (error && error.status === 429) return "Un import est déjà en cours. Attendez qu'il finisse.";
-  if (error && error.offline) return "Vous êtes hors ligne : l'import attend le retour du réseau.";
-  return "L'import n'a pas pu démarrer. Réessayez dans un instant.";
+  if (error && error.status === 429) return "Un import est déjà en cours. Attends qu'il finisse.";
+  if (error && error.offline) return "Tu es hors ligne : l'import attend le retour du réseau.";
+  return "L'import n'a pas pu démarrer. Réessaie dans un instant.";
 }
 
 export function saveFailure(error) {
   const body = (error && error.body) || {};
   if (body.error) return String(body.error);
   if (error && error.status === 400) return "Aucun titre de cet import n'est disponible.";
-  if (error && error.offline) return "Vous êtes hors ligne : l'ajout attend le retour du réseau.";
-  return "L'ajout à votre bibliothèque a échoué. Réessayez.";
+  if (error && error.offline) return "Tu es hors ligne : l'ajout attend le retour du réseau.";
+  return "L'ajout à ta bibliothèque a échoué. Réessaie.";
 }
 
 function storageOf(storage) {

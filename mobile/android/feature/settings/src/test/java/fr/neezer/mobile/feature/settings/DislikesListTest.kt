@@ -116,7 +116,7 @@ class DislikesListTest {
         rule.capture("settings-titres-que-vous-naimez-pas-360dp.png")
     }
 
-    private companion object {
+    internal companion object {
         fun row(index: Int): TrackRow = TrackRow(
             key = "row-$index",
             id = "id-$index",

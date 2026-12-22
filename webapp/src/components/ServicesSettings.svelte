@@ -11,6 +11,7 @@
   import { toasts, isAdmin } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
   import YoutubeConnect from "./YoutubeConnect.svelte";
+  import Hold from "./Hold.svelte";
 
   let openYt = false;
   let clientId = "";
@@ -38,7 +39,7 @@
       const msg = {
         "spotify-ok": "Compte Spotify relié",
         "spotify-denied": "Autorisation Spotify refusée",
-        "spotify-expired": "Lien Spotify expiré : recommencez",
+        "spotify-expired": "Lien Spotify expiré : recommence",
         "spotify-error": "Spotify n'a pas pu être relié",
       }[m[1]];
       if (msg) toasts.push(msg);
@@ -90,7 +91,7 @@
 
   function copy(text) {
     copyText(text).then((ok) =>
-      ok ? toasts.push("Copié") : toasts.push("Copie impossible — sélectionnez l'adresse", "error"),
+      ok ? toasts.push("Copié") : toasts.push("Copie impossible — sélectionne l'adresse", "error"),
     );
   }
 
@@ -105,11 +106,9 @@
 
 <section class="card">
   <h2>Services de streaming</h2>
-
+  <Hold name="s.services" ready={!!$services || !!loadError}>
   {#if !$services && loadError}
     <LoadFailed inline error={loadError} notFound="Les services n'ont pas pu être lus." on:retry={firstLoad} />
-  {:else if !$services}
-    <p class="muted">Chargement…</p>
   {:else}
     <ul class="svc">
       {#each list as s (s.id)}
@@ -144,7 +143,7 @@
       <button class="icon-btn" on:click={() => copy(spotify.redirect_uri)} aria-label="Copier l'URI"><Icon name="copy" size={16} /></button>
     </div>
     {#if moved}
-      <p class="warn"><Icon name="alert" size={14} /><span>Adresse non enregistrée : enregistrez à nouveau.</span></p>
+      <p class="warn"><Icon name="alert" size={14} /><span>Adresse non enregistrée : enregistre à nouveau.</span></p>
     {/if}
     {#if spotify.redirect_uri && spotify.redirect_uri.startsWith("http://") && !/^http:\/\/127\./.test(spotify.redirect_uri)}
       <p class="warn"><Icon name="alert" size={14} /> Spotify exige https.</p>
@@ -154,26 +153,10 @@
       <button class="pill" on:click={saveClientId} disabled={!idReady}>Enregistrer</button>
     </div>
   {/if}
+  </Hold>
 </section>
 
 <style>
-  .card {
-    background: var(--bg-card);
-    border-radius: var(--radius);
-    padding: 20px;
-    margin-bottom: 18px;
-  }
-  .card h2 {
-    /* The page's h2 margin (1.7em above) doubled the card's own padding over
-       the title: 46 px above it against 20 at the sides. */
-    margin-top: 0;
-    font-size: 1.05rem;
-  }
-  .card h3 {
-    font-size: 0.9rem;
-    font-weight: 700;
-    margin: 20px 0 6px;
-  }
   .svc {
     list-style: none;
     margin: 0;
@@ -207,7 +190,7 @@
     color: var(--text-dim);
   }
   .glyph.on {
-    color: var(--accent);
+    color: var(--ac-text);
   }
   .txt {
     flex: 1;

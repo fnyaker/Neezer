@@ -14,6 +14,7 @@
   import { artistLine } from "../lib/format.js";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import Hold from "./Hold.svelte";
 
   const PAGE = 30;
   let tracks = null;
@@ -57,14 +58,12 @@
 </script>
 
 <section class="card">
-  <h2>Titres que vous n'aimez pas</h2>
-  {#if failed}
+  <h2>Titres que tu n'aimes pas</h2>
+  <Hold name="s.disliked" ready={tracks !== null || !!failed}>  {#if failed}
     <div class="state">
       <span class="muted">Liste indisponible : {failed}.</span>
       <button class="ghost-btn" on:click={load}><Icon name="refresh" size={15} /> Réessayer</button>
     </div>
-  {:else if tracks === null}
-    <div class="state"><span class="muted">Chargement…</span></div>
   {:else if !tracks.length}
     <div class="state empty">
       <Icon name="thumbsDown" size={18} />
@@ -96,19 +95,10 @@
       </button>
     {/if}
   {/if}
+  </Hold>
 </section>
 
 <style>
-  .card {
-    background: var(--bg-card);
-    border-radius: var(--radius);
-    padding: 20px;
-    margin-bottom: 18px;
-  }
-  .card h2 {
-    margin-top: 0;
-    font-size: 1.05rem;
-  }
   .ghost-btn {
     flex: none;
     display: inline-flex;

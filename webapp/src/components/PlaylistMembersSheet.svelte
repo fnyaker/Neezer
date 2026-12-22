@@ -131,7 +131,7 @@
   async function invite() {
     const name = username.trim();
     if (!name) {
-      error = "Indiquez un nom d'utilisateur.";
+      error = "Indique un nom d'utilisateur.";
       return;
     }
     if (busy || !managed || !$online) return;
@@ -215,7 +215,7 @@
     <Avatar name={m.name} size={40} />
     <span class="who">
       <span class="nm">{m.name}</span>
-      {#if m.name === me}<span class="you">Vous</span>{/if}
+      {#if m.name === me}<span class="you">Toi</span>{/if}
     </span>
     {#if managed}
       <span class="pick">
@@ -275,14 +275,14 @@
 
       <div class="body">
         {#if remote}
-          <p class="note">Depuis votre propre appareil.</p>
+          <p class="note">Depuis ton propre appareil.</p>
         {:else}
           {#if ownerRow}
             <div class="person owner" data-member={ownerRow.id}>
               <Avatar name={ownerRow.name} size={40} />
               <span class="who">
                 <span class="nm">{ownerRow.name}</span>
-                {#if ownerRow.name === me}<span class="you">Vous</span>{/if}
+                {#if ownerRow.name === me}<span class="you">Toi</span>{/if}
               </span>
               <span class="fixed-role mono">Propriétaire</span>
             </div>

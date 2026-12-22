@@ -147,7 +147,7 @@
         on:click={() => setTheme(c.id)}
         style={`--p-bg:${c.bg};--p-s1:${c.s1};--p-tx:${c.tx};--p-ac:${c.ac}`}
       >
-        <span class="sw" aria-hidden="true">
+        <span class="swatch" aria-hidden="true">
           <span class="sheet">
             <span class="line l1"></span>
             <span class="line l2"></span>
@@ -242,8 +242,6 @@
 
 <style>
   .card {
-    padding: 22px;
-    margin-bottom: 16px;
     /* The theme row sizes itself on THIS card's width, not the window's: the
        desktop's 200 px menu leaves a 404 px content column at a 900 px window
        (three 96 px cards, the badge over the next name) and 752 at 1280. */
@@ -264,7 +262,7 @@
     }
     /* A stacked card is as wide as the page: a 96 px band under a 360 px card
        read as a progress bar, not as a screen. */
-    .sw {
+    .swatch {
       height: 112px;
     }
   }
@@ -297,7 +295,7 @@
   }
   /* The little screen: the theme's page, one of its cards, its ink, its accent
      (--bg / --s1 / --tx / --ac, DESIGN §6). */
-  .sw {
+  .swatch {
     display: block;
     position: relative;
     height: 96px;

@@ -64,7 +64,7 @@
         <div>
           <strong>Risque pour les personnes photosensibles.</strong>
           Des flashs répétés peuvent déclencher une crise d'épilepsie, y compris chez
-          quelqu'un qui n'en a jamais fait et ne se sait pas concerné. Arrêtez tout de
+          quelqu'un qui n'en a jamais fait et ne se sait pas concerné. Arrête tout de
           suite en cas de vertige, de vision troublée, de secousses musculaires ou de
           perte de repères.
         </div>
@@ -73,7 +73,7 @@
       <ul class="points">
         <li>
           <Icon name="cast" size={15} />
-          <span>Sur l'écran séparé, pensez aux personnes présentes : elles n'ont rien accepté.</span>
+          <span>Sur l'écran séparé, pense aux personnes présentes : elles n'ont rien accepté.</span>
         </li>
         <li>
           <Icon name="settings" size={15} />
@@ -84,7 +84,7 @@
       {#if reduced}
         <p class="reduced">
           <Icon name="info" size={15} />
-          Votre appareil demande actuellement de réduire les animations : tant que ce réglage
+          Ton appareil demande actuellement de réduire les animations : tant que ce réglage
           système est actif, aucun flash ne sera affiché.
         </p>
       {/if}
