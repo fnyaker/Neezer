@@ -33,22 +33,28 @@ const track = (n) => ({ id: `t${n}`, title: `T${n}`, duration: 200 });
 const hostQueue = [1, 2, 3, 4, 5].map(track);
 const sent = [];
 let seq = 0;
+let slowCmd = null; // a test's own answers to the POSTs
+let owner = { ack: 0, index: 1 }; // what the controlled player says of itself
+let reads = 0;
 const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
 globalThis.fetch = async (url, init = {}) => {
   const path = String(url);
   if (path.startsWith("/api/remote/cmd")) {
     sent.push(JSON.parse(init.body));
+    if (slowCmd) return slowCmd();
     return json({ seq: ++seq });
   }
   if (path.startsWith("/api/remote/queue")) return json({ queue: hostQueue, qv: "q1" });
-  if (path.startsWith("/api/remote/state"))
+  if (path.startsWith("/api/remote/state")) {
+    reads += 1;
     return json({
       now: Date.now(),
       online: true,
       remote: { level: "full", label: "Salon", device: "d1" },
-      ack: 0,
-      state: { qv: "q1", index: 1, playing: true, p: 10, t: Date.now(), duration: 200, volume: 1, repeat: "off" },
+      ack: owner.ack,
+      state: { qv: "q1", index: owner.index, playing: true, p: 10, t: Date.now(), duration: 200, volume: 1, repeat: "off" },
     });
+  }
   return json({}, 404);
 };
 
@@ -78,6 +84,37 @@ test("09: « Suivant » (player.skipNext) is sent to the controlled player", asy
   await settle();
   assert.deepEqual(ops(), ["next"]);
   assert.equal(get(player).index, 2, "and it answers at once on the controller");
+});
+
+// « Suivant » twice, quickly: the first POST is answered, the player has run only
+// that one, and the second is still on its way. The answer of the first used to
+// end the wait, so the title went back to the one just skipped.
+test("the first skip's answer does not undo the second", async () => {
+  const answers = [];
+  slowCmd = () => new Promise((done) => answers.push(done));
+  player.jump(0);
+  player.skipNext();
+  player.skipNext();
+  assert.equal(get(player).index, 2);
+  const first = seq + 2; // the jump is seq + 1
+  answers[0](json({ seq: first - 1 }));
+  answers[1](json({ seq: first }));
+  await settle();
+  owner = { ack: first, index: 1 };
+  const read = reads + 2;
+  for (let i = 0; i < 1000 && reads < read; i++) {
+    if (i % 5 === 0) controller.remoteController.poll();
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  await settle();
+  assert.equal(get(player).index, 2, "the title went back to the first skip");
+  // The second lands: the player's own state is the truth again.
+  answers[2](json({ seq: first + 1 }));
+  seq = first + 1;
+  owner = { ack: first + 1, index: 2 };
+  slowCmd = null;
+  await settle();
+  assert.equal(get(player).index, 2);
 });
 
 test("09: a reorder of the queue (player.move) is sent", async () => {

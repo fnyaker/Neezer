@@ -11,6 +11,7 @@
   import { tick } from "svelte";
   import { get } from "svelte/store";
   import { sheet as sheetIn, veil } from "../lib/motion.js";
+  import { filterField } from "../lib/fieldkeys.js";
   import { toBody } from "../lib/portal.js";
   import { trackRef } from "../lib/trackkey.js";
   import {
@@ -289,7 +290,7 @@
         {#if manyPlaylists}
           <label class="searchbox">
             <Icon name="search" size={16} />
-            <input bind:value={q} placeholder="Filtrer les playlists…" aria-label="Filtrer les playlists" />
+            <input use:filterField bind:value={q} placeholder="Filtrer les playlists…" aria-label="Filtrer les playlists" />
           </label>
         {/if}
 

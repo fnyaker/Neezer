@@ -213,10 +213,10 @@ interface DiscoveryService {
     suspend fun releasesSeen()
 
     /**
-     * « Ajouter aux favoris » of a release (`Releases.svelte#favoriteGroup`):
-     * the album into the favourites, with what its row already knows.
+     * The heart of a release (`Releases.svelte#favoriteGroup`): the album into
+     * the favourites, with what its row already knows, or out of them.
      */
-    suspend fun favoriteRelease(release: ReleaseRowData) {
+    suspend fun favoriteRelease(release: ReleaseRowData, on: Boolean) {
         throw UnsupportedOperationException("favoriteRelease")
     }
 
@@ -284,10 +284,10 @@ class NzDiscoveryService(private val screens: Screens) : DiscoveryService {
 
     override suspend fun releasesSeen() = screens.releasesSeen()
 
-    override suspend fun favoriteRelease(release: ReleaseRowData) = screens.setEntityFavorite(
+    override suspend fun favoriteRelease(release: ReleaseRowData, on: Boolean) = screens.setEntityFavorite(
         "album",
         release.key,
-        true,
+        on,
         release.title,
         release.artist.ifEmpty { null },
         release.artistId,

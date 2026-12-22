@@ -133,6 +133,19 @@ fun HomeEntry(
                 clearStyles = model::clearStyles,
                 playRelease = model::playRelease,
                 playAllNew = model::playAllNew,
+                releaseMenu = { release ->
+                    EntityActions.open(
+                        EntityTarget(
+                            kind = "album",
+                            id = release.key,
+                            title = release.title,
+                            cover = release.cover,
+                            deezerId = release.key,
+                            artist = release.artist.ifEmpty { null },
+                        ),
+                        nav,
+                    )
+                },
                 openReleases = { nav.go(AppLink.Releases) },
                 openArtist = { id -> nav.go(AppLink.Artist(id)) },
                 openArtists = { nav.openLibrary("artists") },

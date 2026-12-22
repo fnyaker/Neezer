@@ -25,6 +25,7 @@ import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.feature.trackactions.SharedLastChoices
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import fr.neezer.mobile.feature.trackactions.TrackActionsContext
 import uniffi.nz_ffi.AppLink
@@ -61,7 +62,9 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     val orders: PlaylistOrders = remember(context) { SharedPlaylistOrders(context) }
     val scope = rememberCoroutineScope()
     val model = remember(service, player, sharer, scope) {
-        service?.let { PlaylistModel(it, player, sharer, scope, orders = orders) }
+        service?.let {
+            PlaylistModel(it, player, sharer, scope, orders = orders, choices = SharedLastChoices(context))
+        }
     }
 
     if (model == null) {

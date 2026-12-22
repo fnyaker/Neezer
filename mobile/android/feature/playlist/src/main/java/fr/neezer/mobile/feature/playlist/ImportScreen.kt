@@ -633,7 +633,16 @@ class ImportModel(
         submit()
     }
 
-    fun onLink(text: String) = _state.update { it.copy(link = text, failure = null) }
+    /**
+     * The field's text. A recognised link that lands in one go in the empty field
+     * was PASTED: it starts at once, there is nothing else to do with it here.
+     * A link typed by hand waits for « Importer ».
+     */
+    fun onLink(text: String) {
+        val pasted = _state.value.link.isBlank() && detectSource(text) != null
+        _state.update { it.copy(link = text, failure = null) }
+        if (pasted) submit()
+    }
 
     fun clear() {
         pollJob?.cancel()
@@ -863,20 +872,37 @@ class ImportModel(
     }
 }
 
+/** A service's links: its label, its hosts, and the paths that are a playlist or an album. */
+private class LinkService(val label: String, host: String, path: String) {
+    private val host = Regex(host)
+    private val path = Regex(path)
+
+    fun names(host: String, path: String) = this.host.containsMatchIn(host) && this.path.containsMatchIn(path)
+}
+
+/** `lib/linkimport.js#SERVICES`, the same hosts and paths (the apps' short share links included). */
+private val LINK_SERVICES = listOf(
+    LinkService("Deezer", """(^|\.)deezer\.com$""", """/(playlist|album)/\d+"""),
+    LinkService("Deezer", """^(link\.deezer\.com|deezer\.page\.link|dzr\.page\.link)$""", "."),
+    LinkService("Spotify", """^(open|play)\.spotify\.com$""", """/(playlist|album)/[A-Za-z0-9]{22}"""),
+    LinkService("Spotify", """^(spotify\.link|spoti\.fi)$""", "."),
+    LinkService("YouTube", """(^|\.)(youtube\.com|youtu\.be)$""", """[?&]list=|/browse/VL"""),
+    LinkService("Apple Music", """^(embed\.)?music\.apple\.com$""", """/(playlist|album)/"""),
+)
+
+private val LINK_URL = Regex("""https?://([^\s"'<>/?#:]+)(?::\d+)?([^\s"'<>#]*)""", RegexOption.IGNORE_CASE)
+private val SPOTIFY_URI = Regex("""(^|\s)spotify:(playlist|album):[A-Za-z0-9]{22}($|\s)""", RegexOption.IGNORE_CASE)
+
 /**
  * The service a pasted link names, when it names one (`lib/linkimport.js`): the
- * same four sources, recognised the same way, so the box can say « Lien Spotify
- * reconnu » before anything is sent.
+ * same sources, recognised the same way, so the box can say « Lien Spotify
+ * reconnu » before anything is sent. The server parses the link again and is
+ * the only judge of what it reads.
  */
 internal fun detectSource(text: String): String? {
-    val url = text.trim().lowercase()
-    return when {
-        url.contains("open.spotify.com/playlist/") -> "Spotify"
-        url.contains("deezer.com/") && url.contains("/playlist/") -> "Deezer"
-        url.contains("music.youtube.com/playlist") || url.contains("youtube.com/playlist") -> "YouTube"
-        url.contains("music.apple.com/") && url.contains("/playlist/") -> "Apple Music"
-        else -> null
-    }
+    if (SPOTIFY_URI.containsMatchIn(text)) return "Spotify"
+    val (host, path) = LINK_URL.find(text)?.destructured ?: return null
+    return LINK_SERVICES.firstOrNull { it.names(host.lowercase(), path.ifEmpty { "/" }) }?.label
 }
 
 /** Opens a capability URL in the browser (the public page's own player). */

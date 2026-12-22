@@ -674,6 +674,7 @@ export const actions = [
     name: "reopen-after-remove",
     web: "webapp/src/routes/Playlist.svelte:13 forgetRecommendations (removeAt) → loadRecommendations",
     ignore: ["/api/cover/"],
+    unordered: true, // the kept copy's paint and the page's own read, as in « open »
     async setup({ page, base, ids }) {
       await openLibrary(page, base);
       const recs = answered(page, "GET", `/playlist/${ids.small}/recommendations`);

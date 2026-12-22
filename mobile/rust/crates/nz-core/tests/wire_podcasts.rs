@@ -32,6 +32,11 @@ fn id(bench: &Bench, key: &str) -> String {
         .to_owned()
 }
 
+/// The key of the signed-in person's position mirror.
+fn own_mirror(core: &Core) -> String {
+    nz_core::podcasts::progress_key(core.me().expect("signed in").user.id.as_str())
+}
+
 async fn phone(bench: &Bench) -> (Core, PathBuf) {
     bench.device("bench", "phone").await
 }
@@ -313,13 +318,153 @@ async fn the_positions_are_pulled_once_and_the_player_resumes_there() {
     let mirror: std::collections::BTreeMap<String, nz_core::player::EpisodeProgress> = core
         .cache()
         .kv()
-        .get(nz_core::podcasts::KEY_PROGRESS)
+        .get(&own_mirror(&core))
         .unwrap_or_default();
     assert_eq!(
         mirror.get(&episode).map(|entry| entry.t),
         Some(600.0),
         "the player resumes at 10:00: {mirror:?}"
     );
+    done(core, dir);
+}
+
+/// The app started again over the same device, as an update leaves it.
+fn relaunch(dir: &std::path::Path) -> Core {
+    Core::new(nz_core::core::CoreConfig {
+        data_dir: dir.join("data"),
+        cache_dir: dir.join("cache"),
+        app_version: "0.0.0-next".to_owned(),
+        version_code: 2_000_002,
+        sdk_int: 35,
+        device_name: "real-phone".to_owned(),
+    })
+    .expect("a core")
+}
+
+fn pulls(bench: &Bench, mark: usize) -> usize {
+    bench
+        .wire_since(mark, 0)
+        .iter()
+        .filter(|line| line.m == "GET" && line.p == "/api/podcast/progress")
+        .count()
+}
+
+/// Two people, one phone: each sees, resumes and is sent only their own
+/// positions, and each SIGN-IN pulls once (the web's `onOwnerChange`).
+///
+/// Old code: one map for the phone (« membre » resumed at bench's 10:00), and
+/// signing back in pulled nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn positions_belong_to_the_account_and_each_sign_in_pulls_its_own() {
+    let bench = Bench::start(&["--podcasts", "--admin-users", "1"]);
+    let (core, dir) = phone(&bench).await;
+    let episode = id(&bench, "ready");
+    let web = common::raw_client(&bench, "bench").await;
+    web.save_podcast_progress(&episode, 600, 3600, false)
+        .await
+        .expect("bench's position");
+    let at = |core: &Core| core.position(&episode).map(|position| position.seconds);
+
+    assert!(core.sync_progress_once().await);
+    assert_eq!(at(&core), Some(600));
+
+    core.logout().await.expect("signed out");
+    assert_eq!(at(&core), None, "nobody is signed in");
+    // Listened elsewhere meanwhile: the same person signs back in.
+    web.save_podcast_progress(&episode, 900, 3600, false)
+        .await
+        .expect("bench's position");
+    core.login("bench", common::PASSWORD).await.expect("bench");
+    let mark = bench.wire_mark();
+    assert!(core.sync_progress_once().await, "a new sign-in pulls");
+    assert!(!core.sync_progress_once().await, "once");
+    assert_eq!(pulls(&bench, mark), 1);
+    assert_eq!(at(&core), Some(900));
+
+    core.logout().await.expect("signed out");
+    core.login("membre", common::PASSWORD)
+        .await
+        .expect("membre");
+    assert_eq!(at(&core), None, "bench's place is not membre's");
+    let mark = bench.wire_mark();
+    assert!(core.sync_progress_once().await, "their own pull");
+    assert_eq!(pulls(&bench, mark), 1);
+    assert_eq!(at(&core), None);
+    let theirs = common::raw_client(&bench, "membre").await;
+    let server = theirs.podcast_progress().await.expect("membre's map");
+    assert!(server.progress.is_empty(), "nothing of bench's was sent");
+
+    core.logout().await.expect("signed out");
+    core.login("bench", common::PASSWORD).await.expect("bench");
+    assert_eq!(at(&core), Some(900), "kept on the device, no request");
+    done(core, dir);
+}
+
+/// The update from the one map of the phone (`podcast.progress`): it goes to
+/// the account signed in when the updated app first starts, link or no link; if
+/// nobody is, nobody is shown it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_gives_the_phones_one_map_to_the_account_it_finds() {
+    const SHARED: &str = "podcast.progress";
+    let bench = Bench::start(&["--podcasts", "--admin-users", "1"]);
+    let kept = std::collections::BTreeMap::from([(
+        "ep-old".to_owned(),
+        nz_core::player::EpisodeProgress {
+            t: 1_234.0,
+            d: 3_600.0,
+            at: 1_790_000_000_000,
+            done: false,
+        },
+    )]);
+    let old_version = |core: Core| {
+        core.cache().kv().set(SHARED, &kept).expect("the old map");
+        drop(core);
+    };
+    let at = |core: &Core| core.position("ep-old").map(|position| position.seconds);
+    let shared = |core: &Core| {
+        let map: Option<std::collections::BTreeMap<String, nz_core::player::EpisodeProgress>> =
+            core.cache().kv().get(SHARED);
+        map.is_some()
+    };
+
+    // The person kept on the device: known before any request.
+    let (core, dir) = phone(&bench).await;
+    old_version(core);
+    let mark = bench.wire_mark();
+    let core = relaunch(&dir);
+    assert_eq!(at(&core), Some(1_234), "shown at once, offline too");
+    assert!(!shared(&core), "handed over, once");
+    assert_eq!(bench.wire_since(mark, 0).len(), 0);
+    core.logout().await.expect("signed out");
+    core.login("membre", common::PASSWORD)
+        .await
+        .expect("membre");
+    assert_eq!(at(&core), None, "not another account's");
+    core.logout().await.expect("signed out");
+    core.login("bench", common::PASSWORD).await.expect("bench");
+    assert_eq!(at(&core), Some(1_234), "nothing lost");
+    done(core, dir);
+
+    // A cookie, but no person kept (an older version): `/api/me` names them.
+    let (core, dir) = phone(&bench).await;
+    core.cache().kv().delete("session.me").expect("forgotten");
+    old_version(core);
+    let core = relaunch(&dir);
+    assert_eq!(at(&core), None, "nobody is known yet");
+    core.restore().await.expect("the session").expect("bench");
+    assert_eq!(at(&core), Some(1_234));
+    done(core, dir);
+
+    // Signed out before the update: whoever signs in next is not shown it.
+    let (core, dir) = phone(&bench).await;
+    core.logout().await.expect("signed out");
+    old_version(core);
+    let core = relaunch(&dir);
+    core.login("membre", common::PASSWORD)
+        .await
+        .expect("membre");
+    assert_eq!(at(&core), None);
+    assert!(!shared(&core));
     done(core, dir);
 }
 
@@ -375,7 +520,7 @@ fn marking_an_episode_heard_sends_what_the_web_sends() {
     let mirror: std::collections::BTreeMap<String, nz_core::player::EpisodeProgress> = core
         .cache()
         .kv()
-        .get(nz_core::podcasts::KEY_PROGRESS)
+        .get(&own_mirror(&core))
         .unwrap_or_default();
     assert!(
         mirror.get(&first.id).is_some_and(|entry| entry.done),

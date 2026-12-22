@@ -14,6 +14,10 @@ use super::*;
 use crate::core::NetworkState;
 use crate::player::EpisodeProgress;
 
+fn own_mirror(core: &crate::core::Core) -> String {
+    progress_key(core.me().expect("signed in").user.id.as_str())
+}
+
 /// A subscription list and a show page: **2** requests for a cold show, which is
 /// the SPA's own count (`Show.svelte#load` fires the page and the markers), and
 /// the device's copy afterwards, so the next visit paints with **0**.
@@ -139,7 +143,7 @@ async fn an_episode_resumes_at_its_position_with_the_link_down() {
     );
     core.cache()
         .kv()
-        .set(KEY_PROGRESS, &mirror)
+        .set(&own_mirror(&core), &mirror)
         .expect("the mirror");
 
     core.set_network(NetworkState::None);
@@ -168,6 +172,57 @@ async fn an_episode_resumes_at_its_position_with_the_link_down() {
     assert_eq!(resumed.seconds, 1_200);
 }
 
+/// « Lire » of a show picks up where the person is: the episode in progress (the
+/// last one listened to, not the first of the list), else the newest not heard,
+/// else the top. No request.
+#[tokio::test]
+async fn a_show_starts_where_the_person_left_it() {
+    let (server, _dir, core) = configured("start").await;
+    core.show(BIG_SHOW).await.expect("the show");
+    let before = server.accepted();
+    let at = |t: f64, at: u64, done: bool| EpisodeProgress {
+        t,
+        d: 3_600.0,
+        at,
+        done,
+    };
+    let start = |rows: &[(&str, EpisodeProgress)]| {
+        let mirror: BTreeMap<String, EpisodeProgress> = rows
+            .iter()
+            .map(|(id, entry)| ((*id).to_owned(), entry.clone()))
+            .collect();
+        core.cache()
+            .kv()
+            .set(&own_mirror(&core), &mirror)
+            .expect("the mirror");
+        let start = core.show_start(BIG_SHOW);
+        (start.index, start.resumes)
+    };
+
+    assert_eq!(start(&[]), (0, false), "nothing heard: the newest");
+    assert_eq!(
+        start(&[("ep-00000", at(3_600.0, 10, true))]),
+        (1, false),
+        "the newest is heard: the next one"
+    );
+    assert_eq!(
+        start(&[
+            ("ep-00002", at(900.0, 10, false)),
+            ("ep-00007", at(60.0, 20, false)),
+            ("ep-00009", at(3_600.0, 30, true)),
+        ]),
+        (7, true),
+        "two in progress: the last one listened to"
+    );
+    assert_eq!(
+        start(&[("ep-00004", at(3.0, 10, false))]),
+        (0, false),
+        "three seconds are an accidental tap, not a place"
+    );
+    assert_eq!(core.show_start("unknown"), ShowStart::default());
+    assert_eq!(server.accepted(), before, "asks the network nothing");
+}
+
 /// The server's copy and the device's mirror merge newest-wins, and a write the
 /// server has not seen is flagged `pending` (the panel says so instead of
 /// pretending the other device knows).
@@ -192,7 +247,7 @@ async fn the_newest_position_wins_and_a_pending_write_says_so() {
     );
     core.cache()
         .kv()
-        .set(KEY_PROGRESS, &mirror)
+        .set(&own_mirror(&core), &mirror)
         .expect("mirror");
     let merged = core.positions();
     assert_eq!(merged[EPISODE].seconds, 2_400);
@@ -213,7 +268,7 @@ async fn the_newest_position_wins_and_a_pending_write_says_so() {
     );
     core.cache()
         .kv()
-        .set(KEY_PROGRESS, &mirror)
+        .set(&own_mirror(&core), &mirror)
         .expect("mirror");
     assert_eq!(core.positions()[EPISODE].seconds, 1_200);
 
@@ -230,7 +285,7 @@ async fn the_newest_position_wins_and_a_pending_write_says_so() {
     );
     core.cache()
         .kv()
-        .set(KEY_PROGRESS, &mirror)
+        .set(&own_mirror(&core), &mirror)
         .expect("mirror");
     let finished = core.position(EPISODE).expect("it is remembered");
     assert!(finished.finished);
@@ -925,7 +980,7 @@ async fn a_scrolled_show_reads_its_copy_from_disk_once() {
     );
     core.cache()
         .kv()
-        .set(KEY_PROGRESS, &mirror)
+        .set(&own_mirror(&core), &mirror)
         .expect("mirror");
     let card = &core.episode_cards(BIG_SHOW, 100, 1)[0];
     assert_eq!(

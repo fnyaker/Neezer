@@ -324,6 +324,36 @@ class ShowModelTest {
         assertEquals("ep-00003", player.played[3].key)
     }
 
+    /**
+     * « Lire » picks the show up where the person left it, also far below the rows
+     * on screen, and says « Reprendre » then. Old: always the newest episode.
+     */
+    @Test
+    fun `the show starts where the person left it`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
+        service.cardsByIndex = (0 until 50).associateWith { episode("ep-%05d".format(it)) }
+            .toMutableMap()
+        service.startAnswer = uniffi.nz_ffi.ShowStartData(index = 37u, resumes = true)
+        val player = FakePodcastsPlayer()
+        val model = ShowModel(service, player, this, io = testIo(), writes = this)
+        model.load("show-1")
+        runCurrent()
+        assertTrue("the button says it resumes", model.state.value.resumes)
+
+        model.playAll()
+        runCurrent()
+        assertEquals(37, player.playedStart)
+        assertEquals(50, player.played.size)
+        assertEquals("show-1", player.playedContext)
+
+        // Heard to the end since: the button follows.
+        service.startAnswer = uniffi.nz_ffi.ShowStartData(index = 0u, resumes = false)
+        model.refreshStart()
+        runCurrent()
+        assertFalse(model.state.value.resumes)
+    }
+
     @Test
     fun `tapping the playing episode toggles instead of restarting`() = runTest {
         val service = FakePodcastService()

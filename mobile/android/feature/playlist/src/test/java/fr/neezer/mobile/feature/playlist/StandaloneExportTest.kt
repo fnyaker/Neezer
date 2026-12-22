@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import fr.neezer.mobile.designsystem.NzTheme
+import fr.neezer.mobile.feature.trackactions.LastChoices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
@@ -80,5 +81,33 @@ class StandaloneExportTest {
         val export = model.state.value!!
         assertEquals("album", export.target.kind)
         assertEquals("Discovery", export.name)
+    }
+
+    /** The formats and the service of the last export come back, while the server still has them. */
+    @Test
+    fun theLastChoicesComeBackWhileTheyAreOffered() {
+        val kept = mutableMapOf<String, String>()
+        val choices = object : LastChoices {
+            override fun read(name: String) = kept[name]
+            override fun keep(name: String, value: String) {
+                kept[name] = value
+            }
+        }
+        fun open() = ExportModel(service, FakeSharer(), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined, choices)
+            .apply { open(ExportTarget.album("12", "Discovery")) }
+        val first = open()
+        val plain = first.state.value!!
+        val other = plain.formats.first { it.id != plain.fmt }.id
+        first.flow.chooseFormat(other)
+        first.flow.chooseListFormat("txt")
+        val again = open().state.value!!
+        assertEquals(other to "txt", again.fmt to again.listFmt)
+
+        kept[LastChoices.EXPORT_AUDIO] = "gone"
+        kept[LastChoices.EXPORT_LIST] = "gone"
+        kept[LastChoices.EXPORT_SERVICE] = "gone"
+        val stale = open().state.value!!
+        assertEquals(plain.fmt to plain.listFmt, stale.fmt to stale.listFmt)
+        assertEquals(plain.service, stale.service)
     }
 }

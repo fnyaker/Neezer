@@ -1,5 +1,6 @@
 <script>
   import { confirmDialog } from "../lib/dialog.js";
+  import { filterField } from "../lib/fieldkeys.js";
   import { trackRef } from "../lib/trackkey.js";
   import { onMount, onDestroy } from "svelte";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, LEVEL_INFO } from "../lib/remote/mode.js";
@@ -807,6 +808,7 @@
   <div class="field setsearch">
     <Icon name="search" size={16} />
     <input
+      use:filterField={{ clear: true }}
       type="search"
       placeholder="Chercher un réglage…"
       aria-label="Chercher un réglage"

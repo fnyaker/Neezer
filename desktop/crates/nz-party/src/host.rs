@@ -77,6 +77,14 @@ pub const FIT_GOOD: usize = 8;
 /// it up (`HOST_KEY`). Its window is below the server's `PARTY_TTL` (30 min).
 pub const HOST_KEY: &str = "party.host";
 pub const RESUME_WINDOW: Duration = Duration::from_secs(25 * 60);
+/// A stall longer than this is announced (`hostrules.js#STALL_MS`): a hiccup is
+/// not worth stopping a room for.
+pub const STALL_MS: f64 = 400.0;
+/// The longest start an announced handover waits for (`HANDOVER_HOLD_MS`).
+pub const HANDOVER_HOLD_MS: f64 = 3_000.0;
+/// A move this close before the planned point IS the handover
+/// (`HANDOVER_EARLY_MS`); the same track minutes earlier is a skip.
+pub const HANDOVER_EARLY_MS: f64 = 1_500.0;
 
 // --- what the screen paints ---------------------------------------------------
 
@@ -116,8 +124,8 @@ pub struct HostStatus {
     pub listeners: Vec<Listener>,
     /// `(spread, rtt)` of this device's own clock estimate, milliseconds.
     pub clock: Option<(f64, f64)>,
-    /// The server forgot the party and the id could not be taken back: the link
-    /// the guests hold is dead, and the sheet says so.
+    /// The server forgot the party and somebody else holds its id: the party goes
+    /// on under a new link, and the sheet says to share it.
     pub lost: bool,
     /// The loops are running.
     pub active: bool,
@@ -277,6 +285,8 @@ pub struct Line {
     track: String,
     generation: u64,
     seen: bool,
+    /// Since when the player has meant to play without running, local ms.
+    stalled: Option<f64>,
 }
 
 impl Default for Line {
@@ -292,7 +302,18 @@ impl Line {
             track: String::new(),
             generation: 0,
             seen: false,
+            stalled: None,
         }
+    }
+
+    /// How long this player has wanted to play without running, ms
+    /// (`host.js`'s `stallSince`): `0` while it runs or is paused.
+    fn stalled_for(&mut self, stalled: bool, local_ms: f64) -> f64 {
+        if !stalled {
+            self.stalled = None;
+            return 0.0;
+        }
+        local_ms - *self.stalled.get_or_insert(local_ms)
     }
 
     /// One reading: `pos` seconds heard at `local_ms` of this device's clock.
@@ -303,6 +324,7 @@ impl Line {
             self.seen = true;
             self.track = track.to_owned();
             self.generation = generation;
+            self.stalled = None;
             self.fit.reset();
         }
         if reading.broke {
@@ -365,17 +387,41 @@ pub struct GapProbe {
     pub track: String,
     /// The server instant the handover was predicted for.
     pub predicted: f64,
-    /// Where the next track starts (its trimmed lead-in, 0 today).
+    /// Where the next track starts (its trimmed lead-in).
     pub start: f64,
     pub fade: bool,
 }
 
+/// Did the player reach `id` by the handover the guests were told to expect
+/// (`hostrules.js#announcedHandover`): the next track that was announced, at
+/// about the point it was announced for? Answers what was announced.
+fn announced_handover<'a>(
+    believed: Option<&'a PartyPublish>,
+    id: &str,
+    now: f64,
+) -> Option<&'a PartyNext> {
+    let believed = believed?;
+    let next = believed.next.as_ref()?;
+    let about_to = next.track.as_ref()?.id == id
+        && believed.playing
+        && believed.track.as_ref().is_some_and(|track| track.id != id);
+    let line = Timeline {
+        t: believed.t,
+        p: believed.p,
+        playing: true,
+    };
+    (about_to && now >= server_time_at(line, next.at) - HANDOVER_EARLY_MS).then_some(next)
+}
+
 /// The handover this player plans for the next track (`host.js#planNext`).
+/// `lead_in` is where the next track's trimmed voice starts, 0 when the trim is
+/// off or its bounds are unknown.
 pub fn next_plan(
     player: &nz_player::PlayerState,
     current: &Entry,
     gaps: &Gaps,
     fade: f64,
+    lead_in: f64,
 ) -> Option<PartyNext> {
     let next = player.next_entry()?;
     if !player.playing() || next.reference().is_none() {
@@ -395,10 +441,9 @@ pub fn next_plan(
         // Where in the CURRENT track the handover happens: the crossfade begins
         // that much before the end, a cut lands on it.
         at: (duration - fade).max(0.0),
-        // The next track's trimmed lead-in would go here; this build keeps its
-        // measured bounds private to `state.rs`, so a guest starts at 0 and the
-        // seam's crossfade hides the few milliseconds a trim would have removed.
-        start: 0.0,
+        // Where the host's trimmed voice will start: from 0, a guest played the
+        // silence the host skips and was late by it for the whole seam.
+        start: lead_in.max(0.0),
         fade,
         gap: gaps.get(fade),
     })
@@ -493,24 +538,48 @@ pub fn decide(tick: Tick<'_>) -> Decision {
             ..Decision::default()
         };
     }
+    let buffering = !running && snapshot.playing;
+    let now = local_ms + offset_ms;
+    let waited = line.stalled_for(buffering, local_ms);
+    let handover = announced_handover(believed, &snapshot.id, now);
+    let known = believed
+        .and_then(|publish| publish.track.as_ref())
+        .is_some_and(|track| track.id == snapshot.id);
+    // Held (`hostrules.js#hostPhase`): NOTHING goes out, and the guests carry on
+    // with what they have. Said at once, a rebuffer of 200 ms stopped the whole
+    // room, and so did every announced track change.
+    if buffering
+        && ((known && believed.is_some_and(|publish| publish.playing) && waited < STALL_MS)
+            || (handover.is_some() && waited < HANDOVER_HOLD_MS))
+    {
+        return Decision {
+            gap,
+            ..Decision::default()
+        };
+    }
     let position = if running {
         line.position_at(local_ms).unwrap_or(snapshot.heard)
+    } else if buffering && !known {
+        // Not carried yet: what is heard is still the PREVIOUS track's position,
+        // so the start the guests were told about, or the beginning.
+        handover.map_or(0.0, |next| next.start)
     } else {
         snapshot.heard
     };
-    let buffering = !running && snapshot.playing;
     let mut publish = PartyPublish {
         track: Some(snapshot.track.clone()),
         playing: running,
         buf: buffering,
-        t: local_ms + offset_ms,
+        t: now,
         p: position,
         xfade: if snapshot.fade > 0.0 && position < snapshot.fade {
             snapshot.fade
         } else {
             0.0
         },
-        next: snapshot.next.clone(),
+        // A stopped line announces nothing: the guests would start the next track
+        // of a host that is not moving towards it.
+        next: snapshot.next.clone().filter(|_| running),
         norm: snapshot.norm.to_owned(),
         hb: false,
     };
@@ -544,21 +613,18 @@ pub fn decide(tick: Tick<'_>) -> Decision {
             ..Decision::default()
         };
     }
-    // The handover this line announces: remember where it predicts the next
-    // track starts, so the gap can be measured when the player really gets there.
-    let announced = publish.next.as_ref().map(|next| GapProbe {
-        track: next
-            .track
-            .as_ref()
-            .map(|track| track.id.clone())
-            .unwrap_or_default(),
+    // The announced handover just happened: remember what was predicted, so the
+    // gap is measured once the line is fitted. Set at each publish instead, the
+    // probe named the NEXT track when this one's gap was due: it was never learnt.
+    let probe = handover.map(|next| GapProbe {
+        track: snapshot.id.clone(),
         predicted: server_time_at(previous.timeline(), next.at),
         start: next.start,
         fade: next.fade > 0.0,
     });
     Decision {
         publish: Some(publish),
-        probe: announced,
+        probe,
         gap,
         quick,
     }
@@ -573,6 +639,8 @@ struct Shared {
     cache: Mutex<Option<Cache>>,
     /// The address the link is built from (no trailing slash).
     server: Mutex<String>,
+    /// The account that hosts: what is remembered is only ITS party.
+    owner: Mutex<String>,
     clock: Mutex<Option<Arc<ServerClock>>>,
     /// The party's id, and its own route prefix.
     id: Mutex<String>,
@@ -637,6 +705,7 @@ impl Host {
                     runtime: Mutex::new(None),
                     cache: Mutex::new(None),
                     server: Mutex::new(String::new()),
+                    owner: Mutex::new(String::new()),
                     clock: Mutex::new(None),
                     id: Mutex::new(String::new()),
                     base: Mutex::new(String::new()),
@@ -660,12 +729,14 @@ impl Host {
         cache: Cache,
         runtime: tokio::runtime::Handle,
         server: String,
+        owner: String,
     ) -> Host {
         let host = Host::service();
         *host.shared.api.lock().expect("party poisoned") = Some(api);
         *host.shared.runtime.lock().expect("party poisoned") = Some(runtime);
         *host.shared.cache.lock().expect("party poisoned") = Some(cache);
         *host.shared.server.lock().expect("party poisoned") = server;
+        *host.shared.owner.lock().expect("party poisoned") = owner;
         host
     }
 
@@ -686,7 +757,8 @@ impl Host {
     /// (`hostbridge.js#RESUME_WINDOW`, below the server's own 30 minutes).
     pub fn saved_id(&self) -> Option<String> {
         let cache = self.shared.cache.lock().expect("party poisoned").clone()?;
-        Host::saved(&cache)
+        let owner = self.shared.owner.lock().expect("party poisoned").clone();
+        Host::saved(&cache, &owner)
     }
 
     fn ever_hosted(&self) -> bool {
@@ -696,12 +768,22 @@ impl Host {
             .expect("party poisoned")
             .as_ref()
             .and_then(|cache| cache.kv().get::<serde_json::Value>(HOST_KEY))
-            .is_some()
+            .is_some_and(|value| !value.is_null())
     }
 
-    /// The party this device remembers hosting, from the store alone.
-    pub fn saved(cache: &Cache) -> Option<String> {
+    /// The party this device remembers `owner` hosting, from the store alone.
+    ///
+    /// Another account's entry is dropped (`hostbridge.js#savedHost`): the server
+    /// opens a party under any free id for whoever asks, so the next account on
+    /// this device would host, unasked, for the first one's guests. An entry
+    /// written before owners were kept is still good.
+    pub fn saved(cache: &Cache, owner: &str) -> Option<String> {
         let value = cache.kv().get::<serde_json::Value>(HOST_KEY)?;
+        let whose = value.get("owner").and_then(serde_json::Value::as_str);
+        if whose.is_some_and(|whose| !whose.is_empty() && whose != owner) {
+            let _ = cache.kv().set(HOST_KEY, &serde_json::Value::Null);
+            return None;
+        }
         let id = value.get("id").and_then(serde_json::Value::as_str)?;
         let at = value.get("at").and_then(serde_json::Value::as_u64)?;
         let now = SystemTime::now()
@@ -714,11 +796,46 @@ impl Host {
         Some(id.to_owned())
     }
 
+    /// Pick up the party this device was hosting before it was closed
+    /// (`host.js#resumeHosting`): the one the server still has, else the
+    /// remembered id taken back with `{resume}`, so the link the guests hold keeps
+    /// working. `None` when there is nothing to pick up — or when somebody else
+    /// holds that id now: the party the server opened instead was not asked for,
+    /// so it is ended.
+    ///
+    /// The caller checks [`Host::should_ask`] first: a device that never hosted
+    /// asks nothing.
+    pub async fn resume(&self, api: &Api) -> Result<Option<String>, ApiError> {
+        let saved = self.saved_id();
+        if let Some(party) = api.party_mine().await?.party {
+            return Ok(Some(self.begin(&party)));
+        }
+        let Some(saved) = saved else {
+            return Ok(None);
+        };
+        let party = api.party_start(Some(&json!({ "resume": saved }))).await?;
+        if party.id == saved {
+            return Ok(Some(self.begin(&party)));
+        }
+        if let Err(error) = api.party_end(&party.id).await {
+            debug!(%error, "la party ouverte à la place n'a pas pu être fermée");
+        }
+        self.another_holds_it();
+        Ok(None)
+    }
+
     /// Adopt a party: its link and its guests for the sheet, the clock, the
     /// publish loop and the measure tick. Returns the link the guests open.
     ///
     /// The shell starts its own tick after this; the crate owns everything else.
     pub fn begin(&self, party: &Party) -> String {
+        let link = self.adopt(party);
+        self.open_loops(&party.id);
+        link
+    }
+
+    /// [`Host::begin`] without the loops, for the one that is already running.
+    fn adopt(&self, party: &Party) -> String {
         let server = self.server();
         let id = party.id.clone();
         let link = format!(
@@ -746,7 +863,6 @@ impl Host {
             status.active = true;
             status.error = None;
         });
-        self.open_loops(&id);
         self.remember(Some(&id));
         info!(%id, "écoute partagée : ce lecteur anime");
         link
@@ -822,8 +938,15 @@ impl Host {
         ) else {
             return;
         };
+        self.open_clock(&api, &runtime, id);
+        let this = self.clone();
+        runtime.spawn(async move { this.publish_loop(api).await });
+    }
+
+    /// The clock probes of one party, instead of the previous one's.
+    fn open_clock(&self, api: &Arc<Api>, runtime: &tokio::runtime::Handle, id: &str) {
         // The party's own base: the clock loop appends `/clock` itself.
-        let clock = ServerClock::open(Arc::clone(&api), runtime.clone(), format!("/party/{id}"));
+        let clock = ServerClock::open(Arc::clone(api), runtime.clone(), format!("/party/{id}"));
         if let Some(old) = self
             .shared
             .clock
@@ -833,8 +956,47 @@ impl Host {
         {
             old.stop();
         }
-        let this = self.clone();
-        runtime.spawn(async move { this.publish_loop(api).await });
+    }
+
+    /// The last thing an app that goes away with its music says
+    /// (`host.js#onPageHide`): the guests stop with it instead of playing on to
+    /// the end of the track. The party stays, and the next launch picks it up.
+    /// `None` when there is nothing to stop: nothing hosted, or nothing playing.
+    pub fn farewell(&self) -> Option<impl Future<Output = ()> + Send + use<>> {
+        if !self.running() {
+            return None;
+        }
+        let api = self.shared.api.lock().expect("party poisoned").clone()?;
+        let offset = self
+            .shared
+            .clock
+            .lock()
+            .expect("party poisoned")
+            .as_ref()
+            .and_then(|clock| clock.offset_ms())?;
+        let last = self
+            .shared
+            .believed
+            .lock()
+            .expect("party poisoned")
+            .clone()
+            .filter(|last| last.playing && last.track.is_some())?;
+        let id = self.id();
+        self.shutdown();
+        let now = local_ms() + offset;
+        let line = Belief::of(&last).timeline();
+        let body = PartyPublish {
+            track: last.track,
+            playing: false,
+            t: now,
+            p: position_at(line, now),
+            ..PartyPublish::default()
+        };
+        Some(async move {
+            if let Err(error) = api.party_publish(&id, &body).await {
+                debug!(%error, "adieu de l'écoute partagée");
+            }
+        })
     }
 
     /// Hand a publish to the network task: one in flight, and a write that
@@ -928,25 +1090,28 @@ impl Host {
         }
     }
 
-    async fn recover(&self, api: &Api, id: &str) {
+    async fn recover(&self, api: &Arc<Api>, id: &str) {
         match api.party_start(Some(&json!({ "resume": id }))).await {
             Ok(party) if party.id == id => {
                 // The server has no state at all: everything goes out again.
                 self.shared.believed.lock().expect("party poisoned").take();
                 *self.shared.last_sent.lock().expect("party poisoned") = None;
-                self.changed(|status| {
-                    status.active = true;
-                    status.lost = false;
-                });
+                self.changed(|status| status.active = true);
                 debug!("écoute partagée : partie reprise après un redémarrage");
             }
             Ok(party) => {
-                let _ = api.party_end(&party.id).await;
-                self.shutdown();
-                self.changed(|status| {
-                    status.lost = true;
-                    status.error = Some("Le serveur a redémarré et le lien a changé.".to_owned());
-                });
+                // Somebody else took the id: this party goes on under its new
+                // link (`host.js#recover`), and the sheet says to share it. Ended
+                // here, the host's music played on for nobody.
+                if self.stopped() {
+                    return;
+                }
+                self.adopt(&party);
+                let runtime = self.shared.runtime.lock().expect("party poisoned").clone();
+                if let Some(runtime) = runtime {
+                    self.open_clock(api, &runtime, &party.id);
+                }
+                self.changed(|status| status.lost = true);
             }
             Err(error) => {
                 debug!(%error, "reprise de l'écoute partagée");
@@ -966,7 +1131,8 @@ impl Host {
                     .duration_since(UNIX_EPOCH)
                     .map(|elapsed| elapsed.as_millis() as u64)
                     .unwrap_or(0);
-                let _ = kv.set(HOST_KEY, &json!({ "id": id, "at": at }));
+                let owner = self.shared.owner.lock().expect("party poisoned").clone();
+                let _ = kv.set(HOST_KEY, &json!({ "id": id, "at": at, "owner": owner }));
             }
             None => {
                 let _ = kv.set(HOST_KEY, &serde_json::Value::Null);

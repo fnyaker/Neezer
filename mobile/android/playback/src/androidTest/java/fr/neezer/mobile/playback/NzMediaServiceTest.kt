@@ -421,13 +421,16 @@ class NzMediaServiceTest {
         return answer as T
     }
 
-    /** Waits for a state, with the latch Media3 fires — never a sleep. */
+    /**
+     * Waits for a state, with the latch Media3 fires — never a sleep. The state is
+     * read in the turn that adds the listener: read before it, a change landing
+     * between the two was never heard (a focus loss, 20 s for a player already paused).
+     */
     private fun MediaController.awaitState(
         what: String,
         timeoutMs: Long = 20_000,
         predicate: (MediaController) -> Boolean,
     ): Boolean {
-        if (onMain { predicate(this) }) return true
         val latch = CountDownLatch(1)
         val listener =
             object : Player.Listener {
@@ -435,7 +438,10 @@ class NzMediaServiceTest {
                     if (predicate(this@awaitState)) latch.countDown()
                 }
             }
-        onMain { addListener(listener) }
+        onMain {
+            addListener(listener)
+            if (predicate(this)) latch.countDown()
+        }
         return try {
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         } finally {

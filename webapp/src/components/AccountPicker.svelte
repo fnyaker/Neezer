@@ -5,6 +5,7 @@
   // The list is windowed: an account can follow thousands of artists.
   import { onDestroy, onMount } from "svelte";
   import { api, failureCause } from "../lib/api.js";
+  import { filterField } from "../lib/fieldkeys.js";
   import { pollJob } from "../lib/jobpoll.js";
   import { toasts } from "../lib/stores.js";
   import { sheet, veil } from "../lib/motion.js";
@@ -173,7 +174,7 @@
     <div class="tools">
       <div class="searchbox">
         <Icon name="search" size={16} />
-        <input type="search" bind:value={q} placeholder="Filtrer" aria-label="Filtrer la liste" />
+        <input use:filterField type="search" bind:value={q} placeholder="Filtrer" aria-label="Filtrer la liste" />
       </div>
       {#if all.length}
         <span class="muted cnt">{onCount} / {all.length}</span>

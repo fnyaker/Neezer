@@ -3,44 +3,44 @@ package fr.neezer.mobile.feature.trackactions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
@@ -48,10 +48,13 @@ import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzNameKeyboard
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import uniffi.nz_ffi.PlaylistChoice
 
 /** The label the device test waits for. */
@@ -340,6 +343,7 @@ private fun CreateForm(
             onValue = onName,
             // A name is not a search: no magnifier (`PlaylistPicker.svelte`'s `.nameinput`).
             glyph = false,
+            onDone = { if (!busy) onCreate() },
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -363,6 +367,8 @@ private fun SearchField(
     label: String,
     onValue: (String) -> Unit,
     glyph: Boolean = true,
+    /** Set for a name: the keyboard's « Terminé » creates, as Enter on the web. */
+    onDone: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     // The web's `.searchbox` / `.nameinput`: a pill on the page's ground, a hairline.
@@ -386,6 +392,8 @@ private fun SearchField(
             singleLine = true,
             textStyle = Sillon.type.body.copy(color = colors.tx),
             cursorBrush = SolidColor(colors.acText),
+            keyboardOptions = if (onDone != null) NzNameKeyboard else NzSearchKeyboard,
+            keyboardActions = nzKeyboardActions(onDone),
             modifier = Modifier
                 .weight(1f)
                 .semantics { contentDescription = label },

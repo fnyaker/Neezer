@@ -71,6 +71,9 @@ pub struct HostNow {
     /// another phone sees no toast here, and without it a tap on a title that
     /// cannot play (YouTube unreachable, a dead track) seemed to do nothing.
     pub fault: Option<nz_remote::host::Fault>,
+    /// Where the queue came from (`state.context`), as the web publishes it: the
+    /// controller's lists mark the playlist or the album that is playing.
+    pub context: Option<nz_player::Context>,
 }
 
 /// What this module asks of the phone's player.
@@ -90,6 +93,13 @@ pub trait HostPlayer: Send + Sync {
     /// The queue's composition version (`Player::queue_version`).
     fn queue_version(&self) -> u64;
 
+    /// The process's player itself, when this adapter has one (a test's fake does
+    /// not): its queue crosses with every field the web's does, where a [`Row`]
+    /// has lost some, and the sound's settings are its own.
+    fn player(&self) -> Option<Arc<player::Player>> {
+        None
+    }
+
     /// Apply what a controller asked, through the app's ONE transport path.
     /// `tap_ns` is 0: the click happened on the other device, so this device has
     /// no tap instant to attribute.
@@ -105,7 +115,19 @@ pub(crate) struct Host {
     /// The queue version whose rows were last handed to the wire: the ONE thing
     /// that decides whether 4 000 rows are cloned.
     held_queue: std::sync::Mutex<u64>,
+    /// The settings last handed to the wire, and the steps since they were
+    /// compared with the device's.
+    held_settings: std::sync::Mutex<(Value, u32)>,
 }
+
+/// One change of a setting made on THIS phone reaches the controller within a
+/// second: compared every so many [`tick`](Host::tick)s, because a comparison
+/// reads them all from the store and nobody watches a switch 8 times a second.
+const SETTINGS_EVERY: u32 = 8;
+
+/// A seek stops this far from the end (`commands.js#runCommand`): landing on it
+/// ended the title instead of showing its last instant.
+const SEEK_END_S: f64 = 0.25;
 
 impl Host {
     /// The client of the session as it is NOW (see [`super::wire::Follow`]).
@@ -119,6 +141,20 @@ impl Host {
             player,
             api: super::wire::Follow::new(api),
             held_queue: std::sync::Mutex::new(0),
+            held_settings: std::sync::Mutex::new((Value::Null, 0)),
+        }
+    }
+
+    /// Hand the settings a controller sees to the wire when they changed — or
+    /// anyway (`again`), for a controller whose value this phone refused: its own
+    /// Réglages only snaps back on a new version.
+    fn hand_over_settings(&self, host: &RemoteHost, again: bool) {
+        let settings = super::settings::snapshot(&self.core, self.player.player().as_ref());
+        let mut held = lock(&self.held_settings);
+        held.1 = 0;
+        if again || held.0 != settings {
+            held.0 = settings.clone();
+            host.publish_settings(settings);
         }
     }
 
@@ -159,9 +195,9 @@ impl Host {
             runtime,
         );
         if self.hosted_before() {
-            // The settings a controller may change: published once here, so its
-            // own Réglages shows them instead of an empty card.
-            host.hand_over_settings(self.core.cache());
+            // The settings a controller may change: handed over here, so its own
+            // Réglages shows them from its first read.
+            self.hand_over_settings(&host, true);
         }
     }
 
@@ -178,7 +214,7 @@ impl Host {
     pub(crate) fn start(&self, runtime: tokio::runtime::Handle) {
         self.ensure(runtime);
         if let Some(host) = RemoteHost::get() {
-            host.hand_over_settings(self.core.cache());
+            self.hand_over_settings(&host, true);
             host.start();
         }
     }
@@ -196,11 +232,7 @@ impl Host {
         if let Some(host) = RemoteHost::get() {
             host.stop();
         }
-        let answer = super::wire::revoke_device(&self.api(), &self.device()).await;
-        if let Some(host) = RemoteHost::get() {
-            host.hand_over_settings(self.core.cache());
-        }
-        answer
+        super::wire::revoke_device(&self.api(), &self.device()).await
     }
 
     /// One foreground step: apply what a poll queued, then hand over what this
@@ -217,19 +249,19 @@ impl Host {
         // 1. What a controller asked, applied through the one transport path.
         let pending = host.drain_pending();
         let ran = pending.len();
-        let mut settings_changed = false;
+        let mut settings_asked = false;
         for item in pending {
             match item {
                 host::Pending::Command(command) => {
-                    let shuffle_now = self.player.now().shuffle;
-                    let command = name_the_moved_row(command, || {
-                        self.player
-                            .queue_rows()
-                            .into_iter()
-                            .map(|row| row.key)
-                            .collect()
-                    });
-                    self.player.apply(&core_commands(command, shuffle_now))
+                    let now = self.player.now();
+                    let keys = || self.entries().iter().map(|e| e.key().to_owned()).collect();
+                    match resolve_row(command, keys) {
+                        Some(command) => {
+                            let command = short_of_the_end(command, now.duration);
+                            self.player.apply(&core_commands(command, now.shuffle));
+                        }
+                        None => tracing::debug!("ligne disparue de la file : commande ignorée"),
+                    }
                 }
                 host::Pending::Setting { key, value } => {
                     // The crate does not decide what THIS build lends: the key
@@ -237,24 +269,29 @@ impl Host {
                     // same `check` Réglages uses. A refused write changes
                     // nothing, and the controller's card snaps back on its next
                     // read — the honest answer.
-                    if let Some(applied) = super::settings::apply(&self.core, &key, &value) {
-                        if let Err(error) = applied {
+                    let player = self.player.player();
+                    match super::settings::apply(&self.core, player.as_ref(), &key, &value) {
+                        Some(Ok(())) => {}
+                        Some(Err(error)) => {
                             tracing::debug!(key, %error, "réglage de télécommande refusé");
                         }
-                        settings_changed = true;
-                    } else {
-                        tracing::debug!(key, "réglage non prêté, ignoré");
+                        None => tracing::debug!(key, "réglage non prêté, ignoré"),
                     }
+                    settings_asked = true;
                 }
                 host::Pending::Ignored(op) => {
                     tracing::debug!(op, "commande de contrôle ignorée");
                 }
             }
         }
-        if settings_changed {
-            host.hand_over_settings(self.core.cache());
+        let due = {
+            let mut held = lock(&self.held_settings);
+            held.1 += 1;
+            held.1 >= SETTINGS_EVERY
+        };
+        if settings_asked || due {
+            self.hand_over_settings(&host, settings_asked);
         }
-        host.note_applied(ran);
         // 2. What this player is doing: the queue first when it moved, then the
         // state that describes it, so the two never travel out of step.
         let version = self.player.queue_version();
@@ -262,13 +299,36 @@ impl Host {
             let mut held = lock(&self.held_queue);
             if *held != version {
                 *held = version;
-                let rows = self.player.queue_rows();
-                let entries: Vec<Arc<nz_player::Entry>> =
-                    rows.iter().map(entry_of).map(Arc::new).collect();
-                host.hand_over_queue(version, &entries);
+                host.hand_over_queue(version, &self.entries());
             }
         }
         host.publish_state(published(self.player.now()));
+        // Last: the ack leaves with the state the commands made, never before.
+        host.note_applied(ran);
+    }
+
+    /// The queue as it crosses: the player's own entries, else its rows'.
+    fn entries(&self) -> Vec<Arc<nz_player::Entry>> {
+        match self.player.player() {
+            Some(player) => player.queue_entries(),
+            None => self
+                .player
+                .queue_rows()
+                .iter()
+                .map(entry_of)
+                .map(Arc::new)
+                .collect(),
+        }
+    }
+}
+
+/// A `seek` that stops short of the end ([`SEEK_END_S`]).
+fn short_of_the_end(command: WireCommand, duration: f64) -> WireCommand {
+    match command {
+        WireCommand::Seek { args } if duration > 0.0 => {
+            WireCommand::seek(args.t.clamp(0.0, (duration - SEEK_END_S).max(0.0)))
+        }
+        other => other,
     }
 }
 
@@ -285,11 +345,9 @@ fn published(now: HostNow) -> Published {
         repeat: now.repeat,
         status: now.status,
         track: now.current.as_ref().map(slim_track),
-        // The phone's player does not keep a `Context` in its snapshot (a Flow
-        // or a radio's seed): the field goes out empty, which the server treats
-        // as "no context" and the controller's screen ignores. The desktop sends
-        // its own; nothing else in the protocol depends on it.
-        context: None,
+        context: now
+            .context
+            .and_then(|context| serde_json::to_value(context).ok()),
         fault: now.fault,
     }
 }
@@ -360,10 +418,11 @@ pub(crate) fn entry_of(row: &Row) -> nz_player::Entry {
     entry.local = (row.source == "local").then_some(true);
     entry.source = (row.source == "youtube").then(|| row.source.clone());
     entry.unavailable = row.unavailable.then_some(true);
+    entry.explicit = row.explicit.then_some(true);
     if !row.artists.is_empty() {
         entry.artist = Some(nz_player::EntryArtist {
             id: None,
-            deezer_id: None,
+            deezer_id: row.artist_refs.first().map(|artist| artist.id.clone()),
             name: row.artists.clone(),
             role: None,
         });
@@ -379,33 +438,46 @@ pub(crate) fn entry_of(row: &Row) -> nz_player::Entry {
     entry
 }
 
-/// A `move` names its row by index AND key, because the controller's view may be
-/// behind (`commands.js#runCommand`): the row is looked up by its key, and `to`
-/// (an index in the caller's view) is carried over by however far the row itself
-/// moved, as the desktop host does. `keys` is read only for a move that names a
-/// row, so an ordinary command never clones the queue (MOBILERS06-04).
-pub(crate) fn name_the_moved_row(
+/// Where the row a command names is NOW (`commands.js#resolveIndex`): the
+/// controller's view may be behind (a Flow top-up, the owner's own edit), so a
+/// row travels by index AND key — the index while it still holds that key, else
+/// the nearest row that does, else `None`: a jump to the wrong title, or another
+/// title taken out of the queue, is worse than nothing. A `move`'s destination is
+/// carried over by however far the row itself moved. `keys` is read only for a
+/// command that names a row, so an ordinary one never walks the queue
+/// (MOBILERS06-04).
+pub(crate) fn resolve_row(
     command: WireCommand,
     keys: impl FnOnce() -> Vec<String>,
-) -> WireCommand {
+) -> Option<WireCommand> {
     use nz_player::Command as Wire;
-    let Wire::Move { mut args } = command else {
-        return command;
+    let (i, id) = match &command {
+        Wire::Jump { args } | Wire::RemoveAt { args } => (args.i, args.id.as_deref()),
+        Wire::Move { args } => (args.i, args.id.as_deref()),
+        _ => return Some(command),
     };
-    let Some(id) = args.id.clone().filter(|id| !id.is_empty()) else {
-        return Wire::Move { args };
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+        return Some(command);
     };
+    // An older controller names a title by its Deezer number.
+    let id = nz_player::migrate_key(id);
     let keys = keys();
-    let named = |at: usize| keys.get(at) == Some(&id);
-    let at = args.i.max(0) as usize;
-    if !named(at)
-        && let Some(found) = keys.iter().position(|key| *key == id)
-    {
-        let to = args.to + (found as i64 - args.i);
-        args.i = found as i64;
-        args.to = to.clamp(0, keys.len() as i64 - 1);
-    }
-    Wire::Move { args }
+    let at = keys
+        .iter()
+        .enumerate()
+        .filter(|(_, key)| **key == id || nz_player::migrate_key(key) == id)
+        .map(|(at, _)| at as i64)
+        .min_by_key(|at| (at - i).abs())?;
+    Some(match command {
+        Wire::Jump { .. } => Wire::jump_named(at as usize, keys[at as usize].clone()),
+        Wire::RemoveAt { .. } => Wire::remove_named(at as usize, keys[at as usize].clone()),
+        Wire::Move { mut args } => {
+            args.to = (args.to + at - args.i).clamp(0, keys.len() as i64 - 1);
+            args.i = at;
+            Wire::Move { args }
+        }
+        other => other,
+    })
 }
 
 /// A command that came over the wire, as this player's own commands.

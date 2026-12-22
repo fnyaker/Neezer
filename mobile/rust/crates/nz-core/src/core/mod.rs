@@ -26,10 +26,11 @@
 //!   it to a Flow at once — and `nz-api` opens its connections on a runtime task
 //!   (`send_off_caller`), never on that thread (docs/agents/mobile.md, *Pitfalls*).
 
-mod covers;
+pub(crate) mod covers;
 mod error;
 mod meter;
 mod platform;
+mod reach;
 mod server;
 mod session;
 mod url;
@@ -161,6 +162,8 @@ pub struct Core {
     online: AtomicBool,
     network: RwLock<NetworkState>,
     foreground: AtomicBool,
+    /// When an unreachable server was last asked again (`reach.rs`).
+    asked_again: Mutex<Option<std::time::Instant>>,
     sinks: Mutex<Vec<Arc<dyn SessionSink>>>,
     /// Shared (`Arc`) so a background task the core starts — the playlist
     /// list's debounced refresh and its offline warm (`library/life.rs`) —
@@ -189,6 +192,9 @@ pub struct Core {
     /// its `playlists` store: one memo, one shared request, a debounced refresh
     /// after a write, a focus refresh and the offline warm (`library/life.rs`).
     playlist_list: Arc<crate::library::ListLife>,
+    /// The account whose podcast positions were pulled since it signed in
+    /// (`podcastProgress.js#synced`, which `onOwnerChange` resets).
+    pub(crate) positions_pulled: Mutex<Option<String>>,
 }
 
 /// The starred set as the server last said it, and the hearts flipped since.
@@ -256,6 +262,7 @@ impl Core {
             online: AtomicBool::new(true),
             network: RwLock::new(NetworkState::Wifi { metered: false }),
             foreground: AtomicBool::new(false),
+            asked_again: Mutex::new(None),
             sinks: Mutex::new(Vec::new()),
             meter: Arc::new(Meter::new()),
             lists: Registry::new(),
@@ -264,6 +271,7 @@ impl Core {
             write_lanes: Default::default(),
             liked: RwLock::new(Liked::default()),
             playlist_list: Arc::default(),
+            positions_pulled: Mutex::new(None),
         };
 
         // The server the person configured survives a restart (rule 7): the
@@ -284,6 +292,7 @@ impl Core {
                 // visible or playable until `/api/me` answered.
                 if let Some(me) = core.remembered_me(&origin, &api) {
                     api.set_owner(Some(me.user.id.as_str().to_owned()));
+                    core.adopt_positions(me.user.id.as_str());
                     *core.me.write().unwrap_or_else(|err| err.into_inner()) = Some(me);
                 }
                 *core.api.write().unwrap_or_else(|err| err.into_inner()) = Some(api);
@@ -320,13 +329,16 @@ impl Core {
         if !self.is_online() {
             return Err(CoreError::Offline);
         }
-        self.api
+        let api = self
+            .api
             .read()
             .unwrap_or_else(|err| err.into_inner())
             .clone()
             .ok_or_else(|| CoreError::Invalid {
                 detail: "Aucun serveur n'est configuré".to_owned(),
-            })
+            })?;
+        reach::ask_again(&api, &self.asked_again);
+        Ok(api)
     }
 
     /// The session cookie jar, for a caller that must clear it (logout).

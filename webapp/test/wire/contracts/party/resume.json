@@ -1,0 +1,73 @@
+{
+  "action": "party/resume",
+  "web": "webapp/src/App.svelte:542 startPartyResume → hostbridge.js:79 maybeResumeHosting → api.partyMine → host.js:80 resumeHosting → api.partyStart({resume})",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/party/{id}/clock",
+    "/api/a",
+    "/api/b",
+    "/api/c",
+    "/api/d",
+    "/api/e",
+    "/api/f",
+    "/api/g",
+    "/api/h",
+    "/api/i",
+    "/api/j",
+    "/api/k",
+    "/api/l",
+    "/api/m",
+    "/api/n",
+    "/api/o",
+    "/api/q",
+    "/api/r",
+    "/api/s",
+    "/api/t",
+    "/api/u",
+    "/api/v",
+    "/api/w",
+    "/api/x",
+    "/api/y",
+    "/api/z",
+    "/api/pl",
+    "/api/po",
+    "/api/pr"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/party/mine",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/party",
+      "q": {},
+      "b": [
+        "resume"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/party/00000000000000000000000000000001/state",
+      "q": {},
+      "b": [
+        "playing",
+        "track"
+      ],
+      "h": {}
+    }
+  ]
+}

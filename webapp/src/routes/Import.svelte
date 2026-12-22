@@ -187,6 +187,16 @@
     if (e.key === "Enter") start();
   }
 
+  // A recognised link pasted into the empty field starts at once: there is
+  // nothing else to do with it here. Typed by hand, it waits for « Importer ».
+  function onPaste(e) {
+    const found = playlistLink(e.clipboardData?.getData("text"));
+    if (!found || link.trim()) return;
+    e.preventDefault();
+    link = found.url;
+    start();
+  }
+
   function artists(line) {
     return (line.artists || []).join(", ");
   }
@@ -205,6 +215,7 @@
         placeholder="https://open.spotify.com/playlist/…"
         bind:value={link}
         on:keydown={onKey}
+        on:paste={onPaste}
         aria-label="Lien de la playlist"
       />
       <button class="pill go" on:click={start} disabled={!link.trim() || starting}>

@@ -637,7 +637,9 @@ two library leaves had no search or sort at all.
 - **What UniFFI writes in Kotlin**: enum variants are SCREAMING_CASE (`Quality.OPUS320`, never `Opus320`), and every
   object already has a `close()`; exporting a Rust method of that name is « Conflicting overloads » (run 50860705962:
   five jobs red at once). `mobile/tools/kotlin-local.sh` shows both in 4 min, before CI does in 15.
-- The episode-position mirror (`podcast.progress` in kv) is read-modify-write: it has ONE writer,
+- The episode-position mirror is ONE MAP PER ACCOUNT (`podcast.progress/<owner>` in kv, `Core::episode_mirror`):
+  one map for the phone resumed B at A's place. An episode left playing through a sign-out stays its
+  listener's (`Reports::follow`), never POSTed under the next account. It is read-modify-write: ONE writer,
   the player worker. « Marquer comme écouté » goes through `Job::MarkEpisode`
   (`Player::mark_episode`), never a second writer from the screens; same body as the web's
   `POST /api/podcast/progress` (contract `podcasts/mark-heard`).
@@ -3124,6 +3126,30 @@ and `fmt --check` clean; `nz-audio`'s own suite plus its new `tests/readahead.rs
   45 s title under the next row's index**; the next launch resumed 44 s into a title. The clock is
   stored only when the engine's `current_id` is that row, else 0.
 
+- **A press is older than nothing** (2026-12-21, « en skippant, ça revient sur un son d'avant »).
+  Every place that hears of a skip late must know it is late:
+  - *Engine news.* `command()` moves the machine at once, its action waits for the worker, and a
+    `Started`/`Ended`/`Error` already queued is about the sound from BEFORE the press.
+    `Machine.presses_waiting` (counted under the machine's lock) says so and nothing moves: before,
+    « Suivant, Précédent » over a loading title came back onto it. `load` opens only the row the
+    machine names, and a skip over a row still opening cancels that open (`Engine::cancel_load`).
+  - *The screens* are told by the press itself (`emit_change` at the end of `command()`; it never
+    waits, a busy deliverer picks the change up), not by the worker after a burst's 300 ms settle
+    or a refill's round trip: two quick swipes back both left from the same stale index.
+  - *The cover strip* commands only after a FINGER moved it (the web's `gestured`): a second
+    « Suivant » cancels the first slide on the page in between, and that settled page was sent as
+    a `Jump` back.
+  - *The next title's preload* is not started while a newer press waits: 20 « Suivant » asked for
+    16 to 21 streams of titles flown over, now 3; and it could replace the very open that press was
+    about to adopt, so the title left behind went on under the new one's name.
+  - *The remote* waits for its LAST command's `ack`, not the first's.
+  - *A fade asked twice* goes on: `current_id()` still names the title left behind until the mixer's
+    next buffer, so `load` can ask `fade_out_current` again right after the press did. The mixer read
+    the second as « nothing playing » and cut the fade to 60 ms (« Précédent »: 22 to 36 runs in 100;
+    « Suivant » twice: always); it now ignores it while the first runs.
+  - *A pending load of the title HEARD* (a seek) is not a title still opening: the next one, already
+    decoded, is kept and played, not asked for again.
+  Held by `player/tests/burst.rs` (seeded, `NZ_BURST_SEED` replays one) and `CoverStageSkipTest`.
 - **A manual skip plays the voice the preload already decoded.** `load` used to always call
   `engine.load`, which throws the preloaded voice away and re-opens the source: a tap on « suivant »
   paid exactly what `preload_next` had just paid. When the row is the preloaded one, at its own
@@ -4963,9 +4989,7 @@ player and is only READ here.
 - **Unsubscribing re-reads `/api/podcasts`** (1 extra request, an admin gesture): `nz-api`'s typed
   `DELETE` drops the body that says how many archived episodes were kept, and the list is the
   screen's truth.
-- **`position()` reads MB3b's mirror through the key `podcast.progress`** — `player/mod.rs` does not
-  re-export `listen::KEY_PROGRESS` and this lot may not edit that file; the literal lives in
-  `podcasts::KEY_PROGRESS` with a test that a stored position round-trips through it.
+- **`position()` reads the player's mirror through `Core::episode_mirror`**, its only door.
 - **The transcript cache is one file per episode**, capped at the SPA's 50 pages / 5 MB / 4 per episode,
   but evicting WHOLE episodes oldest-first (a partly-cached episode goes as one) instead of single
   pages: the same three caps, a bounded file count, and a page key still includes its offset.
@@ -11128,3 +11152,18 @@ refused page, extra `GET /api/podcasts` after unsubscribe); the progress test sa
 - **A job's start is followed by ONE read whatever its answer says** (`pollImports(force = true)`): an import refused at once is only seen by that read.
 - **A store can be loaded by an earlier page** (`/transcribe/settings`): a bench waits on what is painted, not on a request that may never leave.
 - Kotlin of this lot was not compiled here (CI's mobile job is its first compile).
+
+## Review fixes (2026-12-21)
+
+- **A new `ListWindow` starts empty**: over a list that shrinks, call `NzPrimeWindow` before the `LazyColumn`, or one frame of `pending-<i>` keys blinks the whole page instead of moving the rows up.
+- **Close a preview's stream before its `MediaPlayer`, and never `release()` on the main thread** (a decoder blocked in `readAt` holds it up to 20 s); in a listener, scroll under `collectLatest`: a finger cancels the scroll, which ends a plain `collect`.
+
+## Compose gives the magnifier key no default (2026-12-22)
+
+A bare `BasicTextField` with `ImeAction.Search` keeps the focus and the keyboard (`KeyboardsTest`):
+such a field takes `NzSearchKeyboard` and `nzKeyboardActions()`.
+
+## A show's « Lire » starts at `Core::show_start`, never at row 0 (2026-12-22)
+
+The web's `podcastProgress.js#whereToStart` is the same rule: change both. `episode_cards` answers
+200 rows at most, so a whole show is queued page by page.

@@ -28,11 +28,11 @@ fn state_of(body: &str) -> PartyState {
 #[test]
 fn a_chunk_is_fetched_from_the_route_the_server_registers() {
     assert_eq!(
-        chunk_path("b3VGv0dTkz3Wq7nH_Z1pQA", "3000001", 7),
+        chunk_path("b3VGv0dTkz3Wq7nH_Z1pQA", "3000001", 7, false, 48_000),
         "/party/b3VGv0dTkz3Wq7nH_Z1pQA/chunk/3000001/7?f=opus&sr=48000"
     );
     // What the server's route takes: the index BEFORE the `?`, the options after.
-    let path = chunk_path("p1", "3000001", 3);
+    let path = chunk_path("p1", "3000001", 3, false, 96_000);
     let (route, query) = path.split_once('?').expect("a query");
     assert!(route.ends_with("/chunk/3000001/3"), "{route}");
     assert_eq!(query, "f=opus&sr=48000");
@@ -42,8 +42,8 @@ fn a_chunk_is_fetched_from_the_route_the_server_registers() {
     );
     // An id that needs escaping is escaped in the PATH, never in the options.
     assert_eq!(
-        chunk_path("p 1", "a/b", 0),
-        "/party/p%201/chunk/a%2Fb/0?f=opus&sr=48000"
+        chunk_path("p 1", "a/b", 0, true, 44_100),
+        "/party/p%201/chunk/a%2Fb/0?f=flac&sr=44100"
     );
 }
 
@@ -697,4 +697,186 @@ impl Drop for PartyBench {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// When a chunk is asked again, number for number (`guest.js#load`): `Retry-After`
+/// was ignored and a chunk past the end asked for every two seconds.
+#[test]
+fn a_missing_chunk_is_asked_again_when_the_page_would() {
+    use crate::guest::{Miss, miss_of};
+    use nz_api::ApiError;
+    let http = |status, retry_after| ApiError::Http {
+        status,
+        message: String::new(),
+        code: None,
+        retry_after,
+    };
+    let seconds = |error: ApiError| match miss_of(&error) {
+        Miss::Later(seconds, _) => Some(seconds),
+        Miss::End => None,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(seconds(http(404, None)), None);
+    assert_eq!(seconds(http(503, Some(7))), Some(7));
+    assert_eq!(seconds(http(503, None)), Some(2));
+    assert_eq!(seconds(ApiError::Busy { retry_after: 5 }), Some(5));
+    assert_eq!(seconds(ApiError::Offline), Some(2));
+    assert_eq!(seconds(http(502, None)), Some(3));
+}
+
+/// The next track's first chunks are in hand before it starts, and an hour-long
+/// episode never piles up in memory (`engine.js#NEXT_PRELOAD`, `MAX_BUFFERS`).
+#[test]
+fn the_wanted_chunks_are_the_playheads_and_the_next_tracks_head() {
+    let state = |p: f64| {
+        state_of(&format!(
+            r#"{{"id":"p","host":"h","live":true,"playing":true,"now":1000,
+                "track":{{"id":"long","title":"L","duration":3600}},
+                "anchor":{{"t":1000,"p":{p}}},
+                "next":{{"track":{{"id":"after","title":"A","duration":180}},
+                         "at":3597,"start":0,"fade":3,"gap":0}}}}"#
+        ))
+    };
+    let wanted = |p| crate::guest::wanted_chunks(&state(p), 1_000.0);
+    let long = |chunk| ("long".to_owned(), chunk);
+    assert_eq!(wanted(601.0), (100..=104).map(long).collect::<Vec<_>>());
+    let near = wanted(3_575.0);
+    assert!(near.contains(&("after".to_owned(), 0)), "{near:?}");
+    assert!(near.len() <= 8, "{near:?}");
+}
+
+/// The host's life across a relaunch, against the REAL server (P2, P7, P8): the
+/// remembered id is taken back, a party whose id somebody else holds goes on
+/// under a new link, and the guests are told when the music goes away.
+///
+/// One test: the host is a process-wide service.
+#[test]
+fn a_host_comes_back_moves_on_and_says_goodbye() {
+    use crate::host::{HOST_KEY, Host};
+    use std::sync::Arc;
+    let Some(bench) = PartyBench::start() else {
+        println!("no server: skipped");
+        return;
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let user = |name: &str, password: &str| {
+        let (api, _) = bench.client();
+        runtime.block_on(api.login(name, password)).expect("login");
+        Arc::new(api)
+    };
+    let (api, other) = (user("bench", "Bench1"), user("other", "Other1"));
+    let dir = std::env::temp_dir().join(format!("nz-party-host-{}", std::process::id()));
+    let cache = nz_cache::Cache::open(&dir).expect("a store");
+    let attach = |owner: &str| {
+        Host::attach(
+            Arc::clone(&api),
+            cache.clone(),
+            runtime.handle().clone(),
+            "http://neezer.test/music/".to_owned(),
+            owner.to_owned(),
+        )
+    };
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "jamais : {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let playing = crate::host::Snapshot {
+        id: bench.track("a").id,
+        track: nz_model::PartyTrack {
+            id: bench.track("a").id,
+            title: "Click A".to_owned(),
+            duration: 60.0,
+            ..Default::default()
+        },
+        carries: true,
+        playing: true,
+        duration: 60.0,
+        norm: "off",
+        generation: 1,
+        ..Default::default()
+    };
+    let started = std::time::Instant::now();
+    let play = |host: &Host| {
+        let mut now = playing.clone();
+        now.heard = started.elapsed().as_secs_f64();
+        host.tick(Some(&now));
+    };
+
+    // Hosting, then the app is killed and the server restarts.
+    let host = attach("bench");
+    let first = runtime.block_on(api.party_start(None)).expect("a party");
+    let link = host.begin(&first);
+    assert_eq!(link, format!("http://neezer.test/music/party/{}", first.id));
+    host.shutdown();
+    runtime
+        .block_on(api.party_end(&first.id))
+        .expect("forgotten");
+
+    // Another account on this device does not resume it, nor ever will.
+    let kept = cache.kv().get::<serde_json::Value>(HOST_KEY).expect("kept");
+    assert_eq!(Host::saved(&cache, "other"), None);
+    assert_eq!(Host::saved(&cache, "bench"), None, "dropped for good");
+    cache.kv().set(HOST_KEY, &kept).expect("put back");
+
+    // The relaunch takes the SAME id back: the guests' link works again.
+    let host = attach("bench");
+    assert_eq!(
+        runtime.block_on(host.resume(&api)).expect("a resume"),
+        Some(link)
+    );
+    assert_eq!(host.id(), first.id);
+
+    // The server forgets it while it is hosted, and somebody else takes the id.
+    let taken = serde_json::json!({ "resume": first.id });
+    runtime
+        .block_on(api.party_end(&first.id))
+        .expect("forgotten");
+    let theirs = runtime
+        .block_on(other.party_start(Some(&taken)))
+        .expect("taken");
+    assert_eq!(theirs.id, first.id);
+    wait("la party continue sous un autre lien", &|| {
+        play(&host);
+        host.status().lost
+    });
+    let moved = host.id();
+    assert_ne!(moved, first.id);
+    assert!(host.running() && host.status().link.ends_with(&moved));
+
+    // It really goes on: the new party's guests hear the track.
+    let state = |id: &str| runtime.block_on(api.party_state(id, None, None, None));
+    wait("le titre est publié sur la nouvelle party", &|| {
+        play(&host);
+        state(&moved).is_ok_and(|state| state.playing)
+    });
+    assert!(host.status().lost, "the notice outlives the next publish");
+
+    // The app goes away with its music: they stop with it.
+    let farewell = host.farewell().expect("something was playing");
+    runtime.block_on(farewell);
+    let stopped = state(&moved).expect("the party stays");
+    assert!(!stopped.playing && stopped.track.is_some());
+    assert!(host.farewell().is_none(), "said once");
+
+    // A relaunch whose id somebody else holds opens nothing in its name.
+    runtime.block_on(api.party_end(&moved)).expect("ended");
+    cache.kv().set(HOST_KEY, &kept).expect("the taken id");
+    let host = attach("bench");
+    assert_eq!(
+        runtime.block_on(host.resume(&api)).expect("an answer"),
+        None
+    );
+    let mine = runtime.block_on(api.party_mine()).expect("mine");
+    assert!(mine.party.is_none(), "the party opened instead was ended");
+    assert_eq!(host.saved_id(), None);
+    host.shutdown();
+    drop(cache);
+    let _ = std::fs::remove_dir_all(dir);
 }

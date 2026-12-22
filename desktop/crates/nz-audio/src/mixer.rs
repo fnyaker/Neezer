@@ -999,10 +999,17 @@ impl Mixer {
             old.stop();
         }
         let fade = self.settings.fade();
-        let wanted = fade.enabled && fade.on_skip;
         let ms = fade.overlap_seconds(true) * 1_000.0;
+        let wanted = fade.enabled && fade.on_skip && ms > crossfade::SKIP_CUT_SECONDS * 1_000.0;
+        // Asked again before anything was installed (the load reads the press
+        // before the buffer that applies it, or a second press): what leaves is
+        // already leaving on this very ramp, and the row that comes still rises
+        // under it. Read as « nothing playing », it hurried the fade to a cut.
+        if wanted && self.current.is_none() && self.skip_in_ms.is_some() && !self.transport.silent()
+        {
+            return;
+        }
         let soft = wanted
-            && ms > crossfade::SKIP_CUT_SECONDS * 1_000.0
             && self.started
             && !self.transport.silent()
             && self
@@ -1854,6 +1861,39 @@ mod tests {
             0,
             "it is no longer current"
         );
+        for _ in 0..48_000 {
+            b.push(&[0.9, 0.9]);
+        }
+        cmds.push(MixerCmd::InstallCurrent(Some(b_consumer)))
+            .unwrap();
+        mixer.render(&mut out);
+        let rest = buffers_with_old(&mut mixer, &mut a);
+        assert!(
+            (75..=82).contains(&rest),
+            "the old voice faded for {rest} more buffers, not the remaining 0.79 s"
+        );
+        assert_eq!(mixer.shared.current_generation(), 2);
+    }
+
+    /// **Asked twice, the fade goes on.** A press fades the old voice out; the
+    /// load that follows, or a second press before anything opened, asks again.
+    /// There is no current voice left to fade, and that used to read as « nothing
+    /// to soften »: the voice leaving was hurried to the 60 ms cut.
+    #[test]
+    fn a_second_fade_out_does_not_cut_the_first() {
+        let (_shared, mut mixer, mut cmds, mut a, mut b, b_consumer) = skip_rig(1.0);
+        feed(&mut a, 4_800);
+        let mut out = vec![0.0f32; 480 * 2];
+        mixer.render(&mut out);
+        // In the same buffer (the load right behind the press)…
+        cmds.push(MixerCmd::FadeOutCurrent).unwrap();
+        cmds.push(MixerCmd::FadeOutCurrent).unwrap();
+        for _ in 0..20 {
+            feed(&mut a, 480);
+            mixer.render(&mut out);
+        }
+        // … and later (the second press).
+        cmds.push(MixerCmd::FadeOutCurrent).unwrap();
         for _ in 0..48_000 {
             b.push(&[0.9, 0.9]);
         }

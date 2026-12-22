@@ -528,7 +528,16 @@ impl HostPlayer for FfiPlayer {
                 .current
                 .map(|now| row_of(now, snapshot.index.unwrap_or(0))),
             fault: lock(&self.faults).recent(std::time::Instant::now()),
+            context: snapshot.context_kind.map(|kind| core_player::Context {
+                kind,
+                id: snapshot.context_id,
+                title: None,
+            }),
         }
+    }
+
+    fn player(&self) -> Option<Arc<core_player::Player>> {
+        self.player.player().cloned()
     }
 
     fn queue_rows(&self) -> Vec<nz_core::lists::Row> {

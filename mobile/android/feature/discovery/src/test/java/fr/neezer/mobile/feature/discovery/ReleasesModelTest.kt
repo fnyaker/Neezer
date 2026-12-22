@@ -150,11 +150,11 @@ class ReleasesModelTest {
 
     /**
      * « Ajouter aux favoris » (`favoriteGroup`): the heart fills before the
-     * write lands, ONE write with the album's own facts, and a second tap on a
-     * saved release sends nothing (the web disables it).
+     * write lands, ONE write with the album's own facts, and a second tap takes
+     * it back (a wrong tap had no way back but the album's page).
      */
     @Test
-    fun aReleaseIsFavouritedOnceAndAtOnce() = runTest {
+    fun aReleasesHeartAnswersAtOnceAndBothWays() = runTest {
         val (model, service, _) = harness()
         model.load()
         advanceUntilIdle()
@@ -162,13 +162,18 @@ class ReleasesModelTest {
 
         model.favoriteGroup(group)
         assertTrue("501" in model.state.value.saved)
-        model.favoriteGroup(group)
         advanceUntilIdle()
 
         assertEquals(1, service.favorited.size)
         assertEquals("Le matin", service.favorited[0].title)
         assertEquals("Ascenseur", service.favorited[0].artist)
         assertTrue("501" in model.state.value.saved)
+
+        model.favoriteGroup(group)
+        assertFalse("501" in model.state.value.saved)
+        advanceUntilIdle()
+        assertEquals(listOf("501"), service.unfavorited.map { it.key })
+        assertEquals(1, service.favorited.size)
     }
 
     /**
@@ -182,9 +187,9 @@ class ReleasesModelTest {
         val service = FakeDiscoveryService()
         val gate = CompletableDeferred<Unit>()
         val gated = object : DiscoveryService by service {
-            override suspend fun favoriteRelease(release: uniffi.nz_ffi.ReleaseRowData) {
+            override suspend fun favoriteRelease(release: uniffi.nz_ffi.ReleaseRowData, on: Boolean) {
                 gate.await()
-                service.favoriteRelease(release)
+                service.favoriteRelease(release, on)
             }
         }
         val page = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))

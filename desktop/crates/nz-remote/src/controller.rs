@@ -68,6 +68,9 @@ pub const RETRY_MAX: Duration = Duration::from_millis(8000);
 pub const STATE_TIMEOUT: Duration = Duration::from_millis(6000);
 pub const QUEUE_TIMEOUT: Duration = Duration::from_millis(10_000);
 pub const CMD_TIMEOUT: Duration = Duration::from_millis(6000);
+/// A drag on the seek bar or the volume moves dozens of times a second; only the
+/// last position of each window is worth a request (`controller.js#COALESCE_MS`).
+pub const COALESCE: Duration = Duration::from_millis(150);
 
 /// `fut`, or [`ApiError::Offline`] once `limit` ran out (the request is dropped,
 /// which is what the SPA's `AbortController` does).
@@ -479,10 +482,17 @@ struct Shared {
     anchor: Mutex<Option<Anchor>>,
     /// The shape last adopted, so a read that changes nothing rebuilds nothing.
     shape: Mutex<Shape>,
-    /// Commands the person made here, waiting for their POST.
-    outbox: Mutex<VecDeque<Command>>,
-    /// The last sequence the server gave one of this device's commands, and when
-    /// (`0` = nothing in flight).
+    /// Commands the person made here: when each is due (at once, except a seek
+    /// or a volume, held for [`COALESCE`] so a drag replaces it in place) and
+    /// its number, counted by `submitted`.
+    outbox: Mutex<VecDeque<(Instant, u64, Command)>>,
+    /// Wakes the loop for a command that was just made, instead of leaving it
+    /// for the next read (up to [`POLL`] later).
+    asked: tokio::sync::Notify,
+    /// How many commands the person made here.
+    submitted: AtomicU64,
+    /// The sequence the server gave this device's LAST command, and when
+    /// (`0` = nothing in flight, `MAX` = its POST has not answered).
     pending_seq: Mutex<(u64, Option<Instant>)>,
     /// The server's clock minus this one.
     skew: AtomicI64,
@@ -588,11 +598,7 @@ impl Controller {
             .ok()
             .and_then(|value| value.get("args").cloned());
         if !self.allows(command.op(), args.as_ref()) {
-            let refusal = match self.grant().map(|grant| grant.level) {
-                Some(RemoteLevel::Queue) => "Ce lien ne permet que la lecture et la file d'attente",
-                _ => "Ce lien est en lecture seule",
-            };
-            return Sent::Refused(refusal);
+            return Sent::Refused(self.not_allowed());
         }
         let effects = player.apply(command.clone(), now_ms);
         adopt_effects(effects);
@@ -604,10 +610,59 @@ impl Controller {
             anchor.playing = player.playing();
             anchor.duration = player.duration();
         }
-        lock(&self.shared.outbox).push_back(command);
-        *lock(&self.shared.pending_seq) = (u64::MAX, Some(Instant::now()));
-        *lock(&self.shared.fast_until) = Some(Instant::now() + FAST_WINDOW);
+        let now = Instant::now();
+        *lock(&self.shared.fast_until) = Some(now + FAST_WINDOW);
+        // Counted under the mark's lock: an answer landing now (`answered`)
+        // either sees this command or is replaced by it. The local view is held
+        // from the first input of a drag.
+        let number = {
+            let mut pending = lock(&self.shared.pending_seq);
+            *pending = (u64::MAX, Some(now));
+            self.shared.submitted.fetch_add(1, Ordering::SeqCst) + 1
+        };
+        let drag = matches!(command, Command::Seek { .. } | Command::SetVolume { .. });
+        {
+            let mut outbox = lock(&self.shared.outbox);
+            let held = outbox
+                .iter_mut()
+                .find(|(_, _, held)| drag && held.op() == command.op());
+            if let Some((_, last, held)) = held {
+                // The newest value under the newest number: it is the last thing
+                // the person asked for.
+                *last = number;
+                *held = command;
+                return Sent::Sent;
+            }
+            if matches!(
+                command.op(),
+                "next" | "prev" | "jump" | "play_queue" | "shuffle_play"
+            ) {
+                // A seek still held was meant for the title being left: sent
+                // after this one, it would move the next title instead.
+                outbox.retain(|(_, _, held)| !matches!(held, Command::Seek { .. }));
+            }
+            let due = if drag { now + COALESCE } else { now };
+            outbox.push_back((due, number, command));
+        }
+        self.shared.asked.notify_one();
         Sent::Sent
+    }
+
+    /// How long until the next waiting command is due (zero: now), or `None`
+    /// when nothing waits.
+    pub fn due_in(&self) -> Option<Duration> {
+        let now = Instant::now();
+        lock(&self.shared.outbox)
+            .iter()
+            .map(|(due, _, _)| due.saturating_duration_since(now))
+            .min()
+    }
+
+    /// Whether the local view must stand: a command of ours has not been run by
+    /// the owner's player yet, as far as a read acking `ack` knows.
+    fn holding(&self, ack: u64) -> bool {
+        let (seq, at) = *lock(&self.shared.pending_seq);
+        seq > ack && at.is_some_and(|at| at.elapsed() < ACK_WAIT)
     }
 
     /// Ask for a fast read now (the screen's « Réessayer », a tap).
@@ -624,13 +679,13 @@ impl Controller {
         let read = lock(&self.shared.read).take();
         if let Some(read) = read {
             // Hold the local view while our own tap is still on its way.
-            let (pending_seq, at) = *lock(&self.shared.pending_seq);
-            let holding = pending_seq > read.ack
-                && at.is_some_and(|at| Instant::now().duration_since(at) < ACK_WAIT);
-            if holding {
+            if self.holding(read.ack) {
                 debug!(ack = read.ack, "vue locale conservée : commande en vol");
             } else {
                 *lock(&self.shared.pending_seq) = (0, None);
+                if read.anchor.is_some() {
+                    *lock(&self.shared.anchor) = read.anchor;
+                }
                 let shape = read.shape();
                 let stale = shape != *lock(&self.shared.shape);
                 if stale && let Some(state_snapshot) = read.state.clone() {
@@ -767,7 +822,7 @@ impl Controller {
                 }
                 ReadStep::Failed => {
                     failures += 1;
-                    self.pause(epoch, retry(failures)).await;
+                    self.pause(epoch, api, retry(failures)).await;
                     continue;
                 }
                 ReadStep::Ended(error) => {
@@ -776,7 +831,8 @@ impl Controller {
                 }
             }
             let fast = lock(&self.shared.fast_until).is_some_and(|until| Instant::now() < until);
-            self.pause(epoch, if fast { POLL_FAST } else { POLL }).await;
+            self.pause(epoch, api, if fast { POLL_FAST } else { POLL })
+                .await;
         }
     }
 
@@ -785,18 +841,41 @@ impl Controller {
         self.shared.epoch.load(Ordering::Acquire) != epoch || *lock(&self.shared.stop)
     }
 
-    /// Sleep `wait`, or less: the end of the loan wakes the loop at once.
-    async fn pause(&self, epoch: u64, wait: Duration) {
-        let woken = self.shared.woken.notified();
-        let mut woken = std::pin::pin!(woken);
-        // Registered BEFORE the check, so an end between the two still wakes it.
-        woken.as_mut().enable();
-        if self.over(epoch) {
-            return;
-        }
-        tokio::select! {
-            () = tokio::time::sleep(wait) => {}
-            () = woken => {}
+    /// Sleep `wait`, or less: the end of the loan wakes the loop at once, and a
+    /// command made meanwhile is sent when it is due, then read back
+    /// [`POLL_FAST`] later — or at once when it did not go through
+    /// (`controller.js#post`).
+    async fn pause(&self, epoch: u64, api: &Api, wait: Duration) {
+        let mut until = Instant::now() + wait;
+        loop {
+            let woken = self.shared.woken.notified();
+            let mut woken = std::pin::pin!(woken);
+            // Registered BEFORE the check, so an end between the two still wakes it.
+            woken.as_mut().enable();
+            if self.over(epoch) {
+                return;
+            }
+            match self.due_in() {
+                Some(Duration::ZERO) => {
+                    match self.flush(api).await {
+                        Posted::Nothing => {}
+                        Posted::Sent => until = Instant::now() + POLL_FAST,
+                        Posted::Failed => return,
+                    }
+                    continue;
+                }
+                due => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return;
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(due.map_or(left, |due| due.min(left))) => {}
+                        () = self.shared.asked.notified() => {}
+                        () = woken => {}
+                    }
+                }
+            }
         }
     }
 
@@ -804,7 +883,7 @@ impl Controller {
     /// test can drive the loop one step at a time, on its own events.
     pub async fn read_once(&self, api: &Api) -> ReadStep {
         let sv = lock(&self.shared.held_sv).clone();
-        let path = format!("/remote/state?sv={}", crate::host::path_segment(&sv));
+        let path = format!("/remote/state?sv={}", crate::host::query_value(&sv));
         let sent = now_ms();
         let answer = within(STATE_TIMEOUT, api.get::<Value>(Lane::User, &path)).await;
         let received = now_ms();
@@ -829,7 +908,11 @@ impl Controller {
                         Err(error) => debug!(%error, "file du lecteur piloté"),
                     }
                 }
-                if let Some(anchor) = read.anchor {
+                // Not while our own tap is on its way: the owner's line from
+                // before it would pull the seek bar back under the finger.
+                if let Some(anchor) = read.anchor
+                    && !self.holding(read.ack)
+                {
                     *lock(&self.shared.anchor) = Some(anchor);
                 }
                 if !read.sv.is_empty() {
@@ -890,13 +973,24 @@ impl Controller {
             .flatten()
     }
 
-    /// POST every command the person made, in order. A refusal is the server's
-    /// and is reported, never retried (a mutation is never replayed) — and a
-    /// command that cannot be sent is DROPPED, never carried over an outage.
-    pub async fn flush(&self, api: &Api) {
-        let commands: Vec<Command> = lock(&self.shared.outbox).drain(..).collect();
-        for command in commands {
+    /// POST every command that is due, in order. A refusal is the server's and is
+    /// said, never retried (a mutation is never replayed) — and a command that
+    /// cannot be sent is DROPPED, never carried over an outage.
+    pub async fn flush(&self, api: &Api) -> Posted {
+        let commands: Vec<(u64, Command)> = {
+            let now = Instant::now();
+            let mut outbox = lock(&self.shared.outbox);
+            let (due, later): (VecDeque<_>, VecDeque<_>) =
+                outbox.drain(..).partition(|(due, _, _)| *due <= now);
+            *outbox = later;
+            due.into_iter()
+                .map(|(_, number, command)| (number, command))
+                .collect()
+        };
+        let mut posted = Posted::Nothing;
+        for (number, command) in commands {
             let body = serde_json::to_value(&command).unwrap_or(Value::Null);
+            *lock(&self.shared.pending_seq) = (u64::MAX, Some(Instant::now()));
             match within(
                 CMD_TIMEOUT,
                 api.send::<Value, Value>(
@@ -912,19 +1006,61 @@ impl Controller {
                     if let Some(seq) =
                         answer.and_then(|value| value.get("seq").and_then(Value::as_u64))
                     {
-                        *lock(&self.shared.pending_seq) = (seq, Some(Instant::now()));
+                        self.answered(number, seq);
+                    }
+                    if posted == Posted::Nothing {
+                        posted = Posted::Sent;
                     }
                 }
                 Err(error) => {
-                    *lock(&self.shared.pending_seq) = (0, None);
-                    {
+                    // The owner's own state is the truth: the next read drops
+                    // the local view, unless a later command still waits.
+                    self.answered(number, 0);
+                    *lock(&self.shared.shape) = Shape::default();
+                    if !matches!(error, ApiError::Unauthorized | ApiError::RemoteEnded { .. }) {
+                        let said = self.refusal(&error).to_owned();
                         let mut status = lock(&self.shared.status);
                         status.error = Some(error.cause_fr());
+                        status.fault = Some(said);
+                        status.faults += 1;
                         status.version += 1;
                     }
                     debug!(%error, op = command.op(), "commande de contrôle non envoyée");
+                    posted = Posted::Failed;
                 }
             }
+        }
+        posted
+    }
+
+    /// What this loan's level says of a command it may not send
+    /// (`controller.js#refuse`).
+    fn not_allowed(&self) -> &'static str {
+        match self.grant().map(|grant| grant.level) {
+            Some(RemoteLevel::Queue) => "Ce lien ne permet que la lecture et la file d'attente",
+            _ => "Ce lien est en lecture seule",
+        }
+    }
+
+    /// Why a command did not run, in the SPA's words (`controller.js#post`). A
+    /// screen toasts it like a fault: the read that follows clears `error`.
+    fn refusal(&self, error: &ApiError) -> &'static str {
+        match error {
+            ApiError::Conflict { .. } => "Le lecteur est injoignable pour l'instant",
+            ApiError::Http { status: 403, .. } => self.not_allowed(),
+            ApiError::Offline => "Connexion perdue — l'action n'a pas été envoyée",
+            _ => "Action refusée par le lecteur",
+        }
+    }
+
+    /// The server numbered command `number` (`seq`, 0 = it was not sent). Only
+    /// the LAST command's answer says what the view waits for: « Suivant » twice,
+    /// the first one's answer let the owner's state after ONE skip replace the
+    /// second, and the title went back on the controller's screen.
+    fn answered(&self, number: u64, seq: u64) {
+        let mut pending = lock(&self.shared.pending_seq);
+        if number == self.shared.submitted.load(Ordering::SeqCst) {
+            *pending = (seq, (seq > 0).then(Instant::now));
         }
     }
 
@@ -957,6 +1093,16 @@ pub enum Sent {
     /// The loan refuses this op: nothing changed, and the sentence is the
     /// screen's to show.
     Refused(&'static str),
+}
+
+/// What one [`Controller::flush`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Posted {
+    /// Nothing was due.
+    Nothing,
+    Sent,
+    /// At least one command did not go through, and the status says why.
+    Failed,
 }
 
 /// What one [`Controller::take_read`] changed.
@@ -1538,6 +1684,41 @@ mod tests {
         });
     }
 
+    /// Two quick « Suivant » on the remote: the first POST answers, and the owner
+    /// has run only that one. The screen stays on the title of the second press.
+    #[test]
+    fn the_first_skips_answer_does_not_undo_the_second() {
+        let bench = Bench::start();
+        let controller = detached(RemoteLevel::Full);
+        let mut local = PlayerState::new();
+        local.apply(Command::play_queue(bench.queue(), 0, None), 0);
+        assert!(bench.queue().len() > 2, "the bench has rows to skip");
+        for _ in 0..2 {
+            assert_eq!(
+                controller.submit(&mut local, Command::next(), 0),
+                Sent::Sent
+            );
+        }
+        let owner_at = |index: i64, ack: u64| {
+            let mut owner = PlayerState::new();
+            owner.apply(Command::play_queue(bench.queue(), index as usize, None), 0);
+            *lock(&controller.shared.read) = Some(Read {
+                index,
+                ack,
+                state: Some(owner.snapshot()),
+                ..Read::default()
+            });
+        };
+        controller.answered(1, 1);
+        owner_at(1, 1);
+        controller.take_read(&mut local, 0);
+        assert_eq!(local.index(), 2, "the title went back to the first skip");
+        controller.answered(2, 2);
+        owner_at(2, 2);
+        assert!(controller.take_read(&mut local, 0).adopted);
+        assert_eq!(local.index(), 2);
+    }
+
     /// **The lot's acceptance (SC5), the controller half**: a `pause` pressed
     /// while the link is down is NOT carried over the outage — nothing is queued
     /// for the moment the link returns (party-remote.md's rule).
@@ -1597,9 +1778,15 @@ mod tests {
             // parked until the link comes back.
             controller.flush(&offline).await;
             assert_eq!(controller.queued(), 0, "rien n'attend un retour du lien");
+            let status = controller.status();
             assert!(
-                controller.status().error.is_some(),
+                status.error.is_some(),
                 "l'échec est dit (le bandeau a sa cause)"
+            );
+            assert_eq!(
+                (status.faults, status.fault.as_deref()),
+                (1, Some("Connexion perdue — l'action n'a pas été envoyée")),
+                "et un toast, dans les mots de la SPA"
             );
 
             // The link comes back and the loop runs again: the old pause must
@@ -1623,6 +1810,171 @@ mod tests {
                 polled.commands
             );
             assert_eq!(session.applied, 0, "aucune commande accusée");
+        });
+    }
+
+    /// **A drag is one request per 150 ms, with its last position** (R4,
+    /// `controller.js#COALESCE_MS`): each input moved the owner's player before.
+    /// A seek still held when the title changes is dropped, or it would move the
+    /// NEXT title.
+    #[test]
+    fn a_drag_is_sent_once_with_its_last_position() {
+        let controller = detached(RemoteLevel::Full);
+        let mut player = PlayerState::new();
+        player.apply(
+            Command::play_queue(vec![Entry::new("a"), Entry::new("b")], 0, None),
+            0,
+        );
+        for at in 1..=40 {
+            controller.submit(&mut player, Command::seek(f64::from(at)), 0);
+            controller.submit(&mut player, Command::set_volume(f64::from(at) / 100.0), 0);
+        }
+        assert_eq!(controller.queued(), 2, "un seek et un volume, pas 80");
+        let due = controller.due_in().expect("something waits");
+        assert!(due > Duration::ZERO && due <= COALESCE, "{due:?}");
+        let held: Vec<Command> = lock(&controller.shared.outbox)
+            .iter()
+            .map(|(_, _, command)| command.clone())
+            .collect();
+        assert_eq!(held, [Command::seek(40.0), Command::set_volume(0.4)]);
+        // Nothing the owner says meanwhile replaces what the finger shows.
+        assert!(controller.holding(u64::MAX - 1));
+
+        controller.submit(&mut player, Command::next(), 0);
+        let held: Vec<&str> = lock(&controller.shared.outbox)
+            .iter()
+            .map(|(_, _, command)| command.op())
+            .collect();
+        assert_eq!(held, ["volume", "next"]);
+        assert_eq!(controller.due_in(), Some(Duration::ZERO), "un tap part");
+    }
+
+    /// The loop, on the real server: a tap leaves when it is made (not at the
+    /// next read, up to a second later), a drag as one command, a stale read
+    /// does not pull the seek bar back, and the owner's settings cross once.
+    #[test]
+    fn the_loop_sends_a_tap_at_once_and_a_drag_as_one() {
+        let bench = Bench::start();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            let owner = bench.client();
+            owner.login("owner", "Owner1").await.expect("a real login");
+            let created = owner
+                .remote_create(&serde_json::json!({
+                    "level": "full", "device": "phonedev2",
+                    "device_name": "Android · Neezer", "label": "Léa", "ttl": 3600,
+                }))
+                .await
+                .expect("a link");
+            let friend = Arc::new(bench.client());
+            friend
+                .remote_claim(&created.link.token)
+                .await
+                .expect("the claim");
+            let mut session = Session::new("phonedev2", page_id());
+            session.bump_settings();
+            let (mut local, _) = bench.playing_queue();
+            let track = serde_json::to_value(local.current().expect("a title")).ok();
+            let published = crate::host::Published {
+                playing: true,
+                p: 1.0,
+                duration: 40.0,
+                volume: 1.0,
+                repeat: "off".to_owned(),
+                track,
+                ..crate::host::Published::default()
+            };
+            let poll = |session: Session| {
+                let owner = &owner;
+                async move {
+                    owner
+                        .get::<Value>(Lane::User, &session.poll_path())
+                        .await
+                        .expect("a poll")
+                        .value
+                }
+            };
+            let first = poll(session.clone()).await;
+            session.absorb_poll(&first);
+            let settings = json!({"player.quality": "FLAC"});
+            owner
+                .send::<Value, Value>(
+                    Lane::User,
+                    reqwest::Method::POST,
+                    &session.publish_path(),
+                    Some(&session.publish_body(&published, None, Some(&settings))),
+                )
+                .await
+                .expect("a publish");
+
+            let controller = detached(RemoteLevel::Full);
+            assert_eq!(controller.read_once(&friend).await, ReadStep::Read);
+            let outcome = controller.take_read(&mut local, 0);
+            assert_eq!(outcome.settings, Some(settings), "lus une fois");
+            assert_eq!(controller.read_once(&friend).await, ReadStep::Read);
+            assert_eq!(
+                controller.take_read(&mut local, 0).settings,
+                None,
+                "et plus tant qu'ils n'ont pas changé : `sv` garde son point"
+            );
+
+            let running = controller.clone();
+            let api = Arc::clone(&friend);
+            let task = tokio::spawn(async move { running.run(api).await });
+            // Well inside the loop's one-second sleep.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let started = Instant::now();
+            controller.submit(&mut local, Command::pause(), 0);
+            let commands = |answer: Value| {
+                answer["cmds"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|raw| (raw["op"].clone(), raw["args"].clone()))
+                    .collect::<Vec<_>>()
+            };
+            let landed = loop {
+                let seen = commands(poll(session.clone()).await);
+                if !seen.is_empty() {
+                    break started.elapsed();
+                }
+                assert!(started.elapsed() < Duration::from_secs(10), "jamais parti");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            println!("tap to server: {} ms", landed.as_millis());
+            for at in 0..30 {
+                controller.submit(&mut local, Command::seek(10.0 + f64::from(at) / 10.0), 0);
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            // The owner's old line (1 s) is read meanwhile: the bar stays put.
+            while controller.queued() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(controller.read_once(&friend).await, ReadStep::Read);
+            let at = controller.position();
+            assert!((12.8..14.0).contains(&at), "la barre a sauté à {at}");
+            let sent = loop {
+                let seen = commands(poll(session.clone()).await);
+                if seen.len() > 1 {
+                    break seen;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            assert_eq!(
+                sent,
+                [
+                    (json!("pause"), json!({})),
+                    (json!("seek"), json!({"t": 12.9}))
+                ],
+                "30 mouvements, une commande"
+            );
+            controller.stop();
+            task.await.expect("the loop ends");
         });
     }
 }

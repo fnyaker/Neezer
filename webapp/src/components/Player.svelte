@@ -1511,7 +1511,7 @@
     toasts.push(message, "error");
     notePlaybackFault(message);
     if (s.index < s.queue.length - 1) player.next();
-    else player.pause();
+    else player.halt();
   }
 
   // Deezer off or out, said by the server (the probe's `cause`, the same code
@@ -1534,7 +1534,7 @@
     if (last || providerSkips >= PROVIDER_SKIPS_MAX) {
       providerSkips = 0;
       toasts.push(`${sentence} : lecture arrêtée`, "error", 5000);
-      player.pause();
+      player.halt();
       return;
     }
     if (providerSkips === 1) toasts.push(`${sentence} : titres non archivés passés`, "error", 4000);
@@ -3690,7 +3690,7 @@
     const cur = $current;
     if (cur && cur.podcast) markEpisodeFinished(trackKey(cur), cur.duration || 0);
     adoptKey = key;
-    player.jump(h.index);
+    player.follow(h.index);
   }
 
   async function onEnded(e) {
@@ -3744,7 +3744,7 @@
       return;
     }
     if (s.repeat === "all") {
-      player.jump(0);
+      player.follow(0);
       return;
     }
     if (s.autoplay && cur) {
@@ -3759,7 +3759,7 @@
       }
     }
     flushListen(null); // playback stops here — report the final track
-    player.pause();
+    player.halt();
   }
 
   // A "next" tapped on the LAST title has nowhere to go. skipNext() deliberately

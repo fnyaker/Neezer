@@ -1,6 +1,8 @@
 package fr.neezer.mobile.feature.library
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,9 +19,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,21 +36,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.draw.drawBehind
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -60,6 +60,7 @@ import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzItemSpecs
+import fr.neezer.mobile.designsystem.NzNameKeyboard
 import fr.neezer.mobile.designsystem.NzPaneEnter
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzScrollTopOnReselect
@@ -69,12 +70,13 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzTabReselect
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberPaneEnter
 import fr.neezer.mobile.feature.offline.DownloadButton
+import fr.neezer.mobile.feature.playlist.ArchiveJob
 import fr.neezer.mobile.feature.playlist.ExportActions
 import fr.neezer.mobile.feature.playlist.ExportSheet
-import fr.neezer.mobile.feature.playlist.ArchiveJob
 import fr.neezer.mobile.feature.playlist.ExportUi
 import fr.neezer.mobile.feature.trackactions.ListContext
 import fr.neezer.mobile.feature.trackactions.NzPlayAllButton
@@ -1509,6 +1511,8 @@ private fun FolderSheetView(sheet: FolderSheet, actions: LibraryActions) {
             singleLine = true,
             textStyle = Sillon.type.body.copy(color = Sillon.colors.tx),
             cursorBrush = SolidColor(Sillon.colors.acText),
+            keyboardOptions = NzNameKeyboard,
+            keyboardActions = nzKeyboardActions { if (!sheet.busy) actions.submitFolderSheet() },
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)

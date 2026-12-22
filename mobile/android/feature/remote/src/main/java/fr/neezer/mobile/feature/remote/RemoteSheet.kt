@@ -53,10 +53,12 @@ import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzNameKeyboard
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import uniffi.nz_ffi.RemoteDuration
 import uniffi.nz_ffi.RemoteLevel
 
@@ -396,6 +398,7 @@ private fun NewLinkSection(model: RemoteModel, state: RemoteModel.State) {
                 value = state.label,
                 onValueChange = model::setLabel,
                 placeholder = "Prénom (facultatif)",
+                onDone = { if (!state.creating) model.create() },
             )
         }
         NzButton(
@@ -626,6 +629,7 @@ private fun NzLabelField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
+    onDone: () -> Unit,
 ) {
     val colors = Sillon.colors
     val shape = RoundedCornerShape(12.dp)
@@ -637,6 +641,8 @@ private fun NzLabelField(
         singleLine = true,
         textStyle = text.copy(color = colors.tx),
         cursorBrush = SolidColor(colors.ac),
+        keyboardOptions = NzNameKeyboard,
+        keyboardActions = nzKeyboardActions(onDone),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = NzMinTouchTarget)

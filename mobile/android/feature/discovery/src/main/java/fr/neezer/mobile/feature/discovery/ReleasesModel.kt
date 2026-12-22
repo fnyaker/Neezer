@@ -150,23 +150,27 @@ class ReleasesModel(
         }
     }
 
+    /** The hearts' writes leave in the order they were tapped. */
+    private val favoriteLane = Mutex()
+
     /**
-     * « Ajouter aux favoris » (`favoriteGroup`): the heart fills at once (rule 4)
-     * and the button rests, as the web's `disabled={saved.has(id)}`; ONE write.
-     * A refusal empties the heart again and says so (« Échec de la mise à jour »).
+     * A release's heart (`favoriteGroup`): it answers at once (rule 4) and a
+     * second tap takes it back, as every heart of the app; one write per tap.
+     * A refusal puts it back and says so (« Échec de la mise à jour »).
      */
     fun favoriteGroup(group: ReleaseGroupData) {
         val key = group.release.key
-        if (key in _state.value.saved) return
-        _state.update { it.copy(saved = it.saved + key) }
+        val on = key !in _state.value.saved
+        fun paint(on: Boolean) = _state.update { it.copy(saved = if (on) it.saved + key else it.saved - key) }
+        paint(on)
         writes.launch {
             try {
-                withContext(io) { service.favoriteRelease(group.release) }
-                toast("Ajouté à vos favoris")
+                favoriteLane.withLock { withContext(io) { service.favoriteRelease(group.release, on) } }
+                toast(if (on) "Ajouté à vos favoris" else "Retiré de vos favoris")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { state -> state.copy(saved = state.saved - key) }
+                paint(!on)
                 toast("Échec de la mise à jour : ${NzErrors.text(e)}")
             }
         }

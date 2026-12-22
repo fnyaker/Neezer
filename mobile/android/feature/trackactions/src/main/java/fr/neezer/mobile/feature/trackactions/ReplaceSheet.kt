@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,10 +44,12 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import uniffi.nz_ffi.ReplaceCandidate
 
 /** The label the device test waits for. */
@@ -246,6 +248,8 @@ private fun ReplaceSearch(
             singleLine = true,
             textStyle = Sillon.type.body.copy(color = colors.tx),
             cursorBrush = SolidColor(colors.acText),
+            keyboardOptions = NzSearchKeyboard,
+            keyboardActions = nzKeyboardActions(),
             modifier = Modifier
                 .weight(1f)
                 .semantics { contentDescription = "Chercher un autre remplaçant" },

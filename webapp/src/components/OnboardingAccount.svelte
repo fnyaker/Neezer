@@ -1,6 +1,7 @@
 <script>
   import { onMount } from "svelte";
   import { api, failureCause } from "../lib/api.js";
+  import { submitField } from "../lib/fieldkeys.js";
   import { user } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
   import LoadFailed from "./LoadFailed.svelte";
@@ -477,6 +478,7 @@
               autocapitalize="none"
               spellcheck="false"
               bind:value={arl}
+              use:submitField={{ enter: () => link("deezer") }}
               placeholder="Collez votre ARL"
             />
             <button
@@ -656,6 +658,7 @@
               autocapitalize="none"
               spellcheck="false"
               bind:value={url}
+              use:submitField={{ enter: startImport }}
               placeholder="https://open.spotify.com/playlist/…"
             />
             <button class="primary" type="button" disabled={busy === "playlist"} on:click={startImport}>

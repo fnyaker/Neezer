@@ -123,7 +123,11 @@ pub async fn create(
 /// `DELETE /api/remote/links/<id>` — cut one link; the sessions it opened end on
 /// their very next request.
 pub async fn revoke(api: &Api, id: &str) -> Result<(), CoreError> {
-    Ok(api.remote_revoke(id).await?)
+    match api.remote_revoke(id).await {
+        // Already gone (cut elsewhere, expired): what was asked is done.
+        Err(nz_api::ApiError::Http { status: 404, .. }) => Ok(()),
+        answer => Ok(answer?),
+    }
 }
 
 /// `DELETE /api/remote/links?device=` — cut every link onto this device, the

@@ -17,6 +17,10 @@
 //! into a probe of the person's own network. A refused URL opens **no socket**
 //! and says so in French (`Invalid`), which is what the cover acceptance counts.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::Duration;
+
 use nz_api::Lane;
 
 use super::{Core, CoreError, TAG_COVER, Url};
@@ -29,6 +33,36 @@ pub const COVER_CAP_BYTES: i64 = nz_cache::covers::DEFAULT_CAP_BYTES;
 /// The provider's CDN. The SPA's `CarCovers` allow-list, unchanged: the
 /// configured origin or these hosts over HTTPS, nothing else.
 const DZCDN: &str = "dzcdn.net";
+
+/// A provider's sleeve still not there after this long gets the server's own copy
+/// asked for BESIDE it (`Cover.svelte#STALL_MS`): the first to land is shown.
+const COVER_STALL: Duration = Duration::from_secs(5);
+
+/// Which title a provider's sleeve belongs to: the server serves the same art
+/// from `/api/cover/<title>` when the CDN does not answer (`Cover.svelte`'s
+/// `fallbackId`). A sleeve crosses to the view as its address alone, so the title
+/// is kept here, for the last few thousand rows drawn.
+static TITLE_OF: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+const TITLES_KEPT: usize = 4_096;
+
+/// The sleeve of a track's row, with what replaces it noted ([`TITLE_OF`]).
+pub(crate) fn sleeve(track: &nz_model::Track) -> Option<String> {
+    let url = track.album.cover.clone()?;
+    if url.starts_with("https://") {
+        let mut titles = TITLE_OF.lock().unwrap_or_else(|err| err.into_inner());
+        if !titles.contains_key(&url) {
+            if titles.len() >= TITLES_KEPT {
+                titles.clear();
+            }
+            let title = track
+                .id
+                .as_ref()
+                .map_or_else(|| track.deezer_id.to_string(), ToString::to_string);
+            titles.insert(url.clone(), title);
+        }
+    }
+    Some(url)
+}
 
 /// Where one cover may be asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +118,7 @@ impl Core {
                 let api = self.api()?;
                 api.bytes(Lane::User, &path).await?
             }
-            CoverRoute::External => self.fetch_external(url).await?,
+            CoverRoute::External => self.fetch_beside(url, COVER_STALL).await?,
         };
         self.meter().record(TAG_COVER, bytes.len() as u64, 0);
 
@@ -126,6 +160,42 @@ impl Core {
             return Ok(CoverRoute::External);
         }
         Err(refused())
+    }
+
+    /// The provider's sleeve, or the server's copy of it when the provider fails
+    /// (after `nz-api`'s own tries) or has not answered within `stall`.
+    async fn fetch_beside(&self, url: &str, stall: Duration) -> Result<Vec<u8>, CoreError> {
+        let title = TITLE_OF
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(url)
+            .cloned();
+        let theirs = self.fetch_external(url);
+        let Some(title) = title else {
+            return theirs.await;
+        };
+        let mut theirs = std::pin::pin!(theirs);
+        let failed = match tokio::time::timeout(stall, &mut theirs).await {
+            Ok(Ok(bytes)) => return Ok(bytes),
+            Ok(Err(error)) => Some(error),
+            Err(_) => None,
+        };
+        let api = self.api()?;
+        let path = format!("/cover/{title}");
+        let mut ours = std::pin::pin!(api.bytes(Lane::User, &path));
+        if let Some(error) = failed {
+            return ours.await.map_err(|_| error);
+        }
+        tokio::select! {
+            theirs = &mut theirs => match theirs {
+                Ok(bytes) => Ok(bytes),
+                Err(error) => ours.await.map_err(|_| error),
+            },
+            answer = &mut ours => match answer {
+                Ok(bytes) => Ok(bytes),
+                Err(_) => theirs.await,
+            },
+        }
     }
 
     /// One cover from a third-party HTTPS host: no cookie (a session never
@@ -390,6 +460,39 @@ mod tests {
             })
             .unwrap_or_default();
         assert!(strays.is_empty(), "a cancelled cover left {strays:?}");
+    }
+
+    /// The provider's CDN hangs or refuses: the server's copy of the same title's
+    /// art is shown (`Cover.svelte`'s watchdog and `fallbackId`), against the
+    /// REAL server. Before, the row kept its groove.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sleeve_the_provider_does_not_give_comes_from_the_server() {
+        let bench = Bench::start(true);
+        let dir = TempDir::new("covers-beside");
+        let core = dir.core("test");
+        core.set_server(&bench.base()).await.expect("server");
+        core.login("bench", "Bench1").await.expect("login");
+        let (absolute, sent_bytes) = bench.cover().await;
+        let title = absolute.rsplit('/').next().expect("an id").to_owned();
+
+        // One host that accepts and never answers, one that is not there.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let addresses = [&silent, &gone]
+            .map(|host| format!("http://{}/264x264.jpg", host.local_addr().expect("addr")));
+        drop(gone);
+        for url in &addresses {
+            TITLE_OF
+                .lock()
+                .expect("the titles")
+                .insert(url.clone(), title.clone());
+            let bytes = core
+                .fetch_beside(url, Duration::from_millis(200))
+                .await
+                .expect("the server's copy");
+            assert_eq!(bytes.len(), sent_bytes, "{url}");
+        }
+        drop(silent);
     }
 
     fn again_path(dir: &TempDir, url: &str) -> Option<String> {

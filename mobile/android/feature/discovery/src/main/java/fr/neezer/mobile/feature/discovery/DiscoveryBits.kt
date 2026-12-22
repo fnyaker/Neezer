@@ -22,7 +22,9 @@ import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.Sillon
 
 /**
@@ -64,6 +66,8 @@ fun SearchField(
                 singleLine = true,
                 textStyle = type.body.copy(color = colors.tx),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.acText),
+                keyboardOptions = NzSearchKeyboard,
+                keyboardActions = nzKeyboardActions(),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

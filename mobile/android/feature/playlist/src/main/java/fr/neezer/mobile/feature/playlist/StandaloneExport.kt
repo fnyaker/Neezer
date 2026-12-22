@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.feature.trackactions.SharedLastChoices
 
 /**
  * « Exporter » for a page that keeps no export state of its own (`Album.svelte`,
@@ -38,7 +39,9 @@ fun rememberStandaloneExport(): StandaloneExport? {
     val scope = rememberCoroutineScope()
     val sharer = remember(context) { AndroidSharer(context) }
     val service = remember(screens) { screens?.let(::NZPlaylistService) }
-    val model = remember(service, sharer, scope) { service?.let { ExportModel(it, sharer, scope) } }
+    val model = remember(service, sharer, scope) {
+        service?.let { ExportModel(it, sharer, scope, choices = SharedLastChoices(context)) }
+    }
     // Leaving the page stops following a service job (the SPA's `onDestroy`).
     DisposableEffect(model) { onDispose { model?.flow?.stop() } }
     if (model == null) return null

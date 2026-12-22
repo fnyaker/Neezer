@@ -1,5 +1,6 @@
 <script>
   import { trackKey, trackRef } from "../lib/trackkey.js";
+  import { filterField } from "../lib/fieldkeys.js";
   import { onDestroy } from "svelte";
   import { api } from "../lib/api.js";
   import { toasts } from "../lib/stores.js";
@@ -120,7 +121,7 @@
     <label class="searchbox">
       <Icon name="search" size={16} />
       <!-- svelte-ignore a11y-autofocus -->
-      <input placeholder="Rechercher un titre…" aria-label="Rechercher un titre" bind:value={q} on:input={onInput} autofocus />
+      <input use:filterField placeholder="Rechercher un titre…" aria-label="Rechercher un titre" bind:value={q} on:input={onInput} autofocus />
     </label>
 
     <div class="results">

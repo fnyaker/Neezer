@@ -178,6 +178,7 @@ class ShareSheetModelTest {
         duration: UInt = 181u,
         tickMs: Long = 0,
         normalized: Boolean = false,
+        choices: LastChoices = NoLastChoices,
     ) {
         val levels = mutableListOf<Double?>()
         var paused = 0
@@ -202,12 +203,36 @@ class ShareSheetModelTest {
             toast = { toasts += it },
             causeText = { it.message ?: it::class.java.simpleName },
             preview = preview,
+            choices = choices,
             playhead = { playhead },
             pauseMain = { paused++ },
             previewTickMs = tickMs,
             normalized = { normalized },
             level = { gain -> levels += gain; if (gain == null) 1f else 0.5f },
         )
+    }
+
+    /** The formats last used come back, per tab, and only while this title offers them. */
+    @Test
+    fun theLastFormatsComeBackAmongThoseTheTitleOffers() {
+        val kept = mutableMapOf<String, String>()
+        val choices = object : LastChoices {
+            override fun read(name: String) = kept[name]
+            override fun keep(name: String, value: String) {
+                kept[name] = value
+            }
+        }
+        fun formats(source: String) = Harness(source = source, choices = choices).model.state.value
+            .let { it.format.fmt to it.clip.format.fmt }
+        val first = Harness(choices = choices).model
+        assertEquals("nothing kept: the archive, an MP3 clip", null to "mp3", formats("deezer"))
+        first.setFormat(first.formats[1])
+        first.setClipFormat(first.clipFormats[2])
+        assertEquals("mp3" to "flac", formats("deezer"))
+        assertEquals("an episode has no « MP3 320 »", null to "flac", formats("podcast"))
+        first.setFormat(first.formats[0])
+        assertEquals("orig", kept[LastChoices.SHARE_FULL])
+        assertEquals(null to "flac", formats("deezer"))
     }
 
     @Test

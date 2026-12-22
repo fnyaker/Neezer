@@ -16,8 +16,7 @@
 //!   planned handover) and hands the numbers to the crate;
 //! - [`PartyHost::spawn_tick`] is the shell's timer: 250 ms, and 40 ms while the
 //!   line is young, repainting only when the sheet's version moved;
-//! - [`PartyHost::start`], [`resume_at_launch`], [`PartyHost::resume_under`] and
-//!   [`PartyHost::end`] are the `cx.spawn` seams around the requests, and the
+//! - [`PartyHost::start`], [`resume_at_launch`] and [`PartyHost::end`] are the `cx.spawn` seams around the requests, and the
 //!   toasts.
 //!
 //! [`pub use nz_party::host::*`] keeps every screen's path
@@ -28,7 +27,6 @@ pub use nz_party::host::*;
 
 use gpui_kit::Context;
 use nz_model::Party;
-use serde_json::json;
 use tracing::debug;
 
 use crate::state::AppState;
@@ -63,7 +61,13 @@ impl PartyHost {
         let cache = state.cache.clone()?;
         let runtime = state.runtime.clone();
         Some(PartyHost {
-            host: Host::attach(api, cache, runtime, state.server.clone()),
+            host: Host::attach(
+                api,
+                cache,
+                runtime,
+                state.server.clone(),
+                state.user_name().unwrap_or_default().to_owned(),
+            ),
         })
     }
 
@@ -103,7 +107,7 @@ impl PartyHost {
         let Some(host) = PartyHost::attach(state) else {
             return;
         };
-        let saved = host.host.saved_id();
+        PartyHost::say_goodbye_at_quit(cx);
         if !host.host.should_ask() {
             // This device never hosted and remembers nothing: asking the server
             // would be one request per launch for a feature nobody used (rule 3).
@@ -111,24 +115,45 @@ impl PartyHost {
         }
         let api = state.api().expect("attached with a client");
         let runtime = state.runtime.clone();
-        let task = runtime.spawn(async move { api.party_mine().await });
+        let service = host.host.clone();
+        let task = runtime.spawn(async move { service.resume(&api).await });
         cx.spawn(async move |state, cx| {
             let answer = task.await;
             state
-                .update(cx, |state, cx| match answer {
-                    Ok(Ok(mine)) => {
-                        if let Some(party) = mine.party {
-                            host.begin(party, cx);
-                        } else if let Some(id) = saved {
-                            host.resume_under(id, state, cx);
-                        }
-                    }
-                    Ok(Err(error)) => debug!(%error, "party hébergée au démarrage"),
-                    Err(_) => {}
+                .update(cx, |_state, cx| match answer {
+                    Ok(Ok(Some(_))) => host.spawn_tick(cx),
+                    Ok(Ok(None)) | Err(_) => {}
+                    Ok(Err(error)) => debug!(%error, "reprise de l'écoute partagée"),
                 })
                 .ok();
         })
         .detach();
+    }
+
+    /// Quitting stops the music here: the guests are told (`host.js#onPageHide`)
+    /// instead of playing on to the end of the track. GPUI waits 200 ms for it.
+    fn say_goodbye_at_quit(cx: &mut Context<AppState>) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            cx.on_app_quit(|state, _| {
+                let said = PartyHost::farewell().map(|farewell| state.runtime.spawn(farewell));
+                async move {
+                    if let Some(said) = said {
+                        let _ = said.await;
+                    }
+                }
+            })
+            .detach();
+        });
+    }
+
+    /// What the crate says to the guests when the music stops with this app (a
+    /// quit, a logout); the loops are stopped.
+    pub fn farewell() -> Option<impl Future<Output = ()> + Send + use<>> {
+        let host = Host::get()?;
+        let farewell = host.farewell();
+        host.shutdown();
+        farewell
     }
 
     /// Adopt a party: the crate opens its loops and the sheet's status, and the
@@ -136,34 +161,6 @@ impl PartyHost {
     fn begin(&self, party: Party, cx: &mut Context<AppState>) {
         self.host.begin(&party);
         self.spawn_tick(cx);
-    }
-
-    /// Take the same id back after the server forgot the party (`{resume}`): the
-    /// guests' links keep working, and everything is published again.
-    fn resume_under(&self, id: String, state: &mut AppState, cx: &mut Context<AppState>) {
-        let api = state.api().expect("attached with a client");
-        let runtime = state.runtime.clone();
-        let host = self.clone();
-        let wanted = id.clone();
-        let task =
-            runtime.spawn(async move { api.party_start(Some(&json!({ "resume": wanted }))).await });
-        cx.spawn(async move |state, cx| {
-            let answer = task.await;
-            state
-                .update(cx, |_state, cx| match answer {
-                    Ok(Ok(party)) if party.id == id => host.begin(party, cx),
-                    Ok(Ok(other)) => {
-                        // Somebody else holds that id now: this account did not
-                        // ask for a new party, so none is created.
-                        host.host.another_holds_it();
-                        let _ = other;
-                    }
-                    Ok(Err(error)) => debug!(%error, "reprise de l'écoute partagée"),
-                    Err(_) => {}
-                })
-                .ok();
-        })
-        .detach();
     }
 
     /// End it: the loops stop BEFORE the answer, so nothing is published on a
@@ -218,7 +215,9 @@ impl PartyHost {
         let carries = audio
             .map(|audio| audio.engine.current_id().as_deref() == Some(id.as_str()))
             .unwrap_or(false);
-        let playing = state.player.playing() && carries;
+        // What the person asked for, whether or not the engine carries it yet:
+        // the crate tells a track on its way from a pause with the two.
+        let playing = state.player.playing();
         let heard = if carries {
             audio.map(|audio| audio.position()).unwrap_or(0.0).max(0.0)
         } else {
@@ -241,7 +240,7 @@ impl PartyHost {
             None => (0.0, "off", 0),
         };
         let gaps = self.host.gaps();
-        let next = next_plan(&state.player, entry, &gaps, fade);
+        let next = next_plan(&state.player, entry, &gaps, fade, state.next_lead_in_s());
         Some(Snapshot {
             id,
             track: track_info(entry, entry.gain),

@@ -135,13 +135,15 @@
   import { onMount } from "svelte";
   import { push } from "svelte-spa-router";
   import { player } from "../lib/stores.js";
-  import { toggleEntityFavorite, entityMeta } from "../lib/actions.js";
+  import { toggleEntityFavorite, entityMeta, buildEntityMenu } from "../lib/actions.js";
+  import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
   import { CAN_KEEP } from "../lib/remote/mode.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
   import Card from "../components/Card.svelte";
   import Icon from "../components/Icon.svelte";
   import PlayAllButton from "../components/PlayAllButton.svelte";
   import Cover from "../components/Cover.svelte";
+  import ArtistLine from "../components/ArtistLine.svelte";
   import TrackList from "../components/TrackList.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
@@ -209,6 +211,7 @@
           id: r.deezer_id,
           meta: r,
           artist: t.display_artist || t.artist?.name || "",
+          people: releasePeople(t),
           tracks: [],
           isNew: false,
         };
@@ -221,22 +224,44 @@
     return out;
   }
 
+  // Whose release it is: its own artist when the row names them (a link to their
+  // page), the credited text otherwise.
+  function releasePeople(t) {
+    const a = t.artist;
+    return [{ ...(a || {}), name: a?.name || t.display_artist || "", role: "Main" }];
+  }
+
   function playGroup(g) {
     if (g.tracks.length) player.playQueue(g.tracks, 0, { kind: "album", id: g.id });
   }
 
+  // The release as the cards' menu and its favourite name it.
+  const albumOf = (g) => ({
+    deezer_id: g.id,
+    title: g.meta.title,
+    cover: g.meta.cover,
+    artist: { deezer_id: g.tracks[0]?.artist?.deezer_id, name: g.artist },
+  });
+  function menu(e, g) {
+    if (keepNativeMenu(e)) return;
+    openMenuAt(e, buildEntityMenu("album", albumOf(g), push), e.currentTarget);
+  }
+
+  // The heart answers at once and both ways; a refusal puts it back.
   let saved = new Set();
-  async function favoriteGroup(g) {
-    const meta = {
-      title: g.meta.title,
-      cover: g.meta.cover,
-      artist: { deezer_id: g.tracks[0]?.artist?.deezer_id, name: g.artist },
-    };
-    if (await toggleEntityFavorite("album", g.id, true, entityMeta("album", meta))) {
-      const next = new Set(saved);
-      next.add(g.id);
-      saved = next;
-    }
+  function paintHeart(id, on) {
+    const next = new Set(saved);
+    if (on) next.add(id);
+    else next.delete(id);
+    saved = next;
+  }
+  let hearts = Promise.resolve(); // the writes leave in the order of the taps
+  function favoriteGroup(g) {
+    const on = !saved.has(g.id);
+    paintHeart(g.id, on);
+    hearts = hearts.then(async () => {
+      if (!(await toggleEntityFavorite("album", g.id, on, entityMeta("album", albumOf(g))))) paintHeart(g.id, !on);
+    });
   }
 
   function card(r) {
@@ -351,23 +376,27 @@
         {#if groups.length}
           <div class="rels" in:fadeIn>
             {#each groups as g (g.id)}
-              <section class="rel">
-                <div class="rel-cover"><Cover src={g.meta.cover} alt={g.meta.title} kind="album" /></div>
+              <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+              <section
+                class="rel"
+                on:contextmenu={(e) => menu(e, g)}
+                on:keydown={(e) => menuKey(e, (ev) => menu(ev, g))}
+              >
+                <a class="rel-cover" href={"#/album/" + g.id} tabindex="-1" aria-hidden="true"><Cover src={g.meta.cover} alt={g.meta.title} kind="album" /></a>
                 <div class="rel-body">
                   <span class="label-mono kind">
-                    {KIND[g.meta.kind] || "Sortie"} · {g.tracks.length} titre{g.tracks.length > 1 ? "s" : ""}{#if g.isNew}
-                      · Nouveau{/if}
+                    {KIND[g.meta.kind] || "Sortie"} · {g.tracks.length} titre{g.tracks.length > 1 ? "s" : ""}{g.isNew ? " · Nouveau" : ""}
                   </span>
-                  <h3 class="rel-title">{g.meta.title}</h3>
-                  <span class="muted rel-artist">{g.artist}</span>
+                  <h3 class="rel-title"><a href={"#/album/" + g.id}>{g.meta.title}</a></h3>
+                  <span class="muted rel-artist"><ArtistLine list={g.people} /></span>
                   <div class="rel-actions">
                     <button class="btn btn-primary btn-sm" on:click={() => playGroup(g)}><Icon name="play" size={14} /> Lire</button>
                     {#if CAN_KEEP}
                       <button
                         class="btn btn-ghost btn-sm fav"
                         on:click={() => favoriteGroup(g)}
-                        aria-label={saved.has(g.id) ? "Dans tes favoris" : "Ajouter aux favoris"}
-                        disabled={saved.has(g.id)}>
+                        aria-label={saved.has(g.id) ? "Retirer des favoris" : "Ajouter aux favoris"}
+                        aria-pressed={saved.has(g.id)}>
                         <Icon name={saved.has(g.id) ? "heartFilled" : "heart"} size={15} />
                         <span class="lbl">{saved.has(g.id) ? "Dans tes favoris" : "Ajouter aux favoris"}</span>
                       </button>
@@ -491,8 +520,18 @@
     contain-intrinsic-size: auto 132px;
   }
   .rel-cover {
+    display: block;
     flex: none;
     width: 84px;
+  }
+  .rel-title a {
+    color: inherit;
+    text-decoration: none;
+  }
+  .rel-title a:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
   }
   .rel-body {
     display: flex;
@@ -526,9 +565,6 @@
     gap: 7px;
     flex-wrap: wrap;
     margin-top: 6px;
-  }
-  .rel-actions .btn:disabled {
-    opacity: 0.55;
   }
   /* I4: the disclosure chevron turns (a chevronDown rotated 180° IS the
      chevronUp it used to mount), --dur-base on EASE.standard. */

@@ -7,7 +7,8 @@
   import { online } from "../lib/net.js";
   import { get } from "svelte/store";
   import { player, currentId, playing, isAdmin, toasts, seekTo, openExport, openTranscriptExport, immersiveOpen } from "../lib/stores.js";
-  import { podcastProgress, setResumePoint } from "../lib/podcastProgress.js";
+  import { podcastProgress, setResumePoint, whereToStart } from "../lib/podcastProgress.js";
+  import PlayAllButton from "../components/PlayAllButton.svelte";
   import { episodeMarkers, loadShowMarkers, removeMarker } from "../lib/markers.js";
   import { chaptersByEpisode, loadChapters, chapterAt, chapterCountLabel } from "../lib/chapters.js";
   import { buildTrackMenu } from "../lib/actions.js";
@@ -571,9 +572,8 @@
   function playFrom(i) {
     if (episodes.length) player.playQueue(episodes, i, { kind: "podcast", id });
   }
-  function playAll() {
-    playFrom(0);
-  }
+  // « Lire » picks the show up where the person left it.
+  $: start = whereToStart(episodes, $podcastProgress);
   function toggle(i, ep) {
     if ($currentId === trackKey(ep)) player.toggle();
     else playFrom(i);
@@ -760,9 +760,12 @@
     </GradientHeader>
 
     <div class="row actions">
-      <button class="pill" on:click={playAll} disabled={!episodes.length}>
-        <Icon name="play" size={18} /> Lire
-      </button>
+      <PlayAllButton
+        context={{ kind: "podcast", id }}
+        onPlay={() => playFrom(start.index)}
+        label={start.resumes ? "Reprendre" : "Lire"}
+        disabled={!episodes.length}
+      />
       <button class="ghost-btn" on:click={downloadAll} disabled={!episodes.length || dlBusy}
               title="Télécharger tous les épisodes sur cet appareil (écoute hors-ligne)">
         <Icon name={dlBusy ? "downloaded" : "download"} size={17} />

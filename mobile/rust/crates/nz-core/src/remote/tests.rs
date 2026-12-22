@@ -202,6 +202,8 @@ async fn a_pause_from_this_phone_reaches_the_desktop_player_and_is_acked_async()
         }
     }
     assert_eq!(ran, 1, "une commande, celle de la pause");
+    // What an app says once its player ran them (`Host::note_applied`).
+    session.mark_ran(session.applied);
     let published = publish(&owner, &session, &player).await;
     assert_eq!(
         published.get("need_queue").and_then(Value::as_bool),
@@ -619,10 +621,11 @@ fn the_roles_follow_the_sessions_client() {
     });
 }
 
-/// **A `move` from a stale view moves the row it NAMES** (MOBILERS06-04): the
-/// phone's host resolves the key like `jump` and `remove` do.
+/// **A command from a stale view acts on the row it NAMES, or on nothing**
+/// (MOBILERS06-04, `commands.js#resolveIndex`): a `jump` whose row had left the
+/// queue played whatever stood at the old index.
 #[test]
-fn a_move_names_its_row_by_key() {
+fn a_command_names_its_row_by_key() {
     use nz_player::{Command, MoveArgs};
     let keys = || ["a", "b", "c", "d"].map(str::to_owned).to_vec();
     let move_of = |i: i64, id: &str, to: i64| Command::Move {
@@ -632,8 +635,8 @@ fn a_move_names_its_row_by_key() {
             to,
         },
     };
-    let moved = |command: Command| match super::host::name_the_moved_row(command, keys) {
-        Command::Move { args } => (args.i, args.to),
+    let moved = |command: Command| match super::host::resolve_row(command, keys) {
+        Some(Command::Move { args }) => (args.i, args.to),
         other => panic!("{other:?}"),
     };
     assert_eq!(
@@ -651,12 +654,26 @@ fn a_move_names_its_row_by_key() {
         (3, 1),
         "`to` drifts with the row"
     );
+    let resolve = |command: Command| super::host::resolve_row(command, keys);
+    assert_eq!(resolve(move_of(0, "gone", 2)), None);
+    assert_eq!(resolve(Command::jump_named(0, "gone")), None);
+    assert_eq!(resolve(Command::remove_named(1, "gone")), None);
     assert_eq!(
-        moved(move_of(0, "gone", 2)),
-        (0, 2),
-        "an unknown key keeps the index"
+        resolve(Command::jump_named(0, "c")),
+        Some(Command::jump_named(2, "c"))
     );
-    let kept = super::host::name_the_moved_row(Command::next(), || panic!("no queue clone"));
+    assert_eq!(resolve(Command::jump(3)), Some(Command::jump(3)));
+    // The nearest of two copies, as the web picks it.
+    let twice = || ["x", "b", "c", "x"].map(str::to_owned).to_vec();
+    assert_eq!(
+        super::host::resolve_row(Command::remove_named(2, "x"), twice),
+        Some(Command::remove_named(3, "x"))
+    );
+    // An older controller names a title by its Deezer number.
+    let hashed = || vec!["a".to_owned(), nz_player::migrate_key("3135556")];
+    assert!(super::host::resolve_row(Command::jump_named(0, "3135556"), hashed).is_some());
+    let kept = super::host::resolve_row(Command::next(), || panic!("no queue clone"))
+        .expect("nothing to resolve");
     assert!(matches!(kept, Command::Next { .. }));
 }
 
@@ -745,10 +762,9 @@ async fn a_mirrored_setting_written_by_a_controller_lands_in_the_store_async() {
     );
     let applied = wait_until(deadline, || core.local_settings().quality == "OPUS_128");
     assert!(applied, "le réglage est arrivé dans le magasin");
-    assert_eq!(
-        fake.ack(&remote.device()),
-        1,
-        "la commande exécutée est annoncée"
+    assert!(
+        wait_until(deadline, || fake.ack(&remote.device()) == 1),
+        "la commande exécutée est annoncée, avec l'état qu'elle a fait"
     );
     let _ = link;
 
@@ -1386,4 +1402,107 @@ fn a_thousand_subscribe_unsubscribe_cycles_leave_no_listener() {
         "the screen still subscribed hears the status once"
     );
     assert_eq!(remote.listener_count(), 1);
+}
+
+/// **Every setting this app and the web share crosses, both ways** (R8): the
+/// phone lent four of the SPA's thirty-four and published the DESKTOP's idea of
+/// them, so a controller always read `player.quality: AUTO`.
+#[test]
+fn every_shared_setting_is_published_and_can_be_changed_from_afar() {
+    use crate::remote::settings::{MIRRORED, apply, snapshot};
+    let dir = TempDir::new("mirror");
+    let core = Arc::new(dir.core("test"));
+    let player = crate::player::Player::open(Arc::clone(&core)).expect("the player");
+    let read = || snapshot(&core, Some(&player));
+    let before = read();
+    let published: std::collections::BTreeSet<&str> = before
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(published, MIRRORED.iter().copied().collect());
+    assert_eq!(published.len(), 26);
+
+    let bands = json!([1.5, 0, 0, -2.1, 0, 0, 0, 0, 0, 3]);
+    let changes = [
+        ("viz.mode", json!("scope")),
+        ("viz.palette", json!("neon")),
+        ("viz.intensity", json!(0.8)),
+        ("viz.beat", json!(false)),
+        ("viz.fps", json!(30)),
+        ("viz.scope.orientation", json!("xy")),
+        ("viz.scope.colour", json!("#33ff66")),
+        ("viz.eco", json!(true)),
+        ("fx.eq.enabled", json!(true)),
+        ("fx.eq.bands", bands.clone()),
+        ("fx.bass", json!(0.35)),
+        ("fx.normalize", json!("high")),
+        (
+            "fx.presets",
+            json!([{"id":"u1","name":"Salon","builtin":false,"eq":true,
+                    "bands":bands,"bass":0.25,"norm":"low"}]),
+        ),
+        ("fade.enabled", json!(true)),
+        ("fade.seconds", json!(7)),
+        ("fade.onSkip", json!(false)),
+        ("fade.skipSeconds", json!(0.8)),
+        ("fade.trim", json!(false)),
+        ("fade.trimDb", json!(-50)),
+        ("player.quality", json!("OPUS_128")),
+        ("podcast.speeds", json!({"12": 1.5})),
+        ("cache.prefetch", json!(false)),
+        ("cache.prefetchCount", json!(2)),
+        ("cache.limit", json!(512_u64 * 1024 * 1024)),
+        ("offline.quality", json!("OPUS_128")),
+        ("offline.onlyDownloaded", json!(false)),
+    ];
+    assert_eq!(changes.len(), MIRRORED.len());
+    for (key, value) in &changes {
+        assert_ne!(&before[*key], value, "{key}: the test changes nothing");
+        let done = apply(&core, Some(&player), key, value);
+        assert!(matches!(done, Some(Ok(()))), "{key}: {done:?}");
+        let now = read();
+        let same = match (now[*key].as_f64(), value.as_f64()) {
+            (Some(now), Some(value)) => now == value,
+            _ => {
+                serde_json::to_string(&now[*key])
+                    .ok()
+                    .map(|text| text.replace(".0", ""))
+                    == serde_json::to_string(value)
+                        .ok()
+                        .map(|text| text.replace(".0", ""))
+            }
+        };
+        assert!(same, "{key}: {} au lieu de {value}", now[*key]);
+    }
+    // The player itself heard them, not only the store.
+    assert_eq!(player.audio().quality.setting(), "OPUS_128");
+    assert_eq!(player.audio().crossfade_s, 7.0);
+
+    // A value of the wrong shape changes nothing; a key that is this device's own
+    // (or that this app does not have) is not even an answer.
+    let held = read();
+    for (key, value) in [
+        ("fx.eq.bands", json!([1, 2])),
+        ("fx.bass", json!("fort")),
+        ("player.quality", json!("MP3")),
+        ("fx.presets", json!("[]")),
+    ] {
+        assert!(matches!(
+            apply(&core, Some(&player), key, &value),
+            Some(Err(_))
+        ));
+    }
+    for key in [
+        "viz.flash.ack",
+        "viz.lookahead",
+        "audio.output",
+        "audio.glitchRoutes",
+        "viz.world",
+    ] {
+        assert!(apply(&core, Some(&player), key, &json!(true)).is_none());
+    }
+    assert_eq!(read(), held);
+    player.shutdown();
 }

@@ -52,7 +52,11 @@ import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzCodeKeyboard
 import fr.neezer.mobile.designsystem.nzDangerInk
+import fr.neezer.mobile.designsystem.nzKeyboardActions
+import fr.neezer.mobile.designsystem.NzNameKeyboard
+import fr.neezer.mobile.designsystem.NzSecretKeyboard
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
@@ -491,6 +495,13 @@ private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
     val colors = Sillon.colors
     var open by remember { mutableStateOf(false) }
     var arl by remember { mutableStateOf("") }
+    val link = {
+        if (arl.isNotBlank()) {
+            model.linkDeezer(arl)
+            arl = ""
+            open = false
+        }
+    }
     var signingIn by remember { mutableStateOf(false) }
     val login = rememberDeezerLogin(
         onArl = { got ->
@@ -546,6 +557,8 @@ private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
                             singleLine = true,
                             textStyle = Sillon.type.body.copy(color = colors.tx),
                             cursorBrush = SolidColor(colors.acText),
+                            keyboardOptions = NzSecretKeyboard,
+                            keyboardActions = nzKeyboardActions(link),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .semantics { contentDescription = "ARL de votre session Deezer" },
@@ -553,11 +566,7 @@ private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
                     }
                     NzButton(
                         text = "Relier",
-                        onClick = {
-                            model.linkDeezer(arl)
-                            arl = ""
-                            open = false
-                        },
+                        onClick = link,
                         enabled = arl.isNotBlank(),
                     )
                 }
@@ -765,6 +774,12 @@ private fun GroupsCard(model: SettingsModel, access: uniffi.nz_ffi.AccessData) {
     val colors = Sillon.colors
     var name by rememberSaveable { mutableStateOf("") }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    val create = {
+        if (name.isNotBlank() && !model.state.busy) {
+            model.createGroup(name) { id -> editing = id }
+            name = ""
+        }
+    }
     var confirming by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(confirming) {
         if (confirming != null) {
@@ -868,6 +883,8 @@ private fun GroupsCard(model: SettingsModel, access: uniffi.nz_ffi.AccessData) {
                     singleLine = true,
                     textStyle = Sillon.type.body.copy(color = colors.tx),
                     cursorBrush = SolidColor(colors.acText),
+                    keyboardOptions = NzNameKeyboard,
+                    keyboardActions = nzKeyboardActions(create),
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics { contentDescription = "Nom du nouveau groupe" },
@@ -875,10 +892,7 @@ private fun GroupsCard(model: SettingsModel, access: uniffi.nz_ffi.AccessData) {
             }
             NzButton(
                 text = "Créer",
-                onClick = {
-                    model.createGroup(name) { id -> editing = id }
-                    name = ""
-                },
+                onClick = create,
                 enabled = name.isNotBlank() && !model.state.busy,
                 kind = NzButtonKind.Primary,
             )
@@ -1064,6 +1078,8 @@ private fun SpotifyAppBlock(model: SettingsModel, state: SettingsModel.State, sp
     var clientId by remember(current) { mutableStateOf(current) }
     val uri = spotify.redirectUri.orEmpty()
     val moved = current.isNotEmpty() && !spotify.redirectHere.isNullOrEmpty() && spotify.redirectHere != uri
+    val savable = !state.busy && (clientId.trim() != current || moved)
+    val save = { if (savable) model.saveSpotifyApp(clientId) }
     val plain = uri.startsWith("http://") && !uri.startsWith("http://127.")
     Column(modifier = Modifier.padding(top = NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
         Text("Application Spotify du serveur", style = Sillon.type.label, color = colors.tx)
@@ -1117,6 +1133,8 @@ private fun SpotifyAppBlock(model: SettingsModel, state: SettingsModel.State, sp
                     singleLine = true,
                     textStyle = Sillon.type.body.copy(color = colors.tx),
                     cursorBrush = SolidColor(colors.acText),
+                    keyboardOptions = NzCodeKeyboard,
+                    keyboardActions = nzKeyboardActions(save),
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics { contentDescription = "Client ID Spotify" },
@@ -1124,8 +1142,8 @@ private fun SpotifyAppBlock(model: SettingsModel, state: SettingsModel.State, sp
             }
             NzButton(
                 text = "Enregistrer",
-                onClick = { model.saveSpotifyApp(clientId) },
-                enabled = !state.busy && (clientId.trim() != current || moved),
+                onClick = save,
+                enabled = savable,
                 kind = NzButtonKind.Secondary,
             )
         }
@@ -1245,6 +1263,12 @@ private fun DeezerArlCard(model: SettingsModel, state: SettingsModel.State) {
     val colors = Sillon.colors
     val card = state.server ?: return
     var draft by remember { mutableStateOf("") }
+    val save = {
+        if (draft.isNotBlank() && !state.busy) {
+            model.saveDeezerArl(draft)
+            draft = ""
+        }
+    }
     var confirmClear by remember { mutableStateOf(false) }
     var signingIn by remember { mutableStateOf(false) }
     val login = rememberDeezerLogin(
@@ -1319,6 +1343,8 @@ private fun DeezerArlCard(model: SettingsModel, state: SettingsModel.State) {
                     singleLine = true,
                     textStyle = Sillon.type.body.copy(color = colors.tx),
                     cursorBrush = SolidColor(colors.acText),
+                    keyboardOptions = NzSecretKeyboard,
+                    keyboardActions = nzKeyboardActions(save),
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics { contentDescription = "Coller le nouvel ARL" },
@@ -1326,10 +1352,7 @@ private fun DeezerArlCard(model: SettingsModel, state: SettingsModel.State) {
             }
             NzButton(
                 text = "Enregistrer",
-                onClick = {
-                    model.saveDeezerArl(draft)
-                    draft = ""
-                },
+                onClick = save,
                 enabled = draft.isNotBlank() && !state.busy,
             )
         }

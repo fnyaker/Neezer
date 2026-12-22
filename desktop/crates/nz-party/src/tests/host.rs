@@ -348,7 +348,7 @@ fn an_empty_queue_is_announced_once() {
 fn the_next_track_is_announced_with_where_it_lands() {
     let (player, rows) = played_queue();
     let gaps = Gaps::default();
-    let plan = next_plan(&player, &rows[0], &gaps, 0.0).expect("a handover");
+    let plan = next_plan(&player, &rows[0], &gaps, 0.0, 0.0).expect("a handover");
     assert_eq!(
         plan.track.as_ref().map(|track| track.id.as_str()),
         Some("22")
@@ -358,7 +358,7 @@ fn the_next_track_is_announced_with_where_it_lands() {
     assert_eq!(plan.fade, 0.0);
     assert_eq!(plan.gap, 0.15);
     // A crossfade begins that much before the end.
-    let plan = next_plan(&player, &rows[0], &gaps, 3.0).expect("a handover");
+    let plan = next_plan(&player, &rows[0], &gaps, 3.0, 0.0).expect("a handover");
     assert_eq!(plan.at, 197.0);
     assert_eq!(plan.fade, 3.0);
     assert_eq!(plan.gap, 0.02);
@@ -366,7 +366,7 @@ fn the_next_track_is_announced_with_where_it_lands() {
     // host is not playing.
     let mut paused = player;
     paused.apply(Command::pause(), 0);
-    assert!(next_plan(&paused, &rows[0], &gaps, 0.0).is_none());
+    assert!(next_plan(&paused, &rows[0], &gaps, 0.0, 0.0).is_none());
 }
 
 #[test]
@@ -414,4 +414,110 @@ fn a_refused_line_is_said_again_after_the_spas_delays() {
         .collect();
     assert_eq!(delays, [500, 1000, 2000, 4000, 5000, 5000, 5000, 5000]);
     assert_eq!(publish_retry_delay(0).as_millis(), 500, "a first failure");
+}
+
+/// What guests believe while `11` plays at `p`, with `22` announced at 197 s.
+fn announced(p: f64, local_ms: f64) -> PartyPublish {
+    PartyPublish {
+        track: Some(snapshot("11", p).track),
+        playing: true,
+        t: local_ms + 5_000.0,
+        p,
+        next: Some(PartyNext {
+            track: Some(snapshot("22", 0.0).track),
+            at: 197.0,
+            start: 1.5,
+            fade: 3.0,
+            gap: 0.02,
+        }),
+        ..PartyPublish::default()
+    }
+}
+
+fn look(
+    snap: &Snapshot,
+    line: &mut Line,
+    believed: Option<&PartyPublish>,
+    probe: Option<&GapProbe>,
+    local_ms: f64,
+) -> Decision {
+    decide(Tick {
+        snapshot: Some(snap),
+        line,
+        gaps: &Gaps::default(),
+        probe,
+        believed,
+        since_sent: Duration::from_secs(1),
+        local_ms,
+        offset_ms: 5_000.0,
+    })
+}
+
+/// **A hiccup is not worth stopping a room for** (`hostrules.js#hostPhase`): the
+/// guests keep playing through a rebuffer of under 400 ms, and are told of a
+/// longer one. It used to go out at the first look.
+#[test]
+fn a_short_stall_is_held_and_a_long_one_is_said() {
+    let mut line = Line::new();
+    let believed = announced(20.0, 1_000.0);
+    let mut stalled = snapshot("11", 21.0);
+    stalled.carries = false;
+    for local in [2_000.0, 2_250.0, 2_399.0] {
+        let held = look(&stalled, &mut line, Some(&believed), None, local);
+        assert!(held.publish.is_none(), "said at {local}");
+    }
+    let said = look(&stalled, &mut line, Some(&believed), None, 2_400.0);
+    let said = said.publish.expect("400 ms is a stall");
+    assert!(said.buf && !said.playing && said.next.is_none());
+    assert_eq!(said.p, 21.0, "where it stopped, not the start");
+}
+
+/// **An announced handover is confirmed by its real line, never by a
+/// « Chargement »** (`announcedHandover`), and it is what teaches the gap: the
+/// probe used to be set at every publish, for the track AFTER the one starting.
+#[test]
+fn an_announced_handover_is_held_and_its_gap_is_learnt() {
+    let mut line = Line::new();
+    // `22` is due when `11` reaches 197 s: 7 s after this belief.
+    let believed = announced(190.0, 1_000.0);
+    let mut loading = snapshot("22", 196.9);
+    loading.carries = false;
+    let held = look(&loading, &mut line, Some(&believed), None, 8_050.0);
+    assert!(held.publish.is_none(), "the guests started it on their own");
+
+    // It is heard 0.4 s late, from its trimmed start.
+    let mut probe = None;
+    let mut gap = None;
+    let mut truth = believed.clone();
+    for step in 0..8 {
+        let local = 8_400.0 + f64::from(step) * 40.0;
+        let playing = snapshot("22", 1.5 + f64::from(step) * 0.04);
+        let seen = look(&playing, &mut line, Some(&truth), probe.as_ref(), local);
+        gap = gap.or(seen.gap);
+        if let Some(set) = seen.probe {
+            assert_eq!((set.track.as_str(), set.start, set.fade), ("22", 1.5, true));
+            probe = Some(set);
+        }
+        if let Some(publish) = seen.publish {
+            truth = publish;
+        }
+    }
+    let (fade, late) = gap.expect("a gap measured");
+    assert!(fade && (late - 0.4).abs() < 0.001, "{late}");
+
+    // The same track minutes before its time is a skip: said at once, and from
+    // the beginning, never from the old track's position.
+    let mut skipped = snapshot("22", 60.0);
+    skipped.carries = false;
+    let early = announced(60.0, 1_000.0);
+    let said = look(&skipped, &mut Line::new(), Some(&early), None, 1_250.0);
+    let said = said.publish.expect("a skip stops the old track at once");
+    assert!(said.buf && said.p == 0.0, "{}", said.p);
+}
+
+#[test]
+fn a_trimmed_next_track_is_announced_from_where_its_voice_starts() {
+    let (player, rows) = played_queue();
+    let plan = next_plan(&player, &rows[0], &Gaps::default(), 3.0, 1.25).expect("a handover");
+    assert_eq!(plan.start, 1.25);
 }

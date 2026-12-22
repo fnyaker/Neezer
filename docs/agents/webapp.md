@@ -1331,3 +1331,10 @@ genre studio) instead of repainting the same screen.
 Svelte does not re-run, in the same pass, a reactive line already passed: a playlist's restored sort
 was set by a later `$:` through a function, so « Modifier » took it for the natural order. Put the
 line that restores state first.
+
+## A field's key, a sheet's last choice, a list's order (2026-12-22)
+
+Enter in a lone field runs the button beside it and Escape empties a page's filter
+(`lib/fieldkeys.js`); a sheet reopens on the last choice through `lib/lastchoice.js`, a list on its
+order through `lib/listsort.js`. Never for what lends or publishes something: a remote link's rights
+start again from the careful default.

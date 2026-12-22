@@ -145,6 +145,7 @@ export function joinParty(pid, name) {
     } finally {
       clearTimeout(timer);
     }
+    if (!res.ok) res.text().catch(() => ""); // read, or its connection stays taken
     if (res.status === 503) throw { retry: Math.max(1, parseFloat(res.headers.get("Retry-After")) || 2) };
     if (res.status === 404) return null; // past the end, or no longer in the party
     if (!res.ok) throw { retry: 3 };

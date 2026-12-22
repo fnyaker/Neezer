@@ -898,25 +898,14 @@ impl Core {
         self.spend(|api| async move {
             // Neither says « background » to the server: the SPA's
             // `<a download>` sends no header.
-            let report = if preview {
-                api.download_asked_to(
-                    nz_api::Lane::User,
-                    &path,
-                    &destination,
-                    |_done, _total| {},
-                    &cancel,
-                )
-                .await?
+            let lane = if preview {
+                nz_api::Lane::User
             } else {
-                api.download_asked_to(
-                    nz_api::Lane::Bulk,
-                    &path,
-                    &destination,
-                    |_done, _total| {},
-                    &cancel,
-                )
-                .await?
+                nz_api::Lane::Bulk
             };
+            let report = api
+                .download_asked_to(lane, &path, &destination, |_done, _total| {}, &cancel)
+                .await?;
             Ok(report.bytes)
         })
         .await
@@ -1205,6 +1194,8 @@ fn report_of(answer: &serde_json::Value) -> MutationReport {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::core::NetworkState;
 
@@ -2019,6 +2010,37 @@ mod tests {
             );
         }
         assert_eq!(server.count(), 0, "a refused range sends nothing");
+    }
+
+    /// Two sheets opened one over the other name the same scratch file: each
+    /// audition keeps its own title's bytes. Old code: the second truncated and
+    /// refilled the file the first was reading.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_auditions_on_one_scratch_path_never_share_their_bytes() {
+        let (_server, dir, core) = testing::configured().await;
+        let scratch = dir.path().join("audition.part");
+        let read = |audition: Arc<Audition>| async move {
+            tokio::task::spawn_blocking(move || audition.read_at(0, 32 * 1024).expect("read"))
+                .await
+                .expect("the decoder's thread")
+        };
+        let mut open = Vec::new();
+        for title in ["deezer:9001", "deezer:9002"] {
+            let audition = core
+                .open_audition(title, None, scratch.clone())
+                .await
+                .expect("the stream");
+            let audition = Arc::new(audition);
+            assert!(!read(Arc::clone(&audition)).await.is_empty());
+            open.push(audition);
+        }
+        for (audition, digit) in open.iter().zip(*b"12") {
+            let heard = read(Arc::clone(audition)).await;
+            assert!(heard.iter().all(|byte| *byte == digit), "another title's");
+        }
+        // The first one goes, and with it the path: the second still reads.
+        open.remove(0).close();
+        assert!(!read(Arc::clone(&open[0])).await.is_empty());
     }
 
     /// « Liens partagés »: ONE request lists every live link, each made whole

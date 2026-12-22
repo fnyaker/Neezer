@@ -345,6 +345,13 @@ fn a_burst_of_twenty_nexts_ends_on_the_twentieth_row_heard_and_shown() {
     println!(
         "MEASURE burst: {streams} stream requests for 20 taps, r20 heard {waited:.2} s after the last tap"
     );
+    // 3 measured (r1, its next, r20). It was 16 to 19: each title flown over
+    // still had the one after it preloaded. The margin is a loaded machine's
+    // taps, further apart than a burst's settle.
+    assert!(
+        streams <= 8,
+        "{streams} streams asked for 20 taps: the titles flown over are fetched"
+    );
     assert_eq!(
         player.snapshot().current.map(|now| now.key).as_deref(),
         Some("r20"),

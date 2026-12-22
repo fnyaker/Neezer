@@ -1,10 +1,6 @@
 package fr.neezer.mobile.feature.library
 
 import androidx.compose.foundation.background
-import fr.neezer.mobile.feature.trackactions.EntityPlayButton
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -24,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,17 +30,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import fr.neezer.mobile.designsystem.NzRowTitle
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.ListWindow
@@ -55,14 +51,18 @@ import fr.neezer.mobile.designsystem.NzItemSpecs
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzPaneEnter
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzRowTitle
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
-import fr.neezer.mobile.designsystem.Sillon
-import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.NzTrackListHeads
+import fr.neezer.mobile.designsystem.NzTrackNumber
+import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.asRowSource
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.nzPaneEnter
+import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import uniffi.nz_ffi.LibraryArtist
 import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.UploadUsageData
@@ -205,7 +205,8 @@ internal fun NzSearchField(
                 singleLine = true,
                 textStyle = Sillon.type.body.copy(color = colors.tx),
                 cursorBrush = SolidColor(colors.acText),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardOptions = NzSearchKeyboard,
+                keyboardActions = nzKeyboardActions(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics { contentDescription = label },

@@ -100,9 +100,10 @@ enum class EntityEntry(val label: String, val glyph: NzGlyph) {
  */
 fun entityEntries(target: EntityTarget, canDownload: Boolean = true): List<EntityEntry> = buildList {
     if (target.kind == "show") {
-        // `buildPodcastMenu`: a show the library holds (its row id) opens; a
-        // catalogue one is subscribed first — and opened, or kept for later.
+        // `buildPodcastMenu`: a show the library holds (its row id) plays or
+        // opens; a catalogue one is subscribed first — and opened, or kept.
         if (showHeld(target)) {
+            add(EntityEntry.Play)
             add(EntityEntry.Open)
         } else if (!target.deezerId.isNullOrEmpty()) {
             add(EntityEntry.SubscribeAndOpen)
@@ -129,7 +130,7 @@ fun entityEntries(target: EntityTarget, canDownload: Boolean = true): List<Entit
  * asked in one window queued its first 128. Stops at a short page (the list
  * shrank meanwhile), never loops on an empty one.
  */
-internal fun <T> readAllRows(total: Int, page: Int = 128, window: (start: Int, count: Int) -> List<T>): List<T> {
+fun <T> readAllRows(total: Int, page: Int = 128, window: (start: Int, count: Int) -> List<T>): List<T> {
     if (total <= 0 || page <= 0) return emptyList()
     val out = ArrayList<T>(total)
     var start = 0
@@ -149,6 +150,12 @@ internal fun showHeld(target: EntityTarget): Boolean =
 /** What a card's menu does, behind a port so a JVM test counts the calls. */
 interface EntityActionsPort {
     fun play(kind: String, id: String)
+
+    /**
+     * « Lire » of a held show (`actions.js#playShow`): its episodes, begun where
+     * the show page's own button begins. False when it has none.
+     */
+    suspend fun playShow(id: String): Boolean = false
 
     suspend fun download(target: EntityTarget)
 
@@ -174,6 +181,35 @@ class NzEntityActionsPort(private val core: NzCore) : EntityActionsPort {
 
     override fun play(kind: String, id: String) {
         TrackActionsPlayerHolder.api()?.command(PlayerCommand.PlayEntity(kind = kind, id = id, shuffle = false), 0uL)
+    }
+
+    override suspend fun playShow(id: String): Boolean {
+        val screens = core.screens()
+        // An episode in progress is known from the disk and starts at once; the
+        // newest one is only known by asking, the kept page answering without a link.
+        val kept = screens.cachedPodcastShow(id)?.takeIf { screens.podcastShowStart(id).resumes }
+        val page = kept ?: try {
+            screens.podcastShow(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            screens.cachedPodcastShow(id) ?: throw e
+        }
+        val start = screens.podcastShowStart(id).index
+        val episodes = readAllRows(page.loaded.toInt(), page = 200) { from, count ->
+            screens.podcastEpisodeCards(id, from.toUInt(), count.toUInt())
+        }
+        if (episodes.isEmpty()) return false
+        val player = TrackActionsPlayerHolder.api() ?: return false
+        player.command(
+            PlayerCommand.PlayQueue(
+                tracks = episodes.map { queueRef(it.row).copy(episode = true) },
+                start = start.coerceAtMost(episodes.lastIndex.toUInt()),
+                context = uniffi.nz_ffi.PlayContext(kind = "podcast", id = id),
+            ),
+            0uL,
+        )
+        return true
     }
 
     override suspend fun download(target: EntityTarget) {
@@ -251,7 +287,19 @@ class EntityMenuRunner(
 ) {
     fun run(entry: EntityEntry, target: EntityTarget, nav: NzNavigator) {
         when (entry) {
-            EntityEntry.Play -> port.play(target.kind, target.id)
+            EntityEntry.Play -> if (target.kind != "show") {
+                port.play(target.kind, target.id)
+            } else {
+                writes.launch {
+                    try {
+                        if (!withContext(io) { port.playShow(target.id) }) toast("Rien à lire ici")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        toast("Lecture impossible : ${NzErrors.text(e)}")
+                    }
+                }
+            }
             EntityEntry.PlayNext, EntityEntry.AddToQueue -> writes.launch {
                 val next = entry == EntityEntry.PlayNext
                 try {

@@ -1,5 +1,6 @@
 <script context="module">
   import { confirmDialog } from "../lib/dialog.js";
+  import { filterField, submitField } from "../lib/fieldkeys.js";
   // The bottom of a playlist asks the server for suggestions, which are the
   // library's own answer (no provider, see neezer/webui/playlistrecs.py).
   // Keeping them in module memory means coming back to a playlist paints its
@@ -1013,7 +1014,7 @@
       <div class="art"><Cover src={data.playlist.cover} alt={data.playlist.title} kind="playlist" fallbackId={isLocalId(id) ? id : null} eager /></div>
       <div class="meta">
         {#if editingMeta}
-          <input class="title-input" bind:value={draftTitle} maxlength="256" placeholder="Nom de la playlist" aria-label="Nom de la playlist" />
+          <input use:submitField={{ enter: saveMeta, escape: () => (editingMeta = false) }} class="title-input" bind:value={draftTitle} maxlength="256" placeholder="Nom de la playlist" aria-label="Nom de la playlist" />
           <textarea class="desc-input" bind:value={draftDesc} maxlength="256" rows="2" placeholder="Description (optionnel)"></textarea>
           <div class="meta-actions">
             <button class="btn btn-primary btn-sm" on:click={saveMeta}><Icon name="check" size={16} /> Enregistrer</button>
@@ -1119,7 +1120,7 @@
       <div class="toolbar">
         <label class="field searchbox">
           <Icon name="search" size={16} />
-          <input placeholder="Rechercher dans la playlist…" bind:value={plQuery} aria-label="Rechercher dans la playlist" />
+          <input use:filterField={{ clear: true }} placeholder="Rechercher dans la playlist…" bind:value={plQuery} aria-label="Rechercher dans la playlist" />
         </label>
         <span class="spacer"></span>
         <span class="selwrap">

@@ -1,5 +1,6 @@
 <script>
   import { promptDialog } from "../lib/dialog.js";
+  import { filterField } from "../lib/fieldkeys.js";
   import { trackKey, trackRef } from "../lib/trackkey.js";
   import { onDestroy, onMount, tick } from "svelte";
   import { push, replace } from "svelte-spa-router";
@@ -800,7 +801,7 @@
       <span class="spacer"></span>
       <label class="field search">
         <Icon name="search" size={16} />
-        <input placeholder="Rechercher dans cette liste…" bind:value={fQuery} aria-label="Filtrer dans cette liste" />
+        <input use:filterField={{ clear: true }} placeholder="Rechercher dans cette liste…" bind:value={fQuery} aria-label="Filtrer dans cette liste" />
       </label>
       <span class="selwrap">
         <select class="sortsel" bind:value={fSort} aria-label="Trier par">
@@ -843,7 +844,7 @@
     <div class="tools">
       <label class="field search">
         <Icon name="search" size={16} />
-        <input placeholder="Rechercher un artiste…" bind:value={arQuery} aria-label="Rechercher un artiste" />
+        <input use:filterField={{ clear: true }} placeholder="Rechercher un artiste…" bind:value={arQuery} aria-label="Rechercher un artiste" />
       </label>
       <label class="sort">
         <span class="selwrap">
@@ -882,7 +883,7 @@
     <div class="tools">
       <label class="field search">
         <Icon name="search" size={16} />
-        <input placeholder="Rechercher un album…" bind:value={alQuery} aria-label="Rechercher un album" />
+        <input use:filterField={{ clear: true }} placeholder="Rechercher un album…" bind:value={alQuery} aria-label="Rechercher un album" />
       </label>
       <span class="spacer"></span>
       <span class="count">{albums.length} album{albums.length > 1 ? "s" : ""}</span>
@@ -1003,7 +1004,7 @@
     <div class="tools">
       <label class="field search">
         <Icon name="search" size={16} />
-        <input placeholder="Rechercher dans mes playlists…" bind:value={plQuery} aria-label="Rechercher une playlist" />
+        <input use:filterField={{ clear: true }} placeholder="Rechercher dans mes playlists…" bind:value={plQuery} aria-label="Rechercher une playlist" />
       </label>
       <span class="spacer"></span>
       <span class="count">{myPlaylists.length} playlist{myPlaylists.length > 1 ? "s" : ""}</span>

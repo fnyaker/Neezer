@@ -398,6 +398,26 @@ class NowPlayingModelTest {
         assertEquals(listOf<PlayerCommand>(PlayerCommand.Prev), player.commands)
     }
 
+    /**
+     * A push older than what [NowPlayingModel.refresh] read is about the title
+     * before: drawn, two quick swipes back both left from it and played the same row.
+     */
+    @Test
+    fun an_older_push_never_brings_a_title_back() = runTest {
+        val player = FakePlayerPort()
+        val (model, _) = model(player, scope = this)
+        val before = FakePlayerPort.snapshot(index = 3u).copy(version = 10uL)
+        player.snapshot = FakePlayerPort.snapshot(index = 2u).copy(version = 11uL)
+        model.refresh()
+        model.onSnapshot(before)
+        assertEquals(2, model.state.value.index)
+        model.previousTitle()
+        assertEquals(listOf<PlayerCommand>(PlayerCommand.Jump(1u, "9002")), player.commands)
+        player.snapshot = before
+        model.refresh()
+        assertEquals("a late read either", 2, model.state.value.index)
+    }
+
     /** A jump names the row it plays (the key is the queue's own identity). */
     @Test
     fun a_jump_names_its_row() = runTest {

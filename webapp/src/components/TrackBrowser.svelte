@@ -1,5 +1,6 @@
 <script>
   import { trackRef } from "../lib/trackkey.js";
+  import { filterField } from "../lib/fieldkeys.js";
   import TrackList from "./TrackList.svelte";
   import Icon from "./Icon.svelte";
   import { api, failureCause } from "../lib/api.js";
@@ -92,7 +93,7 @@
 <div class="toolbar">
   <div class="searchbox">
     <Icon name="search" size={16} />
-    <input placeholder="Rechercher dans cette liste…" bind:value={query} on:keydown={(e) => e.key === "Enter" && commit()} />
+    <input use:filterField={{ clear: true }} placeholder="Rechercher dans cette liste…" bind:value={query} on:keydown={(e) => e.key === "Enter" && commit()} />
   </div>
   <div class="spacer"></div>
   <select class="sortsel" bind:value={sort} aria-label="Trier par">

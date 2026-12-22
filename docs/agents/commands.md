@@ -440,3 +440,10 @@ second copy of it.
 ## Audit complet, lot 5 (suite) et lots 6 et 8 (2026-12-08)
 
 - **Un banc qui sème des dates relatives à « aujourd'hui » se teste à date simulée** (cf. `test_perf_api_recap_clock`) : sinon il passe un jour et échoue le suivant.
+
+## A target dir shared by two worktrees can test the other one's code (2026-12-22)
+
+Cargo hashes a path crate by its place IN the workspace, so two worktrees share file names in one
+`CARGO_TARGET_DIR` and the older sources read as fresh: a `nz-remote` run executed a test that only
+existed in another tree. Touch the crates' sources before a run whose result counts, and look for one
+of your own test names in the output.

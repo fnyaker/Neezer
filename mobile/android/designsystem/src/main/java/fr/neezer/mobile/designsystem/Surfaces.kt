@@ -12,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -267,6 +268,9 @@ fun NzTopBar(
 fun NzCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    /** The card's own menu, on a long press; only with an [onClick]. */
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = Sillon.colors
@@ -278,7 +282,12 @@ fun NzCard(
             .clip(shape)
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+                    Modifier.combinedClickable(
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                        onLongClickLabel = onLongClickLabel,
+                    )
                 } else {
                     Modifier
                 },

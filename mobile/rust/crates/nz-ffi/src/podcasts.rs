@@ -281,6 +281,14 @@ pub struct ShowPageData {
     pub loaded: u32,
 }
 
+/// Where a show's « Lire » begins, and whether it resumes an episode.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Default)]
+pub struct ShowStartData {
+    /// The episode's place in the loaded list.
+    pub index: u32,
+    pub resumes: bool,
+}
+
 /// One chapter, in the SPA's units (seconds).
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Default)]
 pub struct ChapterData {
@@ -705,6 +713,16 @@ impl Screens {
             .iter()
             .map(EpisodeData::from)
             .collect()
+    }
+
+    /// Where show `id`'s « Lire » begins: the episode the person was in the
+    /// middle of, else the newest not heard. **No request.**
+    pub fn podcast_show_start(&self, id: String) -> ShowStartData {
+        let start = self.core().show_start(&id);
+        ShowStartData {
+            index: start.index,
+            resumes: start.resumes,
+        }
     }
 
     /// How many held episodes of show `id` are being transcribed (`queued`,

@@ -358,6 +358,7 @@ export function createTrackMenus(ops) {
     const id = entityRef(item);
     if (options.subscribed)
       return [
+        { label: "Lire", icon: "play", action: () => ops.playShow(id) },
         { label: "Ouvrir", icon: "open", action: () => nav("/podcast/" + id) },
       ];
     return [

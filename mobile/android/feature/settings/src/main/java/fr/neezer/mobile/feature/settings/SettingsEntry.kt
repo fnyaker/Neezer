@@ -42,8 +42,10 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzTheme
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.feature.admin.AdminSections
 import uniffi.nz_ffi.AppLink
@@ -308,6 +310,8 @@ private fun SettingsFilter(
         singleLine = true,
         textStyle = Sillon.type.body.copy(color = colors.tx),
         cursorBrush = SolidColor(colors.acText),
+        keyboardOptions = NzSearchKeyboard,
+        keyboardActions = nzKeyboardActions(),
         modifier = modifier
             .fillMaxWidth()
             .height(NzMinTouchTarget)

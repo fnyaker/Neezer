@@ -537,7 +537,7 @@ async function heartbeat() {
 
 function listeners(view) {
   if (!view) return;
-  partyHost.update((h) => h && { ...h, listeners: view.listeners || [], lost: false });
+  partyHost.update((h) => h && { ...h, listeners: view.listeners || [] });
 }
 
 // The server forgot the party (it restarted): take the same id back, so the
@@ -548,13 +548,15 @@ async function recover(s) {
     if (view.id !== s.id) {
       stop();
       await begin(view);
+      // Until the party ends: cleared by the next publish, « Lien changé » was on
+      // screen for the time of one round trip.
       partyHost.update((h) => h && { ...h, lost: true });
       return;
     }
     s.pub = null;
     measure();
   } catch {
-    partyHost.update((h) => h && { ...h, lost: true });
+    /* unreachable: the link is still the right one, and the next publish tries again */
   }
 }
 

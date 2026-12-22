@@ -107,7 +107,7 @@ pub(super) async fn fetch_services(api: &Api) -> Result<Services, CoreError> {
 
 /// `GET /api/settings` — the server's own settings (admin only; a member gets
 /// `403`, which the screen shows as the cause and hides the card behind).
-pub(super) async fn fetch_server_settings(api: &Api) -> Result<ServerSettings, CoreError> {
+pub(crate) async fn fetch_server_settings(api: &Api) -> Result<ServerSettings, CoreError> {
     Ok(api.get_settings().await?)
 }
 
@@ -115,7 +115,7 @@ pub(super) async fn fetch_server_settings(api: &Api) -> Result<ServerSettings, C
 /// answers `{ok, upload_quota_gb, public_download, deezer}`, the same record as
 /// the read), and the SPA adopts it (`saveQuota`, `applyArl` → `r.deezer`): ONE
 /// request, nothing read back (docs/parity/07 rows 33–36).
-pub(super) async fn save_server_settings(
+pub(crate) async fn save_server_settings(
     api: &Api,
     fields: &serde_json::Value,
 ) -> Result<ServerSettings, CoreError> {
@@ -134,7 +134,7 @@ pub(super) async fn save_server_settings(
 }
 
 /// `GET /api/deezer/status` — is the provider's credential still good?
-pub(super) async fn fetch_deezer_status(api: &Api, force: bool) -> Result<DeezerStatus, CoreError> {
+pub(crate) async fn fetch_deezer_status(api: &Api, force: bool) -> Result<DeezerStatus, CoreError> {
     Ok(api.deezer_status(force).await?)
 }
 

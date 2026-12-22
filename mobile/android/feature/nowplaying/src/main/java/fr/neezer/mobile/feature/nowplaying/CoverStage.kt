@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.nowplaying
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,7 +17,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,7 +30,11 @@ import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.Sillon
 import kotlin.math.abs
+import kotlinx.coroutines.launch
 import uniffi.nz_ffi.TrackRow
+
+/** Under this share of a page, a sleeve is centred (a float's leftovers). */
+private const val CENTRED = 0.01f
 
 /**
  * The sleeve, its neighbours peeking: a swipe changes track, as in the SPA.
@@ -52,8 +60,8 @@ import uniffi.nz_ffi.TrackRow
  *    swiped to instead of recomposing it (Coil's model is a data class for the
  *    same reason: an equal request is not restarted, `Covers.kt`);
  *  * **one effect per direction**: the player's index moves the pager (animate
- *    for a one-step change, jump for a seek), and a settled page asks the player
- *    to jump. A swipe never rewrites the scroll position afterwards — a gesture
+ *    for a one-step change, jump for a seek), and a page the FINGER settled on
+ *    asks the player to jump. A swipe never rewrites the scroll position afterwards — a gesture
  *    keeps the frame it got from the finger (plan §6 rule 4);
  *  * `CoverImage(url, sizeDp = size)` draws at the slot's own size (M12): the
  *    old `420.dp` forced a 420 dp square inside a ≈288 dp slot and the `Box`
@@ -87,24 +95,50 @@ internal fun CoverStage(state: NowPlayingModel.State, model: NowPlayingModel, wi
     fun pageKey(page: Int): String = "${trackKeyAt(page) ?: "page-$page"}@$page"
 
     // The player's index moves the pager. A one-step change (next/prev) animates;
-    // anything else (a seek from the queue pane) lands at once.
+    // anything else (a seek from the queue pane) lands at once. A page the last
+    // animation left halfway (« Suivant » then « Précédent ») is not there yet.
     LaunchedEffect(state.index, state.len) {
         val target = state.index
-        if (target !in 0 until pages || pager.currentPage == target) return@LaunchedEffect
-        if (abs(target - pager.currentPage) == 1) {
+        if (target !in 0 until pages) return@LaunchedEffect
+        if (pager.currentPage == target && abs(pager.currentPageOffsetFraction) < CENTRED) return@LaunchedEffect
+        if (abs(target - pager.currentPage) <= 1) {
             pager.animateScrollToPage(target)
         } else {
             pager.scrollToPage(target)
         }
     }
 
-    // A settled page that is not the playhead is a swipe: play THAT entry. It
-    // never scrolls the strip afterwards — the finger's position stays.
-    LaunchedEffect(pager.settledPage) {
-        val target = pager.settledPage
-        if (state.len <= 0 || target == state.index || target !in 0 until pages) return@LaunchedEffect
-        val key = trackKeyAt(target) ?: return@LaunchedEffect
-        model.jump(target, key)
+    // Only the FINGER chooses a title: a page reached by the animation above never
+    // does (the web's `gestured`, `MobileNowPlaying#onSettled`). Two quick
+    // « Suivant » cancel the first slide on the page in between, and that page,
+    // read as a swipe, sent the music back to the title just skipped.
+    val shown by rememberUpdatedState(state.index)
+    val play by rememberUpdatedState { page: Int ->
+        val key = if (page in 0 until state.len) trackKeyAt(page) else null
+        if (key != null) model.jump(page, key)
+        key != null
+    }
+    LaunchedEffect(pager) {
+        // The title the finger found on the strip; null while no finger moved it.
+        var from: Int? = null
+        launch {
+            pager.interactionSource.interactions.collect {
+                if (it is DragInteraction.Start) from = shown
+            }
+        }
+        snapshotFlow { !pager.isScrollInProgress && abs(pager.currentPageOffsetFraction) < CENTRED }
+            .collect { settled ->
+                if (!settled) return@collect
+                val start = from
+                from = null
+                val page = pager.currentPage
+                if (page == shown) return@collect
+                // Back where it started, but the music went on meanwhile: the
+                // finger chose nothing, and the strip follows the music.
+                val chose = start != null && page != start && play(page)
+                // Its own coroutine: a newer slide cancels this one, not the watch.
+                if (!chose && shown in 0 until pager.pageCount) launch { pager.animateScrollToPage(shown) }
+            }
     }
 
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {

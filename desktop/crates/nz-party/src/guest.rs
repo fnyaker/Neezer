@@ -40,8 +40,8 @@
 //! (`webapp/appcore/src/sync.rs`): `ClockEstimator` for the NTP offset and
 //! `Bridge` for the map from that clock onto the device's output clock.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -214,17 +214,24 @@ struct Shared {
     state: Mutex<Option<PartyState>>,
     /// When the last poll ANSWERED (the offline verdict counts from here).
     answered_at: Mutex<Option<Instant>>,
-    /// The decoded chunks of the current track, by index.
-    chunks: Mutex<HashMap<u64, Arc<[f32]>>>,
+    /// The decoded chunks around the playhead, and the first ones of the track
+    /// announced next. An EMPTY one is past the end: never asked again.
+    chunks: Mutex<HashMap<ChunkKey, Arc<[f32]>>>,
     /// Every buffer handed to the mixer lately: the callback drops its own
     /// copy, and this keeps the allocation alive until the guest's thread lets
     /// it go — the callback never frees (see `nz-audio`'s `party.rs`).
     keep: Mutex<std::collections::VecDeque<Arc<[f32]>>>,
-    /// The track the cache belongs to: a new track starts empty.
-    chunks_of: Mutex<String>,
-    /// A chunk the server said it is preparing, and when to ask again.
-    retry_at: Mutex<HashMap<u64, Instant>>,
-    inflight: AtomicUsize,
+    /// A chunk that could not be had, and when to ask again.
+    retry_at: Mutex<HashMap<ChunkKey, Instant>>,
+    /// The chunks on the wire: a poll that comes round while one is still
+    /// downloading must not ask for it a second time (a slow link then spent its
+    /// two slots on one chunk).
+    loading: Mutex<HashSet<ChunkKey>>,
+    /// An Opus chunk decoded here once: a later one that does not is a bad
+    /// answer, not a decoder this device lacks.
+    proven: AtomicBool,
+    /// Opus could not be decoded: the lossless chunks instead (`party.fmt`).
+    flac: AtomicBool,
     /// The output clock's own rate, and the party's volume and trim.
     rate: AtomicU64,
     volume: Mutex<f64>,
@@ -348,9 +355,10 @@ impl Guest {
                 answered_at: Mutex::new(None),
                 chunks: Mutex::new(HashMap::new()),
                 keep: Mutex::new(std::collections::VecDeque::new()),
-                chunks_of: Mutex::new(String::new()),
                 retry_at: Mutex::new(HashMap::new()),
-                inflight: AtomicUsize::new(0),
+                loading: Mutex::new(HashSet::new()),
+                proven: AtomicBool::new(false),
+                flac: AtomicBool::new(false),
                 rate: AtomicU64::new(48_000),
                 volume: Mutex::new(1.0),
                 trim_ms: Mutex::new(0.0),
@@ -377,14 +385,12 @@ impl Guest {
             .shared
             .rate
             .store(u64::from(rate.max(1)), Ordering::Release);
-        service.shared.inflight.store(0, Ordering::Release);
         service
             .shared
             .chunks
             .lock()
             .expect("party poisoned")
             .clear();
-        *service.shared.chunks_of.lock().expect("party poisoned") = String::new();
         service
             .shared
             .retry_at
@@ -632,17 +638,6 @@ impl Guest {
     fn adopt(&self, state: &PartyState) {
         let timeline = timeline_of(state);
         *self.shared.timeline.lock().expect("party poisoned") = timeline;
-        let track_changed = {
-            let previous = self.shared.state.lock().expect("party poisoned").clone();
-            previous.as_ref().and_then(track_id) != track_id(state)
-        };
-        if track_changed {
-            // A new track: the chunks of the old one are not what anyone plays.
-            self.shared.chunks.lock().expect("party poisoned").clear();
-            self.shared.retry_at.lock().expect("party poisoned").clear();
-            *self.shared.chunks_of.lock().expect("party poisoned") =
-                track_id(state).unwrap_or_default().to_owned();
-        }
         *self.shared.state.lock().expect("party poisoned") = Some(state.clone());
         let clock = self
             .shared
@@ -694,15 +689,9 @@ impl Guest {
         });
     }
 
-    /// Fetch the chunks the planner is about to need: four ahead, two in
-    /// flight, and nothing the server said it is still cutting.
+    /// Fetch what is about to be needed ([`wanted_chunks`]), two at a time, and
+    /// nothing the server asked us to wait for.
     fn prefetch(&self, api: &Arc<Api>, runtime: &tokio::runtime::Handle, state: &PartyState) {
-        let Some(track) = state.track.as_ref() else {
-            return;
-        };
-        let Some(timeline) = timeline_of(state) else {
-            return;
-        };
         let now = self
             .shared
             .clock
@@ -712,83 +701,130 @@ impl Guest {
             .and_then(|clock| clock.offset_ms())
             .map(|offset| local_ms() + offset)
             .unwrap_or(state.now);
-        let position = position_at(timeline, now);
-        let first = chunk_index(position.max(0.0), CHUNK_S);
-        let last = match last_chunk(track.duration, CHUNK_S) {
-            Some(last) => last,
-            None => first + LOOKAHEAD,
-        };
-        let mut started = 0;
-        for chunk in first..=last.min(first + LOOKAHEAD) {
-            if self.shared.inflight.load(Ordering::Acquire) + started >= MAX_INFLIGHT {
-                break;
-            }
-            if self
-                .shared
-                .chunks
-                .lock()
-                .expect("party poisoned")
-                .contains_key(&chunk)
+        let wanted = wanted_chunks(state, now);
+        self.shared
+            .retry_at
+            .lock()
+            .expect("party poisoned")
+            .retain(|key, _| wanted.contains(key));
+        {
+            let mut chunks = self.shared.chunks.lock().expect("party poisoned");
+            let sounding = wanted.first().cloned();
+            chunks.retain(|key, _| {
+                wanted.contains(key)
+                    // The chunk before is still fading out under the first one.
+                    || sounding
+                        .as_ref()
+                        .is_some_and(|(track, first)| key.0 == *track && key.1 + 1 == *first)
+            });
+        }
+        for key in wanted {
             {
-                continue;
+                let mut loading = self.shared.loading.lock().expect("party poisoned");
+                if loading.len() >= MAX_INFLIGHT {
+                    break;
+                }
+                let held = self
+                    .shared
+                    .chunks
+                    .lock()
+                    .expect("party poisoned")
+                    .contains_key(&key);
+                let waiting = self
+                    .shared
+                    .retry_at
+                    .lock()
+                    .expect("party poisoned")
+                    .get(&key)
+                    .is_some_and(|at| *at > Instant::now());
+                if held || waiting || !loading.insert(key.clone()) {
+                    continue;
+                }
             }
-            let retry = self
-                .shared
-                .retry_at
-                .lock()
-                .expect("party poisoned")
-                .get(&chunk)
-                .copied();
-            if retry.is_some_and(|at| at > Instant::now()) {
-                continue;
-            }
-            let path = chunk_path(&self.pid(), &track.id, chunk);
-            let api = Arc::clone(api);
-            let this = self.clone();
-            let rate = self.shared.rate.load(Ordering::Acquire) as u32;
-            self.shared.inflight.fetch_add(1, Ordering::AcqRel);
-            started += 1;
+            let (api, this, handle) = (Arc::clone(api), self.clone(), runtime.clone());
             runtime.spawn(async move {
-                let answer = api.bytes(Lane::User, &path).await;
-                let this2 = this.clone();
-                let decoded = match answer {
-                    Ok(bytes) => tokio::task::spawn_blocking(move || decode_chunk(&bytes, rate))
-                        .await
-                        .unwrap_or_else(|error| Err(format!("décodage interrompu : {error}"))),
-                    Err(ApiError::Http { status: 404, .. }) => {
-                        // Past the end, or no longer in the party: nothing will
-                        // ever bring this chunk back.
-                        Err("fin de la piste".to_owned())
-                    }
-                    Err(error) => Err(error.cause_fr()),
-                };
-                this2.finish_chunk(chunk, decoded);
+                let answer = this.fetch_chunk(&api, &key).await;
+                this.finish_chunk(key, answer);
+                // The next one now: waiting for the next poll left a slot idle
+                // for up to a second on the link that needs it most.
+                let state = this.shared.state.lock().expect("party poisoned").clone();
+                if let Some(state) = state.filter(|_| !this.stopped()) {
+                    this.prefetch(&api, &handle, &state);
+                }
             });
         }
     }
 
-    fn finish_chunk(&self, chunk: u64, decoded: Result<Arc<[f32]>, String>) {
-        self.shared.inflight.fetch_sub(1, Ordering::AcqRel);
-        match decoded {
-            Ok(pcm) if !pcm.is_empty() => {
+    /// One chunk, decoded (`guest.js#load`): Opus, or the lossless one when this
+    /// device never managed to decode an Opus one.
+    async fn fetch_chunk(&self, api: &Api, key: &ChunkKey) -> Result<Arc<[f32]>, Miss> {
+        let rate = self.shared.rate.load(Ordering::Acquire) as u32;
+        loop {
+            let flac = self.shared.flac.load(Ordering::Acquire);
+            let path = chunk_path(&self.pid(), &key.0, key.1, flac, rate);
+            let bytes = tokio::time::timeout(CHUNK_TIMEOUT, api.bytes(Lane::User, &path))
+                .await
+                .unwrap_or(Err(ApiError::Offline))
+                .map_err(|error| miss_of(&error))?;
+            let decoded = tokio::task::spawn_blocking(move || decode_chunk(&bytes, rate))
+                .await
+                .unwrap_or_else(|error| Err(format!("décodage interrompu : {error}")))
+                .and_then(|pcm| {
+                    (!pcm.is_empty())
+                        .then_some(pcm)
+                        .ok_or_else(|| "aucun son décodé".to_owned())
+                });
+            match decoded {
+                Ok(pcm) => {
+                    self.shared.proven.store(true, Ordering::Release);
+                    return Ok(pcm);
+                }
+                Err(cause) if !flac && !self.shared.proven.load(Ordering::Acquire) => {
+                    debug!(cause, "Opus indécodable ici : les morceaux sans perte");
+                    self.shared.flac.store(true, Ordering::Release);
+                }
+                Err(cause) => return Err(Miss::Undecodable(cause)),
+            }
+        }
+    }
+
+    fn finish_chunk(&self, key: ChunkKey, answer: Result<Arc<[f32]>, Miss>) {
+        self.shared
+            .loading
+            .lock()
+            .expect("party poisoned")
+            .remove(&key);
+        let later = match answer {
+            Ok(pcm) => {
                 self.shared
                     .chunks
                     .lock()
                     .expect("party poisoned")
-                    .insert(chunk, pcm);
+                    .insert(key, pcm);
+                return;
             }
-            Ok(_) => {}
-            Err(cause) => {
-                debug!(chunk, cause, "chunk d'écoute partagée indisponible");
-                // Two seconds, the server's own `Retry-After` for a chunk it is
-                // still cutting; the planner asks again when it is due.
+            Err(Miss::End) => {
                 self.shared
-                    .retry_at
+                    .chunks
                     .lock()
                     .expect("party poisoned")
-                    .insert(chunk, Instant::now() + Duration::from_secs(2));
+                    .insert(key, Arc::from([]));
+                return;
             }
-        }
+            Err(Miss::Undecodable(cause)) => {
+                debug!(?key, cause, "morceau d'écoute partagée illisible");
+                2
+            }
+            Err(Miss::Later(seconds, cause)) => {
+                debug!(?key, cause, "morceau d'écoute partagée indisponible");
+                seconds
+            }
+        };
+        self.shared
+            .retry_at
+            .lock()
+            .expect("party poisoned")
+            .insert(key, Instant::now() + Duration::from_secs(later));
     }
 
     // --- the scheduler -------------------------------------------------------
@@ -860,7 +896,8 @@ impl Guest {
                     .chunks
                     .lock()
                     .expect("party poisoned")
-                    .contains_key(&chunk)
+                    .get(&(last_track.clone(), chunk))
+                    .is_some_and(|pcm| !pcm.is_empty())
             };
             let answered = *self.shared.answered_at.lock().expect("party poisoned");
             let situation = Situation {
@@ -897,7 +934,7 @@ impl Guest {
                     .chunks
                     .lock()
                     .expect("party poisoned")
-                    .get(&placement.chunk)
+                    .get(&(last_track.clone(), placement.chunk))
                     .cloned();
                 let Some(pcm) = pcm else { continue };
                 let skip = (placement.skip_frames as usize).min(pcm.len() / 2);
@@ -967,6 +1004,73 @@ fn handover_in_ms(state: &PartyState, shared: &Shared) -> Option<f64> {
     Some(handover - now)
 }
 
+/// One chunk of one track: a chunk that lands after its track is gone must never
+/// be played as the new one's.
+pub(crate) type ChunkKey = (String, u64);
+
+/// A chunk that downloads for this long is given up and asked again
+/// (`guest.js#load`): the server may be cutting it while it answers.
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long before a handover the next track's first chunk is fetched
+/// (`engine.js#NEXT_PRELOAD`), milliseconds: it is in hand when the track changes.
+const NEXT_PRELOAD_MS: f64 = 25_000.0;
+
+/// Why a chunk is not here.
+#[derive(Debug)]
+pub enum Miss {
+    /// Past the end of the track: nothing will ever bring it.
+    End,
+    /// The answer could not be decoded.
+    Undecodable(String),
+    /// Ask again after so many seconds.
+    Later(u64, String),
+}
+
+/// When to ask again for a chunk the server did not give (`guest.js#load`): what
+/// `Retry-After` said, at least a second; 2 s on a dead link; 3 s otherwise.
+pub fn miss_of(error: &ApiError) -> Miss {
+    let after = |seconds: u32| if seconds == 0 { 2 } else { u64::from(seconds) };
+    let seconds = match error {
+        ApiError::Http { status: 404, .. } => return Miss::End,
+        ApiError::Busy { retry_after } | ApiError::NotReady { retry_after } => after(*retry_after),
+        ApiError::Http {
+            status: 503,
+            retry_after,
+            ..
+        } => after(retry_after.unwrap_or_default()),
+        ApiError::Offline => 2,
+        _ => 3,
+    };
+    Miss::Later(seconds, error.cause_fr())
+}
+
+/// The chunks wanted now, soonest first, and those worth keeping: around the
+/// playhead, then the head of the track announced next once its handover is near.
+/// Everything else is dropped: 6 s decoded are 2.3 MB, and an hour of podcast
+/// kept whole was over a gigabyte.
+pub(crate) fn wanted_chunks(state: &PartyState, now: f64) -> Vec<ChunkKey> {
+    let (Some(track), Some(timeline)) = (state.track.as_ref(), timeline_of(state)) else {
+        return Vec::new();
+    };
+    let ahead = |track: &PartyTrack, from: f64, count: u64| -> Vec<ChunkKey> {
+        let first = chunk_index(from.max(0.0), CHUNK_S);
+        let last = last_chunk(track.duration, CHUNK_S)
+            .unwrap_or(u64::MAX)
+            .min(first + count);
+        (first..=last)
+            .map(|chunk| (track.id.clone(), chunk))
+            .collect()
+    };
+    let mut wanted = ahead(track, position_at(timeline, now), LOOKAHEAD);
+    if let Some(next) = state.next.as_ref().filter(|_| state.playing)
+        && let Some(track) = next.track.as_ref()
+        && server_time_at(timeline, next.at) - now <= NEXT_PRELOAD_MS
+    {
+        wanted.extend(ahead(track, next.start, 1));
+    }
+    wanted
+}
+
 /// The route one chunk is fetched from, exactly as the SPA builds it
 /// (`engine.js#fetchChunk`: `${base}/chunk/${id}/${k}?f=…&sr=…`) and as
 /// `neezer/webui/party.py#party_chunk` routes it
@@ -978,12 +1082,17 @@ fn handover_in_ms(state: &PartyState, shared: &Shared) -> Option<f64> {
 /// client (MB20's phone, against `webapp/test/party/server.py`) answered 404 to
 /// EVERY chunk while the screen sat on « Chargement… ». The desktop never
 /// noticed because its benches serve chunks from a fixture, not from the route.
-pub fn chunk_path(pid: &str, track: &str, chunk: u64) -> String {
+///
+/// `rate` is the device's: the server cuts FLAC at 44.1 or 48 kHz (Opus is
+/// always 48), and the chunk at the device's own rate is not resampled twice.
+pub fn chunk_path(pid: &str, track: &str, chunk: u64, flac: bool, rate: u32) -> String {
     format!(
-        "/party/{}/chunk/{}/{}?f=opus&sr=48000",
+        "/party/{}/chunk/{}/{}?f={}&sr={}",
         path_segment(pid),
         path_segment(track),
-        chunk
+        chunk,
+        if flac { "flac" } else { "opus" },
+        if rate == 44_100 { 44_100 } else { 48_000 },
     )
 }
 

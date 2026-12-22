@@ -413,7 +413,7 @@ export const api = {
   // (lib/flow.js builds the body).
   // The genres a Flow can be set to, with what the library holds of each.
   flowStyles: () => req("/flow/styles"),
-  flowPick: (payload) => req("/flow/next", { method: "POST", body: body(payload) }),
+  flowPick: (payload, opts) => req("/flow/next", { ...opts, method: "POST", body: body(payload) }),
   // The Flow's starting energy notch (null: "Libre").
   setFlowEnergy: (energy) => req("/discover/prefs", { method: "PUT", body: body({ energy }) }),
   recommend: (level, seed) =>
@@ -446,7 +446,7 @@ export const api = {
   // Mood mixes built from the measured energy, tempo and spectral colour of
   // the archived library; no provider is asked.
   moods: () => req("/moods"),
-  mood: (id) => req("/moods/" + encodeURIComponent(id)),
+  mood: (id, opts) => req("/moods/" + encodeURIComponent(id), opts),
   muteArtist: (provider, id) =>
     req("/discover/mute", { method: "POST", body: body({ provider, id }) }),
   releases: () => req("/releases"),
@@ -464,8 +464,8 @@ export const api = {
   // The part of a library page that only Deezer has, asked once the page is shown.
   artistOnDeezer: (id) => req("/artist/" + id + "/on-deezer"),
   albumOnDeezer: (id) => req("/album/" + id + "/on-deezer"),
-  album: (id) => req("/album/" + id),
-  playlist: (id) => req("/playlist/" + id),
+  album: (id, opts) => req("/album/" + id, opts),
+  playlist: (id, opts) => req("/playlist/" + id, opts),
   lyrics: (id) => req("/lyrics/" + id),
   // ReplayGain for volume normalization; backfilled + cached server-side.
   trackGain: (id) => req("/gain/" + id),
@@ -612,7 +612,9 @@ export const api = {
   enrichStatus: () => req("/enrich/backfill"),
 
   // radios
-  trackRadio: (id) => req("/radio/track/" + id),
+  // `opts.signal`: a start another choice superseded drops its request
+  // (stores.js#starting).
+  trackRadio: (id, opts) => req("/radio/track/" + id, opts),
   trackCredits: (id) => req("/track/" + id + "/credits"),
   // Every track of the library a person is credited on (not as performer).
   personCreditsPath: (name) => "/credits/person?name=" + encodeURIComponent(name),
@@ -620,12 +622,13 @@ export const api = {
   creditsBackfill: (force = false) =>
     req("/credits/backfill" + (force ? "?force=1" : ""), { method: "POST" }),
   creditsBackfillStatus: () => req("/credits/backfill"),
-  artistRadio: (id) => req("/radio/artist/" + id),
+  artistRadio: (id, opts) => req("/radio/artist/" + id, opts),
   // The next titles of a radio already playing: its ORIGINAL seed and the
   // session (heard through, skipped, queued) — never the queue's last title,
   // which made the radio drift a neighbour of a neighbour at a time.
-  radioNext: (seed, { recent = [], skipped = [], exclude = [] } = {}) =>
+  radioNext: (seed, { recent = [], skipped = [], exclude = [] } = {}, opts = {}) =>
     req("/radio/next", {
+      ...opts,
       method: "POST",
       body: body({
         seed,
@@ -636,8 +639,8 @@ export const api = {
     }),
   // A genre station: continuous, anchored on one style of the tree. The style
   // is the node's name (spaces and accents included) and is URL-encoded.
-  genreRadio: (style, level = null) =>
-    req("/radio/genre/" + encodeURIComponent(style) + (level == null ? "" : "?d=" + encodeURIComponent(level))),
+  genreRadio: (style, level = null, opts = {}) =>
+    req("/radio/genre/" + encodeURIComponent(style) + (level == null ? "" : "?d=" + encodeURIComponent(level)), opts),
   genreRadioNext: (style, { recent = [], skipped = [], exclude = [] } = {}) =>
     req("/radio/genre/next", {
       method: "POST",
@@ -655,10 +658,10 @@ export const api = {
 
   // podcasts
   podcasts: () => req("/podcasts"),
-  podcast: (id, { limit = 50, cursor = null } = {}) => {
+  podcast: (id, { limit = 50, cursor = null, signal } = {}) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (cursor) q.set("cursor", cursor);
-    return req("/podcast/" + id + "?" + q.toString());
+    return req("/podcast/" + id + "?" + q.toString(), { signal });
   },
   searchPodcasts: (q) => req("/search/podcasts?q=" + encodeURIComponent(q)),
   // The YouTube fallback: opt-in per search (lib/youtube.js). Its hits are
@@ -920,7 +923,7 @@ export const api = {
 
   // library
   myPlaylists: () => req("/me/playlists"),
-  myFavorites: () => req("/me/favorites"),
+  myFavorites: (opts) => req("/me/favorites", opts),
   myArtists: () => req("/me/artists"),
   myAlbums: () => req("/me/albums"),
   myLocal: () => req("/me/local"),

@@ -38,9 +38,11 @@
 //!
 //! **Offline, the write goes to `pending_progress`** (`nz-cache`) and is sent on
 //! reconnection, last write wins — the server keeps the authoritative copy, the
-//! phone keeps the instant one. The local mirror is `kv` under
-//! [`KEY_PROGRESS`], capped at [`MAX_REMEMBERED`] episodes, which is what the
-//! player reads to RESUME an episode where it was left, days later.
+//! phone keeps the instant one. The local mirror is one `kv` map per account
+//! (`Core::episode_mirror`), capped at [`MAX_REMEMBERED`] episodes, which is what
+//! the player reads to RESUME an episode where it was left, days later. An
+//! episode still playing when the account changes stays the listener's who
+//! started it ([`Reports::follow`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
@@ -51,8 +53,6 @@ use serde::{Deserialize, Serialize};
 
 use super::source::block_on;
 
-/// Where the player keeps the last position it knows for each episode.
-pub const KEY_PROGRESS: &str = "podcast.progress";
 /// The SPA's cap on remembered episodes (`podcastProgress.js` `MAX`).
 pub const MAX_REMEMBERED: usize = 400;
 /// A position below this is an accidental tap, not a place to resume.
@@ -218,6 +218,10 @@ pub struct Reports {
     flush_after: Option<std::time::Instant>,
     /// How many flushes in a row failed, for the back-off.
     flush_failures: u32,
+    /// The episode being played, whether it sounds, and whose listen it is.
+    listening: Option<(String, bool, Option<String>)>,
+    /// Whose position is being written, when it is not the signed-in person's.
+    writing_for: Option<String>,
 }
 
 /// How long after a failed position write it is sent again: the web's
@@ -261,7 +265,39 @@ impl Reports {
             drained_for: None,
             flush_after: None,
             flush_failures: 0,
+            listening: None,
+            writing_for: None,
         }
+    }
+
+    /// The episode in the player, at every tick: it belongs to who was signed in
+    /// when it was started or resumed. A sign-out under it, then another
+    /// sign-in, must not write (or send) its position under the new account.
+    pub fn follow(&mut self, id: &str, playing: bool) {
+        match &mut self.listening {
+            Some((heard, was_playing, _)) if heard == id && (*was_playing || !playing) => {
+                *was_playing = playing;
+            }
+            _ => self.listening = Some((id.to_owned(), playing, self.signed_in())),
+        }
+    }
+
+    /// Runs `write` for the account the playing episode belongs to.
+    pub fn for_listener(&mut self, write: impl FnOnce(&mut Reports)) {
+        self.writing_for = self
+            .listening
+            .as_ref()
+            .and_then(|(_, _, owner)| owner.clone());
+        write(self);
+        self.writing_for = None;
+    }
+
+    fn signed_in(&self) -> Option<String> {
+        self.core.me().map(|me| me.user.id.to_string())
+    }
+
+    fn owner(&self) -> Option<String> {
+        self.writing_for.clone().or_else(|| self.signed_in())
     }
 
     /// `POST /api/listen`, with the seconds the row was actually heard: queued
@@ -356,7 +392,7 @@ impl Reports {
     }
 
     fn flush_pending_at(&mut self, now: std::time::Instant) {
-        let Some(owner) = self.core.me().map(|me| me.user.id.to_string()) else {
+        let Some(owner) = self.signed_in() else {
             return;
         };
         if self.drained_for.as_deref() == Some(owner.as_str()) {
@@ -425,7 +461,7 @@ impl Reports {
     }
 
     fn push(&mut self, id: &str, entry: &EpisodeProgress) {
-        let owner = self.core.me().map(|me| me.user.id.to_string());
+        let owner = self.owner();
         let position = entry.t.round().max(0.0) as u32;
         let duration = entry.d.round().max(0.0) as u32;
         let body = PendingBody {
@@ -433,7 +469,10 @@ impl Reports {
             duration,
             finished: entry.done,
         };
-        let Ok(api) = self.core.api() else {
+        // The session's cookie is the signed-in person's: another listener's
+        // position waits for them, with the ones that found no link.
+        let theirs = owner == self.signed_in();
+        let (true, Ok(api)) = (theirs, self.core.api()) else {
             self.remember_pending(owner, id, &body);
             return;
         };
@@ -536,7 +575,9 @@ impl Reports {
     }
 
     fn map(&self) -> BTreeMap<String, EpisodeProgress> {
-        self.cache.kv().get(KEY_PROGRESS).unwrap_or_default()
+        self.owner()
+            .map(|owner| self.core.episode_mirror(&owner))
+            .unwrap_or_default()
     }
 
     /// Writes the mirror back, newest first when the cap is reached (the SPA
@@ -549,8 +590,8 @@ impl Reports {
             rows.truncate(MAX_REMEMBERED);
             map = rows.into_iter().collect();
         }
-        if let Err(error) = self.cache.kv().set(KEY_PROGRESS, &map) {
-            tracing::debug!(%error, "position mirror not written");
+        if let Some(owner) = self.owner() {
+            self.core.set_episode_mirror(&owner, &map);
         }
     }
 }
@@ -811,6 +852,52 @@ mod tests {
             value["next_id"].is_null(),
             "an absent next id is null, never a made-up row: {value}"
         );
+    }
+
+    /// An episode left playing through a sign-out and another person's sign-in:
+    /// its position stays its listener's, waiting for them on the device, and
+    /// nothing goes to the server under the new account. Resumed by the new
+    /// person, it is theirs.
+    #[test]
+    fn an_episode_left_playing_is_not_written_under_the_next_account() {
+        use crate::player::tests::{Bench, TempDir, core_for};
+        let dir = TempDir::new("progress-listener");
+        let bench = Bench::start();
+        let core = Arc::new(core_for(&dir, bench.base()));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (mut reports, _stop) = reports_for(&core, &runtime);
+        let sent = || {
+            bench
+                .recorded()
+                .iter()
+                .filter(|request| {
+                    request.method == "POST" && request.path == "/api/podcast/progress"
+                })
+                .count()
+        };
+        let first = owner(&core);
+        reports.follow("ep-1", true);
+
+        let other = r#"{"user":{"id":"other","name":"other"}}"#;
+        core.set_me(None);
+        core.set_me(Some(serde_json::from_str(other).expect("a person")));
+        reports.follow("ep-1", true);
+        reports.for_listener(|reports| reports.podcast_position("ep-1", 100.0, 600.0, 1_000));
+        assert_eq!(sent(), 0, "not under the wrong account");
+        assert!(reports.mirror().is_empty(), "nor shown to it");
+        assert_eq!(core.episode_mirror(&first)["ep-1"].t, 100.0);
+        assert_eq!(core.cache().pending_progress().len(&first).unwrap(), 1);
+
+        reports.follow("ep-1", false);
+        reports.follow("ep-1", true);
+        reports.for_listener(|reports| reports.podcast_position("ep-1", 120.0, 600.0, 2_000));
+        assert_eq!(sent(), 1);
+        assert_eq!(reports.mirror()["ep-1"].t, 120.0);
+        assert_eq!(core.episode_mirror(&first)["ep-1"].t, 100.0);
     }
 
     /// A failed position write is sent again [`PROGRESS_RETRY`] (3 s) later,

@@ -400,7 +400,7 @@ pub(super) fn row(track: &Track, position: u32) -> Row {
         album: track.album.title.clone(),
         album_id: (!album_id.is_empty()).then_some(album_id),
         duration_s: track.duration,
-        cover: track.album.cover.clone(),
+        cover: crate::core::covers::sleeve(track),
         explicit: track.explicit,
         // A like is MB10's state and reaches the row through `update_rows`; a
         // page never invents one.
