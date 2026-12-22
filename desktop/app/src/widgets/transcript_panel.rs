@@ -1283,7 +1283,7 @@ fn local_block<V: Render>(
                 div()
                     .text_size(rems(0.6875))
                     .text_color(theme::secondary(cx))
-                    .child("Aucun modèle installé : ouvrez Réglages → Transcription locale pour en télécharger un. Rien n’est envoyé à un tiers, et aucun son ne quitte cet ordinateur."),
+                    .child("Aucun modèle installé : ouvre Réglages → Transcription locale pour en télécharger un. Rien n’est envoyé à un tiers, et aucun son ne quitte cet ordinateur."),
             )
             .into_any_element(),
         );
@@ -1446,7 +1446,7 @@ fn status_card<V: Render>(
             }
             let note = if panel.duration_ms > 0 {
                 Some(format!(
-                    "Un épisode de {} demande souvent plus de temps de calcul que sa durée ; le serveur continue si vous quittez cet écran.",
+                    "Un épisode de {} demande souvent plus de temps de calcul que sa durée ; le serveur continue si tu quittes cet écran.",
                     duration_label((panel.duration_ms / 1_000) as u32)
                 ))
             } else {
@@ -1470,7 +1470,7 @@ fn status_card<V: Render>(
             return Some(banner(
                 panel,
                 "En attente de transcription…",
-                "La file avance ; le serveur continue si vous quittez cet écran.",
+                "La file avance ; le serveur continue si tu quittes cet écran.",
                 is_admin,
                 cx,
                 ask,
@@ -1495,7 +1495,7 @@ fn status_card<V: Render>(
                 panel,
                 &format!("Transcription en cours — {} %", panel.percent()),
                 &format!(
-                    "{} min transcrites sur {}. Elle se met en pause pendant que vous écoutez.",
+                    "{} min transcrites sur {}. Elle se met en pause pendant que tu écoutes.",
                     panel.done_ms / 60_000,
                     minutes_label(panel.duration_ms)
                 ),

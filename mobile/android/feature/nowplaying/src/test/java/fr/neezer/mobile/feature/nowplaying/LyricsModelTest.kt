@@ -96,6 +96,30 @@ class LyricsModelTest {
         assertFalse(model.state.value.canCreate)
     }
 
+    /** Near the end of a long title, a playhead that moves on reads a line or two, not all. */
+    @Test
+    fun the_active_line_is_looked_for_from_the_last_one() = runTest {
+        var looked = 0
+        val lines = List(120) { uniffi.nz_ffi.LyricLine(timeMs = (it * 2_000).toUInt(), text = "ligne $it") }
+        val counted = object : AbstractList<uniffi.nz_ffi.LyricLine>() {
+            override val size get() = lines.size
+            override fun get(index: Int) = lines[index].also { looked++ }
+        }
+        val service = FakeService(cachedLyrics = null, fresh = FakeService.lyrics().copy(synced = counted))
+        val model = model(service, this)
+        model.open("9001", "Fauve", "Le chant")
+        advanceUntilIdle()
+        model.onPosition(201.0)
+        assertEquals(100, model.state.value.activeLine)
+        looked = 0
+        repeat(40) { model.onPosition(201.0 + it * 0.1) }
+        println("MEASURE lyrics: $looked lines read for 40 positions")
+        assertEquals(102, model.state.value.activeLine)
+        assertTrue("$looked lines read for 40 positions", looked <= 160)
+        model.onPosition(3.0)
+        assertEquals("a seek back walks to its line", 1, model.state.value.activeLine)
+    }
+
     /** The active line follows the position being heard; a marker is skipped. */
     @Test
     fun the_active_line_follows_the_position() = runTest {
@@ -180,7 +204,7 @@ class LyricsModelTest {
         assertEquals(listOf(0, 1, 2), model.state.value.selected)
         model.toggleLine(3) // a fourth: refused, and said
         assertEquals(listOf(0, 1, 2), model.state.value.selected)
-        assertEquals("Trois lignes au maximum : retirez-en une.", model.state.value.notice)
+        assertEquals("Trois lignes au maximum : retires-en une.", model.state.value.notice)
 
         model.toggleLine(0)
         assertEquals(listOf(1, 2), model.state.value.selected)
@@ -188,7 +212,7 @@ class LyricsModelTest {
         assertEquals(listOf(1), model.state.value.selected)
         model.toggleLine(1) // the last one: refused
         assertEquals(listOf(1), model.state.value.selected)
-        assertEquals("Gardez au moins une ligne.", model.state.value.notice)
+        assertEquals("Garde au moins une ligne.", model.state.value.notice)
     }
 
     /** The card's texts come from Rust's order rule, not from the tap order. */

@@ -94,9 +94,9 @@ fn services(screen: &mut Screen, window: &mut Window, cx: &mut Context<Screen>) 
                 ),
         )
         .child(hint(
-            "Pour envoyer une playlist vers vos propres comptes : chaque titre y est recherché \
-             (code ISRC d'abord, puis titre et artiste) et ceux qui manquent vous sont listés. \
-             Rien n'est envoyé sans votre geste depuis une playlist.",
+            "Pour envoyer une playlist vers tes propres comptes : chaque titre y est recherché \
+             (code ISRC d'abord, puis titre et artiste) et ceux qui manquent te sont listés. \
+             Rien n'est envoyé sans ton geste depuis une playlist.",
             cx,
         ));
     match &screen.data.services {
@@ -152,7 +152,7 @@ fn services(screen: &mut Screen, window: &mut Window, cx: &mut Context<Screen>) 
             }
             card = card.child(hint(
                 "Apple Music, Tidal, Amazon Music… n'ouvrent leur API qu'aux développeurs sous \
-                 contrat : exportez la liste en CSV depuis la playlist et importez-la avec \
+                 contrat : exporte la liste en CSV depuis la playlist et importe-la avec \
                  TuneMyMusic ou Soundiiz.",
                 cx,
             ));
@@ -177,11 +177,11 @@ fn services(screen: &mut Screen, window: &mut Window, cx: &mut Context<Screen>) 
         card = card
             .child(div().text_size(rems(0.75)).child("Relier YouTube Music"))
             .child(hint(
-                "1. Sur un ordinateur, ouvrez music.youtube.com connecté à votre compte. 2. \
-                 Outils de développement (F12) → onglet Réseau, puis cliquez sur \
-                 « Bibliothèque ». 3. Choisissez une requête browse (POST) → En-têtes de la \
-                 requête → copiez-les tous. Ces en-têtes valent une session : ils sont \
-                 chiffrés sur le serveur et ne servent qu'à créer vos playlists.",
+                "1. Sur un ordinateur, ouvre music.youtube.com connecté à ton compte. 2. \
+                 Outils de développement (F12) → onglet Réseau, puis clique sur \
+                 « Bibliothèque ». 3. Choisis une requête browse (POST) → En-têtes de la \
+                 requête → copie-les tous. Ces en-têtes valent une session : ils sont \
+                 chiffrés sur le serveur et ne servent qu'à créer tes playlists.",
                 cx,
             ))
             .child(
@@ -335,8 +335,8 @@ fn spotify_app(screen: &mut Screen, window: &mut Window, cx: &mut Context<Screen
         .child(card_title("Application Spotify du serveur", cx))
         .child(hint(
             "Spotify n'accepte que des applications enregistrées. Sur \
-             developer.spotify.com → Dashboard → Create app (« Web API »), ajoutez l'adresse \
-             de retour affichée par le serveur, puis collez ici l'identifiant du client. Laissez \
+             developer.spotify.com → Dashboard → Create app (« Web API »), ajoute l'adresse \
+             de retour affichée par le serveur, puis colle ici l'identifiant du client. Laisse \
              vide pour désactiver Spotify.",
             cx,
         ))
@@ -405,7 +405,7 @@ impl Screen {
                     .map(str::to_owned)
             });
             tx.send(url.ok_or_else(|| {
-                "Spotify n'a pas donné d'adresse d'autorisation : vérifiez son application."
+                "Spotify n'a pas donné d'adresse d'autorisation : vérifie son application."
                     .to_owned()
             }));
         });
@@ -420,7 +420,7 @@ impl Screen {
                         cx.open_url(&url);
                         this.toast(
                             crate::toast::ToastKind::Info,
-                            "Autorisez Spotify dans le navigateur, puis revenez ici",
+                            "Autorise Spotify dans le navigateur, puis reviens ici",
                             cx,
                         );
                     }

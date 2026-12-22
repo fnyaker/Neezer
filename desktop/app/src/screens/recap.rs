@@ -295,7 +295,7 @@ impl Screen {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.notice(
             ToastKind::Info,
-            "Le résumé de votre année est copié : collez-le où vous voulez.",
+            "Le résumé de ton année est copié : colle-le où tu veux.",
             cx,
         );
     }
@@ -458,7 +458,7 @@ impl Render for Screen {
                 } else {
                     page = page.child(card::failed(
                         "Récap indisponible",
-                        format!("{} — réessayez dans un instant.", card::cause(error)),
+                        format!("{} — réessaie dans un instant.", card::cause(error)),
                         cx,
                         |this: &mut Self, _, cx| {
                             this.reload = true;
@@ -504,7 +504,7 @@ impl Screen {
     fn refused_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         card::empty(
             IconName::CircleAlert,
-            "Cette année n'existe pas dans votre récap",
+            "Cette année n'existe pas dans ton récap",
             "Le lien est peut-être incomplet, ou l'année est hors de l'historique de ce serveur.",
             cx,
             Some(
@@ -537,8 +537,8 @@ impl Screen {
             // `/recap/years` answered nothing: there is no story at all yet.
             return page.child(card::empty(
                 IconName::Music,
-                "Votre récap apparaîtra quand vous aurez écouté quelques titres.",
-                "Ce que vous écoutez est compté par le serveur : ouvrez la bibliothèque et lancez un titre.",
+                "Ton récap apparaîtra quand tu auras écouté quelques titres.",
+                "Ce que tu écoutes est compté par le serveur : ouvre la bibliothèque et lance un titre.",
                 cx,
                 None,
             ));

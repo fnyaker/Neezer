@@ -895,6 +895,7 @@
           <li
             class:active
             tabindex="-1"
+            data-hold
             on:contextmenu={(e) => episodeMenu(e, ep)}
             on:keydown={(e) => menuKey(e, (ev) => episodeMenu(ev, ep))}
           >

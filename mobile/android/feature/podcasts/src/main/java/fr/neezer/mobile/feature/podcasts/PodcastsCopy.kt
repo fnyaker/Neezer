@@ -96,6 +96,9 @@ object PodcastsCopy {
         else -> null
     }
 
+    /** The panel's button while the full queue counts down (`TranscriptPanel.svelte`'s `retryLeft`). */
+    fun retryIn(seconds: Int): String = "Réessaie dans $seconds s"
+
     /** The batch sizes the transcription card offers (`batchOptions`). */
     fun batchChoices(eligible: Int): List<Int> {
         if (eligible <= 0) return emptyList()
@@ -158,8 +161,8 @@ object PodcastsCopy {
     /** « La recherche dans les transcriptions a besoin du serveur. » */
     const val SEARCH_OFFLINE = "La recherche dans les transcriptions a besoin du serveur."
 
-    /** « Trop de recherches. Réessayez dans 12 s. » */
-    fun searchRateLimited(seconds: Int): String = "Trop de recherches. Réessayez dans $seconds s."
+    /** « Trop de recherches. Réessaie dans 12 s. » */
+    fun searchRateLimited(seconds: Int): String = "Trop de recherches. Réessaie dans $seconds s."
 
     /** « Aucun abonnement pour l'instant. » — the empty grid. */
     const val NO_SUBSCRIPTION = "Aucun abonnement pour l'instant."
@@ -189,7 +192,7 @@ object PodcastsCopy {
     const val STALE = "Hors ligne · version mémorisée"
 
     /** « Le serveur continue si vous fermez. » — under a transcription that is queued or about to be. */
-    const val SERVER_CONTINUES = "Le serveur continue si vous fermez."
+    const val SERVER_CONTINUES = "Le serveur continue si tu fermes."
 
     /** `format.js#duration`: `m:ss`, or `h:mm:ss` past the hour. */
     fun duration(seconds: Int): String {

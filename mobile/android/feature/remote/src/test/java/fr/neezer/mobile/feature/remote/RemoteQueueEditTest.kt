@@ -74,7 +74,7 @@ class RemoteQueueEditTest {
         val c = rule.composeRule
         // The playing title and what was before it are not edited, as at home.
         c.onNodeWithContentDescription("Retirer « Bravo » de la file").assertDoesNotExist()
-        c.onNodeWithContentDescription("Déplacer « Delta » : glisser, ou flèches haut et bas").assertExists()
+        c.onNodeWithContentDescription("Déplacer « Delta »").assertExists()
         rule.capture("remote-file-modifiable-360dp-f1.0.png")
         c.onNodeWithContentDescription("Retirer « Delta » de la file").performClick()
         c.onNodeWithContentDescription("Vider la file").performClick()

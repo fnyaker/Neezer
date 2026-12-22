@@ -3,6 +3,7 @@
 // nothing else, a dead Worker does not swallow the next job.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import { get } from "svelte/store";
 
 const rows = new Map();
@@ -32,10 +33,13 @@ const answer = (status, body = {}) => ({
     return this;
   },
 });
+let statusHeld = null; // a list: /deezer/status waits in it
 // Every write waits for the test to answer it.
 const wire = [];
 globalThis.fetch = (url, opts = {}) => {
   const method = opts.method || "GET";
+  if (method === "GET" && String(url).includes("/deezer/status") && statusHeld)
+    return new Promise((resolve) => statusHeld.push((body) => resolve(answer(200, body))));
   if (method === "GET") return Promise.resolve(answer(200, {}));
   return new Promise((resolve) =>
     wire.push({ path: String(url).replace(/^\/api/, ""), method, reply: (status, body) => resolve(answer(status, body)) })
@@ -218,4 +222,35 @@ test("a Worker that failed is thrown away: the next job gets a live one", async 
   jobs.release();
   await assert.rejects(d, /cancelled/);
   assert.ok(made[1].gone);
+});
+
+test("a check of the old Deezer credential says nothing once another one is saved", async () => {
+  // The router ships Svelte sources only: node cannot load it, the notice needs its `push` alone.
+  register(`data:text/javascript,${encodeURIComponent(`
+    export const resolve = (name, context, next) =>
+      name === "svelte-spa-router" ? { url: "data:text/javascript,export const push = () => {}", shortCircuit: true } : next(name, context);
+  `)}`);
+  const { checkDeezer, clearDeezerNotice } = await import("../src/lib/deezerhealth.js");
+  const { notices, user } = await import("../src/lib/stores.js");
+  user.set({ id: "u", admin: true });
+  const said = () => get(notices).filter((n) => n.id === "deezer-arl").length;
+  statusHeld = [];
+  const old = checkDeezer({ force: true });
+  assert.equal(statusHeld.length, 1);
+  clearDeezerNotice(); // what Réglages does once the new ARL is stored
+  const fresh = checkDeezer({ force: true });
+  assert.equal(statusHeld.length, 2, "the new credential gets its own check");
+  statusHeld[1]({ ok: true });
+  await fresh;
+  statusHeld[0]({ ok: false, reason: "arl", admin: true });
+  await old;
+  assert.equal(said(), 0);
+  // An expired credential nobody replaced is still said.
+  statusHeld = [];
+  const again = checkDeezer({ force: true });
+  statusHeld[0]({ ok: false, reason: "arl", admin: true });
+  await again;
+  assert.equal(said(), 1);
+  statusHeld = null;
+  clearDeezerNotice();
 });

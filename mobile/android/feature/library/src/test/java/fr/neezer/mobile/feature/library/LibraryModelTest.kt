@@ -1,7 +1,6 @@
 package fr.neezer.mobile.feature.library
 
 import fr.neezer.mobile.bridge.NzForeground
-import fr.neezer.mobile.bridge.ScreenState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +16,6 @@ import uniffi.nz_ffi.LibraryArtist
 import uniffi.nz_ffi.LibraryTree
 import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.PlaylistCreatedIn
-import uniffi.nz_ffi.PlaylistRow
 import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.UploadUsageData
 

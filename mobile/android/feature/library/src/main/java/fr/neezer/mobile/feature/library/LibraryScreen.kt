@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,7 +34,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.SolidColor
@@ -55,18 +53,26 @@ import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.ListWindow
 import fr.neezer.mobile.designsystem.LoadFailed
+import fr.neezer.mobile.designsystem.NzActionLine
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzItemSpecs
+import fr.neezer.mobile.designsystem.NzListTools
+import fr.neezer.mobile.designsystem.NzMoreRow
+import fr.neezer.mobile.designsystem.NzNameField
 import fr.neezer.mobile.designsystem.NzNameKeyboard
 import fr.neezer.mobile.designsystem.NzPaneEnter
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzScrollTopOnReselect
+import fr.neezer.mobile.designsystem.NzSearchField
+import fr.neezer.mobile.designsystem.NzSecondAct
 import fr.neezer.mobile.designsystem.NzSheet
+import fr.neezer.mobile.designsystem.NzSheetActions
 import fr.neezer.mobile.designsystem.NzSkeletonKind
+import fr.neezer.mobile.designsystem.NzSortChoices
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzTabReselect
 import fr.neezer.mobile.designsystem.Sillon
@@ -81,8 +87,6 @@ import fr.neezer.mobile.feature.playlist.ExportSheet
 import fr.neezer.mobile.feature.playlist.ExportUi
 import fr.neezer.mobile.feature.trackactions.ListContext
 import fr.neezer.mobile.feature.trackactions.NzPlayAllButton
-import uniffi.nz_ffi.LibraryAlbum
-import uniffi.nz_ffi.LibraryArtist
 import uniffi.nz_ffi.TrackRow
 
 /**
@@ -178,16 +182,12 @@ class LibraryActions(
  *   rows the SPA's organiser has;
  * - every list has its empty state (`webapp.md` §6), and a failure is its cause
  *   with « Réessayer », never a spinner.
- *
- * `playingKey` is MB11's: the shell feeds it so the playing row is highlighted;
- * it is null today (the parameter exists, as on MB7's pages).
  */
 @Composable
 fun LibraryScreen(
     state: LibraryModel.State,
     actions: LibraryActions,
     modifier: Modifier = Modifier,
-    playingKey: String? = null,
     /** The world chosen above the leaves (`LibraryNav.svelte`'s segmented control). */
     world: LibraryWorld = LibraryWorld.Music,
     onWorld: (LibraryWorld) -> Unit = {},
@@ -212,6 +212,8 @@ fun LibraryScreen(
     var newPlaylistFolder by remember { mutableStateOf<String?>(null) }
     // The leaf whose sort sheet is open: the favourites', or a `TrackBrowser` leaf's.
     var sortSheet by remember { mutableStateOf<LibraryLeaf?>(null) }
+    // « … » of the favourites: what does not fit the one line of actions.
+    var favoritesMore by remember { mutableStateOf(false) }
     val openSectionMenu: (SectionView) -> Unit = { sectionMenu = it }
 
     // A leaf is a new pane: land at its top, as the SPA's panel does.
@@ -286,7 +288,6 @@ fun LibraryScreen(
                     state,
                     busy = imports.busy,
                     onAdd = { addMenu = true },
-                    onImport = actions.openImport,
                     onSearch = actions.openSearch,
                 )
                 androidx.compose.foundation.layout.Spacer(Modifier.height(NzSpacing.s))
@@ -307,7 +308,6 @@ fun LibraryScreen(
                         state,
                         busy = imports.busy,
                         onAdd = { addMenu = true },
-                        onImport = actions.openImport,
                         onSearch = actions.openSearch,
                     )
                 }
@@ -324,11 +324,11 @@ fun LibraryScreen(
                 }
                 item(key = "leaves") { LeafBar(state, actions.selectLeaf) }
                 item(key = "tools") {
-                    LeafTools(state, actions, openSort = { sortSheet = state.leaf })
+                    LeafTools(state, actions, openSort = { sortSheet = state.leaf }, openMore = { favoritesMore = true })
                 }
                 when (state.leaf) {
                     LibraryLeaf.History -> historyItems?.invoke(this)
-                    else -> leaf(state, actions, columns, playingKey, listWindow, openSectionMenu, pane, specs) {
+                    else -> leaf(state, actions, columns, listWindow, openSectionMenu, pane, specs) {
                         newPlaylistSheet = true
                     }
                 }
@@ -381,6 +381,16 @@ fun LibraryScreen(
             }
             when (val sorting = sortSheet) {
                 null -> Unit
+                LibraryLeaf.Artists -> LibraryOverlay(
+                    title = "Trier les artistes",
+                    onDismiss = { sortSheet = null },
+                ) {
+                    NzSortChoices(
+                        options = ArtistSort.entries.map { it to it.label },
+                        selected = state.artistSort,
+                        onPick = { sort -> actions.sortArtists(sort); sortSheet = null },
+                    )
+                }
                 LibraryLeaf.Favorites -> SortSheet(
                     sort = state.favoriteSort,
                     descending = state.favoriteDescending,
@@ -398,6 +408,18 @@ fun LibraryScreen(
                         onDismiss = { sortSheet = null },
                         title = "Trier ${sortSubject(sorting)}",
                     )
+                }
+            }
+            if (favoritesMore) {
+                LibraryOverlay(title = "Favoris", onDismiss = { favoritesMore = false }) {
+                    NzMoreRow("Exporter", NzGlyph.Archive) {
+                        favoritesMore = false
+                        actions.openExport()
+                    }
+                    NzMoreRow("Archiver sur le serveur", NzGlyph.Server, enabled = !state.archiving) {
+                        favoritesMore = false
+                        actions.archiveFavorites()
+                    }
                 }
             }
             if (export != null) {
@@ -477,7 +499,6 @@ private fun LibraryHead(
     state: LibraryModel.State,
     busy: Boolean = false,
     onAdd: () -> Unit,
-    onImport: () -> Unit,
     onSearch: () -> Unit,
 ) {
     val colors = Sillon.colors
@@ -499,12 +520,6 @@ private fun LibraryHead(
                 glyph = NzGlyph.Search,
                 contentDescription = "Explorer",
                 onClick = onSearch,
-            )
-            NzIconButton(
-                glyph = NzGlyph.Link,
-                contentDescription = "Importer une playlist partagée",
-                onClick = onImport,
-                outlined = true,
             )
             // `disabled={uploading || $syncing}`: the strip below says why.
             NzIconButton(
@@ -615,17 +630,36 @@ private fun BrowserTools(
     openSort: () -> Unit,
 ) {
     val tools = state.toolsOf(leaf)
-    NzSearchField(
-        value = tools.filter,
-        onValueChange = { actions.filterLeaf(leaf, it) },
-        placeholder = "Rechercher dans cette liste…",
+    val count = state.totalOf(leaf)
+    NzListTools(
+        query = tools.filter,
+        onQuery = { actions.filterLeaf(leaf, it) },
+        // The count lives here: a line of its own said nothing more.
+        placeholder = "Rechercher dans " +
+            if (leaf == LibraryLeaf.Local) "${plural(count, "fichier", "fichiers")}…" else "${plural(count, "titre", "titres")}…",
         label = "Filtrer dans cette liste",
+        sortName = sortName(leaf, tools.sort, tools.descending),
+        sorted = tools.sort != FavoriteSort.entries.first() || tools.descending,
+        onSort = openSort,
     )
-    SortDoor(
-        sort = tools.sort,
-        descending = tools.descending,
-        onClick = openSort,
-        subject = sortSubject(leaf),
+}
+
+/** « Trier les favoris — Titre, décroissant »: what the sort disc says. */
+internal fun sortName(leaf: LibraryLeaf, sort: FavoriteSort, descending: Boolean): String =
+    "Trier ${sortSubject(leaf)} — ${sort.label}, " + if (descending) "décroissant" else "croissant"
+
+/** « Tout lire » and « Mélanger » of a leaf whose titles are already on the device. */
+@Composable
+private fun LeafActions(leaf: LibraryLeaf, context: String, actions: LibraryActions) {
+    NzActionLine(
+        play = {
+            NzPlayAllButton(
+                context = ListContext(context, context),
+                onPlay = { actions.playLeaf(leaf) },
+                label = "Tout lire",
+            )
+        },
+        second = NzSecondAct("Mélanger", NzGlyph.Shuffle, { actions.shuffleLeaf(leaf) }),
     )
 }
 
@@ -642,6 +676,7 @@ private fun LeafTools(
     state: LibraryModel.State,
     actions: LibraryActions,
     openSort: () -> Unit,
+    openMore: () -> Unit,
 ) {
     val colors = Sillon.colors
     Column(
@@ -653,93 +688,58 @@ private fun LeafTools(
         if (state.stale) LibraryStaleNote()
         when (state.leaf) {
             LibraryLeaf.Favorites -> if (state.favoriteRows != null) {
-                // `Library.svelte`'s `.bar-actions` plus its download: the web wraps
-                // them, and so does this row — four labelled pills do not fit 320 dp
-                // on one line, and a row that scrolled sideways cut the last one at
-                // the screen's edge (the playlist's own `ActionLine` measured it).
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().testTag(FAVORITES_ACTIONS_TAG),
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
+                // Two lines above the list, no more (`CollectionActions.svelte`,
+                // `ListTools.svelte`): the actions, then the search beside its order.
+                NzActionLine(
+                    modifier = Modifier.testTag(FAVORITES_ACTIONS_TAG),
                     // « Pause » while the favourites play (`LibraryModel.playAll`
                     // queues them under `favorites`/`favorites`).
-                    NzPlayAllButton(
-                        context = ListContext(LibraryModel.CONTEXT_FAVORITES, LibraryModel.CONTEXT_FAVORITES),
-                        onPlay = { actions.playLeaf(LibraryLeaf.Favorites) },
-                        label = "Tout lire",
-                    )
-                    NzButton(
-                        text = "Mélanger",
-                        onClick = actions.shuffleFavorites,
-                        glyph = NzGlyph.Shuffle,
-                        kind = NzButtonKind.Ghost,
-                    )
-                    NzButton(
-                        text = "Exporter",
-                        onClick = actions.openExport,
-                        glyph = NzGlyph.Upload,
-                        kind = NzButtonKind.Ghost,
-                    )
-                    // MB15's own control on the favourites' set: queued at once
-                    // (optimistic), « 12 / 200 » while it runs, « Téléchargé »,
-                    // « Réessayer » with the cause — on the offline worker, never
-                    // in front of what plays (rule 1).
-                    DownloadButton(context = FAVORITES_DOWNLOAD_CONTEXT, label = "Télécharger")
-                }
-                NzSearchField(
-                    value = state.favoriteFilter,
-                    onValueChange = actions.filterFavorites,
+                    play = {
+                        NzPlayAllButton(
+                            context = ListContext(LibraryModel.CONTEXT_FAVORITES, LibraryModel.CONTEXT_FAVORITES),
+                            onPlay = { actions.playLeaf(LibraryLeaf.Favorites) },
+                            label = "Tout lire",
+                        )
+                    },
+                    second = NzSecondAct("Mélanger", NzGlyph.Shuffle, actions.shuffleFavorites),
+                    // MB15's own control on the favourites' set: on the offline
+                    // worker, never in front of what plays (rule 1).
+                    icons = {
+                        DownloadButton(
+                            context = FAVORITES_DOWNLOAD_CONTEXT,
+                            label = "Télécharger les favoris",
+                            compact = true,
+                        )
+                    },
+                    more = {
+                        NzIconButton(
+                            glyph = NzGlyph.More,
+                            contentDescription = "Plus d'actions : exporter, archiver",
+                            onClick = openMore,
+                            outlined = true,
+                        )
+                    },
+                )
+                NzListTools(
+                    query = state.favoriteFilter,
+                    onQuery = actions.filterFavorites,
                     placeholder = "Rechercher dans cette liste…",
                     label = "Filtrer dans cette liste",
+                    sortName = sortName(LibraryLeaf.Favorites, state.favoriteSort, state.favoriteDescending),
+                    sorted = state.favoriteSort != FavoriteSort.entries.first() || state.favoriteDescending,
+                    onSort = openSort,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                ) {
-                    Box(Modifier.weight(1f)) {
-                        SortDoor(
-                            sort = state.favoriteSort,
-                            descending = state.favoriteDescending,
-                            onClick = openSort,
-                        )
-                    }
-                    // The playlist's own archive button (`.tb:disabled`, a fast fade).
-                    val dim by androidx.compose.animation.core.animateFloatAsState(
-                        targetValue = if (state.archiving) 0.5f else 1f,
-                        animationSpec = Sillon.motion.tween(fr.neezer.mobile.designsystem.NzDur.Fast),
-                        label = "favorites-archive-busy",
-                    )
-                    NzIconButton(
-                        glyph = NzGlyph.Download,
-                        contentDescription = "Télécharger la liste",
-                        outlined = true,
-                        enabled = !state.archiving,
-                        onClick = actions.archiveFavorites,
-                        modifier = Modifier.alpha(dim),
-                    )
-                }
             }
             LibraryLeaf.Artists -> {
-                NzSearchField(
-                    value = state.artistQuery,
-                    onValueChange = actions.filterArtists,
+                NzListTools(
+                    query = state.artistQuery,
+                    onQuery = actions.filterArtists,
                     placeholder = "Rechercher un artiste…",
                     label = "Rechercher un artiste",
+                    sortName = "Trier les artistes — ${state.artistSort.label}",
+                    sorted = state.artistSort != ArtistSort.entries.first(),
+                    onSort = openSort,
                 )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                ) {
-                    ArtistSort.entries.forEach { sort ->
-                        NzChip(
-                            text = sort.label,
-                            selected = state.artistSort == sort,
-                            onClick = { actions.sortArtists(sort) },
-                        )
-                    }
-                }
                 // The web's `.count` (« 12 artistes »): the followed list, not the search.
                 if (state.artistRows.isNotEmpty()) MonoLine(plural(state.artistRows.size, "artiste", "artistes"))
             }
@@ -768,54 +768,14 @@ private fun LeafTools(
                 // over « 0 fichier » played nothing. The count is the list's, not
                 // the search's (`{local.length} fichiers`).
                 val count = state.totalOf(LibraryLeaf.Local)
-                if (count > 0) {
-                    // « Tout lire », « Mélanger » and the count wrap, as the
-                    // favourites' row does: three items do not fit 320 dp on one line.
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        NzPlayAllButton(
-                            context = ListContext(LibraryModel.CONTEXT_LOCAL, LibraryModel.CONTEXT_LOCAL),
-                            onPlay = { actions.playLeaf(LibraryLeaf.Local) },
-                            label = "Tout lire",
-                        )
-                        NzButton(
-                            text = "Mélanger",
-                            onClick = { actions.shuffleLeaf(LibraryLeaf.Local) },
-                            glyph = NzGlyph.Shuffle,
-                            kind = NzButtonKind.Ghost,
-                        )
-                        MonoLine(plural(count, "fichier", "fichiers"))
-                    }
-                }
+                if (count > 0) LeafActions(LibraryLeaf.Local, LibraryModel.CONTEXT_LOCAL, actions)
                 state.usage?.let { usage -> QuotaBar(usage) }
                 if (count > 0) BrowserTools(LibraryLeaf.Local, state, actions, openSort)
             }
             LibraryLeaf.Downloaded -> {
                 val count = state.totalOf(LibraryLeaf.Downloaded)
                 if (count > 0) {
-                    // « Tout lire », « Mélanger » and the count wrap, as the
-                    // favourites' row does: three items do not fit 320 dp on one line.
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        NzPlayAllButton(
-                            context = ListContext(LibraryModel.CONTEXT_DOWNLOADS, LibraryModel.CONTEXT_DOWNLOADS),
-                            onPlay = { actions.playLeaf(LibraryLeaf.Downloaded) },
-                            label = "Tout lire",
-                        )
-                        NzButton(
-                            text = "Mélanger",
-                            onClick = { actions.shuffleLeaf(LibraryLeaf.Downloaded) },
-                            glyph = NzGlyph.Shuffle,
-                            kind = NzButtonKind.Ghost,
-                        )
-                        MonoLine("${plural(count, "titre", "titres")} · hors-ligne")
-                    }
+                    LeafActions(LibraryLeaf.Downloaded, LibraryModel.CONTEXT_DOWNLOADS, actions)
                     BrowserTools(LibraryLeaf.Downloaded, state, actions, openSort)
                 }
             }
@@ -830,7 +790,6 @@ private fun LazyListScope.leaf(
     state: LibraryModel.State,
     actions: LibraryActions,
     columns: Int,
-    playingKey: String?,
     window: ListWindow?,
     onSectionMenu: (SectionView) -> Unit,
     pane: NzPaneEnter,
@@ -875,7 +834,6 @@ private fun LazyListScope.leaf(
                 }
                 window != null -> trackRows(
                     window = window,
-                    playingKey = playingKey,
                     onPlay = actions.playFrom,
                     onMore = actions.more,
                     onQueue = actions.queueNext,
@@ -1031,7 +989,6 @@ private fun LazyListScope.leaf(
                 }
                 window != null -> trackRows(
                     window = window,
-                    playingKey = playingKey,
                     onPlay = actions.playFrom,
                     onMore = actions.more,
                     onQueue = actions.queueNext,
@@ -1079,7 +1036,6 @@ private fun LazyListScope.leaf(
                 }
                 window != null -> trackRows(
                     window = window,
-                    playingKey = playingKey,
                     onPlay = actions.playFrom,
                     onMore = actions.more,
                     onQueue = actions.queueNext,
@@ -1582,12 +1538,6 @@ private fun MoveSheetView(
             )
         }
         state.currentFolderName?.let { name -> MonoLine("Dossier actuel · $name") }
-        NzButton(
-            text = "Fermer",
-            onClick = actions.closeMoveSheet,
-            kind = NzButtonKind.Ghost,
-            enabled = !target.busy,
-        )
     }
 }
 
@@ -1684,7 +1634,6 @@ private fun SectionSheet(
             glyph = NzGlyph.Trash,
             kind = NzButtonKind.Ghost,
         )
-        NzButton(text = "Fermer", onClick = onDismiss, kind = NzButtonKind.Ghost)
     }
 }
 
@@ -1749,7 +1698,6 @@ private fun AddSheet(
                 kind = NzButtonKind.Ghost,
             )
         }
-        NzButton(text = "Fermer", onClick = onDismiss, kind = NzButtonKind.Ghost)
     }
 }
 
@@ -1761,19 +1709,12 @@ private fun NewPlaylistSheet(
 ) {
     var name by remember { mutableStateOf("") }
     LibraryOverlay(title = "Nouvelle playlist", onDismiss = onDismiss) {
-        NzSearchField(
-            value = name,
-            onValueChange = { name = it },
-            placeholder = "Nom de la playlist",
-            label = "Nom de la playlist",
-        )
-        NzButton(
-            text = "Créer",
-            onClick = { onCreate(name) },
-            enabled = name.isNotBlank(),
-            glyph = NzGlyph.Check,
-        )
-        NzButton(text = "Annuler", onClick = onDismiss, kind = NzButtonKind.Ghost)
+        NzNameField(value = name, onValueChange = { name = it }, label = "Nom de la playlist") {
+            if (name.isNotBlank()) onCreate(name)
+        }
+        NzSheetActions(onCancel = onDismiss) {
+            NzButton(text = "Créer", onClick = { onCreate(name) }, enabled = name.isNotBlank())
+        }
     }
 }
 

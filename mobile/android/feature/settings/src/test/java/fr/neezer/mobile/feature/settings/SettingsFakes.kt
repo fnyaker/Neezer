@@ -247,6 +247,11 @@ class FakeSettingsService(
     /** When set, a server READ waits on it: the kept copy is observable first. */
     var readGate: CompletableDeferred<Unit>? = null
 
+    /** Hold `/access` and the opening's verdict, whose answers are the ones of when they were asked. */
+    var accessGate: CompletableDeferred<Unit>? = null
+    var accessFailure: Throwable? = null
+    var statusGate: CompletableDeferred<Unit>? = null
+
     /** `(account, feature, subjects)` of every `setGrants`, as they travelled. */
     val grantWrites: MutableList<Triple<String, String, List<String>>> = java.util.concurrent.CopyOnWriteArrayList()
 
@@ -395,7 +400,10 @@ class FakeSettingsService(
 
     override suspend fun access(): AccessData {
         record("access")
-        return access
+        val answered = access
+        accessGate?.await()
+        accessFailure?.let { throw it }
+        return answered
     }
 
     override suspend fun setGrants(
@@ -407,7 +415,16 @@ class FakeSettingsService(
         record("setGrants")
         grantWrites.add(Triple(account, feature, subjects))
         // What the server answers: the account's grants, `{feature: subjects}` as rows.
-        return listOf(GrantData(feature, subjects))
+        val given = listOf(GrantData(feature, subjects))
+        // The core's copy follows the write.
+        accessCache = accessCache?.let { copy ->
+            copy.copy(
+                providers = copy.providers.map { p ->
+                    p.copy(accounts = p.accounts.map { if (p.id == provider && it.id == account) it.copy(grants = given) else it })
+                },
+            )
+        }
+        return given
     }
 
     override suspend fun createGroup(name: String): String {
@@ -485,7 +502,9 @@ class FakeSettingsService(
 
     override suspend fun deezerStatus(force: Boolean): DeezerStatusData {
         record("deezerStatus")
-        return deezer ?: throw IllegalStateException("hors ligne")
+        val answered = deezer
+        if (!force) statusGate?.await()
+        return answered ?: throw IllegalStateException("hors ligne")
     }
 
     override fun cachedDislikes(): uniffi.nz_ffi.DislikesData? = null
@@ -505,12 +524,12 @@ class FakeSettingsService(
         throw IllegalStateException("un handle ne se fabrique pas sur la JVM")
     }
 
-    val restored = mutableListOf<String>()
+    val dislikeWrites = mutableListOf<String>()
     var dislikeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     override suspend fun setDisliked(rowId: String, on: Boolean) {
         record("setDisliked")
-        restored += rowId
+        dislikeWrites += rowId
         dislikeGate?.await()
         failures["setDisliked $rowId"]?.let { throw it }
     }

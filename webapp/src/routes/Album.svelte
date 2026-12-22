@@ -132,7 +132,7 @@
   <div in:fadeIn>
     <!-- §6: the same band as the artist and playlist pages — `--s2`, a
          hairline, a 200 px sleeve and the title at 72. -->
-    <header class="banner gh" on:contextmenu={bandMenu}>
+    <header class="banner gh" data-hold on:contextmenu={bandMenu}>
       <div class="art"><Cover src={data.album.cover} alt={data.album.title} kind="album" eager /></div>
       <div class="meta">
         <span class="kind">{facts}</span>

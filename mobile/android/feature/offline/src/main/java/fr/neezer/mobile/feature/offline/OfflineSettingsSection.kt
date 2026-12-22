@@ -1,7 +1,6 @@
 package fr.neezer.mobile.feature.offline
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Box
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,10 +63,10 @@ import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.QualityBadge
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzCount
+import fr.neezer.mobile.designsystem.nzDangerInk
 import fr.neezer.mobile.designsystem.nzSliderStop
 import fr.neezer.mobile.designsystem.NzPrimeWindow
 import fr.neezer.mobile.designsystem.rememberListWindow
-import kotlinx.coroutines.launch
 import uniffi.nz_ffi.DownloadEntry
 import uniffi.nz_ffi.SetProgress
 
@@ -110,7 +110,7 @@ fun OfflineSettingsSection(
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(NzSpacing.l)) {
         if (peerSets != null && !downloadsOpen) {
             NzSegmented(
-                options = listOf("Téléchargements", "Sur vos appareils"),
+                options = listOf("Téléchargements", "Sur tes appareils"),
                 selectedIndex = tab,
                 onSelect = { tab = it },
             )
@@ -177,24 +177,33 @@ private fun QueueCard(model: DownloadsModel, state: DownloadsModel.State) {
             // The worker's sentence on its own line, the controls under it: at
             // 200 % a sentence beside a button broke mid-word (measured on the
             // device: « Téléchargemen / t en cours »).
+            val idle = active.none { it.running }
+            val failed = active.sumOf { it.failed.toInt() }
             Text(
-                text = state.worker.ifEmpty { "File de téléchargement" },
+                text = when {
+                    // Nothing runs: « À jour » over a list of failures was a lie.
+                    idle -> "${nzCount(failed, "titre")} en échec"
+                    else -> state.worker.ifEmpty { "File de téléchargement" }
+                },
                 style = Sillon.type.titleSmall,
                 color = Sillon.colors.tx,
             )
-            NzButton(
-                text = if (state.paused) "Reprendre" else "Pause",
-                onClick = { if (state.paused) model.resume() else model.pause() },
-                kind = NzButtonKind.Ghost,
-                glyph = if (state.paused) NzGlyph.Play else NzGlyph.Pause,
-            )
+            // Nothing to pause when nothing runs; a pause already asked can be lifted.
+            if (!idle || state.paused) {
+                NzButton(
+                    text = if (state.paused) "Reprendre" else "Pause",
+                    onClick = { if (state.paused) model.resume() else model.pause() },
+                    kind = NzButtonKind.Ghost,
+                    glyph = if (state.paused) NzGlyph.Play else NzGlyph.Pause,
+                )
+            }
             active.forEach { set -> SetRowView(model, set) }
             state.note?.let { note ->
                 Text(note, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
             }
-            if (state.sets.any { it.failed > 0u }) {
+            if (failed > 0) {
                 NzButton(
-                    text = "Tout réessayer",
+                    text = if (active.count { it.failed > 0u } > 1) "Tout réessayer" else "Réessayer",
                     onClick = model::retryAll,
                     kind = NzButtonKind.Secondary,
                     glyph = NzGlyph.Refresh,
@@ -253,7 +262,7 @@ private fun SetRowView(model: DownloadsModel, set: SetProgress) {
                 Modifier
                     .fillMaxWidth(progress.coerceIn(0f, 1f))
                     .height(6.dp)
-                    .background(if (set.failed > 0u) colors.hrt else colors.acMark),
+                    .background(if (set.failed > 0u) nzDangerInk() else colors.acMark),
             )
         }
         // The CAUSE of each failure, one French sentence per title, with its own
@@ -339,8 +348,7 @@ private fun ChoiceRow(label: String, hint: String, selected: Boolean, onSelect: 
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(NzRadius.field))
-            .clickable(role = Role.RadioButton, onClick = onSelect)
-            .semantics { role = Role.RadioButton }
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
             // `heightIn`, never a fixed 48 dp: at 200 % a rung's hint needs the
             // second line, and a `height` clipped it under the next row
             // (measured on the 200 % capture).
@@ -466,7 +474,7 @@ private fun PlayCacheCard(model: DownloadsModel, state: DownloadsModel.State) {
                     Modifier
                         .fillMaxWidth(share)
                         .height(4.dp)
-                        .background(if (share > 0.9f) colors.hrt else colors.acMark),
+                        .background(if (share > 0.9f) nzDangerInk() else colors.acMark),
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -504,8 +512,8 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(NzRadius.chip))
             .background(if (selected) colors.ac else colors.s2)
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .height(NzMinTouchTarget)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = NzMinTouchTarget)
             .padding(horizontal = NzSpacing.m),
         contentAlignment = Alignment.Center,
     ) {

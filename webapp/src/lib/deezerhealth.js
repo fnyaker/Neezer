@@ -52,6 +52,9 @@ function rememberDisabled(on) {
   }
 }
 let inFlight = null;
+// Bumped when another credential is saved: a check asked before that is about
+// the old one, and must not put « expiré » back over the working account.
+let epoch = 0;
 let timer = null;
 let recheck = null;
 
@@ -60,10 +63,11 @@ export async function checkDeezer({ force = false } = {}) {
   if (inFlight) return inFlight;
   if (!force && Date.now() - last < MIN_GAP) return null;
   last = Date.now();
-  inFlight = api
+  const asked = epoch;
+  const mine = api
     .deezerStatus(force)
     .then((status) => {
-      if (!status) return null;
+      if (!status || asked !== epoch) return null;
       if (status.ok) {
         rememberDisabled(false);
         notices.dismiss(NOTICE_ID);
@@ -113,9 +117,10 @@ export async function checkDeezer({ force = false } = {}) {
     })
     .catch(() => null)
     .finally(() => {
-      inFlight = null;
+      if (inFlight === mine) inFlight = null;
     });
-  return inFlight;
+  inFlight = mine;
+  return mine;
 }
 
 // Re-poll once the server says it will retry, clamped so a long back-off can't
@@ -144,6 +149,8 @@ export function initDeezerHealth() {
 }
 
 export function clearDeezerNotice() {
+  epoch++;
+  inFlight = null;
   notices.dismiss(NOTICE_ID);
   notices.dismiss(OFFLINE_ID);
   clearTimeout(recheck);

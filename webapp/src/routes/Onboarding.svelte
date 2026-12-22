@@ -29,6 +29,7 @@
     finishMessage,
     idOf,
     insertSimilar,
+    likedAfter,
     normalizeQuery,
     progressHint,
     readStore,
@@ -67,6 +68,10 @@
   let likedIds = new Set();
   let likedTotal = 0;
   let pendingIds = new Set();
+  // The artists tapped, each with its place among the taps: a read that left
+  // before one of them is older than it.
+  let taps = 0;
+  const tapped = new Map();
   let slots = new Map();
   let queue = [];
   let flushing = false;
@@ -221,10 +226,14 @@
     return ($user && $user.name) || "";
   }
 
-  function seedLiked(items) {
-    const next = new Set(likedIds);
-    for (const item of items || []) if (item && item.liked) next.add(idOf(item));
-    likedIds = next;
+  // The hearts of an answer asked after `since` taps: the artists tapped since,
+  // or whose choice is still on its way, stay as they are drawn.
+  function seedLiked(items, since) {
+    likedIds = likedAfter(
+      likedIds,
+      items,
+      (id) => pendingIds.has(id) || (tapped.get(id) || 0) > since || queue.some((entry) => entry.id === id)
+    );
   }
 
   function persistList() {
@@ -250,6 +259,7 @@
     loadingMore = true;
     listError = null;
     const seq = ++listSeq;
+    const since = taps;
     try {
       const page = await api.onboardingArtists({
         after: first ? null : next,
@@ -258,7 +268,7 @@
       if (destroyed || seq !== listSeq) return;
       const pageItems = Array.isArray(page.items) ? page.items : [];
       artists = first && !artists.length ? pageItems : reconcilePage(artists, pageItems);
-      seedLiked(pageItems);
+      seedLiked(pageItems, since);
       next = page.next || "";
       rememberFeed(page);
       persistList();
@@ -273,13 +283,14 @@
 
   async function revalidate() {
     const before = artists.length;
+    const since = taps;
     listError = null;
     try {
       const page = await api.onboardingArtists({ limit: PAGE_FIRST });
       if (destroyed) return;
       const pageItems = Array.isArray(page.items) ? page.items : [];
       artists = reconcilePage(artists, pageItems);
-      seedLiked(pageItems);
+      seedLiked(pageItems, since);
       if (before <= pageItems.length) next = page.next || "";
       rememberFeed(page);
       persistList();
@@ -427,7 +438,13 @@
     else like(key);
   }
 
+  function tap(key) {
+    taps += 1;
+    tapped.set(key, taps);
+  }
+
   function like(key) {
+    tap(key);
     likedIds = new Set(likedIds).add(key);
     likedTotal += 1;
     persistLiked();
@@ -449,6 +466,7 @@
   }
 
   function unlike(key) {
+    tap(key);
     likedIds = new Set(likedIds);
     likedIds.delete(key);
     likedTotal = Math.max(0, likedTotal - 1);

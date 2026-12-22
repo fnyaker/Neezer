@@ -369,6 +369,9 @@ pub struct FakeBench {
 /// core's own deserialization is what is under test.
 const FAKE_VERSION_BODY: &str = r#"{"version":"9.9.9","build":"fake"}"#;
 const FAKE_ME_BODY: &str = r#"{"user":{"id":"u1","name":"bench","admin":true,"onboarding":"done","access":{},"sources":[]}}"#;
+/// Anybody who signs in under a name other than « bench ».
+const FAKE_OTHER_BODY: &str = r#"{"user":{"id":"u2","name":"other","admin":false,"onboarding":"done","access":{},"sources":[]}}"#;
+const FAKE_ACCOUNTS: &str = r#"{"default":"acc-1","can_link":{},"accounts":[]}"#;
 const FAKE_COVER: &[u8] = include_bytes!("../../../../../../tests/assets/cover.jpg");
 
 struct FakeState {
@@ -389,7 +392,9 @@ impl FakeBench {
         let thread = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
-                serve_fake(&mut stream, &shared);
+                // A thread each: an answer held by a test holds nobody else's.
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || serve_fake(&mut stream, &shared));
                 if stopping.load(Ordering::SeqCst) {
                     break;
                 }
@@ -481,7 +486,15 @@ fn serve_fake(stream: &mut TcpStream, state: &FakeState) {
         .find(|(name, _)| name == "cookie")
         .map(|(_, value)| value.as_str())
         .unwrap_or_default();
-    let has_cookie = cookie.contains("session=good");
+    let other = cookie.contains("session=other");
+    let has_cookie = other || cookie.contains("session=good");
+    let signed = has_cookie && state.session_valid.load(Ordering::SeqCst);
+    // Flask's permanent session: every answer to a signed request signs the same
+    // cookie again.
+    let again = format!(
+        "Content-Type: application/json\r\nSet-Cookie: session={}; Path=/",
+        if other { "other" } else { "good" }
+    );
 
     let (status, extra, answer): (u16, &str, Vec<u8>) = match (method.as_str(), path.as_str()) {
         ("GET", "/api/version") => (
@@ -493,11 +506,12 @@ fn serve_fake(stream: &mut TcpStream, state: &FakeState) {
             let text = String::from_utf8_lossy(&body);
             if text.contains("Bench1") {
                 state.session_valid.store(true, Ordering::SeqCst);
-                (
-                    200,
-                    "Content-Type: application/json\r\nSet-Cookie: session=good; Path=/",
-                    FAKE_ME_BODY.into(),
-                )
+                let (session, me) = if text.contains("\"bench\"") {
+                    ("Set-Cookie: session=good; Path=/", FAKE_ME_BODY)
+                } else {
+                    ("Set-Cookie: session=other; Path=/", FAKE_OTHER_BODY)
+                };
+                (200, session, me.into())
             } else {
                 (
                     401,
@@ -507,8 +521,9 @@ fn serve_fake(stream: &mut TcpStream, state: &FakeState) {
             }
         }
         ("GET", "/api/me") => {
-            if has_cookie && state.session_valid.load(Ordering::SeqCst) {
-                (200, "Content-Type: application/json", FAKE_ME_BODY.into())
+            if signed {
+                let me = if other { FAKE_OTHER_BODY } else { FAKE_ME_BODY };
+                (200, again.as_str(), me.into())
             } else {
                 (
                     401,
@@ -517,10 +532,13 @@ fn serve_fake(stream: &mut TcpStream, state: &FakeState) {
                 )
             }
         }
-        ("POST", "/api/logout") => {
-            state.session_valid.store(false, Ordering::SeqCst);
-            (200, "Content-Type: application/json", b"{}".to_vec())
-        }
+        ("GET", "/api/me/accounts") if signed => (200, again.as_str(), FAKE_ACCOUNTS.into()),
+        // The real one forgets nothing: its cookie is signed, not kept.
+        ("POST", "/api/logout") => (
+            200,
+            "Content-Type: application/json\r\nSet-Cookie: session=; Max-Age=0; Path=/",
+            b"{}".to_vec(),
+        ),
         ("GET", path) if path.starts_with("/api/cover/") => {
             (200, "Content-Type: image/jpeg", FAKE_COVER.to_vec())
         }
@@ -531,6 +549,7 @@ fn serve_fake(stream: &mut TcpStream, state: &FakeState) {
         ),
     };
 
+    crate::core::gate::pass(stream, &method, &path);
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\nConnection: close\r\n\r\n",
         answer.len()

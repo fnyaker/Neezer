@@ -13,7 +13,7 @@ class PickerCopyTest {
     @Test
     fun aPersonWithOnlyReadOnlyPlaylistsReadsQueVousPouvezModifier() {
         assertEquals(
-            "Aucune playlist que vous pouvez modifier.",
+            "Aucune playlist que tu peux modifier.",
             pickerEmptyText(hasAnyList = true),
         )
     }

@@ -92,6 +92,7 @@ impl AppState {
             }
         }
         self.keeps_queue = false;
+        self.dislikes.forget_account();
         self.empty_player();
     }
 }

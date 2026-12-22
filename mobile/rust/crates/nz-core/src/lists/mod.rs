@@ -394,6 +394,20 @@ impl List {
         state.rows[start..end].to_vec()
     }
 
+    /// Seconds of the rows AFTER display position `index` (`-1`: of them all),
+    /// what « À suivre · 24 titres · 1 h 35 » says. Summed here, under one lock
+    /// and without a copy: the screen holds a window of 64 rows, never 4 000.
+    pub fn seconds_after(&self, index: i32) -> u64 {
+        let state = self.state.read().unwrap_or_else(|err| err.into_inner());
+        let from = usize::try_from(i64::from(index) + 1).unwrap_or(0);
+        state
+            .visible
+            .iter()
+            .skip(from)
+            .map(|at| u64::from(state.rows[*at as usize].duration_s))
+            .sum()
+    }
+
     /// How many rows the list was opened with, whatever the filter.
     pub fn source_len(&self) -> usize {
         let state = self.state.read().unwrap_or_else(|err| err.into_inner());

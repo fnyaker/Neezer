@@ -494,6 +494,18 @@ textarea {
   color: var(--onac);
 }
 
+/* What answers a long press with OUR menu does not answer it with the browser's:
+   no word selected under the finger, no iOS link or image callout. The same
+   two selectors arm lib/longpress.js; text anywhere else is still selectable. */
+@media (pointer: coarse) {
+  [aria-haspopup="menu"],
+  [data-hold] {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
 /* Keyboard users get a clear ring; mouse/touch get nothing (no ugly blue box). */
 :focus-visible {
   outline: 2px solid var(--ac-text);
@@ -635,6 +647,13 @@ h2 {
   color: var(--dim);
   font-size: 0.8rem;
   font-weight: 600;
+}
+/* A one-line link, 44 px under the finger, drawn where it was. */
+@media (pointer: coarse) {
+  .section-head :is(.see-all, .seeall) {
+    padding-block: 13px;
+    margin-block: -13px;
+  }
 }
 .section-head .see-all:hover {
   color: var(--tx);
@@ -1138,18 +1157,6 @@ input.switch:checked::before {
   border: 1px solid var(--glass-border);
   box-shadow: var(--glass-shadow-2);
   backdrop-filter: var(--glass-filter-3);
-}
-
-/* THE QUEUE'S ONE ACCENT ACTION (`Enregistrer en playlist`) wears the finish
-   too: an accent surface needs the same top hairline and lower rim as the
-   glass around it, or it reads as a sticker on the material. The rule lives
-   here rather than in QueueHead.svelte because that file belongs to another
-   agent (the same reason `.mobilenav`/`.np` take their tint above). */
-.qhead .qsave {
-  box-shadow:
-    inset 0 1px 0 var(--glass-hi),
-    inset 0 -1px 0 color-mix(in srgb, var(--glass-lo) 70%, transparent),
-    0 2px 8px color-mix(in srgb, var(--glass-lo) 55%, transparent);
 }
 
 /* Two SHELL surfaces paint `var(--s1)` in their own sheet (components/

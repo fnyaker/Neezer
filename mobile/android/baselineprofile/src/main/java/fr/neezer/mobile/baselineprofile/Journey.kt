@@ -49,6 +49,10 @@ object Journey {
 
     /** The two leaves of the library this journey walks. */
     const val LEAF_TITLES = "Titres"
+
+    /** The « … » of the favourites' action line (`LibraryScreen.kt`). */
+    const val FAVORITES_MORE = "Plus d'actions : exporter, archiver"
+
     const val LEAF_PLAYLISTS = "Playlists"
 
     /** The seeded playlists, by the names `perf_api.py`'s fixed seed gives them. */
@@ -507,9 +511,9 @@ object Journey {
         val device = scope.device
         ensureLibrary(device)
         tapText(device, LEAF_TITLES)
-        // The favourites' own tools (« Tout lire »/« Mélanger ») are drawn only
-        // once the 8 000 rows are in: their presence is the list's event.
-        awaitText(device, "Mélanger", 30_000)
+        // The favourites' own actions are drawn only once the 8 000 rows are in:
+        // their « … » is the list's event, at every width.
+        awaitDesc(device, FAVORITES_MORE, 30_000)
         check(device.findObject(By.scrollable(true)) != null) {
             "the favourites leaf painted no scrollable list"
         }
@@ -589,9 +593,10 @@ object Journey {
     fun downloadPlaylist(scope: MacrobenchmarkScope) {
         val device = scope.device
         openPlaylist(device, DOWNLOAD_PLAYLIST)
-        tapText(device, "Télécharger")
+        tapDesc(device, "Télécharger la playlist")
         // « Téléchargé » is the control's own done state, not a countdown.
-        awaitText(device, "Téléchargé", DOWNLOAD_TIMEOUT_MS)
+        val done = device.wait(Until.findObject(By.descStartsWith("Téléchargé :")), DOWNLOAD_TIMEOUT_MS)
+        check(done != null) { "the download never ended; screen: ${screenTree(device)}" }
     }
 
     /**

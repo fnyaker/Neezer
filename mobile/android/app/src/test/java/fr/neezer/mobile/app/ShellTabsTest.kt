@@ -568,6 +568,44 @@ class ShellTabsTest {
     private fun pageLeft(): Float =
         rule.onNodeWithTag("page0").getUnclippedBoundsInRoot().left.value
 
+    /**
+     * The tabs stay composed behind the sign-in screen: the next person landed on
+     * the last one's home, library and search, already read. The same person back
+     * (a dead session) starts their pages again too; a session that names the
+     * person already known changes nothing.
+     */
+    @Test
+    fun anotherPersonGetsOtherPages() {
+        shell()
+        assertEquals("the home was read once", 1, loads[0])
+        rule.runOnUiThread { owner.changed("ada") }
+        settle()
+        assertEquals(1, builds[0])
+
+        rule.runOnUiThread { navController!!.navigate(Routes.Settings()) }
+        settle()
+        rule.runOnUiThread { owner.changed(null) }
+        settle()
+        assertEquals("nobody's pages read nothing", 1, loads[0])
+        rule.runOnUiThread {
+            owner.changed("bob")
+            navController!!.popBackStack()
+        }
+        settle()
+        assertEquals("the pages are new, once", mapOf(0 to 2, 1 to 2, 2 to 2), builds.toMap())
+        assertEquals("the home was read for them", 2, loads[0])
+    }
+
+    /** A launch that did not know the person yet is the same visit. */
+    @Test
+    fun aPersonNamedLateKeepsTheirPages() {
+        val late = TabsOwner(null)
+        late.changed("ada")
+        assertEquals(0, late.visit)
+        late.changed("bob")
+        assertEquals(1, late.visit)
+    }
+
     /** The destination the REAL router reported at the last composition. */
     private var lastDestination: NavDestination? = null
 
@@ -576,6 +614,9 @@ class ShellTabsTest {
 
     /** Une page a-t-elle CHARGÉ, et combien de fois (SB2 : 1, seulement visible). */
     private val loads = mutableMapOf<Int, Int>()
+
+    /** Whose tabs the bench draws. */
+    private var owner = TabsOwner("ada")
 
     /** Le vrai routeur de l'arrangement, pour pousser une fiche et revenir. */
     private var navController: androidx.navigation.NavHostController? = null
@@ -623,6 +664,7 @@ class ShellTabsTest {
                             pager = state,
                             searchQuery = null,
                             libraryTab = null,
+                            visit = owner.visit,
                         ) { index ->
                             // Une « construction » = une entrée en composition (lint
                             // refuse `remember` qui rend `Unit`) ; une page gardée

@@ -412,7 +412,7 @@ async function open(page, { playlist = ids.big, flow = false } = {}) {
   if (flow) {
     await page.goto(base + "/app/#/");
     await page.waitForTimeout(900);
-    await page.locator('button:has-text("Lancer mon Flow")').click();
+    await page.locator('button.flow').click();
     await page.waitForTimeout(1200);
     await page.locator('button[aria-label="Plein écran"]').first().click();
     await page.waitForSelector(".d .flow-steer", { timeout: 20000 });

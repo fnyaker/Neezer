@@ -273,7 +273,7 @@
     background: var(--glass-hover);
   }
   .item.danger {
-    color: var(--accent-2);
+    color: var(--danger);
   }
   .item.empty {
     color: var(--text-dim);

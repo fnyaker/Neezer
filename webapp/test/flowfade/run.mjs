@@ -191,7 +191,7 @@ async function open({ output, flow, phone, slow, heads = slow, fade, onSkip }) {
 
   if (flow) {
     await page.goto(base + "/app/#/");
-    await page.locator('button:has-text("Lancer mon Flow")').first().click();
+    await page.locator('button.flow').first().click();
   } else {
     // An ordinary queue: forty titles known up front, restored paused.
     const session = { queue: pool.slice(0, 40), index: 0, start: 0, currentTime: 0, context: null, shuffle: false, repeat: "off", _orig: null, at: Date.now() };

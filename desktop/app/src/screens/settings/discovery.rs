@@ -10,14 +10,16 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement as _, Styled, Window, div, rems,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement as _, Styled, Window, div, px, rems,
 };
-use gpui_omarchy::{ButtonVariant, button, switch};
-use nz_model::{DiscoverStep, ReleasesSettings, Track, TrackList};
+use gpui_omarchy::{ButtonVariant, IconName, button, icon, switch};
+use nz_model::{Artist, DiscoverStep, ReleasesSettings, Track, TrackList};
 
 use super::{Load, Screen, card, card_title, eid, failed, hint, loading, value_line};
+use crate::dislikes::{Person, Subject, Title};
 use crate::theme;
+use crate::widgets::cover::{self, Kind};
 
 /// The device's copy of the notch (`lib/discovery.js#discoveryLevel`), read
 /// before the server answers so the slider never starts at zero.
@@ -86,8 +88,8 @@ fn notch(screen: &mut Screen, cx: &mut Context<Screen>) -> AnyElement {
     let mut card = card("settings-discovery", cx)
         .child(card_title("Niveau de découverte", cx))
         .child(hint(
-            "Jusqu'où le Flow et les suggestions « Pour vous » s'éloignent de ce que vous \
-             écoutez. Le réglage vous suit sur tous vos appareils, et le titre suivant est \
+            "Jusqu'où le Flow et les suggestions « Pour toi » s'éloignent de ce que tu \
+             écoutes. Le réglage te suit sur tous tes appareils, et le titre suivant est \
              choisi au nouveau niveau : ce qui joue n'est jamais coupé.",
             cx,
         ))
@@ -203,21 +205,20 @@ fn steps_row(
     row
 }
 
-// --- the disliked titles ---------------------------------------------------
+// --- « Je n'aime pas » ------------------------------------------------------
+
+/// Not the web's 30: these rows are not windowed, and each one is paid at every
+/// paint of the page (34 rows: 0.8 s a frame in a debug build on lavapipe, 12:
+/// 0.4 s, none: 0.2 s).
+pub const PAGE: usize = 12;
+const FACE: f32 = 44.;
 
 fn dislikes(screen: &mut Screen, cx: &mut Context<Screen>) -> AnyElement {
-    const PAGE: usize = 12;
-    let mut card = card("settings-dislikes", cx)
-        .child(card_title("Titres que vous n'aimez pas", cx))
-        .child(hint(
-            "Ils ne reviennent plus dans le Flow, les radios et les mixes, ni les titres qui \
-             sonnent presque pareil. Vous pouvez toujours les chercher et les écouter vous-même.",
-            cx,
-        ));
-    match &screen.data.dislikes {
-        Load::Idle | Load::Loading => card = card.child(loading(cx)),
+    let mut card = card("settings-dislikes", cx).child(card_title("Je n'aime pas", cx));
+    let list = match &screen.data.dislikes {
+        Load::Idle | Load::Loading => return card.child(loading(cx)).into_any_element(),
         Load::Failed(cause) => {
-            card = card
+            return card
                 .child(failed("settings-dislikes-failed", cause.clone(), cx))
                 .child(
                     button(
@@ -226,87 +227,222 @@ fn dislikes(screen: &mut Screen, cx: &mut Context<Screen>) -> AnyElement {
                         ButtonVariant::Outline,
                         cx,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.reload_dislikes(cx))),
-                );
+                    .on_click(cx.listener(|this, _, _, cx| this.load_dislikes(cx))),
+                )
+                .into_any_element();
         }
-        Load::Ready(list) => {
-            let tracks: &[Track] = &list.tracks;
-            if tracks.is_empty() {
-                card = card.child(hint(
-                    "Aucun pour l'instant : « Je n'aime pas » dans le lecteur ou le menu d'un \
-                     titre l'ajoute ici.",
-                    cx,
-                ));
-            } else {
-                card = card.child(value_line("Titres écartés", tracks.len().to_string(), cx));
-                for track in tracks.iter().take(screen.shown.max(PAGE)) {
-                    card = card.child(disliked_row(track, cx));
-                }
-                if tracks.len() > screen.shown.max(PAGE) {
-                    card = card.child(
-                        button(
-                            "settings-dislikes-more",
-                            format!("Afficher {} de plus", PAGE),
-                            ButtonVariant::Outline,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.shown += PAGE;
-                            cx.notify();
-                        })),
-                    );
-                }
-            }
+        Load::Ready(list) => list,
+    };
+    // A row taken off is only hidden: a refusal puts it back where it was.
+    let known = &screen.state.read(cx).dislikes;
+    let kept = |artist: &&Artist| known.artist(artist_ids(artist)) != Some(false);
+    let artists_len = list.artists.iter().filter(kept).count();
+    let artists: Vec<Artist> = list
+        .artists
+        .iter()
+        .filter(kept)
+        .take(screen.shown_artists)
+        .cloned()
+        .collect();
+    let kept = |track: &&Track| !known.left(track);
+    let tracks_len = list.tracks.iter().filter(kept).count();
+    let tracks: Vec<Track> = list
+        .tracks
+        .iter()
+        .filter(kept)
+        .take(screen.shown)
+        .cloned()
+        .collect();
+    if artists.is_empty() && tracks.is_empty() {
+        return card
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(rems(0.75))
+                    .text_color(theme::secondary(cx))
+                    .child(icon(IconName::ThumbsDown).size(rems(1.)))
+                    .child(hint("Aucun pour l'instant.", cx)),
+            )
+            .into_any_element();
+    }
+    want_covers(
+        screen,
+        artists
+            .iter()
+            .filter_map(|artist| artist.picture.clone())
+            .chain(tracks.iter().filter_map(|track| track.album.cover.clone()))
+            .collect(),
+        cx,
+    );
+    if !artists.is_empty() {
+        let mut group = group("Artistes", cx);
+        for (at, artist) in artists.iter().enumerate() {
+            let subject = Person::new(artist_ids(artist), artist.name.clone()).map(Subject::Artist);
+            group = group.child(disliked_row(
+                screen,
+                ("dislike-artist", at),
+                artist.picture.as_deref(),
+                &artist.name,
+                None,
+                Kind::Artist,
+                subject,
+                cx,
+            ));
         }
+        card = card.child(group).children(more(
+            "settings-dislikes-more-artists",
+            artists_len.saturating_sub(screen.shown_artists),
+            cx,
+            |this| this.shown_artists += PAGE,
+        ));
+    }
+    if !tracks.is_empty() {
+        let mut group = group("Titres", cx);
+        for (at, track) in tracks.iter().enumerate() {
+            group = group.child(disliked_row(
+                screen,
+                ("dislike-title", at),
+                track.album.cover.as_deref(),
+                &track.title,
+                Some(
+                    track
+                        .display_artist
+                        .as_deref()
+                        .unwrap_or(&track.artist.name),
+                ),
+                Kind::Album,
+                Title::of(track).map(Subject::Title),
+                cx,
+            ));
+        }
+        card = card.child(group).children(more(
+            "settings-dislikes-more",
+            tracks_len.saturating_sub(screen.shown),
+            cx,
+            |this| this.shown += PAGE,
+        ));
     }
     card.into_any_element()
 }
 
-fn disliked_row(track: &Track, cx: &mut Context<Screen>) -> impl IntoElement + use<> {
-    let reference = dislike_reference(track);
-    let title = track.title.clone();
-    let artist = track.display_artist.clone();
+fn artist_ids(artist: &Artist) -> impl Iterator<Item = &str> {
+    artist
+        .id
+        .as_deref()
+        .into_iter()
+        .chain([artist.deezer_id.as_str()])
+}
+
+fn group(label: &'static str, cx: &Context<Screen>) -> Div {
+    div().flex().flex_col().child(
+        div()
+            .pb(rems(0.25))
+            .text_size(rems(0.6875))
+            .font_family(theme::mono(cx))
+            .text_color(theme::secondary(cx))
+            .child(label),
+    )
+}
+
+fn more(
+    id: &'static str,
+    left: usize,
+    cx: &mut Context<Screen>,
+    grow: fn(&mut Screen),
+) -> Option<impl IntoElement + use<>> {
+    (left > 0).then(|| {
+        div().flex().child(
+            button(
+                id,
+                format!("Afficher {} de plus", left.min(PAGE)),
+                ButtonVariant::Outline,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                grow(this);
+                cx.notify();
+            })),
+        )
+    })
+}
+
+fn want_covers(screen: &Screen, urls: Vec<String>, cx: &mut Context<Screen>) {
+    let mut covers = screen.covers.borrow_mut();
+    for url in &urls {
+        let (reply, name) = (screen.reply(), url.clone());
+        covers.want(screen.state.read(cx), url, move |file| {
+            reply.send(super::Reply::Cover(name, file))
+        });
+    }
+    let files: Vec<_> = urls
+        .iter()
+        .filter_map(|url| covers.file(url).cloned())
+        .collect();
+    covers.show(files, cx);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn disliked_row(
+    screen: &Screen,
+    id: (&'static str, usize),
+    picture: Option<&str>,
+    name: &str,
+    by: Option<&str>,
+    kind: Kind,
+    subject: Option<Subject>,
+    cx: &mut Context<Screen>,
+) -> impl IntoElement + use<> {
+    let file = picture.and_then(|url| cover::file_in(&screen.covers, url));
     div()
         .flex()
         .items_center()
         .gap(rems(0.75))
-        .py(rems(0.25))
-        .border_b_1()
-        .border_color(theme::border(cx))
+        .min_h(rems(3.5))
+        .py(rems(0.375))
+        .when(id.1 > 0, |row| {
+            row.border_t_1().border_color(theme::border(cx))
+        })
+        .child(cover::view(
+            file.as_ref(),
+            picture,
+            name,
+            kind,
+            px(FACE),
+            cx,
+        ))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(div().text_size(rems(0.75)).child(title))
                 .child(
                     div()
-                        .text_size(rems(0.6875))
-                        .text_color(theme::secondary(cx))
-                        .child(artist.unwrap_or_default()),
-                ),
+                        .truncate()
+                        .text_size(rems(0.8125))
+                        .child(name.to_owned()),
+                )
+                .when_some(by.map(str::to_owned), |column, by| {
+                    column.child(
+                        div()
+                            .truncate()
+                            .text_size(rems(0.6875))
+                            .text_color(theme::secondary(cx))
+                            .child(by),
+                    )
+                }),
         )
         .child(
-            button(
-                "dislike-restore",
-                "Réintégrer",
-                ButtonVariant::Secondary,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.restore_dislike(reference.clone(), cx);
-            })),
+            button(id, "Retirer", ButtonVariant::Outline, cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(subject) = subject.clone() {
+                        this.state
+                            .update(cx, |state, cx| state.retire_dislike(subject, cx));
+                    }
+                },
+            )),
         )
-}
-
-/// `trackkey.js#trackRef`: the row's own id when the library holds it, else
-/// the catalogue's — the same spelling `/api/favorite` and `/api/dislike` take.
-pub fn dislike_reference(track: &Track) -> String {
-    match &track.id {
-        Some(id) => id.as_str().to_owned(),
-        None => track.deezer_id.as_str().to_owned(),
-    }
 }
 
 // --- the releases check (admin) -------------------------------------------
@@ -315,7 +451,7 @@ fn releases(screen: &mut Screen, cx: &mut Context<Screen>) -> AnyElement {
     let mut card = card("settings-releases", cx)
         .child(card_title("Nouveautés", cx))
         .child(hint(
-            "Le serveur vérifie les sorties de vos artistes favoris, des artistes que chacun \
+            "Le serveur vérifie les sorties de tes artistes favoris, des artistes que chacun \
              écoute le plus et de quelques artistes très proches. Rien n'est téléchargé : les \
              sorties apparaissent dans « Nouveautés ».",
             cx,
@@ -538,53 +674,6 @@ impl Screen {
         cx.notify();
     }
 
-    fn reload_dislikes(&mut self, cx: &mut Context<Self>) {
-        if let Some(api) = self.api(cx) {
-            let reply = self.reply();
-            let runtime = self.runtime(cx);
-            runtime.spawn(async move {
-                let answer = api.my_dislikes().await.map_err(cause);
-                reply.send(super::Reply::Dislikes(answer));
-            });
-        }
-    }
-
-    /// Put a title back in the Flow: optimistic (the row leaves at once) and
-    /// rolled back with a cause when the server refuses.
-    fn restore_dislike(&mut self, reference: String, cx: &mut Context<Self>) {
-        let Some(api) = self.api(cx) else {
-            return;
-        };
-        let removed = match &mut self.data.dislikes {
-            Load::Ready(list) => {
-                let before = list.clone();
-                list.tracks
-                    .retain(|track| dislike_reference(track) != reference);
-                Some(before)
-            }
-            _ => None,
-        };
-        let reply = self.reply();
-        let runtime = self.runtime(cx);
-        let restored = reference.clone();
-        runtime.spawn(async move {
-            match api.dislike(&reference, false).await.map(|_| ()) {
-                Ok(()) => reply.send(super::Reply::Saved("Titre réintégré")),
-                Err(error) => {
-                    let _ = restored;
-                    reply.send(super::Reply::Failed(error.cause_fr().to_owned()))
-                }
-            }
-        });
-        if removed.is_none() {
-            self.fail(
-                "La liste des titres écartés n'a pas pu être mise à jour.",
-                cx,
-            );
-        }
-        cx.notify();
-    }
-
     /// Save one releases field, then re-read the settings so the counts and
     /// the last-run line stay the server's.
     pub fn save_releases(
@@ -726,25 +815,6 @@ mod tests {
         // The name a click on the zone between two steps lands in: never on the
         // boundary, where rounding could flip it.
         assert_eq!(step_of(0.125, &steps), "Proche");
-    }
-
-    #[test]
-    fn the_dislike_reference_prefers_the_library_row() {
-        let library: Track = serde_json::from_str(
-            r#"{"id":"3f7c1d2e-9a4b-5c6d-8e0f-1a2b3c4d5e6f","deezer_id":"3000001",
-                "title":"T","duration":100,"artist":{"name":"A"},"album":{"title":"B"}}"#,
-        )
-        .expect("library row");
-        assert_eq!(
-            dislike_reference(&library),
-            "3f7c1d2e-9a4b-5c6d-8e0f-1a2b3c4d5e6f"
-        );
-        let catalogue: Track = serde_json::from_str(
-            r#"{"deezer_id":"3000001","title":"T","duration":100,
-                "artist":{"name":"A"},"album":{"title":"B"}}"#,
-        )
-        .expect("catalogue row");
-        assert_eq!(dislike_reference(&catalogue), "3000001");
     }
 
     #[test]

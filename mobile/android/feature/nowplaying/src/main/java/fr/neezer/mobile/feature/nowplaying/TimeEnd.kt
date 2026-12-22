@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,7 +68,7 @@ internal const val TIME_TOTAL_LABEL = "Afficher la durée du titre"
 
 /** The rail's right end: a tap swaps the title's length for what is left of it. */
 @Composable
-internal fun TimeEnd(playedS: Double, durationS: Double) {
+internal fun TimeEnd(second: State<Int>, durationS: Double) {
     val context = LocalContext.current
     val end = remember(context) { TimeLeft.apply { load(context) } }
     val style = Sillon.type.mono
@@ -91,6 +92,6 @@ internal fun TimeEnd(playedS: Double, durationS: Double) {
                 modifier = Modifier.alpha(0f).clearAndSetSemantics {},
             )
         }
-        Text(timeEnd(playedS, durationS, end.on), style = style, color = Sillon.colors.dim, maxLines = 1)
+        Text(timeEnd(second.value.toDouble(), durationS, end.on), style = style, color = Sillon.colors.dim, maxLines = 1)
     }
 }

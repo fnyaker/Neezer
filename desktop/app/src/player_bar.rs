@@ -255,7 +255,7 @@ pub fn render(
                                 format!("{artist} · {album}")
                             }
                         } else {
-                            "Choisissez un titre pour commencer".to_owned()
+                            "Choisis un titre pour commencer".to_owned()
                         }),
                 ),
         )

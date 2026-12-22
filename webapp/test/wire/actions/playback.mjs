@@ -113,6 +113,48 @@ export const actions = [
     },
   },
   {
+    // An episode left in the middle (« Suivant »): its place reaches the server
+    // BEHIND the title chosen, with the listen — ONE `POST /api/podcast/progress`.
+    // It resumes at 20 s (a position the server had) so the place is worth
+    // keeping (8 s and more) without ten seconds of playing.
+    name: "leave-episode",
+    web: "webapp/src/components/Player.svelte leaveLoadedEpisode → podcastProgress.js#leaveEpisode/sendLeftEpisodes (flushListen)",
+    server: [...server, "--podcasts"],
+    loose,
+    unordered: true, // both leave in one tick, logged as their answers do
+    // What the next title itself asks is `next`'s.
+    ignore: [...ignore, "/api/podcast/cover/", "/api/stream/", "/api/audio/edges", "/api/download", "/api/track/", "/api/remote/"],
+    async setup({ page, base, ids }) {
+      await page.goto(`${base}/app/#/podcast/${ids.podcast.show}`);
+      const row = page.locator(".episodes li").first();
+      await row.waitFor();
+      await page.evaluate(async (episode_id) => {
+        const saved = await fetch("/api/podcast/progress", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ episode_id, position: 20, duration: 40, finished: false }),
+        });
+        await saved.text(); // read, or it stays in flight for good
+      }, ids.podcast.ready);
+      const pulled = answered(page, "GET", "/api/podcast/progress");
+      await page.reload();
+      await pulled;
+      await row.locator(".pl").click();
+      await sounding(page, 20.3);
+    },
+    async run({ page, ids }) {
+      // The place of the episode LEFT: the next one sends its own 8 s later.
+      const place = page.waitForResponse((r) => {
+        if (!r.url().endsWith("/api/podcast/progress") || r.request().method() !== "POST") return false;
+        return r.request().postDataJSON().episode_id === ids.podcast.ready;
+      }, { timeout: 30000 });
+      const listened = answered(page, "POST", "/api/listen");
+      await page.locator(".bar button.next, button.next").first().click();
+      await place;
+      await listened;
+    },
+  },
+  {
     // [06-track-actions row 31] A playlist row's ⋯ → « Lancer la radio », nothing
     // playing: the station is asked FIRST, and nothing plays until it answers;
     // then the seed, then what sounds like it (`startTrackRadio`). `--archived`

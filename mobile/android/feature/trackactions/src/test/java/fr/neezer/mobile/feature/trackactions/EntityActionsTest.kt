@@ -73,7 +73,7 @@ class EntityActionsTest {
         assertEquals(listOf("play album:501", "download album:501", "favorite album:501", "favorite artist:27"), port.calls)
         assertEquals(listOf<AppLink>(AppLink.Album("501")), nav.links)
         assertEquals(
-            listOf("« Discovery » ajouté aux téléchargements", "Ajouté à vos favoris", "Artiste suivi"),
+            listOf("« Discovery » ajouté aux téléchargements", "Ajouté à tes favoris", "Artiste suivi"),
             toasts,
         )
     }
@@ -155,7 +155,7 @@ class EntityActionsTest {
         assertEquals(3, port.calls.size)
         assertEquals(setOf("favorite album:501", "download album:501", "favorite artist:27"), port.calls.toSet())
         assertEquals(3, toasts.size)
-        assertEquals(setOf("Ajouté à vos favoris", "« Discovery » ajouté aux téléchargements", "Artiste suivi"), toasts.toSet())
+        assertEquals(setOf("Ajouté à tes favoris", "« Discovery » ajouté aux téléchargements", "Artiste suivi"), toasts.toSet())
     }
 
     /// `buildPodcastMenu`: a catalogue show offers « S'abonner et ouvrir » and

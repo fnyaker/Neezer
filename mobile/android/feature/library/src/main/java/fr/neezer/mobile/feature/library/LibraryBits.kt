@@ -1,7 +1,6 @@
 package fr.neezer.mobile.feature.library
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,9 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,12 +25,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
@@ -42,26 +35,24 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.ListWindow
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzItemSpecs
-import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzPaneEnter
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzRowSleeve
 import fr.neezer.mobile.designsystem.NzRowTitle
-import fr.neezer.mobile.designsystem.NzSearchKeyboard
+import fr.neezer.mobile.designsystem.NzSortChoices
 import fr.neezer.mobile.designsystem.NzSpacing
-import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.NzTrackListHeads
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.asRowSource
-import fr.neezer.mobile.designsystem.nzKeyboardActions
+import fr.neezer.mobile.designsystem.nzIsPlaying
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import uniffi.nz_ffi.LibraryArtist
@@ -165,116 +156,6 @@ internal fun LibraryStaleNote(modifier: Modifier = Modifier) {
 }
 
 /**
- * The one search field of this area: a pill, the glyph, the placeholder, and the
- * keyboard's « chercher » action. `BasicTextField` and not a Material field —
- * Sillon's shapes and colours are the design, and a default Material outline is
- * exactly what rule 5 forbids.
- */
-@Composable
-internal fun NzSearchField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    label: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Sillon.colors
-    Row(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(NzRadius.pill))
-            .background(colors.s1)
-            .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.pill))
-            .padding(horizontal = NzSpacing.m),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-    ) {
-        Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim)
-        Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    style = Sillon.type.bodySmall,
-                    color = colors.dim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = Sillon.type.body.copy(color = colors.tx),
-                cursorBrush = SolidColor(colors.acText),
-                keyboardOptions = NzSearchKeyboard,
-                keyboardActions = nzKeyboardActions(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics { contentDescription = label },
-            )
-        }
-        if (value.isNotEmpty()) {
-            NzIconButton(
-                glyph = NzGlyph.Close,
-                contentDescription = "Effacer la recherche",
-                onClick = { onValueChange("") },
-            )
-        }
-    }
-}
-
-/**
- * Le contrôle de tri des favoris : UNE ligne qui nomme l'ordre courant et ouvre
- * la feuille des six ordres.
- *
- * C'est le patron des lecteurs établis (Apple Music, Spotify) plutôt qu'une bande
- * de sept chips : à 360 dp les deux dernières chips (« Durée », « Date d'ajout »)
- * étaient hors écran, et une chip Material est faite pour filtrer, pas pour
- * choisir durablement un ordre parmi plusieurs (`docs/agents/mobile.md`, MB8).
- *
- * La direction fait partie du même choix (elle est l'interrupteur de la feuille),
- * et la description d'accessibilité dit les deux dimensions d'un coup.
- */
-@Composable
-internal fun SortDoor(
-    sort: FavoriteSort,
-    descending: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    /** What is sorted, for the door's spoken name (« Trier les favoris — … »). */
-    subject: String = "les favoris",
-) {
-    val colors = Sillon.colors
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = NzMinTouchTarget)
-            .clip(RoundedCornerShape(NzRadius.field))
-            .background(colors.s1)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics {
-                contentDescription = "Trier $subject — ${sort.label}, " +
-                    if (descending) "décroissant" else "croissant"
-            }
-            .padding(horizontal = NzSpacing.l),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(glyph = NzGlyph.Sort, size = 18.dp, tint = colors.tx)
-        Spacer(Modifier.width(NzSpacing.s))
-        Text(
-            text = "Trier · ${sort.label}",
-            style = Sillon.type.label,
-            color = colors.tx,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(NzSpacing.s))
-        Icon(glyph = NzGlyph.ChevronDown, size = 16.dp, tint = colors.dim)
-    }
-}
-
-/**
  * La feuille des six ordres (`FavoriteSort.entries`), plus l'interrupteur de
  * direction — une seule visite pour les deux dimensions.
  *
@@ -294,56 +175,14 @@ internal fun SortSheet(
     onDismiss: () -> Unit,
     title: String = "Trier les favoris",
 ) {
-    val colors = Sillon.colors
     LibraryOverlay(title = title, onDismiss = onDismiss) {
-        FavoriteSort.entries.forEach { option ->
-            val chosen = option == sort
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = NzMinTouchTarget)
-                    .clip(RoundedCornerShape(NzRadius.field))
-                    .background(if (chosen) colors.s2 else Color.Transparent)
-                    .clickable(role = Role.RadioButton) { onPick(option) }
-                    .semantics { selected = chosen }
-                    .padding(horizontal = NzSpacing.m),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = option.label,
-                    style = Sillon.type.label,
-                    color = if (chosen) colors.acText else colors.tx,
-                    modifier = Modifier.weight(1f),
-                )
-                if (chosen) Icon(glyph = NzGlyph.Check, size = 18.dp, tint = colors.acText)
-            }
-        }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(colors.ln),
+        NzSortChoices(
+            options = FavoriteSort.entries.map { it to it.label },
+            selected = sort,
+            onPick = onPick,
+            reversed = descending,
+            onReverse = onReverse,
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = NzMinTouchTarget),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Décroissant",
-                style = Sillon.type.label,
-                color = colors.tx,
-                modifier = Modifier.weight(1f),
-            )
-            NzSwitch(
-                checked = descending,
-                onCheckedChange = { onReverse() },
-                // The switch is its own target: without a name TalkBack reads an
-                // unnamed switch beside the label (and the ATF counts it).
-                modifier = Modifier.semantics { contentDescription = "Décroissant" },
-            )
-        }
     }
 }
 
@@ -701,7 +540,6 @@ internal fun Gap(height: Int = 12) {
  */
 internal fun LazyListScope.trackRows(
     window: ListWindow,
-    playingKey: String?,
     onPlay: (TrackRow) -> Unit,
     onMore: (TrackRow) -> Unit,
     onQueue: (TrackRow) -> Unit,
@@ -734,7 +572,6 @@ internal fun LazyListScope.trackRows(
         } else {
             LibraryTrackRow(
                 row = row,
-                playing = playingKey != null && row.key == playingKey,
                 onClick = { onPlay(row) },
                 onMore = { onMore(row) },
                 onSwipeQueue = { onQueue(row) },
@@ -765,11 +602,11 @@ internal fun LazyListScope.trackRows(
 @Composable
 internal fun LibraryTrackRow(
     row: TrackRow,
-    playing: Boolean,
     onClick: () -> Unit,
     onMore: () -> Unit,
     onSwipeQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    playing: Boolean = nzIsPlaying(row.key),
     onAdd: (() -> Unit)? = null,
     liked: Boolean = false,
     onLike: (() -> Unit)? = null,
@@ -808,28 +645,11 @@ internal fun LibraryTrackRow(
                 // colour) — then the sleeve carries no overlay.
                 NzTrackNumber(number = number, playing = playing)
             }
-            Box(
+            NzRowSleeve(
+                row = row,
+                playing = playing && number == null,
                 modifier = if (ownActions) Modifier.padding(end = 4.dp) else Modifier,
-                contentAlignment = Alignment.Center,
-            ) {
-                CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
-                if (playing && number == null) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(colors.bg.copy(alpha = 0.72f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            glyph = NzGlyph.Play,
-                            size = 12.dp,
-                            tint = colors.acText,
-                            contentDescription = null,
-                        )
-                    }
-                }
-            }
+            )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 NzRowTitle(row = row, playing = playing)
                 fr.neezer.mobile.designsystem.NzArtistLine(

@@ -90,7 +90,7 @@ for (const [w, h, phone] of SIZES) {
   // navigation is what makes the shell boot signed in.
   await page.goto(base + "/app/");
   await page.waitForSelector(phone ? "nav.mobilenav" : "nav.sidebar", { timeout: 30000 });
-  await page.waitForSelector("footer.player", { timeout: 30000 });
+  await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
   await page.waitForTimeout(700); // fonts settle before the geometry is read
 
   const frame = await page.evaluate(() => {
@@ -139,9 +139,8 @@ for (const [w, h, phone] of SIZES) {
     check(frame.nav && Math.abs(frame.nav.h - 64) <= 1, `${tag}: the tab bar is 64 px of content`, frame.nav ? `${frame.nav.h}` : "missing");
     check(frame.nav && Math.abs(frame.nav.bottom - frame.vh) <= 1, `${tag}: the tab bar sits on the bottom edge`, frame.nav ? `${frame.nav.bottom} / ${frame.vh}` : "");
     check(
-      frame.player && frame.nav && frame.player.bottom <= frame.nav.y - 8 + 1 && frame.player.bottom >= frame.nav.y - 8 - 1,
-      `${tag}: the mini player floats 8 px above the tab bar`,
-      frame.player && frame.nav ? `card bottom ${frame.player.bottom}, bar top ${frame.nav.y}` : ""
+      await page.evaluate(() => getComputedStyle(document.querySelector("footer.player")).visibility === "hidden"),
+      `${tag}: no mini player while nothing plays`
     );
     check(!frame.np, `${tag}: the desktop Now-Playing column is not mounted`);
     check(frame.player && frame.player.right <= frame.vw - 11 && frame.player.x >= 11, `${tag}: the card keeps a 12 px gutter`, frame.player ? `x ${frame.player.x}, right ${frame.player.right}` : "");
@@ -157,6 +156,11 @@ for (const [w, h, phone] of SIZES) {
     await page.locator(".row.track .titles").first().click();
     await page.locator("footer.player .pp").waitFor({ state: "visible", timeout: 15000 });
     await page.waitForTimeout(600);
+    const card = await page.evaluate(() => {
+      const y = (s, k) => document.querySelector(s).getBoundingClientRect()[k];
+      return { bottom: y("footer.player", "bottom"), nav: y("nav.mobilenav", "y"), page: y("main", "bottom"), top: y("footer.player", "y") };
+    });
+    check(Math.abs(card.bottom - card.nav + 8) <= 1, `${tag}: the mini player floats 8 px above the tab bar`, JSON.stringify(card));
     const pp = await page.evaluate(() => {
       const r = document.querySelector("footer.player .pp")?.getBoundingClientRect();
       return r ? { w: r.width, h: r.height } : null;

@@ -400,10 +400,10 @@ fn accounts(screen: &mut Screen, window: &mut Window, cx: &mut Context<Screen>) 
     let mut accounts_card = card("settings-accounts", cx)
         .child(card_title("Mes comptes", cx))
         .child(hint(
-            "Vos propres comptes chez les fournisseurs. Ce qu'ils contiennent (artistes \
-             suivis, titres aimés, albums, playlists) peut être importé dans VOTRE \
+            "Tes propres comptes chez les fournisseurs. Ce qu'ils contiennent (artistes \
+             suivis, titres aimés, albums, playlists) peut être importé dans TA \
              bibliothèque ; rien n'est jamais écrit sur le compte, et rien n'est téléchargé \
-             sans que vous le demandiez.",
+             sans que tu le demandes.",
             cx,
         ));
     match &screen.data.accounts {
@@ -441,9 +441,9 @@ fn accounts(screen: &mut Screen, window: &mut Window, cx: &mut Context<Screen>) 
     link = link
         .child(card_title("Relier mon compte Deezer", cx))
         .child(hint(
-            "L'ARL est la clé de session de votre compte Deezer. Il est vérifié auprès de \
+            "L'ARL est la clé de session de ton compte Deezer. Il est vérifié auprès de \
              Deezer avant d'être enregistré, chiffré, sur le serveur — jamais sur cet \
-             appareil, et il ne vous sera plus jamais réaffiché. Le compte du serveur ne peut \
+             appareil, et il ne te sera plus jamais réaffiché. Le compte du serveur ne peut \
              pas être relié une seconde fois : demande à son titulaire de te le prêter.",
             cx,
         ))
@@ -626,7 +626,7 @@ pub fn account_status(account: &Account) -> String {
                 "Relié".to_owned()
             }
         }
-        Some("auth") => "Autorisation expirée : reliez ce compte.".to_owned(),
+        Some("auth") => "Autorisation expirée : relie ce compte.".to_owned(),
         Some(other) => format!("État : {other}"),
         None => "Relié".to_owned(),
     }
@@ -641,7 +641,7 @@ fn deezer_credential(
         .child(card_title("Compte Deezer du serveur (ARL)", cx))
         .child(hint(
             "Tout le catalogue passe par cet identifiant de session. Il expire régulièrement : \
-             collez-en un nouveau ici et il remplacera aussitôt celui défini dans la \
+             colles-en un nouveau ici et il remplacera aussitôt celui défini dans la \
              configuration du serveur, sans redémarrage. Il est vérifié avant d'être \
              enregistré ; s'il est refusé, rien n'est modifié.",
             cx,
@@ -894,9 +894,9 @@ fn provider_block(
                 .text_size(rems(0.6875))
                 .text_color(theme::secondary(cx))
                 .child(if allowed.is_empty() {
-                    "Pas accessible pour vous.".to_owned()
+                    "Pas accessible pour toi.".to_owned()
                 } else {
-                    format!("Vous pouvez : {}", allowed.join(", ").to_lowercase())
+                    format!("Tu peux : {}", allowed.join(", ").to_lowercase())
                 }),
         );
     for account in &provider.accounts {
@@ -1006,7 +1006,7 @@ pub fn holder_line(account: &AccessAccount) -> String {
         _ => match &account.label {
             Some(label) if !label.is_empty() => format!("Compte relié : {label}"),
             _ => match &account.owner {
-                Some(owner) if account.mine => format!("Votre compte ({})", owner.name),
+                Some(owner) if account.mine => format!("Ton compte ({})", owner.name),
                 Some(owner) => format!("Compte de {}", owner.name),
                 None => "Compte personnel".to_owned(),
             },
@@ -1551,10 +1551,10 @@ mod tests {
         // rests.
         let mut absent = source("YouTube", "off", 0);
         absent.configured = false;
-        absent.setup = "Collez vos en-têtes YouTube Music.".into();
+        absent.setup = "Colle tes en-têtes YouTube Music.".into();
         assert_eq!(
             status_line(&absent, &[]),
-            "Collez vos en-têtes YouTube Music."
+            "Colle tes en-têtes YouTube Music."
         );
     }
 

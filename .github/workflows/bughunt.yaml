@@ -172,8 +172,7 @@ jobs:
           ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
         run: |
           set -euo pipefail
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+          mobile/tools/sdk-install.sh \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64"
           # One emulator revision, not "latest stable on the day" (pin-emulator.sh).
           mobile/tools/pin-emulator.sh

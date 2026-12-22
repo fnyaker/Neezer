@@ -624,6 +624,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* Under the finger the names reach down to the row's edge; up would take the
+     title's own tap. */
+  @media (pointer: coarse) {
+    .anames :global(.one) {
+      padding-bottom: 9px;
+    }
+    .a {
+      margin-bottom: -9px;
+    }
+  }
   .qinline {
     display: none;
     flex: none;

@@ -154,6 +154,18 @@ tap_text() {
     return 1
 }
 
+# The node whose content description is exactly <label> (an icon button has no
+# text), tapped if it is on screen now. One read, no swipe: the caller falls back.
+tap_desc() {
+    local label="$1" bounds x1 y1 x2 y2
+    hide_keyboard
+    bounds="$(ui_text | tr '>' '\n' | grep -F -- "content-desc=\"$label\"" |
+        sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | tail -1)"
+    [[ -n "$bounds" ]] || return 1
+    read -r x1 y1 x2 y2 <<<"$bounds"
+    adb_ui shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2)) >/dev/null
+}
+
 # Swipes up until <needle> is on screen (a menu or a card longer than the
 # window), then leaves it visible for tap_text. Bounded: <swipes> gestures, the
 # caller names the count its page needs.

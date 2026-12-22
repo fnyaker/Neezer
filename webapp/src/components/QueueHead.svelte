@@ -5,6 +5,8 @@
   // titles already played were read through « À suivre » as they passed.
   import { player, toasts, openQueueSave } from "../lib/stores.js";
   import { atLeast } from "../lib/remote/mode.js";
+  import { counted, span } from "../lib/format.js";
+  import { secondsAfter } from "../lib/queuelength.js";
   import Icon from "./Icon.svelte";
 
   export let items = [];
@@ -16,6 +18,7 @@
   const editable = atLeast("read");
 
   $: upcoming = Math.max(0, items.length - idx - 1);
+  $: ahead = secondsAfter(items, idx);
 
   // One tap with no confirm, so the toast can take it back: a slip of the thumb
   // on a 4 000-title queue costs nothing.
@@ -30,17 +33,16 @@
 {#if editable && upcoming > 0}
   <div class="qhead">
     <div class="qbar">
-      <span class="qcount">À suivre · {upcoming} titre{upcoming > 1 ? "s" : ""}</span>
-      <button class="qclear" on:click={clearAll} aria-label="Vider la file" title="Vider la file">
+      <span class="qcount"><span>À suivre · {counted(upcoming, "titre")}</span>{#if ahead}<span>&nbsp;· {span(ahead)}</span>{/if}</span>
+      <!-- Sillon §7: what is left of the queue is a list one keeps — the same
+           sheet that saves a track saves the whole run. -->
+      <button class="qact qsave" on:click={openQueueSave} aria-label="Enregistrer en playlist" title="Enregistrer en playlist">
+        <Icon name="plus" size={17} />
+      </button>
+      <button class="qact qclear" on:click={clearAll} aria-label="Vider la file" title="Vider la file">
         <Icon name="trash" size={15} />
       </button>
     </div>
-    <!-- Sillon §7: what is left of the queue is a list one keeps — the same
-         sheet that saves a track saves the whole run. -->
-    <button class="qsave" on:click={openQueueSave}>
-      <Icon name="plus" size={14} />
-      Enregistrer en playlist
-    </button>
   </div>
 {/if}
 
@@ -48,60 +50,50 @@
   /* --qh-x: the side margin of the list under it, set by the panel. */
   .qhead {
     flex: none;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
     padding: 10px calc(var(--qh-x, 0px) + 4px) 8px;
   }
   .qbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 2px;
     min-width: 0;
   }
   .qcount {
+    flex: 1;
     font-family: var(--font-mono);
     font-size: 11px;
     font-weight: 500;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--dim);
     min-width: 0;
+    /* One line: where the length does not fit it wraps out of sight whole,
+       never cut in its middle. */
+    display: flex;
+    flex-wrap: wrap;
+    line-height: 16px;
+    height: 16px;
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
-  .qclear {
+  .qact {
     flex: none;
     display: grid;
     place-items: center;
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
     border-radius: 8px;
     color: var(--dim);
   }
-  .qclear:hover {
+  .qact:hover {
     color: var(--tx);
     background: var(--glass-hover);
   }
-  /* The accent action of the header: what a finished listen becomes. */
-  .qsave {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 14px;
-    border-radius: 999px;
-    background: var(--ac);
-    color: var(--onac);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.01em;
-    white-space: nowrap;
-  }
-  .qsave:hover {
-    filter: brightness(1.06);
+  @media (pointer: coarse) {
+    .qact {
+      width: 44px;
+      height: 44px;
+      margin-block: -6px;
+    }
   }
 </style>

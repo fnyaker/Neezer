@@ -154,6 +154,9 @@ class SetupModel(
         _state.update { it.copy(host = host, port = port.orEmpty()) }
     }
 
+    /** Back to the address from the account step: what was typed is still there. */
+    fun edit() = _state.update { it.copy(saved = false, probe = null, cause = null) }
+
     fun migrationNotice(notice: String?) = _state.update { it.copy(notice = notice) }
 
     /** "Vérifier le serveur": the probe, then the origin is committed. */

@@ -10,12 +10,12 @@ class HeartToastsTest {
 
     @Test
     fun theEndIsSaidWithItsTitleAndItsCause() {
-        assertEquals("« Nuit » est dans vos favoris", said("Nuit", null))
-        assertEquals("La playlist est dans vos favoris", said("", null))
+        assertEquals("« Nuit » est dans tes favoris", said("Nuit", null))
+        assertEquals("La playlist est dans tes favoris", said("", null))
         assertEquals(
-            "« Nuit » n'a pas pu être ajoutée à vos favoris : Deezer est injoignable.",
+            "« Nuit » n'a pas pu être ajoutée à tes favoris : Deezer est injoignable.",
             said("Nuit", "Deezer est injoignable"),
         )
-        assertEquals("« Nuit » n'a pas pu être ajoutée à vos favoris.", said("Nuit", ""))
+        assertEquals("« Nuit » n'a pas pu être ajoutée à tes favoris.", said("Nuit", ""))
     }
 }

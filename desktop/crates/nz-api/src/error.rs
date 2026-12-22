@@ -184,7 +184,7 @@ impl ApiError {
         match self {
             ApiError::Offline => "le serveur ne répond pas (réseau)".to_owned(),
             ApiError::Unauthorized | ApiError::RemoteEnded { .. } => {
-                "session expirée : reconnectez-vous".to_owned()
+                "session expirée : reconnecte-toi".to_owned()
             }
             ApiError::Provider {
                 status,
@@ -203,7 +203,7 @@ impl ApiError {
                 }
             }
             ApiError::NotReady { retry_after } => {
-                format!("pas encore prêt, réessayez dans {retry_after} s")
+                format!("pas encore prêt, réessaie dans {retry_after} s")
             }
             ApiError::Conflict { scope, .. } => match scope.as_deref() {
                 // The playlist kept moving under this client: say which half, so
@@ -213,7 +213,7 @@ impl ApiError {
                 _ => "cette action est impossible dans l'état actuel".to_owned(),
             },
             ApiError::Busy { retry_after } => {
-                format!("serveur occupé, réessayez dans {retry_after} s")
+                format!("serveur occupé, réessaie dans {retry_after} s")
             }
             ApiError::Http {
                 status, message, ..
@@ -301,7 +301,7 @@ mod tests {
         assert!(!ApiError::Unauthorized.retryable());
         assert_eq!(
             ApiError::Unauthorized.cause_fr(),
-            "session expirée : reconnectez-vous"
+            "session expirée : reconnecte-toi"
         );
         assert!(ApiError::NotReady { retry_after: 2 }.retryable());
         assert_eq!(ApiError::NotReady { retry_after: 2 }.retry_after(), Some(2));

@@ -24,8 +24,43 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Neezer" />
     <meta name="mobile-web-app-capable" content="yes" />
+    <!-- The frame of the app, painted from this file alone: on a slow phone link
+         the bundle takes seconds, and the page was blank all that time. The
+         colours are app.css's own (test/boot.test.mjs compares them); which
+         frame, if any, is theme-boot.js's `data-boot`; App.svelte removes it. -->
+    <style>
+      #boot { --b-s1: #151513; --b-top: #202119; --b-bar: #191b15; --b-ln: #2a2a26; --b-ac: #d2ff3c; --b-on: #0c0c0b;
+        position: fixed; inset: 0; z-index: -2; pointer-events: none; }
+      [data-theme="papier"] #boot { --b-s1: #fbf9f4; --b-top: #f8f7ec; --b-bar: #f7f5ea; --b-ln: #d6d1c3; --b-on: #14130f; }
+      [data-theme="pochette"] #boot { --b-s1: #18171a; --b-top: #241e21; --b-bar: #1f191b; --b-ln: #2e2c31; --b-ac: var(--cover-ac, #ff6b4a); --b-on: #0c0c0b; }
+      #boot svg { position: absolute; width: 28px; height: 28px; left: 50%; top: 50%; margin: -14px; }
+      #boot i { display: none; position: absolute; box-sizing: border-box; }
+      #boot.leaving svg, #boot.gone { opacity: 0; transition: opacity 140ms; }
+      [data-boot="app"] #boot i { display: block; }
+      #boot .b-top { left: 232px; right: 0; top: 0; height: 68px; background: var(--b-top); border-bottom: 1px solid var(--b-ln); }
+      #boot .b-find { left: 264px; top: 14px; width: min(460px, calc((100vw - 296px) * 0.45)); height: 40px; border: 1px solid var(--b-ln); border-radius: 999px; background: var(--b-s1); }
+      #boot .b-side { left: 0; top: 0; bottom: 88px; width: 232px; background: var(--b-bar); border-right: 1px solid var(--b-ln); }
+      #boot .b-bar { left: 0; right: 0; bottom: 0; height: 88px; background: var(--b-bar); border-top: 1px solid var(--b-ln); }
+      [data-boot="app"] #boot svg { left: 22px; top: 20px; margin: 0; }
+      @media (max-width: 1024px) { #boot .b-side { width: 200px; } #boot .b-top { left: 200px; } #boot .b-find { left: 232px; width: min(460px, calc((100vw - 264px) * 0.45)); } }
+      @media (max-width: 640px) {
+        #boot .b-top { left: 0; height: calc(60px + env(safe-area-inset-top, 0px)); }
+        #boot .b-find { left: 20px; right: 20px; width: auto; height: 44px; top: calc(8px + env(safe-area-inset-top, 0px)); }
+        [data-boot="app"] #boot .b-side { display: none; }
+        #boot .b-bar { height: calc(65px + env(safe-area-inset-bottom, 0px)); }
+        [data-boot="app"] #boot svg { left: 50%; top: 50%; margin: -14px; }
+      }
+    </style>
   </head>
   <body>
+    <div id="boot" aria-hidden="true">
+      <i class="b-top"></i><i class="b-find"></i><i class="b-side"></i><i class="b-bar"></i>
+      <svg viewBox="0 0 32 32">
+        <circle cx="16" cy="16" r="15" fill="var(--ac, var(--b-ac))" />
+        <g fill="none" stroke="var(--onac, var(--b-on))" stroke-width="1.6"><circle cx="16" cy="16" r="10" /><circle cx="16" cy="16" r="6" /></g>
+        <circle cx="16" cy="16" r="2" fill="var(--onac, var(--b-on))" />
+      </svg>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.js"></script>
   </body>

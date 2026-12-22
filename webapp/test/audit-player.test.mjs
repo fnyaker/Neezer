@@ -156,7 +156,7 @@ test("03: a title skipped before the ladder's last rung is reported, and not cha
      const player = {}; const state = { playing: true, context: null, shuffle: false };
      const get = () => state;
      const Date = { now: () => env.now() };
-     const noteSession = () => {}; const flowHeard = () => {};
+     const noteSession = () => {}; const flowHeard = () => {}; const sendLeftEpisodes = () => {};
      const api = { reportListen: (p) => env.reports.push(p) };`,
     `{ flush: flushListen, close: typeof closeListen === "function" ? closeListen : null }`
   );

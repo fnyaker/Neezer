@@ -17,7 +17,7 @@
   import { api, failureCause } from "../lib/api.js";
   import { playThenRadio, buildTrackMenu, buildEntityMenu } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
-  import { artistLine, duration as fmtDuration } from "../lib/format.js";
+  import { artistLine, counted, duration as fmtDuration, formatCount } from "../lib/format.js";
   import Cover from "../components/Cover.svelte";
   import Icon from "../components/Icon.svelte";
   import ArtistLine from "../components/ArtistLine.svelte";
@@ -74,9 +74,6 @@
     if (d.getFullYear() !== today.getFullYear()) opts.year = "numeric";
     const text = d.toLocaleDateString("fr-FR", opts);
     return text.charAt(0).toUpperCase() + text.slice(1);
-  }
-  function plural(n, one, many) {
-    return `${n} ${n > 1 ? many : one}`;
   }
   function groupByDay(list) {
     const today = new Date();
@@ -322,22 +319,19 @@
     <section class="summary card" aria-labelledby="sum-title" in:fadeIn>
       <div class="sum-head">
         <h2 class="section-title" id="sum-title">{summary.days} derniers jours</h2>
-        <div class="sum-side">
-          <span class="label-mono sum-note">Ton écoute</span>
-          <a class="btn btn-ghost btn-sm" href="#/recap">Mon récap</a>
-        </div>
+        <a class="btn btn-ghost btn-sm" href="#/recap">Mon récap</a>
       </div>
       <div class="stats">
         <div class="stat">
-          <strong>{summary.listens}</strong>
+          <strong>{formatCount(summary.listens)}</strong>
           <span>écoute{summary.listens > 1 ? "s" : ""}</span>
         </div>
         <div class="stat">
-          <strong>{summary.skips}</strong>
+          <strong>{formatCount(summary.skips)}</strong>
           <span>saut{summary.skips > 1 ? "s" : ""}</span>
         </div>
         <div class="stat">
-          <strong>{summary.minutes}</strong>
+          <strong>{formatCount(summary.minutes)}</strong>
           <span>minute{summary.minutes > 1 ? "s" : ""}</span>
         </div>
       </div>
@@ -358,7 +352,7 @@
                   >
                     <Cover src={a.cover} alt={a.name} kind="artist" round size={44} />
                     <span class="artist-name">{a.name}</span>
-                    <span class="artist-count">{plural(a.count, "écoute", "écoutes")}</span>
+                    <span class="artist-count">{counted(a.count, "écoute", "écoutes")}</span>
                   </a>
                 {/each}
               </div>
@@ -383,7 +377,7 @@
                         <span class="top-track-title">{item.track.title}</span>
                         <span class="top-track-artist muted">{artistLine(item.track)}</span>
                       </span>
-                      <span class="top-track-count">{plural(item.count, "écoute", "écoutes")}</span>
+                      <span class="top-track-count">{counted(item.count, "écoute", "écoutes")}</span>
                       <span class="top-track-play" aria-hidden="true"><Icon name="play" size={14} /></span>
                     </button>
                   </li>
@@ -439,8 +433,8 @@
             <div class="day">
               <h2>{row.group.label}</h2>
               <span class="day-meta">
-                {plural(row.group.listens, "écoute", "écoutes")}
-                {#if row.group.skips}· {plural(row.group.skips, "saut", "sauts")}{/if}
+                {counted(row.group.listens, "écoute", "écoutes")}
+                {#if row.group.skips}· {counted(row.group.skips, "saut", "sauts")}{/if}
                 {#if row.group.seconds}· {Math.floor(row.group.seconds / 60)} min{/if}
               </span>
             </div>
@@ -499,7 +493,6 @@
 
 <style>
   .history {
-    max-width: 1080px;
     /* The Now-Playing column takes ~340 px off the content on a wide window:
        the summary must answer to the width it actually has, not the viewport's. */
     container-type: inline-size;
@@ -512,7 +505,7 @@
   }
   .sum-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
@@ -520,17 +513,7 @@
   .sum-head .section-title {
     margin: 0;
   }
-  .sum-note {
-    color: var(--dim);
-    font-size: 11px;
-  }
-  .sum-side {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  .sum-side .btn {
+  .sum-head .btn {
     text-decoration: none;
   }
   .stats {

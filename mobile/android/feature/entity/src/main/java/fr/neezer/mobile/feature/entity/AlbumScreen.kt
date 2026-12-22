@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -35,14 +37,18 @@ import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.LoadFailed
-import fr.neezer.mobile.designsystem.NzButton
-import fr.neezer.mobile.designsystem.NzButtonKind
+import fr.neezer.mobile.designsystem.NzActionLine
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzIconButton
+import fr.neezer.mobile.designsystem.NzMoreRow
+import fr.neezer.mobile.designsystem.NzSecondAct
+import fr.neezer.mobile.designsystem.NzSheetWindow
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzPaneEnter
+import fr.neezer.mobile.designsystem.rememberNzListPlace
 import fr.neezer.mobile.designsystem.rememberPaneEnter
 import fr.neezer.mobile.feature.offline.DownloadButton
 import fr.neezer.mobile.feature.trackactions.ListContext
@@ -112,8 +118,6 @@ fun AlbumScreen(
     state: AlbumModel.State,
     actions: AlbumActions,
     modifier: Modifier = Modifier,
-    /** The playing track's key, when the shell knows it (MB11 feeds it). */
-    playingKey: String? = null,
 ) {
     val colors = Sillon.colors
     // The page's phases are one pane (the decision note's D2): skeleton → album →
@@ -146,7 +150,7 @@ fun AlbumScreen(
         }
 
         val page = state.data
-        val listState = rememberLazyListState()
+        val listState = rememberNzListPlace(ready = page != null)
         val window = page?.tracks?.let { source -> remember(source, state.id) { windowFor(source) } }
         window?.let { ShowWindow(listState, it, offset = 1) }
 
@@ -199,7 +203,6 @@ fun AlbumScreen(
                         row = row,
                         number = index + 1,
                         showCover = false,
-                        playing = playingKey == row.key,
                         onClick = { actions.playFrom(row) },
                         onMore = { actions.more(row) },
                         onAdd = actions.add?.let { add -> { add(row) } },
@@ -230,7 +233,6 @@ fun AlbumScreen(
                             val row = state.onDeezer[index]
                             EntityTrackRow(
                                 row = row,
-                                playing = playingKey == row.key,
                                 onClick = { actions.playMissing(row) },
                                 onMore = { actions.more(row) },
                                 onAdd = actions.add?.let { add -> { add(row) } },
@@ -345,26 +347,49 @@ private fun AlbumBand(
     // `Album.svelte`'s `.actions` sit UNDER the band, on the page (20 px under
     // its hairline, 18 above the list) — the band is the sleeve and the facts.
     Box(modifier.padding(start = NzSpacing.pageX, end = NzSpacing.pageX, top = 20.dp, bottom = 18.dp)) {
-        ActionRow {
+        var more by remember { mutableStateOf(false) }
+        NzActionLine(
             // « Pause » while THIS album plays (`PlayAllButton.svelte`): the
             // context `AlbumModel.playAll` hands the player.
-            NzPlayAllButton(
-                context = ListContext(AlbumModel.CONTEXT_ALBUM, state.id),
-                onPlay = actions.playAll,
-            )
-            NzButton(
-                text = "Mélanger",
-                onClick = actions.shuffle,
-                glyph = NzGlyph.Shuffle,
-                kind = NzButtonKind.Secondary,
-            )
-            // MB15's own button: the album is what a person downloads offline.
-            DownloadButton(context = "album:${page.id}")
+            play = {
+                NzPlayAllButton(
+                    context = ListContext(AlbumModel.CONTEXT_ALBUM, state.id),
+                    onPlay = actions.playAll,
+                )
+            },
+            second = NzSecondAct("Mélanger", NzGlyph.Shuffle, actions.shuffle),
+            icons = {
+                // MB15's own button: the album is what a person downloads offline.
+                DownloadButton(context = "album:${page.id}", label = "Télécharger l'album", compact = true)
+                HeartButton(favorite = state.isFavorite, followed = false, onClick = actions.favorite)
+            },
+            more = if (actions.export != null || actions.tagGenre != null) {
+                {
+                    NzIconButton(
+                        glyph = NzGlyph.More,
+                        contentDescription = "Plus d'actions sur l'album",
+                        onClick = { more = true },
+                        outlined = true,
+                    )
+                }
+            } else {
+                null
+            },
+        )
+        NzSheetWindow(visible = more, onDismiss = { more = false }) {
+            Text("Album", style = Sillon.type.titleSmall, color = colors.tx)
             actions.export?.let { open ->
-                NzButton(text = "Exporter", onClick = open, glyph = NzGlyph.Archive, kind = NzButtonKind.Secondary)
+                NzMoreRow("Exporter", NzGlyph.Archive) {
+                    more = false
+                    open()
+                }
             }
-            HeartButton(favorite = state.isFavorite, followed = false, onClick = actions.favorite)
-            actions.tagGenre?.let { TagGenreButton("Donner un genre à l'album", it) }
+            actions.tagGenre?.let { tag ->
+                NzMoreRow("Donner un genre", NzGlyph.Tag) {
+                    more = false
+                    tag()
+                }
+            }
         }
     }
 }

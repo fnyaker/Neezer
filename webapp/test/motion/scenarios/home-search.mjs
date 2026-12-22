@@ -252,6 +252,8 @@ async function finish(page) {
 
 // -- the scenarios -----------------------------------------------------------
 
+let heroWidth = 0;
+
 export const scenarios = [
   {
     // I6 — the home's shelves are a block that ENTERS when its answer arrives,
@@ -303,27 +305,30 @@ export const scenarios = [
     },
   },
   {
-    // M7 — "Reprendre" swaps its idle block for the track block in place. The
-    // trigger is a real play: the first Nouveautés card queues its release.
-    name: "accueil: reprendre remplace le bloc vide",
+    // The home opened with nothing to resume: a title started from it must not
+    // bring « Reprendre » in and narrow the hero under the finger; the next
+    // visit has the card.
+    name: "accueil: lancer un titre ne déplace pas le hero",
     midway: true,
     async setup(page) {
       await install(page);
       await stubStream(page);
       await navTo(page, "/");
       await page.waitForSelector(".home .releases .rel", { timeout: 20000 });
-      await page.waitForSelector(".resume .idle", { timeout: 20000 });
+      assert.equal(await page.locator(".resume").count(), 0, "reprendre: no card with nothing to resume");
+      heroWidth = await page.evaluate(() => document.querySelector(".hero").offsetWidth);
     },
     async act(page) {
       await markStart(page);
       await page.locator(".home .releases .rel").first().click();
     },
     async settle(page) {
-      await page.waitForSelector(".resume .body", { timeout: 20000 });
+      await page.waitForSelector("footer.player .now .t", { timeout: 20000 });
       await page.evaluate(() => window.__motion.frames(3));
-      const level = await motionLevel(page);
-      expectEntrance(level, await logged(page, /(^|\s)body(\s|$)/), "reprendre: le titre entre");
-      assert.equal(await page.locator(".resume .idle").count(), 0, "reprendre: the idle block is gone (M7)");
+      assert.equal(await page.evaluate(() => document.querySelector(".hero").offsetWidth), heroWidth, "the hero keeps its width");
+      await navTo(page, "/search");
+      await navTo(page, "/");
+      await page.waitForSelector(".resume .body", { timeout: 20000 });
       // The next scenarios must find a quiet player: pause it through the bar's
       // own control (a playing glyph has no triangle).
       await page.evaluate(() => {

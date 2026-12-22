@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.ExplorerLevelData
-import uniffi.nz_ffi.ExplorerSettingsData
 import uniffi.nz_ffi.ExplorerStylesData
 import uniffi.nz_ffi.StationRowData
 import uniffi.nz_ffi.StyleTileData
@@ -295,7 +294,7 @@ class ExplorerModel(
             _state.update {
                 it.copy(
                     phase = Phase.Error,
-                    cause = "La découverte prend plus de temps que prévu. Réessayez dans un moment.",
+                    cause = "La découverte prend plus de temps que prévu. Réessaie dans un moment.",
                     retryMode = RETRY_POST,
                     asking = false,
                 )

@@ -1,16 +1,16 @@
 package fr.neezer.mobile.feature.lan
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -100,7 +100,7 @@ fun PeerSetsSection(
         ) {
             Text(
                 text = when (val count = state.selected.size) {
-                    0 -> "Choisissez une ou plusieurs listes"
+                    0 -> "Choisis une ou plusieurs listes"
                     1 -> "1 liste choisie"
                     else -> "$count listes choisies"
                 },
@@ -115,7 +115,7 @@ fun PeerSetsSection(
                 glyph = NzGlyph.Download,
                 enabled = state.canDownload,
                 modifier = Modifier.semantics {
-                    contentDescription = "Télécharger ${nzCount(state.selected.size, "liste")} depuis vos appareils"
+                    contentDescription = "Télécharger ${nzCount(state.selected.size, "liste")} depuis tes appareils"
                 },
             )
         }
@@ -129,15 +129,8 @@ fun PeerSetsEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround()),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Text(
-            text = "Les listes que vos appareils ont déjà. Les prendre ici les télécharge par le Wi-Fi, " +
-                "sans repasser par le serveur.",
-            style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
-            modifier = Modifier.padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.l),
-        )
         PeerSetsListBody(
-            modifier = Modifier.fillMaxSize().padding(horizontal = NzSpacing.pageX),
+            modifier = Modifier.fillMaxSize().padding(horizontal = NzSpacing.pageX).padding(top = NzSpacing.l),
         )
     }
 }
@@ -218,14 +211,14 @@ private fun PeerSetRow(set: PeerSetFfi, checked: Boolean, onToggle: () -> Unit) 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .heightIn(min = 64.dp)
             .background(if (checked) colors.s2 else colors.s1, shape)
-            .clickable(role = Role.Checkbox, onClick = onToggle)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onToggle() })
             .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s)
             .semantics {
                 contentDescription = "${set.title}, ${setKindText(set.kind)}, " +
                     setDetailText(set.tracks.toInt(), set.local.toInt(), set.complete) + ", " +
-                    completenessText(set.complete) + if (checked) ", choisi" else ""
+                    completenessText(set.complete)
             },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),

@@ -82,7 +82,7 @@ const SURFACES = {
   // their legibility is held by the contrast check, not by the alpha.
   mobilefb: { sel: ".footer .fb.file", texts: [".fl", ".n"] },
   // …and the sheets they open (tier 3 over the player's own backdrop).
-  playerqueue: { sel: ".m .sheet", texts: [".sheet-h span", ".qcount", ".qt", ".qa"] },
+  playerqueue: { sel: ".m .sheet", texts: [".sheet-h span", ".qcount span", ".qt", ".qa"] },
   playerabout: { sel: ".m .under", texts: [".under-t span", ".lyrics-k", "h3", "h4", ".aname"] },
   // The desktop player's right-hand card: tier 1 over the blurred sleeve. The
   // tab pills are NOT sampled: their own accent fill is a child layer, and a

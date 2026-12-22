@@ -9,11 +9,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzHearts
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.rememberEntryModel
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.feature.genres.GenreBulkHost
 import fr.neezer.mobile.feature.playlist.ExportTarget
@@ -44,12 +46,14 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     val artistService = remember(screens) { screens?.let(::NzArtistService) }
     val creditsService = remember(screens) { screens?.let(::NzCreditsService) }
     val player: EntityPlayer = remember { EntityPlayerHolder.api()?.let(::NzEntityPlayer) ?: NoEntityPlayer }
-    val scope = rememberCoroutineScope()
-    val model = remember(artistService, creditsService, scope) {
+    var tab by rememberSaveable(id) { mutableStateOf(ArtistTab.Overview) }
+    val model = rememberEntryModel(core) { scope ->
         if (artistService == null || creditsService == null) {
             null
         } else {
-            ArtistModel(artistService, creditsService, player, scope)
+            // Opened as it is built: the first frame already knows the tab, so the
+            // place saved for it is the one restored.
+            ArtistModel(artistService, creditsService, player, scope).also { it.open(id, tab) }
         }
     }
 
@@ -63,7 +67,7 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         return
     }
 
-    LaunchedEffect(model, id) { model.load(id) }
+    LaunchedEffect(model, id) { model.open(id, tab) }
     LaunchedEffect(model) { NzHearts.artists.collect { model.followDrawn(it.ids, it.on) } }
     val state by model.state.collectAsState()
     val admin = remember { isAdmin() }
@@ -73,7 +77,10 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         state = state,
         actions = ArtistActions(
             retry = model::retry,
-            tab = model::selectTab,
+            tab = { next ->
+                tab = next
+                model.selectTab(next)
+            },
             playTop = model::playTop,
             playTopAll = model::playTopAll,
             radio = model::startRadio,
@@ -160,8 +167,7 @@ fun AlbumEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     val screens: Screens? = remember(core) { core?.screens() }
     val albumService = remember(screens) { screens?.let(::NzAlbumService) }
     val player: EntityPlayer = remember { EntityPlayerHolder.api()?.let(::NzEntityPlayer) ?: NoEntityPlayer }
-    val scope = rememberCoroutineScope()
-    val model = remember(albumService, scope) {
+    val model = rememberEntryModel(core) { scope ->
         albumService?.let { AlbumModel(it, player, scope) }
     }
 
@@ -175,7 +181,7 @@ fun AlbumEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         return
     }
 
-    LaunchedEffect(model, id) { model.load(id) }
+    LaunchedEffect(model, id) { model.open(id) }
     val state by model.state.collectAsState()
     val admin = remember { isAdmin() }
     var tagging by remember(id) { mutableStateOf(false) }
@@ -242,8 +248,7 @@ fun CreditsEntry(name: String, nav: NzNavigator, modifier: Modifier = Modifier) 
     val screens: Screens? = remember(core) { core?.screens() }
     val service = remember(screens) { screens?.let(::NzCreditsService) }
     val player: EntityPlayer = remember { EntityPlayerHolder.api()?.let(::NzEntityPlayer) ?: NoEntityPlayer }
-    val scope = rememberCoroutineScope()
-    val model = remember(service, scope) { service?.let { PersonModel(it, player, scope) } }
+    val model = rememberEntryModel(core) { scope -> service?.let { PersonModel(it, player, scope) } }
 
     if (model == null) {
         Column(modifier.fillMaxSize()) {
@@ -255,7 +260,7 @@ fun CreditsEntry(name: String, nav: NzNavigator, modifier: Modifier = Modifier) 
         return
     }
 
-    LaunchedEffect(model, name) { model.load(name) }
+    LaunchedEffect(model, name) { model.open(name) }
     val state by model.state.collectAsState()
 
     CreditsScreen(

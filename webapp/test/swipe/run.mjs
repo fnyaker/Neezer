@@ -4,7 +4,7 @@
 //
 //   npm run build && node test/swipe/run.mjs
 //   DIST=/tmp/opencode/old-dist node test/swipe/run.mjs    # the code before the lot
-//   PLAYWRIGHT=/path/to/playwright-core CHROMIUM=/usr/bin/chromium node test/swipe/run.mjs
+//   CHROMIUM=/usr/bin/chromium node test/swipe/run.mjs
 //
 // What it holds (plan /docs plan-mobile-ui-finish.md, lot W1 + §3's table):
 //   1. the phone player's dismissal follows the finger 1:1 (±2 px over the
@@ -22,31 +22,13 @@
 // The numbers are printed as `name = value` next to each check, so the PR body
 // can quote them. Assertions are counts and geometry, never wall-clock
 // durations; the touch timings below only have to produce a given velocity.
-import { startServer, login, checker } from "../harness.mjs";
-
-async function loadPlaywright() {
-  const specs = [
-    process.env.PLAYWRIGHT,
-    "playwright",
-    "playwright-core",
-    "/tmp/opencode/pw/node_modules/playwright-core/index.mjs",
-  ].filter(Boolean);
-  let last;
-  for (const spec of specs) {
-    try {
-      return await import(spec);
-    } catch (e) {
-      last = e;
-    }
-  }
-  throw last;
-}
+import { loadPlaywright, startServer, login, checker, silence } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 
 // One server for the lot: the big synthetic library (a 4000-track queue) plus
 // the recap seed, so the deck has a person to show.
-const { base, ids, stop } = await startServer(["--recap"]);
+const { base, ids, stop } = await startServer(["--recap", "--report-times"]);
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || undefined,
   args: ["--no-sandbox"],
@@ -61,11 +43,17 @@ await ctx.route(
   (u) => u.hostname === "api.deezer.com" || u.hostname.endsWith(".dzcdn.net"),
   (r) => r.abort()
 );
+// Real sound: without it every track fails, and the toasts that say so end up
+// over the rows this bench has to touch.
+const WAV = silence(60);
+await ctx.route("**/api/stream**", (r) =>
+  r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
+);
 const page = await ctx.newPage();
 await login(page, base);
 await page.goto(base + "/app/");
 await page.waitForSelector("nav.mobilenav", { timeout: 30000 });
-await page.waitForSelector("footer.player", { timeout: 30000 });
+await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
 
 const { check, state } = checker();
 const cdp = await ctx.newCDPSession(page);
@@ -402,6 +390,10 @@ await page.waitForTimeout(400);
 // -- 5: the row swipe -------------------------------------------------------
 // The playlist page's rows. `player.playNext` says "Sera lu ensuite" once per
 // commit, so the toast count IS the queue count for this gesture.
+// The « proxy désactivé » notice covers the first rows of a phone: a person
+// closes it, so does this.
+await page.locator(".notice button.x").first().click({ timeout: 3000 }).catch(() => {});
+await page.locator(".notices .notice").waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
 const queued = () => page.evaluate(() => [...document.querySelectorAll(".toasts .toast")].filter((t) => t.textContent.includes("Sera lu ensuite")).length);
 {
   const p = await rowPoint(0);

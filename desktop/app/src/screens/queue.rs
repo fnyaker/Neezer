@@ -770,7 +770,7 @@ impl Render for Screen {
                                 .text_size(rems(0.75))
                                 .text_color(theme::secondary(cx))
                                 .child(
-                                    "Lancez un titre depuis la bibliothèque ou la recherche : \
+                                    "Lance un titre depuis la bibliothèque ou la recherche : \
                                      ce qu'il reste à écouter s'affiche ici.",
                                 ),
                         ),

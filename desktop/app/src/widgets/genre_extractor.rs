@@ -180,10 +180,10 @@ pub fn view<V: Render>(
                 .text_size(rems(0.75))
                 .text_color(theme::secondary(cx))
                 .child(
-                    "Le modèle n'est pas livré avec Neezer : téléchargez l'export \
-                     « dynamic batch » depuis Essentia, puis indiquez son chemin ici. \
+                    "Le modèle n'est pas livré avec Neezer : télécharge l'export \
+                     « dynamic batch » depuis Essentia, puis indique son chemin ici. \
                      Il reste la propriété de son auteur (CC BY-NC-ND) et n'est jamais \
-                     envoyé ailleurs qu'à votre serveur.",
+                     envoyé ailleurs qu'à ton serveur.",
                 ),
         );
         if let Some(reason) = &info.reason {
@@ -224,7 +224,7 @@ pub fn view<V: Render>(
                     .text_color(theme::secondary(cx))
                     .child(
                         "L'envoi d'un modèle est réservé à l'administrateur du serveur \
-                         (ou pointez [deezer] embed_model vers votre copie).",
+                         (ou pointe [deezer] embed_model vers ta copie).",
                     ),
             );
         }
@@ -311,7 +311,7 @@ pub fn view<V: Render>(
                         "Le test passe : deux moitiés d'un même titre sont plus proches \
                          que deux titres différents."
                     } else {
-                        "Le test échoue : ce modèle ne sépare rien. Vérifiez la version \
+                        "Le test échoue : ce modèle ne sépare rien. Vérifie la version \
                          « bsdynamic »."
                     }),
             );

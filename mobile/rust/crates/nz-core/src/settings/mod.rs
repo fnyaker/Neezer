@@ -50,7 +50,9 @@ pub(crate) use wire::{fetch_deezer_status, fetch_server_settings, save_server_se
 mod testing;
 
 use nz_api::{Api, Lane, Method};
-use nz_model::{Access, DeezerStatus, MyAccounts, ServerSettings, Services, Sources, Track};
+use nz_model::{
+    Access, AccessGroup, DeezerStatus, MyAccounts, ServerSettings, Services, Sources, Track,
+};
 use serde_json::Value;
 
 pub use local::{
@@ -463,14 +465,31 @@ impl Core {
     /// can name.
     pub async fn settings_access(&self) -> Result<Access, CoreError> {
         let api = self.settings_api()?;
+        let mark = self.edits().mark("settings.access", "");
         let before = wire::totals(&api);
         let answer = wire::fetch_access(&api).await;
         self.note_settings_traffic(&api, before);
         let access = answer?;
+        // Changed while this read flew: the answer is older than the change.
+        if !self.edits().settled(&mark)
+            && let Some(kept) = self.cached_settings_access()
+        {
+            return Ok(kept);
+        }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.access = Some(access.clone());
         });
         Ok(access)
+    }
+
+    /// The device's copy of `/api/access` follows a write: a read that was in
+    /// flight answers this copy, and a warm reopening paints it.
+    fn patch_access(&self, change: impl FnOnce(&mut Access)) {
+        wire::Snapshot::write(self, |snapshot| {
+            if let Some(access) = snapshot.access.as_mut() {
+                change(access);
+            }
+        });
     }
 
     /// `PUT /api/access/grants` — grant or revoke one feature for a set of
@@ -482,38 +501,77 @@ impl Core {
         feature: &str,
         subjects: Vec<String>,
     ) -> Result<Value, CoreError> {
+        let _edit = self.edits().begin("settings.access", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = api.set_grants(provider, account, feature, &subjects).await;
         self.note_settings_traffic(&api, before);
-        Ok(answer?)
+        let answer = answer?;
+        if let Some(grants) = grants_of(&answer) {
+            self.patch_access(|access| {
+                let Some(row) = access.providers.iter_mut().find(|row| row.id == provider) else {
+                    return;
+                };
+                // « Sans compte » has no account row: its grants sit on the provider.
+                if account.is_empty() {
+                    if let Some(anonymous) = row.anonymous_use.as_mut() {
+                        anonymous.grants = grants;
+                    }
+                } else if let Some(held) = row.accounts.iter_mut().find(|held| held.id == account) {
+                    held.grants = grants;
+                }
+            });
+        }
+        Ok(answer)
     }
 
     /// `POST /api/groups` — a named set of people.
     pub async fn create_group(&self, name: &str) -> Result<Value, CoreError> {
+        let _edit = self.edits().begin("settings.access", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = api.create_group(name, &[]).await;
         self.note_settings_traffic(&api, before);
-        Ok(answer?)
+        let answer = answer?;
+        if let Ok(group) = nz_model::decode::from_value::<AccessGroup>(answer.clone()) {
+            self.patch_access(|access| access.groups.push(group));
+        }
+        Ok(answer)
     }
 
     /// `PUT /api/groups/<id>` — rename, or change the members.
     pub async fn update_group(&self, id: &str, change: Value) -> Result<Value, CoreError> {
+        let _edit = self.edits().begin("settings.access", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = api.update_group(id, &change).await;
         self.note_settings_traffic(&api, before);
-        Ok(answer?)
+        let answer = answer?;
+        if let Ok(group) = nz_model::decode::from_value::<AccessGroup>(answer.clone()) {
+            self.patch_access(|access| {
+                if let Some(kept) = access.groups.iter_mut().find(|kept| kept.id == id) {
+                    if !group.name.is_empty() {
+                        kept.name = group.name;
+                    }
+                    if group.members.is_some() {
+                        kept.members = group.members;
+                    }
+                }
+            });
+        }
+        Ok(answer)
     }
 
     /// `DELETE /api/groups/<id>`.
     pub async fn delete_group(&self, id: &str) -> Result<(), CoreError> {
+        let _edit = self.edits().begin("settings.access", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = api.delete_group(id).await;
         self.note_settings_traffic(&api, before);
-        Ok(answer?)
+        answer?;
+        self.patch_access(|access| access.groups.retain(|kept| kept.id != id));
+        Ok(())
     }
 
     /// `PUT /api/access/grants`, answering the account's new grants as rows.
@@ -527,11 +585,7 @@ impl Core {
         let answer = self
             .set_grants(provider, account, feature, subjects)
             .await?;
-        let grants: std::collections::BTreeMap<String, Vec<String>> = answer
-            .get("grants")
-            .and_then(|grants| nz_model::decode::from_value(grants.clone()).ok())
-            .unwrap_or_default();
-        Ok(view::grants(&grants))
+        Ok(view::grants(&grants_of(&answer).unwrap_or_default()))
     }
 
     /// `PUT /api/groups/<id>` with the members a grant can then name.
@@ -691,6 +745,10 @@ impl Core {
     /// device (CLAUDE.md, *Config & secrets*).
     pub async fn save_server_settings(&self, fields: Value) -> Result<ServerSettings, CoreError> {
         let _edit = self.edits().begin("settings.server", "");
+        // Another credential: a verdict asked before it is about the old one.
+        let _arl = fields
+            .get("deezer_arl")
+            .map(|_| self.edits().begin("settings.arl", ""));
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = wire::save_server_settings(&api, &fields).await;
@@ -725,10 +783,20 @@ impl Core {
     /// the login instead of reading the server's cached verdict.
     pub async fn deezer_status(&self, force: bool) -> Result<DeezerStatus, CoreError> {
         let api = self.settings_api()?;
+        // A verdict yields to a credential saved since it was asked, and the
+        // server's cached one to a test run since.
+        let saved = self.edits().mark("settings.arl", "");
+        let tested = (!force).then(|| self.edits().mark("settings.deezer", ""));
+        let _test = force.then(|| self.edits().begin("settings.deezer", ""));
         let before = wire::totals(&api);
         let answer = wire::fetch_deezer_status(&api, force).await;
         self.note_settings_traffic(&api, before);
         let status = answer?;
+        let late = !self.edits().settled(&saved)
+            || tested.is_some_and(|mark| !self.edits().settled(&mark));
+        if late && let Some(kept) = self.cached_deezer_status() {
+            return Ok(kept);
+        }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.deezer = Some(status.clone());
         });
@@ -1017,6 +1085,11 @@ fn check_pick(id: &str, kind: &str) -> Result<(), CoreError> {
         });
     }
     Ok(())
+}
+
+/// The grants a write answers; `None` when the body carries none.
+fn grants_of(answer: &Value) -> Option<std::collections::BTreeMap<String, Vec<String>>> {
+    nz_model::decode::from_value(answer.get("grants")?.clone()).ok()
 }
 
 #[cfg(test)]
@@ -1513,5 +1586,102 @@ mod tests {
             core.cached_disliked_tracks().expect("the copy").len(),
             rows.len() - 1
         );
+    }
+
+    /// A read of `/api/access` that left before a grant or a group change never
+    /// undoes it, on the screen nor in the device's copy.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_access_read_in_flight_never_undoes_a_grant_or_a_group() {
+        let (server, _dir, core) = testing::configured().await;
+        let core = std::sync::Arc::new(core);
+        core.settings_access().await.expect("the copy");
+        let mut held = crate::core::gate::hold(&server.base(), "GET /api/access");
+        let reading = tokio::spawn({
+            let core = std::sync::Arc::clone(&core);
+            async move { core.settings_access().await }
+        });
+        held.arrived().await;
+        core.set_grants_view("deezer", "acc-1", "stream", vec!["u:u2".into()])
+            .await
+            .expect("granted");
+        core.set_grants_view("youtube", "", "stream", vec!["u:u2".into()])
+            .await
+            .expect("granted without an account");
+        let left = core
+            .set_group_members("g1", Vec::new())
+            .await
+            .expect("the members");
+        assert!(left.is_empty());
+        core.create_group("Bureau").await.expect("a group");
+        held.release();
+        let painted = reading.await.expect("no panic").expect("the access");
+        for access in [painted, core.cached_settings_access().expect("the copy")] {
+            let granted = vec!["u:u2".to_owned()];
+            assert_eq!(access.providers[0].accounts[0].grants["stream"], granted);
+            let anonymous = access.providers[1].anonymous_use.as_ref().expect("a block");
+            assert_eq!(anonymous.grants["stream"], granted);
+            assert_eq!(access.groups[0].members, Some(Vec::new()));
+            assert_eq!(access.groups[0].name, "Maison");
+            assert_eq!(access.groups[1].id, "g2");
+        }
+        core.delete_group("g2").await.expect("deleted");
+        assert_eq!(
+            core.cached_settings_access()
+                .expect("the copy")
+                .groups
+                .len(),
+            1
+        );
+    }
+
+    /// The verdict asked at the opening is about the OLD credential once another
+    /// one is saved: it never lands over the test that followed the save.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_verdict_in_flight_never_covers_a_newer_credential() {
+        let (server, _dir, core) = testing::configured().await;
+        let core = std::sync::Arc::new(core);
+        // The opening's verdict (`expired`), then « Tester » alone, then a save.
+        for save in [false, true] {
+            server.expire_deezer(true);
+            assert!(!core.deezer_status(false).await.expect("the copy").ok);
+            let mut held = crate::core::gate::hold(&server.base(), "GET /api/deezer/status");
+            let reading = tokio::spawn({
+                let core = std::sync::Arc::clone(&core);
+                // A test in flight is not older than a save alone: it too yields.
+                async move { core.deezer_status(save).await }
+            });
+            held.arrived().await;
+            server.expire_deezer(false);
+            if save {
+                core.save_deezer_arl(&"a".repeat(64)).await.expect("saved");
+            }
+            assert!(core.deezer_status(true).await.expect("tested").ok);
+            held.release();
+            let painted = reading.await.expect("no panic").expect("a verdict");
+            assert!(painted.ok, "save={save}");
+            assert!(core.cached_deezer_status().expect("the copy").ok);
+        }
+    }
+
+    /// The card's read that left before the ARL was saved never puts the old hint back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_settings_read_in_flight_never_undoes_a_saved_credential() {
+        let (server, _dir, core) = testing::configured().await;
+        let core = std::sync::Arc::new(core);
+        core.settings_server().await.expect("the copy");
+        let mut held = crate::core::gate::hold(&server.base(), "GET /api/settings");
+        let reading = tokio::spawn({
+            let core = std::sync::Arc::clone(&core);
+            async move { core.settings_server().await }
+        });
+        held.arrived().await;
+        core.save_deezer_arl(&"a".repeat(64)).await.expect("saved");
+        let fresh = core.settings_server().await.expect("read back");
+        assert_eq!(fresh.deezer.arl_hint.as_deref(), Some("…aaaa"));
+        held.release();
+        let painted = reading.await.expect("no panic").expect("the settings");
+        for settings in [painted, core.cached_settings_server().expect("the copy")] {
+            assert_eq!(settings.deezer.arl_hint.as_deref(), Some("…aaaa"));
+        }
     }
 }

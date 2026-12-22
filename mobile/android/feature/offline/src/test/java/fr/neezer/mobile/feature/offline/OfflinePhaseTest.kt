@@ -96,6 +96,36 @@ class OfflinePhaseTest {
         assertEquals(0, (inPlaceSpecs(NzMotion(NzMotionLevel.Off)).fade as TweenSpec<*>).durationMillis)
     }
 
+    private fun section(state: uniffi.nz_ffi.OfflineState) {
+        val port = FakeOfflinePort().apply { stateFlow.value = state }
+        val model = DownloadsModel(
+            port = port,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            freeSpace = { 0L },
+            toast = { _, _, _ -> },
+            causeText = { it.message ?: "erreur" },
+        )
+        OfflineHost.install(model)
+        rule.setContent { NzTheme(motion = NzMotionLevel.Off) { OfflineSettingsSection() } }
+        rule.waitForIdle()
+    }
+
+    /** N23: « À jour » and a « Pause » stood over six failures, with nothing running. */
+    @Test
+    fun failuresAtRestSaySoAndOfferNoPause() {
+        section(offlineState(failed = 6u, running = false))
+        rule.onNodeWithText("6 titres en échec").assertExists()
+        rule.onNodeWithText("À jour").assertDoesNotExist()
+        rule.onNodeWithText("Pause").assertDoesNotExist()
+    }
+
+    @Test
+    fun aRunningQueueKeepsItsPause() {
+        section(offlineState(failed = 0u, running = true))
+        rule.onNodeWithText("Pause").assertExists()
+    }
+
     @Test
     fun theTwoPhaseFunctionsReadTheFourStates() {
         assertEquals(OFFLINE_FAILED, offlinePhase("illisible", 0uL, downloadsOpen = false, tab = 0, hasPeers = false))

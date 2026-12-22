@@ -138,6 +138,16 @@ export function removeSimilar(items, parentId, liked = null) {
   return out;
 }
 
+/** The kept artists once an answer lands: the ones it knows are added, except
+ *  those `crossed` says were tapped while it was on its way. */
+export function likedAfter(liked, items, crossed = () => false) {
+  const next = new Set(liked);
+  for (const item of items || []) {
+    if (item && item.liked && !crossed(idOf(item))) next.add(idOf(item));
+  }
+  return next;
+}
+
 export function reconcilePage(items, page) {
   const list = Array.isArray(items) ? [...items] : [];
   const places = new Map();

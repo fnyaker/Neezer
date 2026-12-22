@@ -102,6 +102,12 @@ class AlbumModel(
         }
     }
 
+    /** The page is on screen: read once, and again only if what is shown is a copy no answer confirmed. */
+    fun open(id: String) {
+        val shown = _state.value
+        if (shown.id != id || shown.data == null || shown.stale) load(id)
+    }
+
     fun retry() {
         val failed = _state.value.screen as? ScreenState.Failed ?: return
         failed.retry()

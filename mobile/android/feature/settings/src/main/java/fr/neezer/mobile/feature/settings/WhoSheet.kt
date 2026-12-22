@@ -1,17 +1,17 @@
 package fr.neezer.mobile.feature.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -23,15 +23,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
-import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
-import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSheetActions
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import uniffi.nz_ffi.AccessData
@@ -102,12 +99,11 @@ internal fun WhoSheet(
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+        NzSheetActions(onCancel = onDismiss) {
             NzButton(
                 text = "Enregistrer",
                 onClick = { onConfirm(grantSubjects(everyone, chosen)) },
             )
-            NzButton(text = "Annuler", onClick = onDismiss, kind = NzButtonKind.Ghost)
         }
     }
 }
@@ -136,9 +132,8 @@ private fun ChoiceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(NzMinTouchTarget)
-            .clickable(enabled = enabled, role = Role.Checkbox, onClick = onClick)
-            .semantics { contentDescription = label },
+            .heightIn(min = NzMinTouchTarget)
+            .toggleable(value = selected, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() }),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {

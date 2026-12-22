@@ -63,7 +63,7 @@ async function open(ctx) {
   await page.goto(base + "/app/");
   await login(page, base);
   await page.goto(base + "/app/");
-  await page.waitForSelector("footer.player", { timeout: 30000 });
+  await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
   await page.waitForTimeout(500);
   return page;
 }

@@ -31,6 +31,9 @@ class FakeOnboardingService : OnboardingService {
     var cachedValue: OnboardingData? = OnboardingFixtures.data()
     var loadValue: OnboardingData = OnboardingFixtures.data()
     var loadError: Throwable? = null
+
+    /** Holds the visit's first read on its way. */
+    var loadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     var stateValue: OnboardingState = OnboardingFixtures.state()
     var stateError: Throwable? = null
     var pageValue: ArtistPage = OnboardingFixtures.page()
@@ -39,6 +42,10 @@ class FakeOnboardingService : OnboardingService {
     var searchError: Throwable? = null
     var likeValue: RelatedAnswer = OnboardingFixtures.relatedReady()
     var likeError: Throwable? = null
+
+    /** Holds a like or its removal on its way, and the ones that reached their end. */
+    var likeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    val likesDone = mutableListOf<String>()
     var unlikeError: Throwable? = null
     var relatedValue: RelatedAnswer = OnboardingFixtures.relatedReady()
     var relatedError: Throwable? = null
@@ -68,6 +75,7 @@ class FakeOnboardingService : OnboardingService {
 
     override suspend fun load(): OnboardingData {
         calls += "load"
+        loadGate?.await()
         loadError?.let { throw it }
         return loadValue
     }
@@ -92,13 +100,17 @@ class FakeOnboardingService : OnboardingService {
 
     override suspend fun like(id: String, seen: List<String>): RelatedAnswer {
         calls += "like:$id"
+        likeGate?.await()
         likeError?.let { throw it }
+        likesDone += "like:$id"
         return likeValue
     }
 
     override suspend fun unlike(id: String) {
         calls += "unlike:$id"
+        likeGate?.await()
         unlikeError?.let { throw it }
+        likesDone += "unlike:$id"
     }
 
     override suspend fun related(id: String, seen: List<String>): RelatedAnswer {

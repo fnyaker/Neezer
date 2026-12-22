@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.rememberEntryModel
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.feature.trackactions.ListContext
@@ -33,8 +34,9 @@ fun ReleasesEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
     val screens: Screens? = remember(core) { core?.screens() }
     val service = remember(screens) { screens?.let(::NzDiscoveryService) }
     val player = remember { DiscoveryPlayer.port() }
-    val scope = rememberCoroutineScope()
-    val model = remember(service, player, scope) { service?.let { ReleasesModel(it, player, scope) } }
+    // Kept with the page's place in the back stack: « Retour » from a release finds
+    // « Tout voir » and the open releases as they were left, with no request.
+    val model = rememberEntryModel(core) { scope -> service?.let { ReleasesModel(it, player, scope) } }
 
     if (model == null) {
         CoreMissing(modifier)

@@ -107,6 +107,34 @@ class ScreenStateTest {
     }
 
     /**
+     * The person changed something while the refresh was on its way, and the
+     * refresh fails: the copy handed back is the changed one, not the one the
+     * screen started from (a grant, a quota, a removed title came back).
+     */
+    @Test
+    fun a_failed_refresh_hands_back_the_copy_as_it_is_now() = runBlocking {
+        val copies = ArrayDeque<() -> String?>(
+            listOf({ "avant" }, { "après" }, { "avant" }, { null }, { "avant" }, { throw IllegalStateException("verrouillée") }),
+        )
+        suspend fun last(): ScreenState<String> {
+            val collector = Collector<String> { states -> states.size >= 3 }
+            val job = collector.collect(
+                screenFlow<String>(
+                    cached = { copies.removeFirst()() },
+                    fresh = { throw IllegalStateException("Hors ligne") },
+                ),
+            )
+            collector.await()
+            job.cancel()
+            return collector.states.last()
+        }
+        assertEquals(ScreenState.Ready("après", stale = true), last())
+        // A copy gone or unreadable by then: what is drawn stays.
+        assertEquals(ScreenState.Ready("avant", stale = true), last())
+        assertEquals(ScreenState.Ready("avant", stale = true), last())
+    }
+
+    /**
      * Nothing cached and the network fails: `Failed` names the cause, and the
      * retry it hands the screen really collects the read again (one click, one
      * attempt — nothing retries by itself).

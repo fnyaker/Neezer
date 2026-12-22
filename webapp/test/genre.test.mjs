@@ -546,32 +546,36 @@ test("the Rust trainers score what the JavaScript ones scored", async () => {
 });
 
 test("the Rust trainers are faster than the JavaScript they replaced", async () => {
-  // Best of three, same work. Measured on this machine: the linear head 17x
+  // The fastest of five of each, same work, turn about: a busy machine slows
+  // both sides and not the second alone. Measured on this machine: the linear head 17x
   // (clean) and 22x (noisy, where every softmax error is non-zero) faster; on
   // 2560-d embeddings, 12 genres x 15 tracks full width, 9.5 s against 0.66 s,
   // and 30 genres x 20 with the full-width retry 136 s against 9.3 s. The dense
   // stack against the C kernel it replaced: 1.1 s against 0.62 s (10 x 12 x
   // 2560, 128 hidden, 20 epochs).
-  const best = async (f) => {
-    let b = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const t0 = performance.now();
-      await f();
-      b = Math.min(b, performance.now() - t0);
+  const once = async (f) => {
+    const t0 = performance.now();
+    await f();
+    return performance.now() - t0;
+  };
+  const race = async (js, rs) => {
+    let tj = Infinity;
+    let tr = Infinity;
+    for (let i = 0; i < 5; i++) {
+      tj = Math.min(tj, await once(js));
+      tr = Math.min(tr, await once(rs));
     }
-    return b;
+    return [tj, tr];
   };
   for (const noise of [0.1, 1.2]) {
     const data = clusters(8, 12, 1024, noise, 3);
     const o = { proj: 0, epochs: 20, bag: 1, folds: 3 };
-    const tj = await best(() => oracleLinear(copy(data), null, o));
-    const tr = await best(() => linear(data, { ...o, seed: 1 }));
+    const [tj, tr] = await race(() => oracleLinear(copy(data), null, o), () => linear(data, { ...o, seed: 1 }));
     assert.ok(tr * 4 < tj, `linear noise ${noise}: rust ${tr.toFixed(0)} ms, js ${tj.toFixed(0)} ms`);
   }
   const data = clusters(6, 10, 1024, 0.1, 4);
   const o = { epochs: 12, folds: 2, hidden: 96 };
-  const tj = await best(() => oracleDeep(copy(data), KERNEL, null, o));
-  const tr = await best(() => deep(data, { ...o, seed: 1 }));
+  const [tj, tr] = await race(() => oracleDeep(copy(data), KERNEL, null, o), () => deep(data, { ...o, seed: 1 }));
   assert.ok(tr < tj, `deep: rust ${tr.toFixed(0)} ms, js+C ${tj.toFixed(0)} ms`);
 });
 

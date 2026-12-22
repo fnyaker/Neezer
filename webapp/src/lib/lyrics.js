@@ -13,6 +13,11 @@ import { trackKey } from "./trackkey.js";
 // { synced: [{ time, text }], text } | null  (null = none / not loaded yet)
 export const trackLyrics = writable(null);
 
+// Where the words stand: "loading" until the server has answered, then "ready",
+// "none" (it knows this title has none) or "failed" (it could not be asked, and
+// that says nothing about the title).
+export const lyricsState = writable("loading");
+
 // The panel is emptied the instant the track changes — showing the previous
 // song's words over the new one is worse than showing none.
 let showingFor = null;
@@ -21,6 +26,7 @@ current.subscribe(($c) => {
   if (id === showingFor) return;
   showingFor = id;
   trackLyrics.set(null);
+  lyricsState.set("loading");
 });
 
 // ...but they are FETCHED only once the audio is under way. Nobody reads along
@@ -34,10 +40,15 @@ playable.subscribe((ready) => {
   api
     .lyrics(id)
     .then((r) => {
-      if (loadingFor === id && showingFor === id) trackLyrics.set(r.lyrics || null);
+      if (loadingFor !== id || showingFor !== id) return;
+      const words = r.lyrics || null;
+      trackLyrics.set(words);
+      lyricsState.set(words ? "ready" : "none");
     })
-    .catch(() => {
-      if (loadingFor === id && showingFor === id) trackLyrics.set(null);
+    .catch((e) => {
+      if (loadingFor !== id || showingFor !== id) return;
+      trackLyrics.set(null);
+      lyricsState.set(e?.status === 404 ? "none" : "failed");
     });
 });
 

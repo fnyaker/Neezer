@@ -1044,7 +1044,7 @@ impl Section {
                             .text_color(theme::secondary(cx))
                             .child(if !has_analysis {
                                 "Analyse indisponible : la sortie audio n'est pas ouverte. \
-                                 Lancez un titre, l'aperçu s'anime."
+                                 Lance un titre, l'aperçu s'anime."
                             } else if playing {
                                 "En lecture : l'aperçu est l'analyse réelle du titre."
                             } else {

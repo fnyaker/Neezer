@@ -268,11 +268,13 @@ export const actions = [
     // `saveQueueAsPlaylist(title, queueRefs)` — the queue's titles IN ORDER,
     // one `POST /playlists`, then the debounced refetch. The queue is the
     // playlist, played then paused in the setup; what the player itself asks
-    // (the audio, its gains and edges, the covers) is the playback inventory's.
+    // (the audio, its gains and edges, the covers) is the playback inventory's,
+    // and `/api/analyses` is a poll due 1.5 s after the play: it fell in or out
+    // of the window with the machine's load (2 runs in 4).
     name: "queue-save",
     web: "webapp/src/components/QueueList.svelte:280 openQueueSave → PlaylistPicker.svelte submit → actions.js:999 saveQueueAsPlaylist",
     server: ["--audio-all", "--audio-all-seconds", "600"],
-    ignore: ["/api/cover/", "/api/stream/", "/api/gains", "/api/audio/", "/api/lyrics/", "/api/analysis/", "/api/history", "/api/scrobble", "/api/track/"],
+    ignore: ["/api/cover/", "/api/stream/", "/api/gains", "/api/audio/", "/api/lyrics/", "/api/analysis/", "/api/analyses", "/api/history", "/api/scrobble", "/api/track/"],
     async setup({ page, base, ids }) {
       await openPlaylist(page, base, ids.small);
       const streaming = answered(page, "GET", /^\/api\/stream\//);

@@ -221,6 +221,11 @@ impl ListHandle {
             .collect()
     }
 
+    /// Seconds of the rows after display position `index` (`-1`: of them all).
+    pub fn seconds_after(&self, index: i32) -> u32 {
+        self.list.seconds_after(index).min(u64::from(u32::MAX)) as u32
+    }
+
     /// The number of rows the list was opened with, whatever the filter.
     pub fn source_len(&self) -> u32 {
         self.list.source_len().min(u32::MAX as usize) as u32
@@ -367,6 +372,33 @@ mod tests {
 
     /// `index_of` reads the DISPLAY order, which is what a queue reorder needs
     /// (the row's own `position` is the list's order, not the filter's).
+    #[test]
+    fn seconds_after_counts_what_follows_in_the_display_order() {
+        let (path, core) = core("seconds");
+        let rows: Vec<TrackRow> = [("a", 60), ("b", 200), ("c", 0), ("d", 100)]
+            .iter()
+            .enumerate()
+            .map(|(number, (title, duration_s))| TrackRow {
+                duration_s: *duration_s,
+                ..TrackRow::test_row(number, title)
+            })
+            .collect();
+        let handle = open_rows(&core, rows.into_iter().map(Row::from).collect());
+        assert_eq!(
+            handle.seconds_after(-1),
+            360,
+            "nothing plays: the whole list"
+        );
+        assert_eq!(handle.seconds_after(0), 300);
+        assert_eq!(handle.seconds_after(3), 0, "the last one: nothing follows");
+        assert_eq!(handle.seconds_after(i32::MAX), 0);
+        assert_eq!(handle.seconds_after(i32::MIN), 360);
+        handle.filter("d".into());
+        assert_eq!(handle.seconds_after(-1), 100, "what the screen shows");
+        drop(core);
+        std::fs::remove_dir_all(path).ok();
+    }
+
     #[test]
     fn index_of_reads_the_display_order() {
         let (path, core) = core("index");

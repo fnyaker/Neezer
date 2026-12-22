@@ -715,6 +715,16 @@ impl Api {
         self.set_owner(None);
     }
 
+    /// This client's session is over for good: its jar keeps no late cookie
+    /// ([`SessionJar::retire`]) and a GET still on its way answers
+    /// `Unauthorized`, or the caller would file one person's answer under the
+    /// next one's name. The next session gets another client.
+    pub fn retire_session(&self) {
+        self.jar.retire(&self.base_url);
+        self.validators.clear();
+        self.set_owner(None);
+    }
+
     /// Forget one cached path (an optimistic mutation just invalidated it).
     ///
     /// Its validator stays, as the browser's HTTP cache keeps an ETag when the
@@ -892,7 +902,10 @@ impl Api {
                 self.cache
                     .put(&owner, &path, &String::from_utf8_lossy(body));
             }
-            Err(err) if is_refusal(err) => self.cache.delete(&owner, &path),
+            // A retired session refuses nothing: the copy is still theirs.
+            Err(err) if is_refusal(err) && !self.jar.is_retired() => {
+                self.cache.delete(&owner, &path)
+            }
             _ => {}
         }
         fetched
@@ -2039,6 +2052,8 @@ impl Api {
     ) -> Result<Answer, Failed> {
         let guard = self.gates.acquire(lane).await;
         let deadline = header_deadline(&method, path);
+        // Only the reads: a write that was accepted is not sent again.
+        let signed = method == Method::GET && !self.jar.is_retired();
         let mut url = self.hop(self.endpoint(path))?;
         let mut method = method;
         let mut body = body;
@@ -2114,11 +2129,17 @@ impl Api {
             // to count (`Api::get_conditional`).
             if status == 304 && etag.is_some() {
                 drop(guard);
+                if signed && self.jar.is_retired() {
+                    return Err(ApiError::Unauthorized.into());
+                }
                 return Ok(Answer::NotModified);
             }
             let bytes = self.read_body(&mut response, status).await?;
             self.stats.bytes_in(&self.tag, bytes.len() as u64);
             drop(guard);
+            if signed && self.jar.is_retired() {
+                return Err(ApiError::Unauthorized.into());
+            }
             if html {
                 if bytes.trim_ascii_start().starts_with(b"<") {
                     // A captive portal answers every address with its own page
@@ -2390,7 +2411,15 @@ impl Api {
         // the wait is kept, from the header or from the body.
         let retry_after = if matches!(status, 429 | 503) {
             retry_after.or_else(|| {
-                let seconds = parsed.get("retry_after")?.as_f64()?;
+                // A full transcription queue says it as `retry_in`. That name
+                // alone is not a wait to sit through: the import limit's is an
+                // hour (`rate_limited`), and it stays a refusal.
+                let named = parsed.get("retry_after").or_else(|| {
+                    (code.as_deref() == Some("queue_full"))
+                        .then(|| parsed.get("retry_in"))
+                        .flatten()
+                });
+                let seconds = named?.as_f64()?;
                 (seconds.is_finite() && seconds >= 0.0)
                     .then(|| seconds.ceil().min(f64::from(u32::MAX)) as u32)
             })
@@ -3383,6 +3412,16 @@ mod tests {
         );
         assert_eq!(wait(429, &none, "{\"retry_after\":2.2}"), Some(3));
         assert_eq!(wait(503, &none, ""), None, "nothing said, nothing kept");
+        assert_eq!(
+            wait(503, &none, r#"{"code":"queue_full","retry_in":60}"#),
+            Some(60),
+            "a full transcription queue names its wait `retry_in`"
+        );
+        assert_eq!(
+            wait(429, &none, r#"{"code":"rate_limited","retry_in":3600}"#),
+            None,
+            "the import limit's hour is a refusal, not a wait"
+        );
         assert_eq!(
             wait(500, &header, ""),
             None,

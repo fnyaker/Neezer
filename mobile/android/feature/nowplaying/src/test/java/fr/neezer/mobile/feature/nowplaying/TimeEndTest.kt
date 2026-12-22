@@ -1,5 +1,7 @@
 package fr.neezer.mobile.feature.nowplaying
 
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -41,7 +43,7 @@ class TimeEndTest {
         TimeLeft.forget()
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
-                Row(Modifier.height(48.dp)) { TimeEnd(playedS = 60.4, durationS = 234.0) }
+                Row(Modifier.height(48.dp)) { TimeEnd(second = remember { mutableIntStateOf(60) }, durationS = 234.0) }
             }
         }
         rule.onNodeWithText("3:54").performClick()

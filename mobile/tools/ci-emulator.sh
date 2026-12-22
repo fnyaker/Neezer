@@ -303,7 +303,7 @@ launch_app() {
     for attempt in 1 2 3; do
         adb_dev shell am force-stop fr.neezer.mobile >/dev/null 2>&1 || true
         adb_dev shell am start -W -n "$(nz_launcher_component "$serial")" >/dev/null 2>&1 || true
-        if await_text_timeout "Accueil" 30; then
+        if await_text_timeout "Adresse du serveur" 30; then
             return 0
         fi
         # A dialog left over from an earlier step (or the app's own first-run
@@ -315,7 +315,7 @@ launch_app() {
 
 step "smoke: launch"
 if ! launch_app; then
-    note "the shell never painted « Accueil »"
+    note "the app never painted « Adresse du serveur »"
     cause="$(app_crash_cause)"
     [[ -n "$cause" ]] && note "cause : $cause"
     dump_ui | head -c 2000 >&2
@@ -325,7 +325,7 @@ fi
 # after painting would let every later door fail for the wrong reason.
 pid_app="$(app_pid)"
 [[ -n "$pid_app" ]] || {
-    note "the app painted « Accueil » puis son processus a disparu"
+    note "the app painted « Adresse du serveur » puis son processus a disparu"
     cause="$(app_crash_cause)"
     [[ -n "$cause" ]] && note "cause : $cause"
     exit 1
@@ -368,6 +368,23 @@ else
     printf 'door=Serveur opened=0 expected="Adresse du serveur"\n'
     doors_failed=$((doors_failed + 1))
 fi
+# The server screen carries no bar (a tab led to empty screens there). The shell
+# is entered as a person without an account can enter it: a playlist link
+# received while the app runs.
+if tap_text "Accueil"; then
+    note "the server screen still draws the tab bar"
+    doors_failed=$((doors_failed + 1))
+fi
+adb_dev shell am start -a android.intent.action.VIEW -d "neezer://playlist/pl-smoke" \
+    -n "$(nz_launcher_component "$serial")" >/dev/null 2>&1 || true
+if await_text "Fiche playlist"; then
+    printf 'door=Lien opened=1\n'
+    doors=$((doors + 1))
+else
+    printf 'door=Lien opened=0 expected="Fiche playlist"\n'
+    doors_failed=$((doors_failed + 1))
+fi
+check_alive "the playlist link"
 # MB6 filled the search: its MB0 placeholder sentence is gone, and the screen's
 # own marker takes over (the same rule as the home below: a literal, in EVERY
 # state, independent of the query and of the clock).
@@ -408,7 +425,7 @@ else
 fi
 check_alive "the Réglages door"
 
-printf 'doors_opened=%s doors_failed=%s doors_expected=6\n' "$doors" "$doors_failed"
+printf 'doors_opened=%s doors_failed=%s doors_expected=7\n' "$doors" "$doors_failed"
 
 # The routes the shell itself has no door for yet. They are opened by an APP
 # LINK (the share sheet's text, a `neezer://` view): MB2's `resolve_link` is what
@@ -489,8 +506,7 @@ prepare_android_build() {
     sdk="$(nz_sdk_root)"
     if [[ ! -d "$sdk/ndk/$ndk_version" ]]; then
         note "installing ndk;$ndk_version (the APK links libnz_ffi.so, built by cargo-ndk)"
-        yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-        "$sdk/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk_version" >/dev/null
+        ANDROID_SDK_ROOT="$sdk" "$(dirname "${BASH_SOURCE[0]}")/sdk-install.sh" "ndk;$ndk_version" >/dev/null
     fi
     export ANDROID_NDK_HOME="$sdk/ndk/$ndk_version"
     if ! command -v cargo-ndk >/dev/null 2>&1; then

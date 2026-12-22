@@ -200,7 +200,7 @@ class ExplorerPollTest {
         service.answerAll(DiscoveryFixtures.discover("ready"))
         assertEquals(ExplorerModel.Phase.Error, model.state.value.phase)
         assertEquals(
-            "La découverte prend plus de temps que prévu. Réessayez dans un moment.",
+            "La découverte prend plus de temps que prévu. Réessaie dans un moment.",
             model.state.value.cause,
         )
     }

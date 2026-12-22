@@ -41,7 +41,11 @@ holds the one that ended: `savePodcastProgress` wrote that position onto the nex
 unless `trackKey(cur) === curId` and no load is running. The listen is closed synchronously at the
 change (`closeListen`), and only its request waits for the ladder's last rung: closed at the rung, a
 title skipped before it was charged to the one before and never reported (A heard 200 s, B skipped
-after 3 s, then C: reported as A 223 s; now A 200 s and B 3 s). A pause is followed as a TRANSITION (`notePodcastPause`), never as a `$:` on the
+after 3 s, then C: reported as A 223 s; now A 200 s and B 3 s). An episode LEFT in the middle
+(« Suivant », another title, an error) keeps its place the same way (`leaveLoadedEpisode`, read before
+`curId` moves; `podcastProgress.js#leaveEpisode`/`sendLeftEpisodes`): on the device at once, one POST
+behind the new title with the listen, nothing if the server already has it; it lost up to 15 s
+before (contract `playback/leave-episode`, replayed by the native core). A pause is followed as a TRANSITION (`notePodcastPause`), never as a `$:` on the
 store: that statement re-runs on every `$player` update, and a volume drag on a paused episode was
 25 forced POSTs (0 now). A load that was superseded is recognised by its token (`loadToken`,
 checked after every await), never by comparing track ids — a duplicate in the queue carries the

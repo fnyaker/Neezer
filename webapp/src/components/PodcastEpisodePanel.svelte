@@ -1,3 +1,7 @@
+<script context="module">
+  const transcriptPanelPart = () => import("./TranscriptPanel.svelte");
+</script>
+
 <script>
   import { onMount, tick } from "svelte";
   import { push } from "svelte-spa-router";
@@ -13,7 +17,7 @@
   import { failureCause } from "../lib/api.js";
   import { player, seekTo } from "../lib/stores.js";
   import ChapterList from "./ChapterList.svelte";
-  import TranscriptPanel from "./TranscriptPanel.svelte";
+  import LazyPart from "./LazyPart.svelte";
   import Icon from "./Icon.svelte";
   import { isAdmin } from "../lib/stores.js";
   import { CAN_ADMIN } from "../lib/remote/mode.js";
@@ -298,13 +302,16 @@
       {#if canTranscript && transcriptMounted}
         <div class="seg-panel" id="tp-transcript" role="tabpanel" bind:this={transcriptPanel} hidden={both ? view !== "transcript" : false}>
           {#key segToken}
-            <TranscriptPanel
-              {episode}
-              {position}
-              {isCurrent}
-              {initialPosition}
-              active={active && (!both || view === "transcript")}
-              onSeek={goTo}
+            <LazyPart
+              load={transcriptPanelPart}
+              props={{
+                episode,
+                position,
+                isCurrent,
+                initialPosition,
+                active: active && (!both || view === "transcript"),
+                onSeek: goTo,
+              }}
             />
           {/key}
         </div>

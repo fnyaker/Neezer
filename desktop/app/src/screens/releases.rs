@@ -897,8 +897,8 @@ impl Screen {
                     .text_size(rems(0.8125))
                     .text_color(theme::secondary(cx))
                     .child(
-                        "Les sorties récentes de vos artistes favoris, de ceux que vous \
-                         écoutez le plus et de quelques artistes très proches d'eux.",
+                        "Les sorties récentes de tes artistes favoris, de ceux que tu \
+                         écoutes le plus et de quelques artistes très proches d'eux.",
                     ),
             );
         if self.feed.ready().is_none() {
@@ -1186,7 +1186,7 @@ impl Screen {
             Phase::Ready(_) => card::empty(
                 IconName::Sparkles,
                 "Rien de neuf pour l'instant",
-                "Ajoutez des artistes à vos favoris : leurs prochaines sorties apparaîtront ici.",
+                "Ajoute des artistes à tes favoris : leurs prochaines sorties apparaîtront ici.",
                 cx,
                 Some(
                     button("releases-search", "Explorer", ButtonVariant::Primary, cx)

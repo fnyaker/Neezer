@@ -1,5 +1,10 @@
 package fr.neezer.mobile.feature.onboarding
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,7 +27,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -61,6 +64,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.Icon
@@ -68,6 +72,8 @@ import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
+import fr.neezer.mobile.designsystem.NzDur
+import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
@@ -150,7 +156,7 @@ fun OnboardingScreen(
     ) {
         Header(state = state, actions = actions)
         statusLine(state)
-        if (!state.online) OfflineBanner(account = state.step == OnboardingStep.ACCOUNT)
+        Unfold(visible = !state.online) { OfflineBanner(account = state.step == OnboardingStep.ACCOUNT) }
         // The step replaces in place (M7): the skeleton, the cause, the artists
         // and the account. The header and the status stay outside — they are the
         // screen's own bar, always painted.
@@ -245,9 +251,28 @@ private fun StepRail(account: Boolean) {
 
 @Composable
 private fun statusLine(state: OnboardingModel.State) {
-    val colors = Sillon.colors
     val text = state.status.orEmpty().ifBlank { state.notice.orEmpty() }
-    if (text.isEmpty()) return
+    // The words stay on the line while it folds.
+    var said by remember { mutableStateOf(text) }
+    if (text.isNotEmpty()) said = text
+    Unfold(visible = text.isNotEmpty()) { StatusText(said) }
+}
+
+/** A line that opens and folds its own room, so the page under it slides instead of jumping. */
+@Composable
+private fun Unfold(visible: Boolean, content: @Composable () -> Unit) {
+    val motion = Sillon.motion
+    val room = motion.tween<IntSize>(if (motion.moves) NzDur.Base else 0)
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(motion.fast()) + expandVertically(room, expandFrom = Alignment.Top),
+        exit = fadeOut(motion.tween(NzDur.Fast, NzEase.Exit)) + shrinkVertically(room, shrinkTowards = Alignment.Top),
+    ) { content() }
+}
+
+@Composable
+private fun StatusText(text: String) {
+    val colors = Sillon.colors
     Text(
         text = text,
         style = Sillon.type.labelSmall.copy(color = colors.acText),
@@ -277,7 +302,7 @@ private fun OfflineBanner(account: Boolean) {
             text = if (account) {
                 "Hors ligne : les liaisons et les imports ne peuvent pas partir pour l'instant."
             } else {
-                "Hors ligne : vos choix ne peuvent pas être enregistrés pour l'instant."
+                "Hors ligne : tes choix ne peuvent pas être enregistrés pour l'instant."
             },
             style = Sillon.type.bodySmall.copy(color = colors.dim),
         )
@@ -326,7 +351,7 @@ private fun ArtistsPane(state: OnboardingModel.State, actions: OnboardingActions
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
             ) {
                 Text(
-                    text = "Quels artistes écoutez-vous ?",
+                    text = "Quels artistes écoutes-tu ?",
                     style = Sillon.type.title.copy(color = colors.tx),
                     modifier = Modifier.semantics { heading() },
                 )
@@ -372,7 +397,7 @@ private fun ArtistsPane(state: OnboardingModel.State, actions: OnboardingActions
         if (state.searchNote != null) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
-                    text = "${state.searchNote}. Résultats de votre bibliothèque.",
+                    text = "${state.searchNote}. Résultats de ta bibliothèque.",
                     style = Sillon.type.labelSmall.copy(color = colors.dim),
                 )
             }
@@ -433,7 +458,7 @@ private fun ArtistsPane(state: OnboardingModel.State, actions: OnboardingActions
         if (state.endOfList && items.size > 6) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
-                    "Vous avez fait le tour des suggestions.",
+                    "Tu as fait le tour des suggestions.",
                     style = Sillon.type.labelSmall.copy(color = colors.dim),
                     modifier = Modifier.fillMaxWidth().padding(NzSpacing.m),
                     textAlign = TextAlign.Center,
@@ -494,8 +519,8 @@ private fun EmptyFeed(state: OnboardingModel.State, actions: OnboardingActions) 
             )
             if (state.canPass) {
                 Text(
-                    "En passant, vos recommandations resteront génériques au début. " +
-                        "Vous pourrez suivre des artistes plus tard.",
+                    "En passant, tes recommandations resteront génériques au début. " +
+                        "Tu pourras suivre des artistes plus tard.",
                     style = Sillon.type.bodySmall.copy(color = colors.dim),
                     textAlign = TextAlign.Center,
                 )
@@ -678,7 +703,7 @@ private fun AccountPane(state: OnboardingModel.State, actions: OnboardingActions
     ) {
         item {
             Text(
-                "Reliez ce que vous écoutez ailleurs",
+                "Relie ce que tu écoutes ailleurs",
                 style = Sillon.type.title.copy(color = colors.tx),
                 modifier = Modifier.semantics { heading() },
             )
@@ -861,7 +886,7 @@ private fun DeezerCard(
         state = state,
         actions = actions,
         secretLabel = "ARL Deezer",
-        secretPlaceholder = "Collez votre ARL",
+        secretPlaceholder = "Colle ton ARL",
         submitLabel = "Relier mon compte",
         busyLabel = "Connexion…",
     )

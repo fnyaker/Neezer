@@ -361,6 +361,9 @@ class FakePlaylistService(
      */
     var writeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
+    /** Holds the page's read on its way. */
+    var readGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     /**
      * The server's version of the list. With it set, a write sent from an older
      * read is a `409` — the core's own check (`playlist_save_*` send the version
@@ -433,6 +436,7 @@ class FakePlaylistService(
 
     override suspend fun playlist(id: String): PlaylistPage {
         note("playlist")
+        readGate?.await()
         failure?.let { throw it }
         return (page ?: error("no page")).also { heldVersion = it.meta.version }
     }

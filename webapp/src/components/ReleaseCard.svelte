@@ -67,6 +67,7 @@
       <li
         class="rc-row"
         tabindex="-1"
+        data-hold
         on:contextmenu={(e) => menu(e, t)}
       >
         <span class="rc-art">

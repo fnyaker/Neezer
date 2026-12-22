@@ -3,7 +3,6 @@ package fr.neezer.mobile.feature.settings
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.LaunchedEffect
@@ -18,11 +17,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
@@ -434,7 +430,7 @@ private fun AccountBlock(model: SettingsModel, state: SettingsModel.State, accou
         }
         if (account.kinds.isNotEmpty()) {
             Text(
-                text = if (account.isDefault) "Synchronisé chaque jour" else "Importé quand vous le demandez",
+                text = if (account.isDefault) "Synchronisé chaque jour" else "Importé quand tu le demandes",
                 style = Sillon.type.labelMono,
                 color = colors.dim,
             )
@@ -549,7 +545,7 @@ private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (arl.isEmpty()) {
-                            Text("ARL de votre session Deezer", style = Sillon.type.body, color = colors.dim)
+                            Text("ARL de ta session Deezer", style = Sillon.type.body, color = colors.dim)
                         }
                         BasicTextField(
                             value = arl,
@@ -561,7 +557,7 @@ private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
                             keyboardActions = nzKeyboardActions(link),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .semantics { contentDescription = "ARL de votre session Deezer" },
+                                .semantics { contentDescription = "ARL de ta session Deezer" },
                         )
                     }
                     NzButton(
@@ -1103,7 +1099,7 @@ private fun SpotifyAppBlock(model: SettingsModel, state: SettingsModel.State, sp
                     onClick = {
                         val manager = context.getSystemService(android.content.ClipboardManager::class.java)
                         if (manager == null) {
-                            fr.neezer.mobile.designsystem.NzToasts.show("Copie impossible — sélectionnez l'adresse")
+                            fr.neezer.mobile.designsystem.NzToasts.show("Copie impossible — sélectionne l'adresse")
                         } else {
                             manager.setPrimaryClip(android.content.ClipData.newPlainText("Spotify", uri))
                             fr.neezer.mobile.designsystem.NzToasts.show("Copié")
@@ -1113,7 +1109,7 @@ private fun SpotifyAppBlock(model: SettingsModel, state: SettingsModel.State, sp
                 )
             }
         }
-        if (moved) SpotifyWarning("Adresse non enregistrée : enregistrez à nouveau.")
+        if (moved) SpotifyWarning("Adresse non enregistrée : enregistre à nouveau.")
         if (plain) SpotifyWarning("Spotify exige https.")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Box(
@@ -1223,9 +1219,9 @@ private fun YoutubeConnectForm(model: SettingsModel, state: SettingsModel.State)
 
 /** `YoutubeConnect.svelte`'s three steps, in its words. */
 private val YOUTUBE_STEPS = listOf(
-    "Sur un ordinateur, ouvrez music.youtube.com connecté à votre compte.",
-    "Outils de développement (F12) → onglet Réseau, puis cliquez sur « Bibliothèque ».",
-    "Choisissez une requête browse (méthode POST) → En-têtes de la requête → copiez-les tous.",
+    "Sur un ordinateur, ouvre music.youtube.com, connecté à ton compte.",
+    "Outils de développement (F12) → onglet Réseau, puis clique sur « Bibliothèque ».",
+    "Choisis une requête browse (méthode POST) → En-têtes de la requête → copie-les tous.",
 )
 
 /** A Spotify client id is 32 hexadecimal characters (`services.py#spotify_app`). */
@@ -1404,7 +1400,7 @@ internal fun subjectsOf(grants: List<uniffi.nz_ffi.GrantData>, feature: String):
 private fun holderLine(account: AccessAccountData): String {
     if (account.server) return account.owner?.let { "Compte du serveur · tenu par $it" } ?: "Compte du serveur"
     return when {
-        account.mine -> "Votre compte"
+        account.mine -> "Ton compte"
         account.owner != null -> "Compte de ${account.owner}"
         else -> "Compte"
     }

@@ -39,6 +39,7 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzDangerInk
 import uniffi.nz_ffi.MenuEntry
 import uniffi.nz_ffi.MenuItem
 
@@ -97,8 +98,8 @@ fun TrackMenuSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
         ) {
-            // No title row: the web's phone sheet (`ContextMenu.svelte`) opens
-            // straight on its entries, under the finger that long-pressed the row.
+            // The title it acts on: a long press on a list of look-alikes left it unsaid.
+            MenuHead(title = state.row.title, artists = state.row.artists)
             state.entries.forEach { entry ->
                 when (entry) {
                     is MenuEntry.Divider -> MenuDivider()
@@ -110,6 +111,16 @@ fun TrackMenuSheet(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MenuHead(title: String, artists: String) {
+    Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = NzSpacing.s)) {
+        Text(title, style = Sillon.type.titleSmall, color = Sillon.colors.tx, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (artists.isNotEmpty()) {
+            Text(artists, style = Sillon.type.rowSub, color = Sillon.colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -147,7 +158,7 @@ private fun MenuItemRow(
         animationSpec = motion.displace(NzDur.Base, NzEase.Standard),
         label = "menu-chevron",
     )
-    val ink: Color = if (item.danger) colors.hrt else colors.tx
+    val ink: Color = if (item.danger) nzDangerInk() else colors.tx
     Row(
         modifier = Modifier
             .fillMaxWidth()

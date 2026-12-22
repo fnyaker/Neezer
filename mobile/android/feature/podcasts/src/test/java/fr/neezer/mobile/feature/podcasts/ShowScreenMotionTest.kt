@@ -111,7 +111,7 @@ class ShowScreenMotionTest {
                         isAdmin = false,
                         currentKey = null,
                         playing = false,
-                        positionS = 0.0,
+                        position = { 0.0 },
                     )
                 }
             }
@@ -184,7 +184,7 @@ class ShowScreenMotionTest {
     fun aRateLimitedSearchCountsDownThenOffersARetry() {
         state = initialState().copy(searchQuery = "maison", searchFailure = "refusé", searchRetryLeft = 12)
         host(NzMotionLevel.Off)
-        rule.onNodeWithText("Trop de recherches. Réessayez dans 12 s.").assertExists()
+        rule.onNodeWithText("Trop de recherches. Réessaie dans 12 s.").assertExists()
         rule.onNodeWithText("Réessayer").assertDoesNotExist()
         state = state.copy(searchRetryLeft = 0)
         rule.waitForIdle()

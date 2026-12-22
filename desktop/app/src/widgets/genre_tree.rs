@@ -401,7 +401,7 @@ pub fn view<V: Render>(
                 .p(rems(0.75))
                 .text_size(rems(0.75))
                 .text_color(theme::secondary(cx))
-                .child("Aucun genre : créez-en un, ou laissez le serveur semer le vocabulaire du moteur."),
+                .child("Aucun genre : crées-en un, ou laisse le serveur semer le vocabulaire du moteur."),
         );
     }
     for (index, row) in rows.iter().enumerate() {
@@ -562,7 +562,7 @@ pub fn view<V: Render>(
                     .text_size(rems(0.6875))
                     .text_color(theme::secondary(cx))
                     .child(
-                        "Ce genre a des sous-genres : supprimez-les d'abord, ou retirez leur lien.",
+                        "Ce genre a des sous-genres : supprime-les d'abord, ou retire leur lien.",
                     ),
             );
         }
@@ -572,7 +572,7 @@ pub fn view<V: Render>(
         let (title, hint, verb) = match editor {
             Editor::Create => (
                 "Nouveau genre",
-                "Le nom tel que vous l'écrivez : il devient une étiquette de la liste.",
+                "Le nom tel que tu l'écris : il devient une étiquette de la liste.",
                 "Créer",
             ),
             Editor::Rename => (

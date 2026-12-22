@@ -20,9 +20,10 @@
 //!   the server no longer knows answers `None` (nobody to restore, the setup
 //!   screen shows the login) instead of a scary sentence.
 //! - **Logout always succeeds locally.** Offline, the server cannot be told, so
-//!   the stored cookie is deleted and the client rebuilt: the next launch must
-//!   not sign the person back in (rule 2's "a button that seems to do nothing is
-//!   a bug", read the other way).
+//!   the stored cookie is deleted: the next launch must not sign the person back
+//!   in (rule 2's "a button that seems to do nothing is a bug", read the other
+//!   way). Online or not, the jar and the client end with the session
+//!   (`end_client`): an answer still flying carries the cookie again.
 
 use std::sync::Arc;
 
@@ -85,13 +86,22 @@ impl Core {
         }
         let api = self.api()?;
         if !api.has_session() {
+            // Another request heard the `401` and dropped the cookie.
+            if self.me().is_some() {
+                self.end_client();
+            }
             self.set_me(None);
             return Ok(None);
         }
         // A person read back from the device at launch is not a session THIS
         // launch established: a dead cookie then is "nobody", not an ending.
         let had_person = self.me_confirmed.load(std::sync::atomic::Ordering::SeqCst);
+        let asked_for = (self.jar(), self.origin());
         let answer = api.bytes(Lane::User, "/me").await;
+        if !Arc::ptr_eq(&asked_for.0, &self.jar()) || asked_for.1 != self.origin() {
+            // Signed out meanwhile (or another server): this answer names nobody.
+            return Ok(self.me());
+        }
         match answer {
             Ok(body) => {
                 self.meter().record(TAG_SESSION, body.len() as u64, 0);
@@ -138,14 +148,12 @@ impl Core {
             .api_snapshot()
             .map(|api| api.has_session())
             .unwrap_or(false);
-        let mut server_told = false;
         if self.is_online()
             && let Ok(api) = self.api()
         {
             match api.logout().await {
                 Ok(()) => {
                     self.meter().record(TAG_SESSION, 0, 0);
-                    server_told = true;
                 }
                 // A dead link is not a reason to keep the person signed in on
                 // this device: fall through to the local clear below.
@@ -157,9 +165,7 @@ impl Core {
                 }
             }
         }
-        if !server_told {
-            self.forget_session_locally();
-        }
+        self.end_client();
         self.set_me(None);
         if had_session {
             tracing::info!("logged out");
@@ -313,25 +319,20 @@ impl Core {
             // The shell draws from the first event it hears.
             self.account_leaves(Left::Expired);
             self.emit(SessionEvent::Ended(error.clone()));
+            // Another read's late `401` would drop the next session's cookie.
+            self.end_client();
             self.set_me(None);
         }
         error
     }
 
-    /// Drops the stored cookie and rebuilds the client — what an offline logout
-    /// owes the person (see the module note).
-    fn forget_session_locally(&self) {
-        let path = self.data_path("session.json");
-        match std::fs::remove_file(&path) {
-            Ok(()) => tracing::debug!("session file removed"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => tracing::warn!(%error, "the session file could not be removed"),
+    /// The session is over: its client and its jar are retired and the next
+    /// session starts on new ones, or an answer still on its way signed the
+    /// person back in, over whoever came next.
+    fn end_client(&self) {
+        if let Some(api) = self.api_snapshot() {
+            api.retire_session();
         }
-        self.replace_jar();
-    }
-
-    /// A fresh jar over the (now absent) file, and a client that uses it.
-    fn replace_jar(&self) {
         let jar = Arc::new(nz_api::SessionJar::at(self.data_path("session.json")));
         if let Some(origin) = self.origin()
             && let Ok(api) = self.build_api_with(&origin, jar.clone())
@@ -507,6 +508,97 @@ mod tests {
             core.restore().await.expect("restore")
         };
         assert!(restored.is_none(), "offline logout signed nobody back in");
+    }
+
+    /// The server signs its cookie on EVERY answer: one still on its way when the
+    /// person signed out put their session back in the jar and in the file, over
+    /// the next person's, and filed their accounts under that person's name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_answer_still_flying_never_undoes_a_logout() {
+        let bench = Bench::fake();
+        let dir = TempDir::new("late-answer");
+        let core = Arc::new(dir.core("test"));
+        core.set_server(&bench.base()).await.expect("set_server");
+        core.login("bench", "Bench1").await.expect("login");
+        let ada = core.me().expect("ada").user.id;
+        let mut held = crate::core::gate::hold(&bench.base(), "GET /api/me/accounts");
+        let flying = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.settings_accounts().await }
+        });
+        held.arrived().await;
+        let mut restoring = crate::core::gate::hold(&bench.base(), "GET /api/me");
+        let restored = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.restore().await }
+        });
+        restoring.arrived().await;
+
+        core.logout().await.expect("logout");
+        core.login("other", "Bench1").await.expect("another person");
+        let bob = core.me().expect("bob").user.id;
+        assert_ne!(ada, bob);
+        held.release();
+        restoring.release();
+        let late = flying.await.expect("the read ends");
+        let who = restored.await.expect("the restore ends").expect("no error");
+
+        assert_eq!(who.map(|me| me.user.id), Some(bob.clone()));
+        assert_eq!(core.me().map(|me| me.user.id), Some(bob.clone()));
+        assert!(late.is_err(), "ada's accounts are not bob's: {late:?}");
+        assert!(core.cached_settings_accounts().is_none());
+        // What the server hears from now on, and after a restart.
+        let again = dir.core("test");
+        let me = again.restore().await.expect("restore").expect("bob");
+        assert_eq!(me.user.id, bob);
+
+        // Nobody comes next: nobody is signed in.
+        let mut held = crate::core::gate::hold(&bench.base(), "GET /api/me/accounts");
+        let flying = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.settings_accounts().await }
+        });
+        held.arrived().await;
+        core.logout().await.expect("logout");
+        held.release();
+        let _ = flying.await;
+        assert!(!core.has_session());
+        assert!(dir.core("test").restore().await.expect("restore").is_none());
+    }
+
+    /// Everything the device keeps is named after its account: the next person
+    /// reads none of it, and the first finds it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_next_person_reads_nothing_of_the_last_one() {
+        let bench = Bench::fake();
+        let dir = TempDir::new("two-people");
+        let core = dir.core("test");
+        core.set_server(&bench.base()).await.expect("set_server");
+        core.login("bench", "Bench1").await.expect("login");
+        core.note_search("Ascenseur");
+        let mut heard = nz_player::Entry::new("t1");
+        heard.title = "Titre".to_owned();
+        heard.album = Some(nz_player::EntryAlbum {
+            id: Some("al1".to_owned()),
+            title: "Album".to_owned(),
+            ..Default::default()
+        });
+        core.note_recent(&heard);
+        core.settings_accounts().await.expect("accounts");
+        assert_eq!(core.recent_searches(), vec!["Ascenseur".to_owned()]);
+        assert_eq!(core.recent_tracks().len(), 1);
+
+        core.logout().await.expect("logout");
+        assert!(core.recent_searches().is_empty());
+        core.login("other", "Bench1").await.expect("another person");
+        assert!(core.recent_searches().is_empty());
+        assert!(core.recent_tracks().is_empty());
+        assert!(core.cached_settings_accounts().is_none());
+
+        core.logout().await.expect("logout");
+        core.login("bench", "Bench1").await.expect("ada again");
+        assert_eq!(core.recent_searches(), vec!["Ascenseur".to_owned()]);
+        assert!(core.cached_settings_accounts().is_some());
     }
 
     /// A `401` on a session this core already established fires

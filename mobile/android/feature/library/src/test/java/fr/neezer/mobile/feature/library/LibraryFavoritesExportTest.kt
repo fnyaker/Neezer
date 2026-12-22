@@ -11,6 +11,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.feature.playlist.ExportModel
@@ -101,21 +103,23 @@ class LibraryFavoritesExportTest {
     @Test
     fun theToolbarHasExportAndTheDownload() {
         rule.setContent { Host() }
-        listOf("Tout lire", "Mélanger", "Exporter", "Télécharger").forEach { label ->
+        rule.onNode(hasText("Tout lire") and hasClickAction()).assertIsDisplayed()
+        rule.onNodeWithContentDescription("Télécharger les favoris").assertIsDisplayed()
+        rule.onNodeWithContentDescription(MORE).performClick()
+        listOf("Exporter", "Archiver sur le serveur").forEach { label ->
             rule.onNode(hasText(label) and hasClickAction()).assertIsDisplayed()
         }
-        // The server's archive, the web's icon button beside the sort.
-        rule.onNodeWithContentDescription("Télécharger la liste").assertIsDisplayed()
     }
 
     @Test
     fun exportOpensTheSheetWithoutTheLinkTab() {
         rule.setContent { Host() }
+        rule.onNodeWithContentDescription(MORE).performClick()
         rule.onNode(hasText("Exporter") and hasClickAction()).performClick()
         rule.waitForIdle()
 
         // The sheet, on the favourites.
-        rule.onNodeWithText("Vos favoris — « Favoris »").assertIsDisplayed()
+        rule.onNodeWithText("Tes favoris — « Favoris »").assertIsDisplayed()
         listOf("Service", "Audio", "Liste").forEach { tab ->
             rule.onNodeWithText(tab).assertIsDisplayed()
         }
@@ -147,38 +151,41 @@ class LibraryFavoritesExportTest {
     }
 
     /**
-     * The four pills at 360 dp and at 1.3: every label whole (no « … »), every
-     * pill inside the page's 320 dp. Measured, printed, asserted.
+     * One line at 360 dp, at 1.0, 1.3 and 2.0: every action inside the page, every
+     * word whole (« Mélanger » becomes its glyph when it does not fit). Four pills
+     * on two rows, then a third row for the sort, before.
      */
     @Test
-    @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 1.3f)
-    fun theRowNeverTruncatesAt360At130Percent() = noTruncation()
+    fun oneLineAt360() = oneLine(1)
 
     @Test
-    fun theRowNeverTruncatesAt360() = noTruncation()
+    @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 1.3f)
+    fun oneLineAt360At130Percent() = oneLine(1)
 
-    private fun noTruncation() {
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 2f)
+    fun atMostTwoLinesAt200Percent() = oneLine(2)
+
+    private fun oneLine(lines: Int) {
         rule.setContent { Host() }
         rule.waitForIdle()
         val row = rule.onNodeWithTag(FAVORITES_ACTIONS_TAG).getUnclippedBoundsInRoot()
-        listOf("Tout lire", "Mélanger", "Exporter", "Télécharger").forEach { label ->
-            val text = rule.onNode(hasText(label), useUnmergedTree = true)
-            // The width the label needs on one line, against the width it got.
-            // (The layout's own `didOverflowWidth` is not the frame's: FlowRow's
-            // intrinsic pass leaves its last, narrowest layout in the cache.)
-            val needed = text.layout().multiParagraph.intrinsics.maxIntrinsicWidth
-            val bounds = text.getUnclippedBoundsInRoot()
-            val got = (bounds.right - bounds.left).value * rule.density.density
-            println("MEASURE d2b text « $label »: needs=${needed}px got=${got}px")
-            assertTrue("« $label » is cut ($got px for $needed px)", got + 1f >= needed)
-            val pill = rule.onNode(hasText(label) and hasClickAction()).getUnclippedBoundsInRoot()
-            println(
-                "MEASURE d2b favoris: « $label » left=${pill.left.value}dp right=${pill.right.value}dp " +
-                    "top=${pill.top.value}dp row=${row.left.value}..${row.right.value}dp",
-            )
-            assertTrue("« $label » stays in the row", pill.right.value <= row.right.value + 0.5f)
-            assertTrue("« $label » stays in the row", pill.left.value >= row.left.value - 0.5f)
+        println("MEASURE n21 favoris: ligne de ${(row.bottom - row.top).value} dp à ${rule.density.fontScale}")
+        val text = rule.onNode(hasText("Tout lire"), useUnmergedTree = true)
+        val needed = text.layout().multiParagraph.intrinsics.maxIntrinsicWidth
+        val got = text.getUnclippedBoundsInRoot().let { (it.right - it.left).value * rule.density.density }
+        assertTrue("« Tout lire » is cut ($got px for $needed px)", got + 1f >= needed)
+        val acts = listOf(
+            rule.onNode(hasText("Tout lire") and hasClickAction()),
+            rule.onNode((hasText("Mélanger") or hasContentDescription("Mélanger")) and hasClickAction()),
+            rule.onNodeWithContentDescription("Télécharger les favoris"),
+            rule.onNodeWithContentDescription(MORE),
+        ).map { it.getUnclippedBoundsInRoot() }
+        acts.forEach {
+            assertTrue("$it leaves $row", it.right <= row.right + 0.5.dp && it.left >= row.left - 0.5.dp)
         }
+        val rows = acts.map { ((it.top + it.bottom).value / 2).toInt() }.distinct().size
+        assertTrue("$rows lines", rows <= lines)
     }
 
     private fun SemanticsNodeInteraction.layout(): TextLayoutResult {
@@ -188,6 +195,8 @@ class LibraryFavoritesExportTest {
         return results.single()
     }
 }
+
+private const val MORE = "Plus d'actions : exporter, archiver"
 
 /** The export port, answering at once and recording what the sheet asked. */
 internal class FakeExportService : ExportService {

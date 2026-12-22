@@ -32,6 +32,8 @@ pub enum Item {
     Queue,
     Like,
     Dislike,
+    /// The way back, on a title already set aside.
+    Undislike,
     Radio,
     Credits,
     GoAlbum,
@@ -56,7 +58,8 @@ impl Item {
             Item::PlayNext => "Lire ensuite",
             Item::Queue => "Ajouter à la file",
             Item::Like => "Aimer",
-            Item::Dislike => "Écarter",
+            Item::Dislike => "Je n'aime pas",
+            Item::Undislike => "Retirer de « Je n'aime pas »",
             Item::Radio => "Radio du titre",
             Item::Credits => "Crédits du titre",
             Item::GoAlbum => "Aller à l'album",
@@ -75,7 +78,7 @@ impl Item {
             Item::PlayNext => IconName::SkipForward,
             Item::Queue => IconName::ListMusic,
             Item::Like => IconName::Star,
-            Item::Dislike => IconName::Close,
+            Item::Dislike | Item::Undislike => IconName::ThumbsDown,
             Item::Radio => IconName::Sparkles,
             Item::Credits => IconName::Info,
             Item::GoAlbum => IconName::Disc3,
@@ -96,7 +99,7 @@ impl Item {
             Item::PlayNext => Some("Maj+Entrée"),
             Item::Queue => Some("a"),
             Item::Like => Some("l"),
-            Item::Dislike => Some("d"),
+            Item::Dislike | Item::Undislike => Some("d"),
             Item::Download => Some("t"),
             Item::RetryDownload => Some("Maj+T"),
             Item::CancelDownload => Some("Maj+T"),
@@ -156,11 +159,20 @@ impl Download {
 /// téléchargement ». A caller that cannot tell a row's state passes
 /// [`Download::Idle`] — the menu then offers the verb, which the store makes a
 /// no-op for a track it already published.
-pub fn track_items(has_album: bool, has_artist: bool, download: Download) -> Vec<Item> {
+pub fn track_items(
+    has_album: bool,
+    has_artist: bool,
+    disliked: bool,
+    download: Download,
+) -> Vec<Item> {
     let mut items = vec![Item::Play, Item::PlayNext, Item::Queue];
     items.push(Item::Radio);
     items.push(Item::Like);
-    items.push(Item::Dislike);
+    items.push(if disliked {
+        Item::Undislike
+    } else {
+        Item::Dislike
+    });
     items.push(Item::Credits);
     if has_album {
         items.push(Item::GoAlbum);

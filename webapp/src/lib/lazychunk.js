@@ -28,6 +28,29 @@ export function retryPlan(failedRetries, online = true) {
   return online && failedRetries >= 1 ? "reload" : "import";
 }
 
+/** The one sentence for a sheet or a part whose code did not arrive. */
+export function lazyFailure(online = navigator.onLine !== false) {
+  return `Ouverture impossible : ${online ? "le code de cet écran n'a pas pu être téléchargé" : "tu es hors ligne"}`;
+}
+
+/**
+ * Load the parts nobody has opened yet, one after the other, each in an idle
+ * moment, so a first opening is immediate. Only from the service worker's cache:
+ * it holds every file of the build already, and a page it does not serve yet
+ * must not spend the link on this (a title may be tapped meanwhile). A failure
+ * is nobody's business: the opening will ask again and say it.
+ */
+export function warmChunks(loads, { delay = 6000, win = window } = {}) {
+  if (!win.navigator?.serviceWorker?.controller) return;
+  const idle = win.requestIdleCallback ? (f) => win.requestIdleCallback(f) : (f) => win.setTimeout(f, 300);
+  const queue = [...loads];
+  const next = () => {
+    const load = queue.shift();
+    if (load) idle(() => load().catch(() => {}).finally(next));
+  };
+  win.setTimeout(next, delay);
+}
+
 // The failure of the route being rendered, handed from the loader to the
 // component that shows it (routes/ChunkFailed.svelte reads it once, on mount).
 let pending = null;

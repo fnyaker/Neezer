@@ -98,10 +98,13 @@
   } from "../lib/ladder.js";
   import { watchElement, needLink } from "../lib/netyield.js";
   import { trackKey, trackRef } from "../lib/trackkey.js";
+  import { activeOwner } from "../lib/account.js";
   import {
     getEpisodeProgress,
     saveEpisodeProgress,
     markEpisodeFinished,
+    leaveEpisode,
+    sendLeftEpisodes,
   } from "../lib/podcastProgress.js";
   import { bindPartySource, partyPoke, partyHost } from "../lib/party/hostbridge.js";
   import { sleepFade, sleepStopsAtTrackEnd, finishSleepAtTrackEnd } from "../lib/sleep.js";
@@ -762,6 +765,7 @@
     closeListen(nextId);
     const due = pendingListens;
     pendingListens = [];
+    sendLeftEpisodes(); // same turn: behind the title chosen
     for (const l of due) {
       noteSession(get(player), l.id, l.listened);
       if (l.context && l.context.kind === "flow") flowHeard(l.id, l.listened);
@@ -875,6 +879,23 @@
     saveEpisodeProgress(trackKey(cur), trackTime(), d, force);
   }
 
+  // The episode the element carries, from its source to the next change of
+  // title: `current` is already the next one when the change is noticed.
+  let loadedEpisode = null;
+  // Leaving it in the middle keeps its place (« Suivant », another title, an
+  // error). `advanced`: the Android app went on by itself, the episode is over
+  // and its element already carries the next title.
+  function leaveLoadedEpisode(nextId, advanced) {
+    const ep = loadedEpisode;
+    loadedEpisode = null;
+    if (!ep || ep.id === nextId || advanced || !audio || audio.ended) return;
+    if (ep.owner !== activeOwner()) return; // the account changed under it
+    // An element emptied by an error or chasing a seek reads 0 (or the old place).
+    const at = chasing || audio.currentTime < 0.25 ? lastKnownTime : trackTime();
+    const own = audioOffset > 0.05 || !isFinite(audio.duration) ? 0 : audio.duration;
+    leaveEpisode(ep.id, at, own || ep.duration);
+  }
+
   // Seek requests from other views (e.g. the immersive player). Routed through
   // performSeek so non-seekable live streams are chased instead of reset to 0.
   $: if (audio && $seekTo != null) {
@@ -905,6 +926,7 @@
     // The head's hand-over would go on loading `?start=` on the idle element.
     cancelHeadHandover();
     curIsHead = false;
+    leaveLoadedEpisode(null, false); // the queue emptied under it
     flushListen(null); // playback stops here: report the last title
     cancelRecovery();
     cancelSwitch();
@@ -1250,6 +1272,7 @@
     const adopt =
       adoptKey !== null && adoptKey === trackKey(track) && isNativeEl(audio) && !stale(audio)
       && audio.advancedKey === adoptKey;
+    const advanced = adoptKey !== null;
     adoptKey = null;
     let resumeAt = 0;
     if (adopt) {
@@ -1268,6 +1291,7 @@
       const e = edgesFor(track);
       if (e && e.start > 0.25) resumeAt = e.start;
     }
+    leaveLoadedEpisode(trackKey(track), advanced);
     curId = trackKey(track);
     audioOffset = 0;
     closeListen(trackRef(track)); // the outgoing title's play time stops HERE
@@ -1360,6 +1384,9 @@
     curIsBlob = src.blob;
     curIsHead = !!src.head;
     curPodcast = !!track.podcast;
+    loadedEpisode = track.podcast
+      ? { id: trackKey(track), duration: track.duration || 0, owner: activeOwner() }
+      : null;
     // A track change is where the processed path is tried again after a
     // measured fault, once its retry is due (lib/audio/output.js): the source
     // is being replaced anyway, so routing the element now is inaudible, and

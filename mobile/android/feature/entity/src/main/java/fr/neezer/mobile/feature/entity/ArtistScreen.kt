@@ -1,7 +1,6 @@
 package fr.neezer.mobile.feature.entity
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -14,11 +13,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,17 +27,21 @@ import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.LoadFailed
+import fr.neezer.mobile.designsystem.NzActionLine
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzItemSpecs
+import fr.neezer.mobile.designsystem.NzSecondAct
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzPaneEnter
+import fr.neezer.mobile.designsystem.nzSideScroll
+import fr.neezer.mobile.designsystem.rememberNzListPlace
 import fr.neezer.mobile.designsystem.rememberPaneEnter
 import uniffi.nz_ffi.AlbumCardData
 import uniffi.nz_ffi.ArtistData
@@ -153,8 +154,6 @@ fun ArtistScreen(
     state: ArtistModel.State,
     actions: ArtistActions,
     modifier: Modifier = Modifier,
-    /** The playing track's key, when the shell knows it (MB11 feeds it). */
-    playingKey: String? = null,
 ) {
     val colors = Sillon.colors
     // The page's body is one pane (D2): its key is the TAB and the phase, so a tab
@@ -188,18 +187,22 @@ fun ArtistScreen(
             return@BoxWithConstraints
         }
 
-        val listState = rememberLazyListState()
+        // A tab is a new pane: it starts at its top, instead of wherever the previous
+        // one was scrolled to. The page that comes BACK on its tab keeps its place.
+        val listState = rememberNzListPlace(
+            tab = state.tab.name,
+            ready = state.data != null && when (state.tab) {
+                ArtistTab.Overview -> true
+                ArtistTab.Tracks -> state.trackSource != null
+                ArtistTab.Credits -> state.creditsSource != null
+            },
+        )
         val tracksWindow = state.trackSource?.let { source ->
             remember(source, state.id) { windowFor(source) }
         }
         val creditsWindow = state.creditsSource?.let { source ->
             remember(source, state.id) { windowFor(source) }
         }
-
-        // A tab is a new pane: land at its top instead of wherever the previous
-        // one was scrolled to (a 300-row overview would otherwise drop the
-        // person mid-list). The band scrolls away with it, like the SPA's page.
-        LaunchedEffect(state.tab) { listState.scrollToItem(0) }
 
         val rowOffset = if (state.tab == ArtistTab.Overview) 0 else 2
         if (state.tab == ArtistTab.Tracks) {
@@ -239,9 +242,9 @@ fun ArtistScreen(
                 return@LazyColumn
             }
             when (state.tab) {
-                ArtistTab.Overview -> artistOverview(state, actions, columns, tileSize, playingKey, enter)
-                ArtistTab.Tracks -> artistTracks(state, actions, tracksWindow, playingKey, enter, specs)
-                ArtistTab.Credits -> artistCredits(state, actions, creditsWindow, playingKey, enter, specs)
+                ArtistTab.Overview -> artistOverview(state, actions, columns, tileSize, enter)
+                ArtistTab.Tracks -> artistTracks(state, actions, tracksWindow, enter, specs)
+                ArtistTab.Credits -> artistCredits(state, actions, creditsWindow, enter, specs)
             }
         }
     }
@@ -286,34 +289,50 @@ private fun ArtistBand(
                     style = if (wide) Sillon.type.display else Sillon.type.displaySmall,
                     color = colors.tx,
                 )
-                ActionRow(modifier = Modifier.padding(top = 2.dp)) {
-                    NzButton(
-                        text = "Lire",
-                        onClick = actions.playTopAll,
-                        glyph = NzGlyph.Play,
-                        enabled = data.top.isNotEmpty(),
-                    )
-                    NzButton(
-                        text = "Radio",
-                        onClick = actions.radio,
-                        glyph = NzGlyph.Radio,
-                        kind = NzButtonKind.Secondary,
-                        enabled = !state.radioBusy,
-                    )
-                    HeartButton(
-                        favorite = state.isFavorite,
-                        followed = true,
-                        onClick = actions.favorite,
-                    )
-                    actions.tagGenre?.let { TagGenreButton("Donner un genre à l'artiste", it) }
-                    actions.menu?.let {
-                        NzIconButton(glyph = NzGlyph.More, contentDescription = "Plus d'actions", onClick = it, outlined = true)
-                    }
-                }
+                if (wide) ArtistActionLine(state, data, actions)
             }
         }
     }
     Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
+    // On a phone the column beside the portrait is 200 dp wide: the actions take
+    // the page's width under the band, on one line, as the album's do.
+    if (!wide) {
+        ArtistActionLine(
+            state,
+            data,
+            actions,
+            Modifier.padding(start = NzSpacing.pageX, end = NzSpacing.pageX, top = NzSpacing.l),
+        )
+    }
+}
+
+/** « Lire », « Radio », the heart, an administrator's tag, and « … ». */
+@Composable
+private fun ArtistActionLine(
+    state: ArtistModel.State,
+    data: ArtistData,
+    actions: ArtistActions,
+    modifier: Modifier = Modifier,
+) {
+    NzActionLine(
+        modifier = modifier,
+        play = {
+            NzButton(
+                text = "Lire",
+                onClick = actions.playTopAll,
+                glyph = NzGlyph.Play,
+                enabled = data.top.isNotEmpty(),
+            )
+        },
+        second = NzSecondAct("Radio", NzGlyph.Radio, actions.radio, enabled = !state.radioBusy),
+        icons = {
+            HeartButton(favorite = state.isFavorite, followed = true, onClick = actions.favorite)
+            actions.tagGenre?.let { TagGenreButton("Donner un genre à l'artiste", it) }
+        },
+        more = actions.menu?.let { open ->
+            { NzIconButton(glyph = NzGlyph.More, contentDescription = "Plus d'actions", onClick = open, outlined = true) }
+        },
+    )
 }
 
 /** The tag of both entity pages (`Album.svelte`'s `btn-icon` « tag »). */
@@ -399,7 +418,6 @@ private fun LazyListScope.artistOverview(
     actions: ArtistActions,
     columns: Int,
     tileSize: Dp,
-    playingKey: String?,
     enter: Modifier,
 ) {
     val data = state.data ?: return
@@ -431,7 +449,6 @@ private fun LazyListScope.artistOverview(
             EntityTrackRow(
                 row = row,
                 number = index + 1,
-                playing = playingKey == row.key,
                 onClick = { actions.playTop(row) },
                 onMore = { actions.more(row) },
                 onAdd = actions.add?.let { add -> { add(row) } },
@@ -533,7 +550,6 @@ private fun LazyListScope.artistTracks(
     state: ArtistModel.State,
     actions: ArtistActions,
     window: fr.neezer.mobile.designsystem.ListWindow?,
-    playingKey: String?,
     enter: Modifier,
     specs: NzItemSpecs,
 ) {
@@ -603,7 +619,6 @@ private fun LazyListScope.artistTracks(
             EntityTrackRow(
                 row = row,
                 number = index + 1,
-                playing = playingKey == row.key,
                 onClick = { actions.playTrack(row) },
                 onMore = { actions.more(row) },
                 onAdd = actions.add?.let { add -> { add(row) } },
@@ -619,7 +634,6 @@ private fun LazyListScope.artistCredits(
     state: ArtistModel.State,
     actions: ArtistActions,
     window: fr.neezer.mobile.designsystem.ListWindow?,
-    playingKey: String?,
     enter: Modifier,
     specs: NzItemSpecs,
 ) {
@@ -673,7 +687,6 @@ private fun LazyListScope.artistCredits(
         } else {
             EntityTrackRow(
                 row = row,
-                playing = playingKey == row.key,
                 onClick = { actions.playFromCredits(row) },
                 onMore = { actions.more(row) },
                 onAdd = actions.add?.let { add -> { add(row) } },
@@ -717,7 +730,7 @@ internal fun PersonCreditsBar(
         }
         if (page.roles.size > 1) {
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                modifier = Modifier.nzSideScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
             ) {
                 RoleChip(

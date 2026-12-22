@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -259,12 +260,9 @@ internal fun RoleChip(
         modifier = Modifier
             .clip(RoundedCornerShape(NzRadius.pill))
             .background(if (selected) colors.tx else colors.s2)
-            .clickable(role = Role.Tab, onClick = onClick)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s)
-            .semantics {
-                role = Role.Tab
-                contentDescription = "$label, ${titresLabel(count)}"
-            },
+            .semantics { contentDescription = "$label, ${titresLabel(count)}" },
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -292,8 +292,8 @@ class FakePodcastService(
         calls += "startTranscript:$episodeId:$force"
         if (startFailures.isNotEmpty()) throw startFailures.removeAt(0)
         queueRoom?.let { room ->
-            // The server's 503 has no `Retry-After`: it crosses with its code.
-            if (room == 0) throw uniffi.nz_ffi.NzException.Server(503u, "queue_full")
+            // The server's 503 says `retry_in: 60`: it crosses as its own failure.
+            if (room == 0) throw uniffi.nz_ffi.NzException.QueueFull(60u)
             queueRoom = room - 1
         }
     }

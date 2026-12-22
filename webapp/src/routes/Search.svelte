@@ -1,3 +1,7 @@
+<script context="module">
+  const explorerStyles = () => import("../components/ExplorerStyles.svelte");
+</script>
+
 <script>
   // Explorer (the screen the nav used to call "Rechercher"). DESIGN §6: a title, the
   // sources a search reaches, the searches this device remembers, and the style
@@ -19,7 +23,7 @@
   import Skeleton from "../components/Skeleton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import Icon from "../components/Icon.svelte";
-  import ExplorerStyles from "../components/ExplorerStyles.svelte";
+  import LazyPart from "../components/LazyPart.svelte";
   import { fallbackSources, mainSource, iconOf } from "../lib/sources.js";
   import { access } from "../lib/access.js";
   import { playlistLink, pageLink, importRoute } from "../lib/linkimport.js";
@@ -868,6 +872,7 @@
           {#each recent as term (term)}
             <button
               class="chip"
+              data-hold
               on:click={() => useRecent(term)}
               on:contextmenu={(e) => recentMenu(e, term)}
               on:keydown={(e) => menuKey(e, (ev) => recentMenu(ev, term))}
@@ -879,7 +884,7 @@
       </section>
     {/if}
     {#if scope !== "podcasts"}
-      <ExplorerStyles />
+      <LazyPart load={explorerStyles} />
     {/if}
   </div>
 {/if}

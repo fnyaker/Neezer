@@ -421,12 +421,16 @@ impl Core {
     /// `Settings.svelte#loadSettings` + `#refreshDeezerStatus` fire them.
     pub async fn admin_server_card(&self) -> Result<ServerCardView, CoreError> {
         let api = self.admin_api()?;
+        let mark = self.edits().mark("admin.server", "");
         let before = wire::totals(&api);
         let answer = wire::fetch_server_settings(&api).await;
         self.note_admin_traffic(&api, before);
         let server = answer?;
+        // The quota saved while this read flew: the answer is older than it.
         wire::Snapshot::write(self, |snapshot| {
-            snapshot.server = Some(server.clone());
+            if self.edits().settled(&mark) || snapshot.server.is_none() {
+                snapshot.server = Some(server.clone());
+            }
         });
         self.admin_deezer_status(&server, false).await
     }
@@ -450,19 +454,32 @@ impl Core {
         force: bool,
     ) -> Result<ServerCardView, CoreError> {
         let api = self.admin_api()?;
+        // The server's cached verdict yields to a « Tester » run since.
+        let tested = (!force).then(|| self.edits().mark("admin.deezer", ""));
+        let _test = force.then(|| self.edits().begin("admin.deezer", ""));
         let before = wire::totals(&api);
         let answer = wire::fetch_deezer_status(&api, force).await;
         self.note_admin_traffic(&api, before);
-        let status = answer?;
+        let mut status = answer?;
+        let mut server = server.clone();
         wire::Snapshot::write(self, |snapshot| {
-            snapshot.deezer = Some(status.clone());
+            let late = tested.is_some_and(|mark| !self.edits().settled(&mark));
+            match &snapshot.deezer {
+                Some(kept) if late => status = kept.clone(),
+                _ => snapshot.deezer = Some(status.clone()),
+            }
+            // The card as it is NOW: the quota may have been saved meanwhile.
+            if let Some(kept) = &snapshot.server {
+                server = kept.clone();
+            }
         });
-        Ok(ServerCardView::of(server, Some(&status)))
+        Ok(ServerCardView::of(&server, Some(&status)))
     }
 
     /// `POST /api/settings` with `{upload_quota_gb}` — the cap on what a
     /// non-admin may upload, in GB, 0 for no limit.
     pub async fn admin_save_quota(&self, gb: f64) -> Result<ServerCardView, CoreError> {
+        let _edit = self.edits().begin("admin.server", "");
         let gb = gb.clamp(0.0, 1_000_000.0);
         let api = self.admin_api()?;
         let before = wire::totals(&api);
@@ -1632,6 +1649,32 @@ mod tests {
         held.release();
         assert!(!poll.await.expect("no panic").expect("the job").running);
         assert!(!core.cached_admin_analysis().expect("the copy").running);
+    }
+
+    /// The card's two reads, each held while the quota is saved: neither brings
+    /// the old quota back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_card_in_flight_never_undoes_a_saved_quota() {
+        for route in ["GET /api/settings", "GET /api/deezer/status"] {
+            let (server, _dir, core) = testing::configured().await;
+            let core = std::sync::Arc::new(core);
+            core.admin_server_card().await.expect("the copy");
+            let mut held = crate::core::gate::hold(&server.base(), route);
+            let reading = tokio::spawn({
+                let core = std::sync::Arc::clone(&core);
+                async move { core.admin_server_card().await }
+            });
+            held.arrived().await;
+            core.admin_save_quota(40.0).await.expect("saved");
+            held.release();
+            let painted = reading.await.expect("no panic").expect("the card");
+            let kept = core.cached_admin_server_card().expect("the copy");
+            assert_eq!(
+                (painted.upload_quota_gb, kept.upload_quota_gb),
+                (40.0, 40.0),
+                "{route}"
+            );
+        }
     }
 
     /// The analysis job's `paused` is a WORD on the wire and a boolean in the

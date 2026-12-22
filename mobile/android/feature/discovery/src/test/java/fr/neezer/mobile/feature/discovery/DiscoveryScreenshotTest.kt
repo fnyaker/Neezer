@@ -271,7 +271,7 @@ class DiscoveryGoldenTest {
                 }
             }
         }
-        rule.composeRule.onNodeWithText("Votre historique d'écoute est encore vide.").assertExists()
+        rule.composeRule.onNodeWithText("Ton historique d'écoute est encore vide.").assertExists()
         rule.composeRule.onNodeWithText("apparaîtront ici", substring = true).assertDoesNotExist()
     }
 }

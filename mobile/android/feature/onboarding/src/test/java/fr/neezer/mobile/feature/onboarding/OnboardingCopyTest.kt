@@ -27,15 +27,15 @@ class OnboardingCopyTest {
     @Test
     fun the_finish_messages_say_why() {
         assertEquals(
-            "Choisissez au moins un artiste pour terminer.",
+            "Choisis au moins un artiste pour terminer.",
             OnboardingCopy.finishMessage(FinishBlock.MIN),
         )
         assertEquals(
-            "Hors ligne : reconnectez-vous pour terminer.",
+            "Hors ligne : reconnecte-toi pour terminer.",
             OnboardingCopy.finishMessage(FinishBlock.OFFLINE),
         )
         assertEquals(
-            "Enregistrement de vos choix…",
+            "Enregistrement de tes choix…",
             OnboardingCopy.finishMessage(FinishBlock.PENDING),
         )
         assertEquals("", OnboardingCopy.finishMessage(null))
@@ -75,7 +75,7 @@ class OnboardingCopyTest {
         assertEquals("Recherche des titres : 42 sur 118", matching.label)
         assertEquals(35, matching.percent)
         assertEquals(
-            "Ajout à votre bibliothèque…",
+            "Ajout à ta bibliothèque…",
             OnboardingCopy.importProgress(OnboardingFixtures.job(state = ImportState.SAVING)).label,
         )
         val done = OnboardingCopy.importProgress(
@@ -159,7 +159,7 @@ class OnboardingCopyTest {
             )!!.text,
         )
         assertEquals(
-            "Votre compte n'a pas accès à ce service.",
+            "Ton compte n'a pas accès à ce service.",
             OnboardingCopy.youtubeState(OnboardingFixtures.provider(denied = true))!!.text,
         )
         assertEquals(

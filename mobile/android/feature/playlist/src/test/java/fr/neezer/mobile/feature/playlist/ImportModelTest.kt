@@ -232,7 +232,7 @@ class ImportModelTest {
         at(120_000)
         assertEquals(1, service.polls())
         assertNull(model.state.value.job)
-        assertEquals("Cet import a expiré : relancez-le.", model.state.value.failure)
+        assertEquals("Cet import a expiré : relance-le.", model.state.value.failure)
         scope.cancel()
     }
 

@@ -10,6 +10,7 @@
   // the tracks kept are tagged (/genre/bulk).
   //
   // Admin-only, like every write in the studio.
+  import { counted, formatCount } from "../lib/format.js";
   import { trackRef } from "../lib/trackkey.js";
   import { filterField } from "../lib/fieldkeys.js";
   import { sheet, veil } from "../lib/motion.js";
@@ -146,7 +147,7 @@
     const { id, name } = tag;
     try {
       const res = await api.genreBulk(selected.map(key), id);
-      toasts.push(`${res.applied} titre${res.applied > 1 ? "s" : ""} étiqueté${res.applied > 1 ? "s" : ""} ${name}`);
+      toasts.push(`${counted(res.applied, "titre")} étiqueté${res.applied > 1 ? "s" : ""} ${name}`);
       if (mine === $genreBulkSheet) closeGenreBulk();
     } catch (e) {
       toasts.push(e?.message || "Étiquetage impossible", "error");
@@ -219,19 +220,19 @@
           {:else}
             {@const c = preview.counts}
             <p>
-              <strong>{c.tracks}</strong> titre{c.tracks > 1 ? "s" : ""} dans la bibliothèque{#if c.same}, dont {c.same} déjà {tag.name}{/if}.
+              <strong>{formatCount(c.tracks)}</strong> titre{c.tracks > 1 ? "s" : ""} dans la bibliothèque{#if c.same}, dont {c.same} déjà {tag.name}{/if}.
               {#if c.other_tag + c.model}
                 <span class="warn">{c.other_tag + c.model} en désaccord</span>, laissé{c.other_tag + c.model > 1 ? "s" : ""} de côté.
               {/if}
             </p>
             {#if c.missing}
               <p class="muted small">
-                {c.missing} titre{c.missing > 1 ? "s" : ""} pas encore dans la bibliothèque.
+                {counted(c.missing, "titre")} pas encore dans la bibliothèque.
               </p>
             {/if}
             {#if c.truncated}
               <p class="muted small">
-                {c.truncated} titre{c.truncated > 1 ? "s" : ""} au-delà des 1 000 premiers, non pris en compte.
+                {counted(c.truncated, "titre")} au-delà des 1 000 premiers, non pris en compte.
               </p>
             {/if}
             {#if !preview.model.active}
@@ -290,7 +291,7 @@
         <footer class="actions">
           <button class="ghost" on:click={() => (step = "pick")} disabled={applying}>Autre genre</button>
           <button class="primary" on:click={apply} disabled={applying || loadingPreview || !selected.length}>
-            {#if applying}Étiquetage…{:else if !selected.length}Aucun titre coché{:else}Étiqueter {selected.length} titre{selected.length > 1 ? "s" : ""}{/if}
+            {#if applying}Étiquetage…{:else if !selected.length}Aucun titre coché{:else}Étiqueter {counted(selected.length, "titre")}{/if}
           </button>
         </footer>
       {/if}

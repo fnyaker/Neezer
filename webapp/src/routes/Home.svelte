@@ -7,6 +7,7 @@
   // those artists, and titles picked for them. Every section paints from the
   // last copy this device saw and corrects itself quietly; none waits on a
   // provider (every route here reads the server's database).
+  import { counted } from "../lib/format.js";
   import { onMount } from "svelte";
   import { get } from "svelte/store";
   import { push } from "svelte-spa-router";
@@ -270,12 +271,12 @@
   {#if newShown.length}
     <section class="releases" in:fadeIn>
       <div class="section-head">
-        <h2 class="section-title">
+        <h2 class="section-title oneline">
           Nouveautés
-          <span class="mono count">{newTracks.length} titre{newTracks.length > 1 ? "s" : ""}</span>
           {#if unseen}
-            <span class="mono fresh" aria-label="{unseen} nouvelles sorties">{unseen}</span>
+            <span class="mono fresh" aria-label={counted(unseen, "nouvelle sortie", "nouvelles sorties")}>{unseen}</span>
           {/if}
+          <span class="mono count">{counted(newTracks.length, "titre")}</span>
         </h2>
         <div class="actions">
           <button class="btn btn-ghost btn-sm" on:click={playAllNew} aria-label="Tout lire">
@@ -432,6 +433,12 @@
     align-items: baseline;
     gap: 10px;
     flex-wrap: wrap;
+  }
+  /* One line: what is new stays by its title, the total comes if it fits. It
+     wraps out whole on a phone, never a lone pill on a second line. */
+  .oneline {
+    height: 1.3em;
+    overflow: clip;
   }
   .count {
     font-family: var(--font-mono);

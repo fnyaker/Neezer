@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,7 +27,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -46,16 +44,14 @@ import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzGlyph
-import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
-import fr.neezer.mobile.designsystem.NzSearchKeyboard
+import fr.neezer.mobile.designsystem.NzSearchField
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.Skeleton
-import fr.neezer.mobile.designsystem.nzSearchActions
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.ShowData
 
@@ -466,52 +462,14 @@ private fun PodcastSearchField(
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = Sillon.colors
-    val shape = RoundedCornerShape(10.dp)
-    BasicTextField(
+    NzSearchField(
         value = value,
         onValueChange = onValueChange,
-        singleLine = true,
-        textStyle = Sillon.type.body.copy(color = colors.tx),
-        cursorBrush = SolidColor(colors.acText),
-        keyboardOptions = NzSearchKeyboard,
-        keyboardActions = nzSearchActions(onSubmit),
-        modifier = modifier
-            .fillMaxWidth()
-            .height(NzMinTouchTarget)
-            .semantics { contentDescription = "Chercher un podcast" },
-        decorationBox = { inner ->
-            Row(
-                // `.search input`: radius 10, the card fill, no hairline, no magnifier.
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.s2, shape)
-                    .padding(start = 14.dp, end = if (value.isEmpty()) 14.dp else NzSpacing.xxs),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            ) {
-                Box(Modifier.weight(1f)) {
-                    if (value.isEmpty()) {
-                        Text(
-                            text = "Nom du podcast ou lien Deezer…",
-                            style = Sillon.type.body,
-                            color = colors.dim,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    inner()
-                }
-                if (value.isNotEmpty()) {
-                    NzIconButton(
-                        glyph = NzGlyph.Close,
-                        contentDescription = "Effacer la recherche",
-                        onClick = onClear,
-                        size = 14.dp,
-                    )
-                }
-            }
-        },
+        placeholder = "Nom du podcast ou lien Deezer…",
+        label = "Chercher un podcast",
+        modifier = modifier.fillMaxWidth(),
+        onSubmit = onSubmit,
+        onClear = onClear,
     )
 }
 

@@ -60,7 +60,7 @@ impl LibraryTab {
             LibraryTab::Artists => "Artistes",
             LibraryTab::Albums => "Albums",
             LibraryTab::Uploads => "Fichiers importés",
-            LibraryTab::Dislikes => "Titres écartés",
+            LibraryTab::Dislikes => "Je n'aime pas",
             LibraryTab::Unavailable => "Titres indisponibles",
             LibraryTab::Folders => "Dossiers",
         }

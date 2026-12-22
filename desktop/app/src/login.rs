@@ -141,7 +141,7 @@ impl Render for LoginScreen {
                                 div()
                                     .text_size(rems(0.75))
                                     .text_color(theme::secondary(cx))
-                                    .child("Votre musique, votre serveur, votre lecteur."),
+                                    .child("Ta musique, ton serveur, ton lecteur."),
                             ),
                     ),
             )
@@ -223,9 +223,9 @@ impl Render for LoginScreen {
                         .text_size(rems(0.6875))
                         .text_color(theme::secondary(cx))
                         .child(if pending {
-                            "Le serveur vérifie votre compte."
+                            "Le serveur vérifie ton compte."
                         } else {
-                            "Entrée pour vous connecter."
+                            "Entrée pour te connecter."
                         }),
                 ),
         );

@@ -849,7 +849,7 @@ fn empty(cx: &mut Context<Screen>) -> impl IntoElement + use<> {
                 .text_center()
                 .text_size(rems(0.75))
                 .text_color(theme::secondary(cx))
-                .child("Lancez un titre : la pochette, la file et les paroles s'affichent ici."),
+                .child("Lance un titre : la pochette, la file et les paroles s'affichent ici."),
         )
 }
 

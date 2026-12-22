@@ -151,6 +151,9 @@ interface PlayerPort : LatePlayer<PlayerPort> {
 
     /** Skips to the next row (what "moins comme ça" does after re-choosing). */
     fun skipToNext()
+
+    /** Where the playhead is now: an in-memory read. Null with no player. */
+    fun position(): uniffi.nz_ffi.PositionInfo? = null
 }
 
 /** A port that does nothing, for a process whose core could not be built. */
@@ -200,6 +203,8 @@ class NzPlayerPort(
     override fun skipToNext() {
         player.send(choice, PlayerCommand.Next, 0uL)
     }
+
+    override fun position(): uniffi.nz_ffi.PositionInfo? = runCatching { player.position() }.getOrNull()
 
     /** A screen row, as the queue's own reference (what a playlist row hands it). */
     private fun ref(row: TrackRow): TrackRef = TrackRef(

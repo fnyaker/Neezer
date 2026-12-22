@@ -113,13 +113,13 @@ class LanCopyTest {
     fun the_advanced_line_names_the_fallback_port() {
         assertEquals("Le port sera choisi quand l'échange démarrera.", portText(0, false))
         assertEquals("Port 45910/udp", portText(45910, false))
-        assertTrue(portText(52111, true).contains("ouvrez 52111/udp"))
+        assertTrue(portText(52111, true).contains("ouvre 52111/udp"))
     }
 
     @Test
     fun the_empty_state_says_why_when_nothing_is_connected() {
         assertTrue(peerSetsEmptyText(0).startsWith("Aucun appareil connecté"))
-        assertTrue(peerSetsEmptyText(2).startsWith("Vos appareils n'ont rien partagé"))
+        assertTrue(peerSetsEmptyText(2).startsWith("Tes appareils n'ont rien partagé"))
     }
 
     @Test

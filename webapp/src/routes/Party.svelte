@@ -498,7 +498,9 @@
     font-weight: 800;
     color: var(--onac);
     background: var(--ac);
-    box-shadow: 0 12px 30px color-mix(in srgb, var(--ac) 35%, transparent);
+    /* Pulled in under the button: a full-width one stands 20 px from the edge,
+       and a wider halo was cut there. */
+    box-shadow: 0 14px 24px -12px color-mix(in srgb, var(--ac) 45%, transparent);
   }
   .primary.big {
     min-height: 54px;

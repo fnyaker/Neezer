@@ -2,6 +2,7 @@
   // One mood of the home's "Mixes d'ambiance" row. The whole tile is the
   // target (44 px at the very least, far more here); the trailing glyph is a
   // cue, never a second control, so a tap anywhere does the same thing.
+  import { counted } from "../lib/format.js";
   import { createEventDispatcher } from "svelte";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
@@ -10,7 +11,7 @@
   export let loading = false; // its detail request is in flight
 
   const dispatch = createEventDispatcher();
-  $: count = `${mood.tracks} titre${mood.tracks > 1 ? "s" : ""}`;
+  $: count = counted(mood.tracks, "titre");
   $: label = loading
     ? `Préparation du mix ${mood.name}`
     : `Lancer le mix ${mood.name} : ${mood.subtitle}, ${count}`;

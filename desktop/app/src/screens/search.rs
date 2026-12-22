@@ -697,7 +697,11 @@ impl Screen {
             })
             .map(|state| context_menu::Download::from(&state))
             .unwrap_or_default();
-        let items = context_menu::track_items(has_album, has_artist, download);
+        let disliked = self
+            .list
+            .row(index)
+            .is_some_and(|track| self.state.read(cx).dislikes.title(track));
+        let items = context_menu::track_items(has_album, has_artist, disliked, download);
         let top = track_list::row_top(index, self.list.scroll_y(), items.len());
         self.menu.open_at(top, items);
         // The interceptor is app-level (GPUI has no per-entity keystroke
@@ -717,7 +721,8 @@ impl Screen {
         let page = List::page_rows(window.viewport_size().height);
         match intent {
             Intent::Menu(at) => self.open_menu(at, cx),
-            Intent::Like(_) | Intent::Dislike(_) => {}
+            Intent::Like(_) => track_list::verdict(&self.state, &self.list, true, cx),
+            Intent::Dislike(_) => track_list::verdict(&self.state, &self.list, false, cx),
             other => {
                 if let Some(request) = self.list.apply(other, page) {
                     let command = request.command();
@@ -734,7 +739,6 @@ impl Screen {
     /// because the shell owns `Échap` (`CloseTop`) and would go back before a
     /// screen-level handler ever saw it.
     fn on_menu_key(&mut self, event: &gpui_kit::KeystrokeEvent, cx: &mut Context<Self>) {
-        eprintln!("MENU KEY {}", event.keystroke.key);
         match event.keystroke.key.as_str() {
             "escape" => {
                 self.menu.close();
@@ -883,7 +887,11 @@ impl Screen {
                         .update(cx, |state, _| state.nav.push(Route::Artist { id }));
                 }
             }
-            Item::Like | Item::Dislike | Item::Radio | Item::Open => {}
+            Item::Like => track_list::verdict(&self.state, &self.list, true, cx),
+            Item::Dislike | Item::Undislike => {
+                track_list::verdict(&self.state, &self.list, false, cx)
+            }
+            Item::Radio | Item::Open => {}
         }
         cx.notify();
     }
@@ -1369,7 +1377,7 @@ impl Render for Screen {
             page = page.child(card::empty(
                 IconName::Search,
                 "Aucun résultat",
-                "Rien pour cette recherche dans la bibliothèque. Essayez un autre mot, ou le catalogue.",
+                "Rien pour cette recherche dans la bibliothèque. Essaie un autre mot, ou le catalogue.",
                 cx,
                 None,
             ));

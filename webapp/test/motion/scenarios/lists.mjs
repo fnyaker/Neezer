@@ -264,10 +264,9 @@ const snapshot = (page) =>
     }));
   });
 
-const queueCount = async (page) => {
-  const text = (await page.locator(".qcount").first().textContent()) || "";
-  return Number((text.replace(/[^\d]/g, "") || "0").slice(0, 6));
-};
+/** « À suivre · 3 999 titres · 286 h » → 3999: the titles, not the length. */
+const titlesIn = (text) => Number((/([\d\s]+)titre/.exec(text || "")?.[1] || "0").replace(/\s/g, ""));
+const queueCount = async (page) => titlesIn(await page.locator(".qcount").first().textContent());
 
 const rowBox = async (page, index) => page.locator(`.qitem[data-qi="${index}"]`).first().boundingBox();
 
@@ -440,7 +439,7 @@ export const scenarios = [
       }
       await quiet(page);
       // The header counts what is left of the queue: it grew by exactly one.
-      const was = Number((await page.evaluate(() => window.__qCount)).replace(/[^\d]/g, ""));
+      const was = titlesIn(await page.evaluate(() => window.__qCount));
       const now = await queueCount(page);
       expect(now === was + 1, `the queue gained exactly one title (${was} → ${now})`);
       const first = await rows(page);

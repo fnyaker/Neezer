@@ -219,16 +219,16 @@ pub fn failure_text(status: u16, retry_after: Option<u32>) -> PublicFailure {
             let seconds = retry_after.filter(|seconds| *seconds > 0).unwrap_or(60);
             let minutes = seconds.div_ceil(60).max(1);
             (
-                format!("Trop de demandes depuis cette connexion. Réessayez dans {minutes} min."),
+                format!("Trop de demandes depuis cette connexion. Réessaie dans {minutes} min."),
                 true,
             )
         }
         503 => (
-            "Le serveur est occupé. Réessayez dans un instant.".to_owned(),
+            "Le serveur est occupé. Réessaie dans un instant.".to_owned(),
             true,
         ),
         200..=299 => (
-            "Ce titre ne peut pas être lu. Téléchargez-le pour l’écouter.".to_owned(),
+            "Ce titre ne peut pas être lu. Télécharge-le pour l’écouter.".to_owned(),
             false,
         ),
         _ => ("Lecture impossible pour l’instant.".to_owned(), true),
@@ -519,16 +519,16 @@ mod tests {
         // `Math.ceil((Number(retryAfter) || 60) / 60)`, at least 1.
         assert_eq!(
             failure_text(429, Some(125)).text,
-            "Trop de demandes depuis cette connexion. Réessayez dans 3 min."
+            "Trop de demandes depuis cette connexion. Réessaie dans 3 min."
         );
         assert_eq!(
             failure_text(429, None).text,
-            "Trop de demandes depuis cette connexion. Réessayez dans 1 min."
+            "Trop de demandes depuis cette connexion. Réessaie dans 1 min."
         );
         assert!(failure_text(429, Some(5)).retry);
         assert_eq!(
             failure_text(503, None).text,
-            "Le serveur est occupé. Réessayez dans un instant."
+            "Le serveur est occupé. Réessaie dans un instant."
         );
         assert_eq!(
             failure_text(500, None).text,

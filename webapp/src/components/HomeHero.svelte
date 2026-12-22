@@ -3,7 +3,8 @@
   // soir ?", by the hour), the six Flow notches in one tap, and the person's own listening
   // beside it (DESIGN §6). Full accent because it is the one decision the home
   // asks for; everything below is what that decision feeds.
-  import { user, toasts } from "../lib/stores.js";
+  import { get } from "svelte/store";
+  import { user, toasts, current } from "../lib/stores.js";
   import { startFlow } from "../lib/flow.js";
   import { discoveryLevel, stepOf } from "../lib/discovery.js";
   import Icon from "./Icon.svelte";
@@ -26,6 +27,10 @@
   let tuneOpen = false;
   $: step = stepOf($discoveryLevel);
 
+  // Something to resume, or no card: decided when the screen opens, so a title
+  // started from here never narrows the hero under the finger that started it.
+  const resume = !!get(current);
+
   let flowLoading = false;
   async function playFlow() {
     if (flowLoading) return;
@@ -41,7 +46,7 @@
 </script>
 
 <div class="hero-wrap">
-  <div class="hero-row">
+  <div class="hero-row" class:alone={!resume}>
     <section class="hero" aria-labelledby="hero-title">
       <svg class="rings" viewBox="0 0 360 360" aria-hidden="true">
         <g fill="none" stroke="currentColor" stroke-width="2">
@@ -78,7 +83,7 @@
         </button>
       </div>
     </section>
-    <ResumeCard />
+    {#if resume}<ResumeCard />{/if}
   </div>
   {#if tuneOpen}
     <div class="tune-panel" in:fadeIn>
@@ -232,7 +237,7 @@
     outline-color: var(--onac);
   }
   @container (min-width: 860px) {
-    .hero-row {
+    .hero-row:not(.alone) {
       grid-template-columns: minmax(0, 1.9fr) minmax(280px, 1fr);
     }
     h1 {

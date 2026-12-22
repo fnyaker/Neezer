@@ -21,6 +21,10 @@ pub enum CoreError {
     RemoteEnded { restored: bool },
     /// The server is not ready yet; wait exactly `retry_after_s`.
     NotReady { retry_after_s: u32 },
+    /// The server's transcription queue is full: a refusal, never waited out by
+    /// itself (`NotReady` is). `retry_after_s` is what the screen counts down,
+    /// 0 when the server did not say.
+    QueueFull { retry_after_s: u32 },
     /// The world moved under this client (a `409` without `Retry-After`).
     Conflict { detail: String },
     /// A provider (Deezer, YouTube) refused or failed.
@@ -51,6 +55,7 @@ impl CoreError {
             CoreError::Session => "session",
             CoreError::RemoteEnded { .. } => "remote_ended",
             CoreError::NotReady { .. } => "not_ready",
+            CoreError::QueueFull { .. } => "queue_full",
             CoreError::Conflict { .. } => "conflict",
             CoreError::Provider { .. } => "provider",
             CoreError::Server { .. } => "server",
@@ -74,6 +79,7 @@ impl std::fmt::Display for CoreError {
             CoreError::Server { status, detail } => write!(f, "server {status}: {detail}"),
             CoreError::Conflict { detail } => write!(f, "conflict: {detail}"),
             CoreError::NotReady { retry_after_s } => write!(f, "not ready, {retry_after_s}s"),
+            CoreError::QueueFull { retry_after_s } => write!(f, "queue full, {retry_after_s}s"),
             CoreError::Certificate { sha256, changed } => {
                 write!(f, "certificate {sha256} (changed: {changed})")
             }

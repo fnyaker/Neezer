@@ -81,6 +81,12 @@ class LyricsModel(
         val texts: List<String> get() = selected.sorted().mapNotNull { lines.getOrNull(it)?.text }
         val canCreate: Boolean get() = lines.isNotEmpty()
 
+        /** How long until the next synced line, from [ms]; `null` when none is left. */
+        fun msToNextLine(ms: Double): Double? {
+            val next = lyrics?.synced?.getOrNull(activeLine + 1) ?: return null
+            return (next.timeMs.toDouble() - ms).takeIf { it > 0.0 }
+        }
+
         /** The line being heard, as the player's own overlay shows it. */
         val activeText: String? get() {
             val list = lyrics?.synced ?: return null
@@ -167,10 +173,10 @@ class LyricsModel(
     fun onPosition(positionS: Double) {
         val lyrics = _state.value.lyrics ?: return
         if (lyrics.synced.isEmpty()) return
-        val ms = positionS * 1000.0
-        var index = -1
-        for ((i, line) in lyrics.synced.withIndex()) {
-            if (line.timeMs.toDouble() <= ms) index = i else break
+        // From the line being sung, not from the first: a playhead that moves on
+        // looks at one line, a seek walks to its place (audit N28).
+        val index = sungLine(lyrics.synced.size, _state.value.activeLine, positionS * 1000.0) {
+            lyrics.synced[it].timeMs.toDouble()
         }
         if (index != _state.value.activeLine) {
             _state.update { it.copy(activeLine = index) }
@@ -199,8 +205,8 @@ class LyricsModel(
     fun toggleLine(index: Int) {
         val answer = service.cardToggle(_state.value.selected, index)
         val notice = when (answer.reason) {
-            "max" -> "Trois lignes au maximum : retirez-en une."
-            "min" -> "Gardez au moins une ligne."
+            "max" -> "Trois lignes au maximum : retires-en une."
+            "min" -> "Garde au moins une ligne."
             else -> ""
         }
         if (answer.reason != null) {
@@ -215,4 +221,15 @@ class LyricsModel(
         val lyrics = _state.value.lyrics ?: return emptyList()
         return service.cardTexts(lyrics, _state.value.selected)
     }
+}
+
+/**
+ * The last of [count] lines whose time is not after [ms] (`-1` before the first),
+ * looked for from [from]: the lines are in time order.
+ */
+internal inline fun sungLine(count: Int, from: Int, ms: Double, timeAt: (Int) -> Double): Int {
+    var index = from.coerceIn(-1, count - 1)
+    while (index >= 0 && timeAt(index) > ms) index--
+    while (index + 1 < count && timeAt(index + 1) <= ms) index++
+    return index
 }

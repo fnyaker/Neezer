@@ -316,7 +316,7 @@ impl Screen {
             cx,
             &state,
             ToastKind::Info,
-            "Lien copié — envoyez-le aux personnes qui écoutent avec vous.",
+            "Lien copié — envoie-le aux personnes qui écoutent avec toi.",
         );
     }
 
@@ -671,13 +671,13 @@ impl Screen {
                         ),
                 )
                 .child(hint(
-                    "Qui ouvre ce lien entend ce que vous jouez, calé à la milliseconde \
+                    "Qui ouvre ce lien entend ce que tu joues, calé à la milliseconde \
                      près — sans compte.",
                     cx,
                 ));
             if status.lost {
                 body = body.child(note_line(
-                    "Le serveur a redémarré et le lien a changé — partagez le nouveau.",
+                    "Le serveur a redémarré et le lien a changé — partage le nouveau.",
                     cx,
                 ));
             }
@@ -801,7 +801,7 @@ impl Screen {
         for (glyph, text) in [
             (
                 IconName::Link2,
-                "Partagez un lien : ceux qui l'ouvrent entendent ce que vous jouez, calé à la \
+                "Partage un lien : ceux qui l'ouvrent entendent ce que tu joues, calé à la \
                  milliseconde près.",
             ),
             (
@@ -810,7 +810,7 @@ impl Screen {
             ),
             (
                 IconName::Music,
-                "Vous gardez la main : ils suivent vos titres, vos pauses et vos enchaînements.",
+                "Tu gardes la main : ils suivent tes titres, tes pauses et tes enchaînements.",
             ),
         ] {
             column = column.child(

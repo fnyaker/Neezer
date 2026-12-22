@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -112,10 +113,9 @@ import uniffi.nz_ffi.PlayerSnapshot
  *
  * # The position rule, in one place
  *
- * **`position()` is read on a frame, and only while a bar is DRAWING.** The mini
- * bar reads it at the SPA's own 4 Hz (`timeupdate`) while its lifecycle is at
- * least STARTED; the full-screen bar reads it once per frame while it is on
- * screen. With the screen off Android stops the frames, the lifecycle leaves
+ * **`position()` is read only while a bar is DRAWING.** The mini bar reads it at
+ * the SPA's own 4 Hz (`timeupdate`) while its lifecycle is at least STARTED; the
+ * full-screen bar reads it each time its playhead can move by half a pixel. With the screen off Android stops the frames, the lifecycle leaves
  * STARTED, and [PositionTicker] answers `null` without touching a binding — the
  * acceptance's "0 FFI calls with the screen off" is a count
  * (`output_stats`-free, no timer), and `NowPlayingDeviceTest` holds it.
@@ -213,11 +213,14 @@ fun MiniPlayer(
                     )
                     .semantics {
                         contentDescription = "Ouvrir le lecteur plein écran"
+                        // Read BEFORE the name of the button: what plays, then what
+                        // a tap does (« Blizzard, Fauve, Ouvrir le lecteur… »).
+                        stateDescription = now?.let { "${it.title}, ${it.artists}" } ?: "Rien en lecture"
                         // The swipes' twins for TalkBack: « Précédent » has no
                         // button on the card, so the rotor carries it.
                         if (playing) {
                             customActions = listOf(
-                                CustomAccessibilityAction("Précédent") { model.prev(); true },
+                                CustomAccessibilityAction("Précédent") { model.previousTitle(); true },
                                 CustomAccessibilityAction("Suivant") { model.next(); true },
                             )
                         }
@@ -438,29 +441,24 @@ internal fun GlyphIconButton(
  */
 @Composable
 private fun MiniProgress(model: NowPlayingModel, durationS: Double, modifier: Modifier = Modifier) {
-    val position by model.position.collectAsState()
-    val progress = if (durationS > 0.0) {
-        (position.positionS / durationS).coerceIn(0.0, 1.0).toFloat()
-    } else {
-        0f
-    }
+    val position = model.position.collectAsState()
+    val colors = Sillon.colors
     // `.mini-progress`: 10 dp in from each side, the rest of the track on the
-    // hairline, rounded on its top corners only. The position, never animated.
+    // hairline, rounded on its top corners only. The position, never animated, and
+    // read in the draw phase: a read re-composes and re-lays out nothing.
     Box(
         modifier = modifier
             .padding(horizontal = 10.dp)
             .fillMaxWidth()
             .height(2.dp)
             .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
-            .background(Sillon.colors.ln),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth(progress)
-                .height(2.dp)
-                .background(Sillon.colors.acMark),
-        )
-    }
+            .background(colors.ln)
+            .drawBehind {
+                if (durationS <= 0.0) return@drawBehind
+                val played = (position.value.positionS / durationS).coerceIn(0.0, 1.0).toFloat()
+                drawRect(colors.acMark, size = Size(size.width * played, size.height))
+            },
+    )
 }
 
 /**

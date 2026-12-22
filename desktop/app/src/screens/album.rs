@@ -54,8 +54,6 @@ enum Msg {
     Cover(String, Option<PathBuf>),
     /// The star's answer.
     Starred(Box<Result<bool, ApiError>>),
-    /// A row action that failed (`POST /favorite`, `POST /dislike`).
-    RowFailed(ApiError),
 }
 
 pub struct Screen {
@@ -243,9 +241,6 @@ impl Screen {
                     ),
                 }
             }
-            Msg::RowFailed(error) => {
-                self.notice(ToastKind::Error, card::cause(&error), cx);
-            }
         }
         cx.notify();
     }
@@ -313,41 +308,8 @@ impl Screen {
         });
     }
 
-    /// A row's like or dislike: one mutation, the server is the truth, and a
-    /// failure says so instead of doing nothing (rule 2).
     fn row_verdict(&mut self, like: bool, cx: &mut Context<Self>) {
-        let Some(index) = self.list.selected() else {
-            return;
-        };
-        let Some(reference) = self
-            .list
-            .row(index)
-            .map(|track| track.deezer_id.as_str().to_owned())
-        else {
-            return;
-        };
-        let Some(api) = self.state.read(cx).api.clone() else {
-            return;
-        };
-        let tx = self.events.clone();
-        self.state.read(cx).runtime.spawn(async move {
-            let answer = match like {
-                true => api.favorite(&reference, true).await,
-                false => api.dislike(&reference, true).await.map(|_| ()),
-            };
-            if let Err(error) = answer {
-                tx.send(Msg::RowFailed(error));
-            }
-        });
-        self.notice(
-            ToastKind::Info,
-            if like {
-                "Titre ajouté à vos favoris."
-            } else {
-                "Titre écarté."
-            },
-            cx,
-        );
+        track_list::verdict(&self.state, &self.list, like, cx);
     }
 
     /// Ask for the sleeves this list is showing: visible-first and bounded
@@ -435,7 +397,7 @@ impl Screen {
             // person an album of three titles had none.
             self.notice(
                 ToastKind::Info,
-                "L'album se charge encore : réessayez dans un instant.",
+                "L'album se charge encore : réessaie dans un instant.",
                 cx,
             );
             return;
@@ -587,7 +549,11 @@ impl Screen {
             })
             .map(|state| context_menu::Download::from(&state))
             .unwrap_or_default();
-        let items = context_menu::track_items(false, has_artist, download);
+        let disliked = self
+            .list
+            .row(index)
+            .is_some_and(|track| self.state.read(cx).dislikes.title(track));
+        let items = context_menu::track_items(false, has_artist, disliked, download);
         let top = track_list::row_top(index, self.list.scroll_y(), items.len());
         self.menu.open_at(top, items);
         // The interceptor is app-level (GPUI has no per-entity keystroke
@@ -673,7 +639,7 @@ impl Screen {
                 }
             }
             Item::Like => self.row_verdict(true, cx),
-            Item::Dislike => self.row_verdict(false, cx),
+            Item::Dislike | Item::Undislike => self.row_verdict(false, cx),
             Item::Download | Item::RetryDownload | Item::CancelDownload | Item::RemoveDownload => {
                 if let Some(index) = index {
                     self.row_download(index, cx);

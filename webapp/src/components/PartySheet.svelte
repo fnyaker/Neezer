@@ -241,14 +241,6 @@
           {/if}
         </section>
 
-        <p class="clock muted">
-          {#if host.clock}
-            Horloge de cet appareil calée à ±{Math.max(0.1, host.clock.spread).toFixed(1)}&nbsp;ms · aller-retour&nbsp;{host.clock.rtt.toFixed(0)}&nbsp;ms
-          {:else}
-            Synchronisation de l'horloge…
-          {/if}
-        </p>
-
         <footer class="endrow">
           <button class="danger" class:armed={confirmEnd} on:click={end} disabled={busy}>
             <Icon name="logOut" size={16} />
@@ -513,11 +505,6 @@
   }
   .st.wait {
     color: #ffc857;
-  }
-  .clock {
-    margin: 0;
-    font-size: 0.78rem;
-    font-variant-numeric: tabular-nums;
   }
   .note {
     display: flex;

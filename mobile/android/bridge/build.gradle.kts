@@ -156,6 +156,8 @@ dependencies {
     // `ProcessLifecycleOwner` is what tells the core somebody is looking (rule
     // 1's prefetch gate).
     implementation(libs.androidx.lifecycle.process)
+    // `rememberEntryModel`: a page's model lives as long as its back stack entry.
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
     // Coil: the views decode Rust's file; the singleton lives in `coil`, the
     // fetcher/keyer API in `coil-core` (a transitive `api` of it).
     implementation("io.coil-kt.coil3:coil:${libs.versions.coil.get()}")

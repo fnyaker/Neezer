@@ -297,7 +297,7 @@ class NzEntityActionsPort(
 
 /**
  * Runs one entry: each is ONE call, and its answer is a toast in the web's own
- * words (`actions.js`: « Ajouté à vos favoris », « Échec de la mise à jour »).
+ * words (`actions.js`: « Ajouté à tes favoris », « Échec de la mise à jour »).
  *
  * The calls run on [writes], a scope that outlives the menu: the menu closes
  * BEFORE the entry runs, and on the sheet's own scope « Télécharger », « Ajouter

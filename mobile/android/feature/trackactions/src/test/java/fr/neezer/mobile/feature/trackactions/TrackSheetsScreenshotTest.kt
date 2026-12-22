@@ -53,7 +53,7 @@ class TrackSheetsScreenshotTest {
         }
         val c = rule.composeRule
         c.waitForIdle()
-        assertEquals("no title row above the entries", 0, c.onAllNodesWithText("Sinnerman").fetchSemanticsNodes().size)
+        assertEquals("the menu names its title", 1, c.onAllNodesWithText("Sinnerman").fetchSemanticsNodes().size)
         val row = c.onNodeWithText("Lire ensuite").getUnclippedBoundsInRoot()
         // 14 dp above and below a 16 sp line: the web's phone `.item`, ≥ 48 dp.
         val next = c.onNodeWithText("Ajouter à la file").getUnclippedBoundsInRoot()

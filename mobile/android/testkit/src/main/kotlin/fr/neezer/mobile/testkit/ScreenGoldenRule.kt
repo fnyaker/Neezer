@@ -11,7 +11,6 @@ import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.RoborazziOptions.CompareOptions
 import com.github.takahirom.roborazzi.RoborazziRule
 import com.github.takahirom.roborazzi.captureRoboImage
-import com.dropbox.differ.SimpleImageComparator
 import com.google.android.apps.common.testing.accessibility.framework.AccessibilityCheckPreset
 import com.google.android.apps.common.testing.accessibility.framework.AccessibilityViewCheckResult
 import org.hamcrest.Matcher
@@ -27,9 +26,8 @@ import org.junit.runners.model.Statement
  * It hosts the screen, captures the composition's root and compares it to the
  * committed golden, with the plan's exact options:
  *
- *  * `changeThreshold = 0.001` and `SimpleImageComparator(maxDistance = 0.007f,
- *    vShift = 2, hShift = 2)`: a 1 dp change fails, a 2 px anti-aliasing wobble
- *    does not;
+ *  * [GoldenComparator]: a word that changes fails, the tint of another machine's
+ *    renderer does not;
  *  * the Android Accessibility Test Framework at `LATEST`, failing on `Error`
  *    (a touch target under 48 dp, an unlabelled clickable, a contrast failure) —
  *    `checkRoboAccessibility` runs after every test that uses this rule;
@@ -74,12 +72,8 @@ class ScreenGoldenRule(
             outputDirectoryPath = outputDirectoryPath,
             roborazziOptions = RoborazziOptions(
                 compareOptions = CompareOptions(
-                    changeThreshold = 0.001f,
-                    imageComparator = SimpleImageComparator(
-                        maxDistance = 0.007f,
-                        vShift = 2,
-                        hShift = 2,
-                    ),
+                    imageComparator = GoldenComparator,
+                    resultValidator = { it.pixelDifferences <= GoldenComparator.MAX_CHANGED_PIXELS },
                 ),
             ),
             roborazziAccessibilityOptions = RoborazziATFAccessibilityCheckOptions(

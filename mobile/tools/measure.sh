@@ -137,7 +137,8 @@ meta_json() {
 }
 
 # Launches the app the way the launcher does and waits for the shell's own text,
-# never a sleep: "Accueil" is a node in the accessibility tree.
+# never a sleep: "Accueil" is a node in the accessibility tree, or the server
+# screen's own words on a fresh install, which carries no tab bar.
 APP_COMPONENT=""
 resolve_launcher() {
     [[ -n "$APP_COMPONENT" ]] && return 0
@@ -171,13 +172,13 @@ launch_app() {
         started=$SECONDS
         while (( SECONDS - started < 30 )); do
             if adb_dev shell uiautomator dump /sdcard/nz-ui.xml >/dev/null 2>&1 &&
-                adb_dev shell cat /sdcard/nz-ui.xml 2>/dev/null | grep -q 'text="Accueil"'; then
+                adb_dev shell cat /sdcard/nz-ui.xml 2>/dev/null | grep -qE 'text="(Accueil|Adresse du serveur)"'; then
                 return 0
             fi
         done
         adb_dev shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
     done
-    die "the app's shell never showed « Accueil »"
+    die "the app showed neither « Accueil » nor « Adresse du serveur »"
 }
 
 app_pid() {

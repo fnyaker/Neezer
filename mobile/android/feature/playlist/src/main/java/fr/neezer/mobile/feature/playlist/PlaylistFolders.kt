@@ -39,6 +39,7 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzDangerInk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -370,7 +371,7 @@ fun PlaylistMoveSheet(
                         onDone = { if (!state.busy) model.createAndMove() },
                     )
                     if (state.nameError.isNotEmpty()) {
-                        Text(state.nameError, style = Sillon.type.bodySmall, color = colors.hrt)
+                        Text(state.nameError, style = Sillon.type.bodySmall, color = nzDangerInk())
                     }
                     Row(
                         Modifier.fillMaxWidth(),

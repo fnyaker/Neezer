@@ -1,13 +1,17 @@
+<script context="module">
+  const lyricCard = () => import("./LyricCard.svelte");
+</script>
+
 <script>
   import { onMount, tick } from "svelte";
-  import { trackLyrics, activeLyricIndex } from "../lib/lyrics.js";
+  import { trackLyrics, activeLyricIndex, lyricsState } from "../lib/lyrics.js";
   import { current, player, seekTo } from "../lib/stores.js";
   import { playable } from "../lib/ladder.js";
   import { trackKey } from "../lib/trackkey.js";
   import { followScroll } from "../lib/scroll.js";
   import { lyricLines } from "../lib/lyriccard.js";
   import { fadeIn, scrollBehavior } from "../lib/motion.js";
-  import LyricCard from "./LyricCard.svelte";
+  import LazyPart from "./LazyPart.svelte";
   import Icon from "./Icon.svelte";
 
   // Floating: the desktop player's own lyrics column (≥1200 px), where the
@@ -19,9 +23,6 @@
 
   $: lyrics = $trackLyrics;
   $: activeIdx = $activeLyricIndex;
-  // The lyrics are asked for once the audio is under way (lib/lyrics.js): until
-  // then "none" means still loading, not unavailable — the two states used to
-  // read the same and the empty panel looked broken on every track change.
   $: ready = !!$current && $playable === trackKey($current);
 
   // -- the lyric card ---------------------------------------------------------
@@ -39,7 +40,11 @@
   // empty card on a track whose only "words" are markers.
   $: selectable = lyricLines(lyrics);
   $: canCreate = selectable.length > 0;
-  $: reason = canCreate ? "" : ready ? "Paroles indisponibles pour ce titre." : "Chargement des paroles…";
+  const EMPTY = {
+    loading: "Chargement des paroles…",
+    none: "Paroles indisponibles pour ce titre.",
+    failed: "Les paroles n'ont pas pu être chargées.",
+  };
   $: if (cardOpen && cardTrack && trackKey($current) !== trackKey(cardTrack)) cardOpen = false;
 
   function openCard() {
@@ -95,7 +100,7 @@
   <div class="lyrics" class:empty-state={!lyrics} bind:this={box} on:wheel|passive={byHand} on:touchmove|passive={byHand}>
     {#if !lyrics}
       <p class="muted empty" role="status">
-        {ready ? "Paroles indisponibles pour ce titre." : "Chargement des paroles…"}
+        {EMPTY[$lyricsState] || EMPTY.none}
       </p>
     {:else if lyrics.synced && lyrics.synced.length}
       <ul class="synced">
@@ -111,19 +116,22 @@
   </div>
 
   <!-- A named action, not a glyph hidden in the ⋯ menu: making a card is the
-       reason the lyrics panel is open on a phone. The reason is visible when
-       there is nothing to make a card from, so the disabled state is never a
-       mystery. -->
-  <div class="lyric-tools">
-    <button class="card-btn" on:click={openCard} disabled={!canCreate} title={reason || "Choisir une à trois lignes"}>
-      <Icon name="sparkles" size={16} /> Créer une carte
-    </button>
-    {#if reason}<span class="reason muted">{reason}</span>{/if}
-  </div>
+       reason the lyrics panel is open on a phone. Only where there are words. -->
+  {#if canCreate}
+    <div class="lyric-tools" in:fadeIn>
+      <button class="card-btn" on:click={openCard} title="Choisir une à trois lignes">
+        <Icon name="sparkles" size={16} /> Créer une carte
+      </button>
+    </div>
+  {/if}
 </div>
 
 {#if cardOpen && cardTrack}
-  <LyricCard track={cardTrack} lyrics={cardLyrics} activeIndex={cardActive} onclose={() => (cardOpen = false)} />
+  <LazyPart
+    load={lyricCard}
+    onfail={() => (cardOpen = false)}
+    props={{ track: cardTrack, lyrics: cardLyrics, activeIndex: cardActive, onclose: () => (cardOpen = false) }}
+  />
 {/if}
 
 <style>
@@ -264,7 +272,6 @@
       0 0 22px color-mix(in srgb, var(--bg) 62%, transparent);
   }
   .floating .lyrics.empty-state > p,
-  .floating .reason,
   .floating .plain {
     color: var(--floating-dim);
     text-shadow:
@@ -286,7 +293,7 @@
     background-repeat: no-repeat;
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx) 10%, transparent);
   }
-  .floating .card-btn:hover:not(:disabled) {
+  .floating .card-btn:hover {
     background-color: var(--glass-hover);
     border-color: transparent;
   }
@@ -312,17 +319,8 @@
     font-size: 0.84rem;
     font-weight: 600;
   }
-  .card-btn:hover:not(:disabled) {
+  .card-btn:hover {
     background: var(--s2);
     border-color: var(--dim);
-  }
-  .card-btn:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
-  .reason {
-    font-size: 0.72rem;
-    line-height: 1.3;
-    text-align: center;
   }
 </style>

@@ -60,9 +60,11 @@ class ShellSmokeTest {
         rule.onNode(hasText("Vérifier le serveur") and hasClickAction()).assertIsDisplayed()
     }
 
-    /** La coquille reste utilisable depuis l'écran serveur (les onglets sont vivants). */
+    /** L'écran serveur n'a pas de barre ; un lien reçu ouvre la coquille, onglets vivants. */
     @Test
-    fun theHomeTabOpensFromTheSetupScreen() {
+    fun theHomeTabOpensOnceTheShellIsIn() {
+        rule.onNode(hasText("Accueil") and hasClickAction()).assertDoesNotExist()
+        rule.enterShell()
         rule.onNode(hasText("Accueil") and hasClickAction()).performClick()
         rule.onNodeWithContentDescription("Accueil Neezer").assertIsDisplayed()
     }
@@ -77,6 +79,7 @@ class ShellSmokeTest {
     fun libraryTabOpensItsRoute() {
         // Le mot de la barre est « Biblio » depuis L1 (le label du SPA, 72 dp sur
         // 360 dp) ; le marqueur de l'écran garde son nom complet.
+        rule.enterShell()
         rule.onNode(hasText("Biblio") and hasClickAction()).performClick()
         rule.onNodeWithContentDescription("Bibliothèque Neezer").assertIsDisplayed()
     }
@@ -88,6 +91,7 @@ class ShellSmokeTest {
      */
     @Test
     fun podcastsWorldOpensTheRealScreen() {
+        rule.enterShell()
         rule.onNode(hasText("Biblio") and hasClickAction()).performClick()
         // By its tag: the pager keeps every page composed (SB2), so Explorer's
         // own « Podcasts » chip is in the tree too, off screen.
@@ -110,6 +114,7 @@ class ShellSmokeTest {
         // now — the menu, then a category. The proof is unchanged: the version
         // comes from `nz_version()`, read through JNA, never from a Kotlin
         // constant. *Assistance* is the last row, so the menu is scrolled to it.
+        rule.enterShell()
         rule.onNode(hasText("Réglages") and hasClickAction()).performClick()
         rule.onNodeWithText("Chercher un réglage", substring = true).assertIsDisplayed()
         rule.onAllNodes(hasScrollAction()).onFirst().performScrollToNode(hasText("Assistance"))

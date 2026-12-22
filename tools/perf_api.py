@@ -966,12 +966,13 @@ def seed_genre_scores(app, ids):
         return {"labelled": labelled, "track": str(target.id), "ref": str(ref)}
 
 
-def seed_podcasts(app):
+def seed_podcasts(app, audio=None):
     """A show with two scanned episodes, a ready transcript, a running one.
 
     The audio files are one-second WAVs: the chapter and transcript routes only
     check that the archived file exists, and the bench answers ``/api/stream``
-    itself. The transcript has 240 15-second lines, so 10:00 is exactly a
+    itself; with ``audio`` (``--audio``) they are copies of that file instead, so
+    an episode really plays. The transcript has 240 15-second lines, so 10:00 is exactly a
     segment boundary; every twentieth line says « mémoire ».
     """
     import datetime as _dt
@@ -1025,8 +1026,11 @@ def seed_podcasts(app):
         ]
         episodes = []
         for index, (title, _chapters) in enumerate(specs):
-            path = os.path.join(folder, f"episode-{index + 1}.wav")
-            if not os.path.exists(path):
+            ext = os.path.splitext(audio)[1].lower() if audio else ".wav"
+            path = os.path.join(folder, f"episode-{index + 1}{ext or '.wav'}")
+            if audio:
+                shutil.copyfile(audio, path)
+            elif not os.path.exists(path):
                 with wave.open(path, "wb") as handle:
                     handle.setnchannels(1)
                     handle.setsampwidth(1)
@@ -1707,7 +1711,7 @@ def main():
         ids["admin"] = seed_admin(app, args.admin_users, args.admin_invites)
     if args.podcasts:
         print("seeding podcasts…", file=sys.stderr)
-        ids["podcast"] = seed_podcasts(app)
+        ids["podcast"] = seed_podcasts(app, args.audio)
     if args.seed_lyrics:
         print("seeding lyrics…", file=sys.stderr)
         ids["lyrics"] = seed_lyrics(app, ids)

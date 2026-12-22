@@ -451,12 +451,12 @@ impl MembersSheet {
         if is_forbidden(error) {
             self.can_manage = false;
             self.can_edit = false;
-            self.error = Some("Vous n'avez plus le droit de gérer cette playlist.".into());
+            self.error = Some("Tu n'as plus le droit de gérer cette playlist.".into());
             self.reload(cx);
             return;
         }
         if is_gone(error) {
-            self.error = Some("Cette playlist ne vous est plus accessible.".into());
+            self.error = Some("Cette playlist ne t'est plus accessible.".into());
             cx.emit(SheetEvent::Close);
             return;
         }
@@ -470,7 +470,7 @@ impl MembersSheet {
         }
         let name = self.invite.read(cx).value().trim().to_owned();
         if name.is_empty() {
-            self.error = Some("Indiquez un nom d'utilisateur.".into());
+            self.error = Some("Indique un nom d'utilisateur.".into());
             cx.notify();
             return;
         }
@@ -603,7 +603,7 @@ impl MembersSheet {
                             cx,
                             &this.state,
                             ToastKind::Info,
-                            "Vous avez quitté la playlist.",
+                            "Tu as quitté la playlist.",
                         );
                         cx.emit(SheetEvent::Close);
                     }
@@ -675,7 +675,7 @@ impl Render for MembersSheet {
                                 div()
                                     .text_size(rems(0.5625))
                                     .text_color(theme::accent(cx))
-                                    .child("Vous")
+                                    .child("Toi")
                             })),
                     )
                     .child(
@@ -712,7 +712,7 @@ impl Render for MembersSheet {
                             div()
                                 .text_size(rems(0.5625))
                                 .text_color(theme::accent(cx))
-                                .child("Vous")
+                                .child("Toi")
                         })),
                 );
             if managed && member.role != "owner" {
@@ -909,7 +909,7 @@ impl ExportKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            ExportKind::Favorites => "vos favoris",
+            ExportKind::Favorites => "tes favoris",
             ExportKind::Playlist => "cette playlist",
             ExportKind::Album => "cet album",
         }
@@ -1305,7 +1305,7 @@ impl ExportSheet {
             cx,
             &self.state,
             ToastKind::Info,
-            format!("{what} copié — collez-le dans votre navigateur."),
+            format!("{what} copié — colle-le dans ton navigateur."),
         );
     }
 
@@ -1337,7 +1337,7 @@ impl ExportSheet {
         };
         let (url, extension) = if archive {
             let Some(format) = self.format.clone() else {
-                self.error = Some("Choisissez un format d'abord.".into());
+                self.error = Some("Choisis un format d'abord.".into());
                 cx.notify();
                 return;
             };
@@ -1538,9 +1538,9 @@ impl ExportSheet {
 
     fn fail(&mut self, error: &ApiError, cx: &mut Context<Self>) {
         if is_forbidden(error) {
-            self.error = Some("Vous ne pouvez pas exporter cette liste.".into());
+            self.error = Some("Tu ne peux pas exporter cette liste.".into());
         } else if is_gone(error) {
-            self.error = Some("Cette liste ne vous est plus accessible.".into());
+            self.error = Some("Cette liste ne t'est plus accessible.".into());
         } else {
             self.error = Some(error.cause_fr().into());
         }
@@ -1676,7 +1676,7 @@ impl Render for ExportSheet {
                 }
                 body = body.child(note_line(
                     "L'archive est fabriquée par le serveur, titre par titre. Le lien s'ouvre dans \
-                     votre navigateur, où votre session Neezer suffit.",
+                     ton navigateur, où ta session Neezer suffit.",
                     cx,
                 ));
             }
@@ -1751,7 +1751,7 @@ impl Render for ExportSheet {
             ExportMode::Service => {
                 if ready_services.is_empty() {
                     body = body.child(note_line(
-                        "Aucun service relié. Reliez un compte dans Réglages → Compte.",
+                        "Aucun service relié. Relie un compte dans Réglages → Compte.",
                         cx,
                     ));
                 } else {

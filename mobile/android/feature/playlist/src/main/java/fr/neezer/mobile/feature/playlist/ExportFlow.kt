@@ -50,7 +50,7 @@ data class ExportTarget(
     /** « Cet album », « Vos favoris »… — the sheet's subject (the SPA's `label`). */
     val subject: String get() = when (kind) {
         "album" -> "Cet album"
-        "favorites" -> "Vos favoris"
+        "favorites" -> "Tes favoris"
         "podcast" -> "Ce podcast"
         else -> "Cette playlist"
     }
@@ -303,7 +303,7 @@ class ExportController(
                             it.copy(
                                 job = (it.job ?: pendingJob("")).copy(
                                     running = false,
-                                    error = "Le suivi de cet export est perdu : le serveur a redémarré pendant l'export. Relancez-le.",
+                                    error = "Le suivi de cet export est perdu : le serveur a redémarré pendant l'export. Relance-le.",
                                 ),
                             )
                         }

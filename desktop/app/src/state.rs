@@ -166,6 +166,10 @@ pub enum AppEvent {
     Quit,
     /// The single-instance name was claimed, refused, or the bus was missing.
     Instance(crate::wiring::instance::Claim),
+    /// A « Je n'aime pas » landed (`dislikes.rs`).
+    Disliked(Box<crate::dislikes::Landed>),
+    /// A title was added to the favourites, or could not be.
+    Liked(Result<(), ApiError>),
     /// The server's answer for one track's measured bounds.
     ///
     /// `Ok(None)` is the server saying "not archived, or not measured" — a fact
@@ -238,6 +242,8 @@ pub struct AppState {
     pub player: PlayerState,
     pub nav: Nav,
     pub toasts: Toasts,
+    /// What this account does not like, as this session knows it.
+    pub dislikes: crate::dislikes::Dislikes,
     pub online: bool,
     pub probing: bool,
     pub audio: Option<Audio>,
@@ -351,6 +357,7 @@ impl AppState {
             player: PlayerState::new(),
             nav: Nav::new(Route::Login),
             toasts: Toasts::default(),
+            dislikes: Default::default(),
             online: true,
             probing: false,
             audio: None,
@@ -984,7 +991,7 @@ impl AppState {
     /// screen that called this stays on `Auth::Restoring` until it lands.
     pub fn login(&mut self, server: String, username: String, password: String) {
         if username.trim().is_empty() {
-            self.login.error = Some("indiquez votre identifiant".into());
+            self.login.error = Some("indique ton identifiant".into());
             return;
         }
         let normalised = match net::normalise(&server) {
@@ -1161,6 +1168,17 @@ impl AppState {
                 }
                 cx.notify();
             }
+            AppEvent::Disliked(landed) => self.on_disliked(*landed, cx),
+            AppEvent::Liked(answer) => {
+                match answer {
+                    Ok(()) => self.toasts.push(ToastKind::Info, "Ajouté aux favoris"),
+                    Err(error) => self.toasts.push(
+                        ToastKind::Error,
+                        format!("Favori non enregistré : {}.", error.cause_fr()),
+                    ),
+                };
+                cx.notify();
+            }
             AppEvent::Raise => {
                 self.raise_requested = true;
                 cx.notify();
@@ -1207,6 +1225,7 @@ impl AppState {
                 crate::wiring::party_host::resume_at_launch(self, cx);
                 self.warm_owner();
                 self.probe_features();
+                self.read_dislikes();
                 self.sync_mpris();
             }
             Err(ApiError::Unauthorized | ApiError::RemoteEnded { .. }) => {
@@ -1256,6 +1275,7 @@ impl AppState {
                 crate::wiring::party_host::resume_at_launch(self, cx);
                 self.warm_owner();
                 self.probe_features();
+                self.read_dislikes();
                 self.sync_mpris();
             }
             Err(error) => {

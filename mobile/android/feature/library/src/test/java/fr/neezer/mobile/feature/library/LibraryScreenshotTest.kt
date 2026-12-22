@@ -20,6 +20,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.performTouchInput
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzSpacing
@@ -239,7 +241,7 @@ class LibraryGoldenTest {
 
     /**
      * « Téléchargés » (`Library.svelte`'s `downloaded` leaf): « Tout lire », the
-     * « 5 titres · hors-ligne » line and the rows. Fails on the old screen (no
+     * search that counts them and the rows. Fails on the old screen (no
      * such leaf in the strip).
      */
     @Test
@@ -250,9 +252,8 @@ class LibraryGoldenTest {
         )
         render(state)
         rule.composeRule.onNodeWithText("Tout lire").assertExists()
-        rule.composeRule.onNodeWithText("5 titres · hors-ligne").assertExists()
         // `TrackBrowser`'s search and sort, as the web draws them over the list.
-        rule.composeRule.onNodeWithText("Rechercher dans cette liste…").assertExists()
+        rule.composeRule.onNodeWithText("Rechercher dans 5 titres…").assertExists()
         rule.composeRule.onNodeWithContentDescription("Trier les téléchargements — Ordre d'origine, croissant").assertExists()
         rule.capture("library-telecharges-360dp-f1.0.png")
     }
@@ -438,6 +439,7 @@ class LibraryGoldenTest {
         assertEquals("la page commence à 20 dp", 20f, head.top.value, 1f)
 
         rule.composeRule.onNodeWithTag(LIBRARY_LIST_TAG).performScrollToNode(hasText("Sinnerman 59"))
+        rule.composeRule.onNodeWithTag(LIBRARY_LIST_TAG).performTouchInput { swipeUp() }
         rule.composeRule.waitForIdle()
         val last = rule.composeRule
             .onNode(hasText("Sinnerman 59") and hasClickAction())

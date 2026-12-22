@@ -312,6 +312,7 @@
       class:checked={selected.has(id)}
       class:busy={pending.has(id)}
       tabindex="-1"
+      data-hold
       on:contextmenu={(e) => menu(e, t)}
       on:keydown={(e) => menuKey(e, (ev) => menu(ev, t))}
     >

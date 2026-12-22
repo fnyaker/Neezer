@@ -36,7 +36,7 @@ class DeezerLoginRendererTest {
         assertTrue(shadowOf(page).wasDestroyCalled())
         assertTrue(activity.isFinishing)
         assertEquals(Activity.RESULT_CANCELED, shadowOf(activity).resultCode)
-        assertEquals("La page de Deezer s'est arrêtée, réessayez", ShadowToast.getTextOfLatestToast())
+        assertEquals("La page de Deezer s'est arrêtée, réessaie", ShadowToast.getTextOfLatestToast())
         controller.pause().stop().destroy()
     }
 }

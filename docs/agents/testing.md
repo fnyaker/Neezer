@@ -398,3 +398,15 @@ browser's did. So a parity claim is a CONTRACT:
 `nz_core::lists` applies the last sort again on every filter. The Kotlin `FakeRows` did not, and hid
 that « Ordre d'origine » never reached the core: the rows stayed sorted while edit mode sent their
 indexes. A fake answers as the real object does, or the reset it hides ships.
+
+## A bench that touches rows needs sound, and the page a person sees (2026-12-22)
+
+`test/swipe` had been red for weeks outside CI (« no free point on the first row ») and hid nothing: with no
+`/api/stream` route every track failed, and the toasts and the « proxy désactivé » notice stood over the rows. Serve
+`silence()`, close the notice, then touch. `--recap` alone also makes the SERVER exit when its wall-clock caps are
+missed (109 ms for 100 on a loaded machine): a bench that only wants the seed adds `--report-times`.
+
+**A visible sentence is a selector somewhere.** Before changing one, grep `webapp/test` (`wire/actions` included, and
+the escaped form `\(s\)`), `tests/` and the Kotlin tests for the old wording, then run the actions concerned:
+`node test/wire/run.mjs --only area/action`. The real plurals of 2026-12-22 left three library actions waiting for
+« téléchargé(s) », seen only by CI.

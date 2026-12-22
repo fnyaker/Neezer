@@ -38,7 +38,7 @@ val TOLERATED_CHOICES: List<Pair<String, String>> = listOf(
 /** The hotel line the person must read when nothing answers (rule 3). */
 const val NO_PEER_HINT =
     "Aucun appareil trouvé. Sur un Wi-Fi d'hôtel, les appareils sont souvent isolés : " +
-        "partagez la connexion du téléphone."
+        "partage la connexion du téléphone."
 
 /** `lan.js#CREDENTIAL_DAYS_MIN/MAX`: a device credential lives 7 to 90 days. */
 const val DAYS_MIN = 7
@@ -197,7 +197,7 @@ fun keyText(until: Long?, error: String?, zone: ZoneId = ZoneId.systemDefault())
 /** The advanced line: the port really bound, and whether the preferred one was taken. */
 fun portText(port: Int, fallback: Boolean): String = when {
     port <= 0 -> "Le port sera choisi quand l'échange démarrera."
-    fallback -> "Port $port (le $LAN_DEFAULT_PORT était pris : ouvrez $port/udp sur un ordinateur)."
+    fallback -> "Port $port (le $LAN_DEFAULT_PORT était pris : ouvre $port/udp sur un ordinateur)."
     else -> "Port $port/udp"
 }
 
@@ -234,8 +234,8 @@ fun toggleTolerated(current: List<String>, id: String): List<String> {
 
 /** What the header of « Sur vos appareils » says when no peer exposes anything. */
 fun peerSetsEmptyText(peers: Int): String = when (peers) {
-    0 -> "Aucun appareil connecté pour l'instant. Ouvrez Neezer sur un autre appareil du même Wi-Fi."
-    else -> "Vos appareils n'ont rien partagé pour l'instant."
+    0 -> "Aucun appareil connecté pour l'instant. Ouvre Neezer sur un autre appareil du même Wi-Fi."
+    else -> "Tes appareils n'ont rien partagé pour l'instant."
 }
 
 /** The state line of the whole node, for « Appareils à proximité »'s header. */

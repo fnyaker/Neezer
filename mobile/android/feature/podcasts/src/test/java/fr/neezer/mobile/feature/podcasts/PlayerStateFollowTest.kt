@@ -6,6 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import fr.neezer.mobile.bridge.NzForeground
+import fr.neezer.mobile.feature.trackactions.PlayingList
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,6 +80,31 @@ class PlayerStateFollowTest {
             rule.onNodeWithText("lecture").assertExists()
         } finally {
             NzForeground.report(true)
+        }
+    }
+
+    /** N25: with the player's own feed running, the page never reads it on a beat (20 reads in 10 s before). */
+    @Test
+    fun aFedPageNeverPollsThePlayer() {
+        var reads = 0
+        val inner = FakePodcastsPlayer().apply { snapshotAnswer = snapshot(PlayState.PLAYING) }
+        val player = object : PodcastsPlayer by inner {
+            override fun snapshot(): PlayerSnapshot? {
+                reads += 1
+                return inner.snapshot()
+            }
+        }
+        try {
+            PlayingList.publish(snapshot(PlayState.PLAYING))
+            rule.mainClock.autoAdvance = false
+            rule.setContent { rememberPlayerState(player, active = true) }
+            rule.mainClock.advanceTimeBy(500)
+            val before = reads
+            rule.mainClock.advanceTimeBy(10_000)
+            println("MEASURE n25: ${reads - before} lecture en 10 s")
+            assertEquals(0, reads - before)
+        } finally {
+            PlayingList.publish(null)
         }
     }
 }

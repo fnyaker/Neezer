@@ -191,17 +191,17 @@ fn guard_fr(error: &ApiError) -> String {
     if let Some(code) = code {
         let sentence = match code {
             "last_admin" => "Impossible : c'est le dernier administrateur actif.",
-            "self_delete" => "Vous ne pouvez pas supprimer votre propre compte.",
-            "self_disable" => "Vous ne pouvez pas désactiver votre propre compte.",
+            "self_delete" => "Tu ne peux pas supprimer ton propre compte.",
+            "self_disable" => "Tu ne peux pas désactiver ton propre compte.",
             "server_account_holder" => {
-                "Ce compte porte le compte Deezer du serveur. Changez-en le titulaire avant de le supprimer."
+                "Ce compte porte le compte Deezer du serveur. Changes-en le titulaire avant de le supprimer."
             }
-            "forbidden" => "Votre compte n'a plus les droits d'administration.",
+            "forbidden" => "Ton compte n'a plus les droits d'administration.",
             "not_found" => "Ce compte n'existe plus.",
             "invite_not_found" => "Cette invitation n'existe plus.",
             "invite_used" => "Cette invitation a déjà servi.",
             "invite_invalid" => "Cette invitation n'est plus valide.",
-            "rate_limited" => "Trop de tentatives. Réessayez dans quelques minutes.",
+            "rate_limited" => "Trop de tentatives. Réessaie dans quelques minutes.",
             "invalid_note" => "La note doit faire 64 caractères au plus.",
             "invalid_expires_in" => "La durée doit être comprise entre 1 heure et 30 jours.",
             "too_many_workers" => "Trop d'appareils enrôlés.",
@@ -215,14 +215,14 @@ fn guard_fr(error: &ApiError) -> String {
     }
     match error {
         ApiError::Offline => "Le serveur ne répond pas (réseau).".to_owned(),
-        ApiError::Unauthorized => "Session expirée : reconnectez-vous.".to_owned(),
+        ApiError::Unauthorized => "Session expirée : reconnecte-toi.".to_owned(),
         ApiError::Http { status: 403, .. } => {
-            "Votre compte n'a plus les droits d'administration.".to_owned()
+            "Ton compte n'a plus les droits d'administration.".to_owned()
         }
         ApiError::Http { status: 404, .. } => "Cet élément n'existe plus.".to_owned(),
         ApiError::Conflict { .. } => "Cette action est impossible dans l'état actuel.".to_owned(),
         ApiError::Http { status: 429, .. } => {
-            "Trop de tentatives. Réessayez dans quelques minutes.".to_owned()
+            "Trop de tentatives. Réessaie dans quelques minutes.".to_owned()
         }
         other => other.cause_fr(),
     }
@@ -488,7 +488,7 @@ impl Screen {
     /// The first page of accounts, for `term`.
     fn load_first(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api(cx) else {
-            self.error = Some("La session n'est pas ouverte : reconnectez-vous.".into());
+            self.error = Some("La session n'est pas ouverte : reconnecte-toi.".into());
             cx.notify();
             return;
         };
@@ -836,7 +836,7 @@ impl Screen {
         // arrives to type, and the sheet's own focus is taken at once.
         self.previous_focus = window.focused(cx);
         self.note = Some(cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Prénom ou note, pour vous y retrouver")
+            InputState::new(window, cx).placeholder("Prénom ou note, pour t'y retrouver")
         }));
         window.focus(&self.sheet_focus, cx);
         cx.notify();
@@ -1011,7 +1011,7 @@ impl Screen {
             return;
         }
         if typed != sheet.name {
-            sheet.error = Some("Tapez le nom exact du compte pour confirmer.".into());
+            sheet.error = Some("Tape le nom exact du compte pour confirmer.".into());
             cx.notify();
             return;
         }
@@ -1341,7 +1341,7 @@ impl Screen {
             );
         } else if self.users.len() >= MAX_ROWS {
             list = list.child(self.hint(
-                format!("{MAX_ROWS} comptes affichés : affinez la recherche pour voir les autres."),
+                format!("{MAX_ROWS} comptes affichés : affine la recherche pour voir les autres."),
                 cx,
             ));
         }
@@ -1481,7 +1481,7 @@ impl Screen {
                                 .size(rems(1.))
                                 .mt(rems(0.0625)),
                         )
-                        .child("Copiez ce lien maintenant : il ne sera plus affiché."),
+                        .child("Copie ce lien maintenant : il ne sera plus affiché."),
                 )
                 .child(
                     div()
@@ -1525,7 +1525,7 @@ impl Screen {
             if sheet.confirm_close {
                 block = block
                     .child(self.warning_text(
-                        "Fermer sans copier le lien ? Il ne sera plus affiché ; vous pourrez renvoyer une invitation, mais ce lien ne reviendra pas.",
+                        "Fermer sans copier le lien ? Il ne sera plus affiché ; tu pourras renvoyer une invitation, mais ce lien ne reviendra pas.",
                         cx,
                     ))
                     .child(
@@ -1598,7 +1598,7 @@ impl Screen {
                 None => {
                     let field = cx.new(|cx| {
                         InputState::new(window, cx)
-                            .placeholder("Prénom ou note, pour vous y retrouver")
+                            .placeholder("Prénom ou note, pour t'y retrouver")
                     });
                     self.note = Some(field.clone());
                     field
@@ -1614,7 +1614,7 @@ impl Screen {
                         .child(input("invite-note", &note, window, cx)),
                 )
                 .child(self.hint(
-                    "Ce nom ne crée pas de compte et n'est pas montré à la personne invitée : il vous sert seulement à reconnaître le lien.",
+                    "Ce nom ne crée pas de compte et n'est pas montré à la personne invitée : il te sert seulement à reconnaître le lien.",
                     cx,
                 ))
                 .child(self.label("Durée de validité"));
@@ -1918,7 +1918,7 @@ impl Screen {
                         .flex()
                         .flex_col()
                         .gap(rems(0.25))
-                        .child(self.label("Tapez le nom du compte pour confirmer"))
+                        .child(self.label("Tape le nom du compte pour confirmer"))
                         .child(input("user-confirm-name", &typed, window, cx)),
                 )
                 .child(
@@ -2250,7 +2250,7 @@ mod tests {
                 code: Some("forbidden".into()),
                 retry_after: None,
             }),
-            "Votre compte n'a plus les droits d'administration."
+            "Ton compte n'a plus les droits d'administration."
         );
         assert_eq!(
             guard_fr(&ApiError::Http {

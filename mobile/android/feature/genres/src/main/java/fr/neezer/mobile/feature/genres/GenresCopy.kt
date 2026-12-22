@@ -63,7 +63,7 @@ internal object GenresCopy {
     }
 
     // -- la bibliothèque -----------------------------------------------------
-    const val LIBRARY_TITLE = "Votre vocabulaire"
+    const val LIBRARY_TITLE = "Ton vocabulaire"
     const val NEW_TAG = "Nouveau genre"
     const val EDIT_TAG = "Renommer"
     const val DELETE_TAG = "Supprimer"
@@ -153,7 +153,7 @@ internal object GenresCopy {
     const val MEASURE = "Mesure sur cet appareil"
     const val MEASURE_START = "Mesurer la bibliothèque"
     const val MEASURE_STOP = "Arrêter la mesure"
-    const val MEASURE_PAUSED = "En pause : vous écoutez de la musique."
+    const val MEASURE_PAUSED = "En pause : tu écoutes de la musique."
     fun construction(measured: Int, labelled: Int) = "Construction lue sur $measured / $labelled"
     const val TRAIN_MODES = "Capacité"
     const val MODE_AUTO = "Automatique"

@@ -168,7 +168,7 @@
      covers the transport or the destinations it is talking about. */
   @media (max-width: 640px) {
     .toasts {
-      bottom: calc(var(--mini-h) + var(--tabbar-h) + var(--safe-bottom) + 16px);
+      bottom: calc(var(--mini-room) + var(--tabbar-h) + var(--safe-bottom) + 16px);
       max-width: calc(100vw - 24px);
     }
     .tslot {
@@ -177,7 +177,7 @@
     /* Over the page, a notice stands there: the toast goes above it. The full
        player hides the notices. */
     .toasts.page:not(.top) {
-      bottom: calc(var(--mini-h) + var(--tabbar-h) + var(--safe-bottom) + 16px + var(--notices-h, 0px));
+      bottom: calc(var(--mini-room) + var(--tabbar-h) + var(--safe-bottom) + 16px + var(--notices-h, 0px));
     }
     .toast {
       padding: 11px 18px;

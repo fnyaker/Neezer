@@ -309,7 +309,8 @@ const START_REFUSALS: [&str; 6] = [
 ];
 
 /// A refused start, its `detail` the server's CODE alone: the screen decides on
-/// it (`startBatch` stops on `queue_full`, counts `already_running` as taken),
+/// it (`startBatch` counts `already_running` as taken; a full queue is its own
+/// failure, with the seconds the panel counts down),
 /// and the ordinary conversion drops a `409`'s code and reads any dated `503`
 /// as a wait.
 fn start_refusal(error: ApiError) -> CoreError {
@@ -321,6 +322,9 @@ fn start_refusal(error: ApiError) -> CoreError {
         return error.into();
     };
     match error {
+        ApiError::Http { retry_after, .. } if code == "queue_full" => CoreError::QueueFull {
+            retry_after_s: retry_after.unwrap_or(0),
+        },
         ApiError::Http { status, .. } => CoreError::Server {
             status,
             detail: code,

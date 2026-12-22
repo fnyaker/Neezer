@@ -193,7 +193,7 @@ fn engine_card(
     } = engine
     {
         card = card.child(hint(
-            "Le processeur est forcé par le réglage ci-dessous. Désactivez-le pour réessayer \
+            "Le processeur est forcé par le réglage ci-dessous. Désactive-le pour réessayer \
              le GPU : whisper.cpp recompile ses nuances au premier passage.",
             cx,
         ));
@@ -221,7 +221,7 @@ fn models_card(
         .unwrap_or_else(|| "inconnue".to_owned());
     card = card.child(hint(
         format!(
-            "Rien ne se télécharge sans votre clic. Chaque fichier est vérifié par sa taille \
+            "Rien ne se télécharge sans ton clic. Chaque fichier est vérifié par sa taille \
              puis son SHA-256 après le transfert ; un fichier qui ne correspond pas est \
              supprimé. Mémoire libre : {free}."
         ),
@@ -792,8 +792,8 @@ fn worker_card(
         .child(hint(
             "Un administrateur peut enrôler cet ordinateur comme appareil de transcription : \
              le serveur lui confie ses épisodes, et le texte arrive dans la bibliothèque de \
-             tout le monde. Le jeton d'appareil est écrit dans votre dossier de configuration, \
-             lisible par vous seul, et n'est jamais affiché ni journalisé.",
+             tout le monde. Le jeton d'appareil est écrit dans ton dossier de configuration, \
+             lisible par toi seul, et n'est jamais affiché ni journalisé.",
             cx,
         ));
     card = card.child(value_line(

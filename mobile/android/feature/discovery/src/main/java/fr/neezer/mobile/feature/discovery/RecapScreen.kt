@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -53,6 +54,7 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzBleed
 import kotlinx.coroutines.delay
 import uniffi.nz_ffi.RecapSlideData
 
@@ -228,7 +230,11 @@ private const val RECAP_READY = "pret"
 /** The year selector: one chip per year that holds an event (`yearChips`). */
 @Composable
 private fun YearChips(state: RecapModel.State, actions: RecapActions) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+    LazyRow(
+        modifier = Modifier.nzBleed(NzSpacing.pageX).fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = NzSpacing.pageX),
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+    ) {
         items(state.chips, key = { it.year }) { chip ->
             NzChip(
                 text = chip.label,

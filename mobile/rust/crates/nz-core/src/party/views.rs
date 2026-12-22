@@ -207,9 +207,9 @@ impl PartyView {
     /// (`Party.svelte`): the host's name, then one clause per count.
     pub fn invite_line(&self) -> String {
         if self.host.is_empty() {
-            return "Vous êtes invité à écouter".to_owned();
+            return "Tu es invité à écouter".to_owned();
         }
-        let mut line = format!("{} vous invite à écouter", self.host);
+        let mut line = format!("{} t'invite à écouter", self.host);
         if self.listeners > 0 {
             let people = if self.listeners > 1 {
                 "autres personnes"
@@ -265,7 +265,7 @@ impl PartyView {
         match self.phase {
             Phase::Ended => Some("La party est terminée"),
             Phase::Missing => Some("Cette party n'existe plus"),
-            Phase::Left => Some("Vous avez quitté la party"),
+            Phase::Left => Some("Tu as quitté la party"),
             _ => None,
         }
     }
@@ -306,19 +306,19 @@ mod tests {
     fn the_invitation_names_the_host_and_the_people_already_there() {
         assert_eq!(
             view("Camille", 0).invite_line(),
-            "Camille vous invite à écouter"
+            "Camille t'invite à écouter"
         );
         assert_eq!(
             view("Camille", 1).invite_line(),
-            "Camille vous invite à écouter avec 1 autre personne"
+            "Camille t'invite à écouter avec 1 autre personne"
         );
         assert_eq!(
             view("Camille", 3).invite_line(),
-            "Camille vous invite à écouter avec 3 autres personnes"
+            "Camille t'invite à écouter avec 3 autres personnes"
         );
         // A peek that has not answered yet cannot name the host: the card still
         // reads as an invitation instead of «  vous invite à écouter ».
-        assert_eq!(view("", 0).invite_line(), "Vous êtes invité à écouter");
+        assert_eq!(view("", 0).invite_line(), "Tu es invité à écouter");
     }
 
     /// The live header counts the room, singular and plural (`Party.svelte`).

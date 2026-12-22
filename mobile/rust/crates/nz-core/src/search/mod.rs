@@ -910,7 +910,7 @@ pub const VIDEO_GONE: &str = "Cette vidéo YouTube n'est plus disponible.";
 ///
 /// `nz_error_text` prints an `Invalid`'s detail as it is, so each known refusal
 /// becomes one: the server's own sentence for a YouTube refusal (`X-NS-Error`:
-/// « YouTube est désactivé sur ce serveur », « Vous n'avez pas accès à YouTube
+/// « YouTube est désactivé sur ce serveur », « Tu n'as pas accès à YouTube
 /// sur ce serveur », « YouTube est injoignable ») — a `Provider` would have
 /// printed « Deezer : … ». A `404` that says nothing but « Not Found » (Flask's
 /// page, or werkzeug's name for it) is a server that predates the route (rule

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +88,10 @@ class HomeGoldenTest {
     @Test
     @Config(sdk = [34], qualifiers = "w600dp-h900dp-xhdpi", fontScale = 1.3f)
     fun heroAndShelvesAt600At130Percent() = shot(600, 1.3f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 2f)
+    fun heroAndShelvesAt360At200Percent() = shot(360, 2f)
 
     private fun shot(width: Int, scale: Float) {
         render(defaultState(), scale)

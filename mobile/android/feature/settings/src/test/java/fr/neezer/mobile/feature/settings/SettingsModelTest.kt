@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -837,8 +838,8 @@ class SettingsModelTest {
         model.linkDeezer("arl-2")
         assertEquals(
             listOf(
-                "Compte Deezer relié : import de vos artistes et titres aimés",
-                "Compte Deezer relié. Vos favoris restent synchronisés avec votre plateforme par défaut",
+                "Compte Deezer relié : import de tes artistes et titres aimés",
+                "Compte Deezer relié. Tes favoris restent synchronisés avec ta plateforme par défaut",
             ),
             toasts,
         )
@@ -1271,12 +1272,71 @@ class SettingsModelTest {
         val rows = (0..2).map { DislikesListTest.row(it) }
         rows.forEach(model::undislike)
         assertEquals("each at its tap", rows.map { it.key }, model.hiddenDislikes.toList())
-        assertEquals("one write at a time", listOf(rows[0].id), service.restored)
+        assertEquals("one write at a time", listOf(rows[0].id), service.dislikeWrites)
         gate.complete(Unit)
         advanceUntilIdle()
-        assertEquals(rows.map { it.id }, service.restored)
+        assertEquals(rows.map { it.id }, service.dislikeWrites)
         assertEquals(rows.take(2).map { it.key }, model.hiddenDislikes.toList())
         assertEquals(1, toasts.size)
+    }
+
+    /** A chip whose write is on its way does not turn back when `/access` lands meanwhile. */
+    @Test
+    fun a_read_landing_during_a_member_write_keeps_the_chip() = runTest {
+        val service = FakeSettingsService()
+        service.keepCopies()
+        val read = CompletableDeferred<Unit>()
+        val write = CompletableDeferred<Unit>()
+        service.accessGate = read
+        service.writeGate = write
+        val model = model(service)
+        model.open("sources")
+        fun members() = model.state.access.data!!.groups.single().members.map { it.id }
+        assertEquals(listOf("u2"), members())
+        model.toggleGroupMember("g1", uniffi.nz_ffi.PersonData("u2", "Léo"))
+        read.complete(Unit)
+        assertFalse("the server answered", model.state.access.stale)
+        assertEquals("still out", emptyList<String>(), members())
+        write.complete(Unit)
+        assertEquals(emptyList<String>(), members())
+    }
+
+    /** A refresh that fails after a grant was given keeps the grant, not the copy it started from. */
+    @Test
+    fun a_failed_refresh_keeps_a_grant_given_meanwhile() = runTest {
+        val service = FakeSettingsService()
+        service.keepCopies()
+        val read = CompletableDeferred<Unit>()
+        service.accessGate = read
+        service.accessFailure = IllegalStateException("hors ligne")
+        val model = model(service)
+        model.open("sources")
+        val account = model.state.access.data!!.providers.first { it.accounts.isNotEmpty() }
+        fun grants() = model.state.access.data!!.providers.first { it.id == account.id }.accounts.first().grants
+        val before = grants()
+        model.setGrants(account.id, account.accounts.first().id, "stream", listOf("u:u9"))
+        val given = grants()
+        assertTrue("the grant shows", given != before)
+        read.complete(Unit)
+        assertTrue("the refresh failed", model.state.access.stale)
+        assertEquals(given, grants())
+    }
+
+    /** The verdict asked at the opening never lands over the test of a newer ARL. */
+    @Test
+    fun the_openings_verdict_never_covers_a_newer_test() = runTest {
+        val service = FakeSettingsService()
+        service.deezer = SettingsFixtures.deezerStatus(ok = false)
+        val gate = CompletableDeferred<Unit>()
+        service.statusGate = gate
+        val model = model(service)
+        model.open("sources")
+        service.deezer = SettingsFixtures.deezerStatus(ok = true)
+        model.saveDeezerArl("a".repeat(64))
+        assertEquals(true, model.state.deezer?.ok)
+        gate.complete(Unit)
+        assertEquals("the new credential's verdict stays", true, model.state.deezer?.ok)
+        assertFalse(model.state.deezerChecking)
     }
 }
 

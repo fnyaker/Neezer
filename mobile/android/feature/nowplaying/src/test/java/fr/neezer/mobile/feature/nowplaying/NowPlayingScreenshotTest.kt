@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.onAllNodesWithTag
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
@@ -72,7 +74,21 @@ class NowPlayingGoldenTest {
     @Config(sdk = [34], qualifiers = "w600dp-h900dp-xhdpi", fontScale = 1.3f)
     fun playerAt600At130Percent() = shotPlayer(600, 1.3f)
 
-    private fun shotPlayer(width: Int, scale: Float) {
+    /** A phone on its side: the sleeve on the left, every control on the right. */
+    @Test
+    @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun playerOnItsSide() = shotPlayer(640, 1.0f, "640x360", doors = true)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w800dp-h360dp-land-xhdpi", fontScale = 1.3f)
+    fun playerOnItsSideAt130Percent() = shotPlayer(800, 1.3f, "800x360", doors = true)
+
+    /** The smallest phone: the sleeve and the sung line gave way, nothing else did. */
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h640dp-xhdpi")
+    fun playerOnASmallPhone() = shotPlayer(360, 1.0f, "360x640", doors = true)
+
+    private fun shotPlayer(width: Int, scale: Float, name: String = "$width", doors: Boolean = false) {
         val model = model()
         val state = model.state.value
         rule.setContent(scale) {
@@ -86,13 +102,18 @@ class NowPlayingGoldenTest {
                         about = null,
                         onClose = {},
                         liveReads = false,
+                        party = door("Soirée", NzGlyph.Party).takeIf { doors },
+                        remote = door("Télécommande", NzGlyph.Cast).takeIf { doors },
                     )
                 }
             }
         }
         settle()
-        rule.capture("nowplaying-lecteur-${width}dp-f$scale.png")
+        rule.capture("nowplaying-lecteur-${name}dp-f$scale.png")
     }
+
+    private fun door(name: String, glyph: NzGlyph): @androidx.compose.runtime.Composable () -> Unit =
+        { NzIconButton(glyph = glyph, contentDescription = name, onClick = {}) }
 
     private fun settle() {
         rule.composeRule.mainClock.advanceTimeBy(1_200)

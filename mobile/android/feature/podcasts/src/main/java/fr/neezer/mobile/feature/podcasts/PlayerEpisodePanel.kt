@@ -75,6 +75,7 @@ fun PlayerEpisodePanel(
             nav.go(AppLink.Podcast(id))
         },
         onDismiss = onDismiss,
+        startRetryLeft = state?.startRetryLeft ?: 0,
         // Until the show answers, a skeleton; then the cause, never a spinner.
         loading = show != null && state != null && state.sheet != episodeId &&
             state.failure == null && state.message == null,

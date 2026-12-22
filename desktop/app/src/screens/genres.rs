@@ -1060,7 +1060,7 @@ impl Screen {
         if reference.is_empty() {
             self.bulk_form = Some(BulkForm {
                 error: Some(
-                    "Indiquez la référence de l'album, de la playlist ou de l'artiste.".into(),
+                    "Indique la référence de l'album, de la playlist ou de l'artiste.".into(),
                 ),
                 ..form
             });
@@ -1755,7 +1755,7 @@ impl Screen {
     /// is the click that previews.
     fn preview_bulk(&mut self, scope: Scope, cx: &mut Context<Self>) {
         let Some(tag) = self.bulk_tag.clone() else {
-            self.bulk_form_failed("Choisissez le genre à appliquer.".into(), cx);
+            self.bulk_form_failed("Choisis le genre à appliquer.".into(), cx);
             return;
         };
         let Some(api) = self.api(cx) else {
@@ -2825,7 +2825,7 @@ impl Screen {
                     .text_size(rems(0.75))
                     .text_color(theme::secondary(cx))
                     .child(
-                        "Vos étiquettes, votre arbre et votre modèle — mesuré et \
+                        "Tes étiquettes, ton arbre et ton modèle — mesuré et \
                          entraîné ici, décidé par le serveur.",
                     ),
             );
@@ -3032,7 +3032,7 @@ impl Screen {
             (
                 Sort::Plays,
                 "Les plus écoutés",
-                "Le modèle s'améliore sur la musique que vous écoutez vraiment.",
+                "Le modèle s'améliore sur la musique que tu écoutes vraiment.",
             ),
             (
                 Sort::Active,
@@ -3102,7 +3102,7 @@ impl Screen {
                 }
                 Phase::Ready(_) => (
                     "Plus rien à étiqueter",
-                    "Aucun titre ne porte encore d'empreinte : lancez une mesure dans \
+                    "Aucun titre ne porte encore d'empreinte : lance une mesure dans \
                      l'onglet Bibliothèque.",
                 ),
             };
@@ -3488,7 +3488,7 @@ impl Screen {
                 div()
                     .text_size(rems(0.6875))
                     .text_color(theme::secondary(cx))
-                    .child("Aucun genre ne correspond — créez-le dans l'onglet Arbre."),
+                    .child("Aucun genre ne correspond — crée-le dans l'onglet Arbre."),
             );
         }
         area.into_any_element()
@@ -4401,8 +4401,8 @@ impl Screen {
                         .text_size(rems(0.75))
                         .text_color(theme::secondary(cx))
                         .child(
-                            "Aucun modèle : le serveur classe avec ses règles et vos \
-                             étiquettes. Entraînez-en un ci-dessous.",
+                            "Aucun modèle : le serveur classe avec ses règles et tes \
+                             étiquettes. Entraînes-en un ci-dessous.",
                         ),
                 );
             }
@@ -4523,7 +4523,7 @@ impl Screen {
                 div()
                     .text_size(rems(0.6875))
                     .text_color(theme::secondary(cx))
-                    .child("Étiquetez quelques titres pour entraîner un modèle."),
+                    .child("Étiquette quelques titres pour entraîner un modèle."),
             );
         }
         for (name, count) in rows.iter().take(10) {

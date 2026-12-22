@@ -374,7 +374,7 @@ pub fn view<V: Render>(
                                 .text_size(rems(0.6875))
                                 .text_color(theme::secondary(cx))
                                 .child(
-                                    "Les styles que vous écoutez, et ce que Deezer en \
+                                    "Les styles que tu écoutes, et ce que Deezer en \
                                      rapproche — mesuré par le serveur, jamais supposé.",
                                 ),
                         ),
@@ -537,14 +537,14 @@ pub fn view<V: Render>(
                 .text_color(theme::secondary(cx))
                 .child(format!(
                     "Le serveur écoute huit extraits de 30 s, à son rythme — il cède dès que \
-                     vous écoutez quelque chose. Sondage {} / {}.",
+                     tu écoutes quelque chose. Sondage {} / {}.",
                     explorer.polls, MAX_POLLS
                 )),
         );
     }
     if let Some(error) = &explorer.discovery_error {
         let message = match error.as_str() {
-            "provider" => "Deezer est injoignable : réessayez quand la connexion revient.",
+            "provider" => "Deezer est injoignable : réessaie quand la connexion revient.",
             "failed" => "La découverte a échoué côté serveur.",
             other => other,
         };
@@ -628,7 +628,7 @@ pub fn view<V: Render>(
                 .text_size(rems(0.75))
                 .text_color(theme::secondary(cx))
                 .child(icon(IconName::Info).size(rems(1.)))
-                .child("Rien de vérifié pour ce style et ce niveau : essayez un cran plus large."),
+                .child("Rien de vérifié pour ce style et ce niveau : essaie un cran plus large."),
         );
     }
     column.into_any_element()

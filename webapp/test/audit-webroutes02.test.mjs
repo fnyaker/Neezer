@@ -42,6 +42,8 @@ function onboarding(env) {
     let artists = [], next = "", feed = null, listError = null, feedAttempts = 0, loadingMore = false;
     let listSeq = 0, buildTimer = null, buildTries = 0, destroyed = false, likedIds = new Set();
     let actionError = null, record = null, buildWake = null;
+    let taps = 0, tapped = new Map(), pendingIds = new Set();
+    const likedAfter = (liked) => liked;
     const document = doc;
     const setTimeout = (f) => { timers.push(f); return timers.length; };
     const clearTimeout = () => {};

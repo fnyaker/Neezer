@@ -402,7 +402,7 @@ fn now_card(
                 div()
                     .text_size(rems(0.75))
                     .text_color(theme::secondary(cx))
-                    .child("Lancez un titre : l'animation suit ce que vous entendez."),
+                    .child("Lance un titre : l'animation suit ce que tu entends."),
             );
     }
 
@@ -578,7 +578,7 @@ impl Render for Screen {
         let notice = if !has_track {
             Some(Notice::Full(
                 "Rien en lecture",
-                "Lancez un titre : la scène suit ce que vous entendez, pas une horloge.",
+                "Lance un titre : la scène suit ce que tu entends, pas une horloge.",
             ))
         } else if !has_analysis {
             Some(Notice::Full(

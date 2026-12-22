@@ -105,6 +105,7 @@
         <button class="btn btn-ghost" bind:this={cancelEl} on:click={cancel}>{req.cancel}</button>
         <button
           class="btn btn-primary"
+          class:danger={req.danger}
           bind:this={confirmEl}
           disabled={req.kind === "prompt" && !text.trim()}
           on:click={accept}>{req.confirm}</button
@@ -180,6 +181,11 @@
   }
   .actions .btn {
     height: 44px;
+  }
+  /* What cannot be taken back is not the colour of « Lire »: Remplacer's red. */
+  .actions .danger {
+    background: #c92a2f;
+    color: #fff;
   }
   @media (max-width: 640px) {
     .veil {

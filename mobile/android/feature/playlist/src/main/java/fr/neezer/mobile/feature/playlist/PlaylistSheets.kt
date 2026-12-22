@@ -12,9 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,14 +38,17 @@ import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzMoreRow
 import fr.neezer.mobile.designsystem.NzNameKeyboard
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSegmented
 import fr.neezer.mobile.designsystem.NzSheet
+import fr.neezer.mobile.designsystem.NzSheetActions
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzDangerInk
 import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.nzSearchActions
 import uniffi.nz_ffi.PlaylistMember
@@ -105,6 +108,11 @@ data class PlaylistSheetActions(
     val queueNext: (() -> Unit)? = null,
     /** « Ajouter à la file » — the whole list at the end of the queue. */
     val queueLast: (() -> Unit)? = null,
+    /** « Ajouter des titres » and « Modifier », on a list the person may edit. */
+    val addTracks: () -> Unit = {},
+    val toggleEdit: () -> Unit = {},
+    /** « Archiver sur le serveur », on a list they only read (`TrackBrowser#downloadAll`). */
+    val archiveAll: () -> Unit = {},
 )
 
 /** The ⋯ menu: the acts a playlist is for, never a bare delete icon. */
@@ -112,105 +120,91 @@ data class PlaylistSheetActions(
 fun PlaylistMoreSheet(state: PlaylistModel.State, actions: PlaylistSheetActions) {
     NzSheet(visible = state.more, onDismiss = actions.close) {
         Text("Playlist", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
+        if (state.editable) {
+            NzMoreRow("Ajouter des titres", NzGlyph.Plus) {
+                actions.close()
+                actions.addTracks()
+            }
+            if (state.trackCount > 0) {
+                NzMoreRow("Modifier", NzGlyph.Edit) {
+                    actions.close()
+                    actions.toggleEdit()
+                }
+            }
+        }
         // The queue first, as in Spotify's and Apple Music's playlist menu; only
         // a list with titles has something to queue.
         if ((state.rows?.len() ?: 0) > 0) {
             actions.queueNext?.let { next ->
-                MoreEntry("Lire ensuite", NzGlyph.Next) {
+                NzMoreRow("Lire ensuite", NzGlyph.Next) {
                     actions.close()
                     next()
                 }
             }
             actions.queueLast?.let { last ->
-                MoreEntry("Ajouter à la file", NzGlyph.Queue) {
+                NzMoreRow("Ajouter à la file", NzGlyph.Queue) {
                     actions.close()
                     last()
                 }
             }
         }
-        MoreEntry("Exporter", NzGlyph.Archive) {
+        NzMoreRow("Exporter", NzGlyph.Archive) {
             actions.close()
             actions.openExport()
         }
+        if (!state.editable) {
+            NzMoreRow("Archiver sur le serveur", NzGlyph.Server, enabled = !state.archiving && state.trackCount > 0) {
+                actions.close()
+                actions.archiveAll()
+            }
+        }
         actions.moveToFolder?.let { move ->
-            MoreEntry("Déplacer vers un dossier…", NzGlyph.FolderMove) {
+            NzMoreRow("Déplacer vers un dossier…", NzGlyph.FolderMove) {
                 actions.close()
                 move()
             }
         }
         actions.removeFromFolder?.let { remove ->
-            MoreEntry("Retirer du dossier", NzGlyph.FolderMinus) {
+            NzMoreRow("Retirer du dossier", NzGlyph.FolderMinus) {
                 actions.close()
                 remove()
             }
         }
         actions.toggleCar?.let { toggle ->
             val label = if (actions.carPinned) "Retirer de la voiture" else "Épingler pour la voiture"
-            MoreEntry(label, NzGlyph.Pin) {
+            NzMoreRow(label, NzGlyph.Pin) {
                 actions.close()
                 toggle()
             }
         }
         actions.tagGenre?.let { tag ->
             if ((state.rows?.len() ?: 0) > 0) {
-                MoreEntry("Donner un genre", NzGlyph.Tag) {
+                NzMoreRow("Donner un genre", NzGlyph.Tag) {
                     actions.close()
                     tag()
                 }
             }
         }
-        MoreEntry("Collaborateurs", NzGlyph.Users) {
+        NzMoreRow("Collaborateurs", NzGlyph.Users) {
             actions.close()
             actions.openMembers()
         }
         if (state.canManage) {
-            MoreEntry("Renommer", NzGlyph.Edit) {
+            NzMoreRow("Renommer", NzGlyph.Edit) {
                 actions.close()
                 actions.openRename()
             }
-            MoreEntry("Supprimer la playlist", NzGlyph.Trash, danger = true) {
+            NzMoreRow("Supprimer la playlist", NzGlyph.Trash, danger = true) {
                 actions.close()
                 actions.delete()
             }
         }
         if (state.role == PlaylistRole.EDITOR || state.role == PlaylistRole.VIEWER) {
-            MoreEntry("Quitter la playlist", NzGlyph.LogOut) {
+            NzMoreRow("Quitter la playlist", NzGlyph.LogOut) {
                 actions.close()
                 actions.leave()
             }
         }
-    }
-}
-
-@Composable
-private fun MoreEntry(
-    label: String,
-    glyph: NzGlyph,
-    danger: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val colors = Sillon.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = NzMinTouchTarget)
-            .clip(RoundedCornerShape(NzRadius.field))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = NzSpacing.s),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-    ) {
-        Icon(
-            glyph = glyph,
-            size = 18.dp,
-            tint = if (danger) colors.hrt else colors.tx,
-            contentDescription = null,
-        )
-        Text(
-            label,
-            style = Sillon.type.body,
-            color = if (danger) colors.hrt else colors.tx,
-        )
     }
 }
 
@@ -261,7 +255,7 @@ fun PlaylistMembersSheet(state: PlaylistModel.State, actions: PlaylistSheetActio
             )
         }
         if (sheet.error != null) {
-            Text(sheet.error, style = Sillon.type.bodySmall, color = colors.hrt)
+            Text(sheet.error, style = Sillon.type.bodySmall, color = nzDangerInk())
         }
         LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
             items(sheet.members, key = { it.id }) { member ->
@@ -623,10 +617,10 @@ private fun ServiceTab(export: ExportUi, actions: ExportActions) {
             Text(
                 text = jobLabel(job),
                 style = Sillon.type.bodySmall,
-                color = if (job.error != null) colors.hrt else colors.dim,
+                color = if (job.error != null) nzDangerInk() else colors.dim,
             )
             job.error?.let {
-                Text(it, style = Sillon.type.bodySmall, color = colors.hrt)
+                Text(it, style = Sillon.type.bodySmall, color = nzDangerInk())
             }
             val url = job.url
             if (url != null) {
@@ -773,7 +767,7 @@ private fun LinkTab(export: ExportUi, actions: ExportActions) {
             )
         }
         export.linkFailure?.let {
-            Text(it, style = Sillon.type.bodySmall, color = colors.hrt)
+            Text(it, style = Sillon.type.bodySmall, color = nzDangerInk())
         }
     }
 }
@@ -805,7 +799,7 @@ fun ChoiceRow(
             .heightIn(min = NzMinTouchTarget)
             .clip(RoundedCornerShape(NzRadius.field))
             .background(if (selected) colors.s2 else colors.s1)
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
@@ -821,7 +815,7 @@ fun ChoiceRow(
             Text(detail, style = Sillon.type.labelSmall, color = colors.dim, maxLines = 1)
         }
         if (selected) {
-            Icon(glyph = NzGlyph.Check, size = 18.dp, tint = colors.acText, contentDescription = "Choisi")
+            Icon(glyph = NzGlyph.Check, size = 18.dp, tint = colors.acText)
         }
     }
 }
@@ -833,9 +827,8 @@ fun PlaylistConfirmSheet(state: PlaylistModel.State, actions: PlaylistSheetActio
     NzSheet(visible = true, onDismiss = actions.cancelConfirm) {
         Text(confirm.title, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
         Text(confirm.body, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            NzButton(text = "Annuler", onClick = actions.cancelConfirm, kind = NzButtonKind.Secondary)
-            NzButton(text = confirm.action, onClick = actions.confirm)
+        NzSheetActions(onCancel = actions.cancelConfirm) {
+            NzButton(text = confirm.action, onClick = actions.confirm, kind = NzButtonKind.Danger)
         }
     }
 }
@@ -853,7 +846,7 @@ internal fun PlaylistModel.State.confirmForDialog(): Confirmation? {
         )
         PlaylistModel.Confirm.Leave -> Confirmation(
             title = "Quitter la playlist « $title » ?",
-            body = "Vous pourrez y revenir si quelqu'un vous y invite de nouveau.",
+            body = "Tu pourras y revenir si quelqu'un t'y invite de nouveau.",
             action = "Quitter",
         )
         PlaylistModel.Confirm.RevokeLink -> Confirmation(
@@ -884,8 +877,7 @@ fun PlaylistRenameSheet(state: PlaylistModel.State, actions: PlaylistSheetAction
             placeholder = "Description (optionnel)",
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            NzButton(text = "Annuler", onClick = actions.close, kind = NzButtonKind.Secondary)
+        NzSheetActions(onCancel = actions.close) {
             NzButton(
                 text = "Enregistrer",
                 onClick = actions.saveRename,
@@ -935,7 +927,7 @@ fun AddTracksSheet(
             add.failure != null -> Text(
                 "La recherche a échoué : ${add.failure}",
                 style = Sillon.type.bodySmall,
-                color = colors.hrt,
+                color = nzDangerInk(),
             )
 
             add.loading -> Text("Recherche…", style = Sillon.type.bodySmall, color = colors.dim)

@@ -8,12 +8,11 @@
   import { trackRef } from "../lib/trackkey.js";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
-  // I10/M7: the card replaces "nothing playing" with the track in the same
-  // place — the idle block goes at once, the track block enters (no outro: an
-  // outro would hold the card's height while the other one arrives).
-  import { fadeIn } from "../lib/motion.js";
 
-  $: track = $current;
+  // HomeHero mounts the card only when there is a title; one that goes while
+  // the home is open (a queue emptied) leaves its last words in place.
+  let track = null;
+  $: if ($current) track = $current;
   $: total = $player.duration || 0;
   $: pct = track && total ? Math.min(100, Math.max(0, ($player.currentTime / total) * 100)) : 0;
   $: at = duration($player.currentTime || 0);
@@ -23,7 +22,7 @@
 <aside class="resume" aria-label="Reprendre l'écoute">
   <span class="label-mono">Reprendre</span>
   {#if track}
-    <button class="body" on:click={() => nowPlayingOpen.set(true)} title="Ouvrir le lecteur" in:fadeIn>
+    <button class="body" on:click={() => nowPlayingOpen.set(true)} title="Ouvrir le lecteur">
       <span class="art">
         <Cover
           src={track.album?.cover}
@@ -42,11 +41,6 @@
     {#if total}
       <span class="track" aria-hidden="true"><span class="fill" style={`width:${pct}%`}></span></span>
     {/if}
-  {:else}
-    <div class="idle" in:fadeIn>
-      <span class="idle-title">Rien en cours de lecture.</span>
-      <a class="btn btn-ghost btn-sm" href="#/search"><Icon name="search" size={15} /> Explorer</a>
-    </div>
   {/if}
 </aside>
 
@@ -136,23 +130,6 @@
     height: 100%;
     border-radius: inherit;
     background: var(--ac);
-  }
-  .idle {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-    min-width: 0;
-    margin-block: auto;
-  }
-  .idle-title {
-    font-family: var(--font-display);
-    font-weight: 600;
-    font-size: 20px;
-    letter-spacing: -0.01em;
-  }
-  .idle .btn {
-    margin-top: 4px;
   }
   @media (max-width: 640px) {
     .resume {

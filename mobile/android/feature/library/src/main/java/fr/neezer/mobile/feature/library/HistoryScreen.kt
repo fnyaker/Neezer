@@ -15,14 +15,12 @@ import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.NzBodyFont
 import fr.neezer.mobile.designsystem.NzGlassTier
 import fr.neezer.mobile.designsystem.nzGlass
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -57,13 +55,13 @@ import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
-import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzPaneEnter
+import fr.neezer.mobile.designsystem.nzSideScroll
 import fr.neezer.mobile.designsystem.rememberPaneEnter
 import uniffi.nz_ffi.HistoryEventData
 import uniffi.nz_ffi.HistorySummaryData
@@ -365,7 +363,7 @@ private fun SummaryCard(
         if (summary.topArtists.isNotEmpty()) {
             TopHeading("Artistes les plus écoutés")
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                modifier = Modifier.nzSideScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val artistMenu = fr.neezer.mobile.designsystem.LocalNzTrackDoors.current?.artistMenu

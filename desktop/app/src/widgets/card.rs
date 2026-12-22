@@ -518,8 +518,10 @@ pub mod stub {
     /// One answered request: the path without its query, and what was asked.
     #[derive(Clone, Debug)]
     pub struct Hit {
+        pub method: String,
         pub path: String,
         pub query: String,
+        pub body: String,
     }
 
     struct Inner {
@@ -591,6 +593,24 @@ pub mod stub {
                 .delays
                 .insert(path.to_owned(), delay);
             self
+        }
+
+        /// Give `path` an answer, or another one, from now on.
+        pub fn serve(&self, path: &str, body: &str) {
+            self.inner
+                .lock()
+                .expect("stub")
+                .routes
+                .insert(path.to_owned(), body.as_bytes().to_vec());
+        }
+
+        /// What was written to a path: the method, and the body it carried.
+        pub fn writes(&self, path: &str) -> Vec<(String, String)> {
+            self.hits()
+                .into_iter()
+                .filter(|hit| hit.path == path)
+                .map(|hit| (hit.method, hit.body))
+                .collect()
         }
 
         pub fn base(&self) -> String {
@@ -767,8 +787,38 @@ pub mod stub {
         if read == 0 {
             return;
         }
-        let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+        let mut request = String::from_utf8_lossy(&buffer[..read]).to_string();
+        // A body may follow its head in a second packet.
+        let missing = |request: &str| {
+            let (head, body) = request.split_once("\r\n\r\n")?;
+            let length: usize = head
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse().ok())?
+                })
+                .unwrap_or(0);
+            (body.len() < length).then_some(())
+        };
+        while missing(&request).is_some() {
+            match stream.read(&mut buffer) {
+                Ok(read) if read > 0 => {
+                    request.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                }
+                _ => break,
+            }
+        }
         let first = request.lines().next().unwrap_or_default();
+        let method = first
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let sent = request
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body.to_owned())
+            .unwrap_or_default();
         let target = first.split_whitespace().nth(1).unwrap_or("/");
         let (path, query) = match target.split_once('?') {
             Some((path, query)) => (path.to_owned(), query.to_owned()),
@@ -777,6 +827,8 @@ pub mod stub {
         let body = {
             let mut inner = inner.lock().expect("stub");
             inner.hits.push(Hit {
+                method,
+                body: sent,
                 path: path.clone(),
                 query: query.clone(),
             });

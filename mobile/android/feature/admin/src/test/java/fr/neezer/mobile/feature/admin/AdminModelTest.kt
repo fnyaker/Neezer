@@ -337,7 +337,7 @@ class AdminModelTest {
     fun the_share_sheet_carries_the_web_sentence_then_the_link() {
         assertEquals("Invitation Neezer", AdminCopy.INVITE_SHARE_TITLE)
         assertEquals(
-            "Créez votre compte Neezer avec ce lien.\nhttps://neezer.example/invite/abc",
+            "Crée ton compte Neezer avec ce lien.\nhttps://neezer.example/invite/abc",
             AdminCopy.inviteShareBody("https://neezer.example/invite/abc"),
         )
     }

@@ -228,12 +228,9 @@ private fun SeenCard(state: LanModel.State) {
         },
     ) {
         if (peers.isEmpty()) {
-            Text(
-                text = if (state.showNoPeerHint) {
-                    NO_PEER_HINT
-                } else {
-                    "La recherche tourne ; un appareil qui ouvre Neezer apparaît ici en quelques secondes."
-                },
+            // The card's line says it already; the cause comes only once the search ran dry.
+            if (state.showNoPeerHint) Text(
+                text = NO_PEER_HINT,
                 style = Sillon.type.bodySmall,
                 color = Sillon.colors.dim,
                 modifier = Modifier.testTag("lan-no-peer"),
@@ -410,6 +407,7 @@ private fun DeviceRow(host: LanModel, device: LanDeviceFfi) {
         }
         if (confirming) {
             Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                NzButton(text = "Annuler", onClick = { confirming = false }, kind = NzButtonKind.Ghost)
                 NzButton(
                     text = "Confirmer la révocation",
                     onClick = {
@@ -418,7 +416,6 @@ private fun DeviceRow(host: LanModel, device: LanDeviceFfi) {
                     },
                     kind = NzButtonKind.Primary,
                 )
-                NzButton(text = "Annuler", onClick = { confirming = false }, kind = NzButtonKind.Ghost)
             }
         } else if (!device.current && !renaming) {
             NzButton(text = "Révoquer", onClick = { confirming = true }, kind = NzButtonKind.Ghost, glyph = NzGlyph.Trash)
@@ -471,7 +468,7 @@ private fun FriendsCard(host: LanModel, state: LanModel.State) {
                         FriendRow(host, friend, state, sharing = true)
                     }
                     if (friends.data.trustedBy.isNotEmpty()) {
-                        Text(text = "Qui partage avec vous", style = Sillon.type.label, color = Sillon.colors.tx)
+                        Text(text = "Qui partage avec toi", style = Sillon.type.label, color = Sillon.colors.tx)
                         friends.data.trustedBy.forEach { friend ->
                             Text(
                                 text = friend.name.ifBlank { "Un ami" },
@@ -526,6 +523,7 @@ private fun FriendRow(host: LanModel, friend: LanFriendFfi, state: LanModel.Stat
                 kind = NzButtonKind.Ghost,
             )
             if (confirming) {
+                NzButton(text = "Annuler", onClick = { confirming = false }, kind = NzButtonKind.Ghost)
                 NzButton(
                     text = "Confirmer le retrait",
                     onClick = {
@@ -534,7 +532,6 @@ private fun FriendRow(host: LanModel, friend: LanFriendFfi, state: LanModel.Stat
                     },
                     kind = NzButtonKind.Primary,
                 )
-                NzButton(text = "Annuler", onClick = { confirming = false }, kind = NzButtonKind.Ghost)
             } else {
                 NzButton(text = "Retirer", onClick = { confirming = true }, kind = NzButtonKind.Ghost)
             }
@@ -550,7 +547,7 @@ private fun FriendRow(host: LanModel, friend: LanFriendFfi, state: LanModel.Stat
 private fun PlaylistPicker(host: LanModel, friend: LanFriendFfi, choices: List<LanPlaylistFfi>) {
     if (choices.isEmpty()) {
         Text(
-            text = "Vos playlists apparaîtront ici dès qu'elles seront chargées.",
+            text = "Tes playlists apparaîtront ici dès qu'elles seront chargées.",
             style = Sillon.type.bodySmall,
             color = Sillon.colors.dim,
         )

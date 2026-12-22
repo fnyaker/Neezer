@@ -192,7 +192,7 @@ fun accountStatus(account: AccountData, nowMillis: Long = System.currentTimeMill
     if (account.runningPhase != null) return ""
     when (account.status) {
         "auth" -> return "Le compte refuse la connexion : relie-le à nouveau."
-        "broken" -> return "Compte illisible sur le serveur (${account.error ?: "cause inconnue"}, détail dans le journal) : déliez-le puis reliez-le."
+        "broken" -> return "Compte illisible sur le serveur (${account.error ?: "cause inconnue"}, détail dans le journal) : délie-le puis relie-le."
     }
     if (account.lastAt == null) return "Pas encore importé"
     val when_ = ago(account.lastAt, nowMillis)
@@ -213,7 +213,7 @@ fun accountStatus(account: AccountData, nowMillis: Long = System.currentTimeMill
 fun importEnded(account: AccountData): String? {
     if (account.lastAt == null) return null
     return when {
-        account.lastReason == "auth" -> "${account.name} refuse la connexion : reliez le compte à nouveau"
+        account.lastReason == "auth" -> "${account.name} refuse la connexion : relie le compte à nouveau"
         account.lastReason == "network" -> "${account.name} ne répond pas : l'import reprendra dans l'heure"
         account.lastError != null -> "Import ${account.name} interrompu : ${account.lastError}"
         else -> "Import ${account.name} terminé : ${countsText(account.lastAdded)}"

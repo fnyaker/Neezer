@@ -137,6 +137,8 @@ class ShowModel(
         val searchOffline: Boolean = false,
         /** Seconds before the server takes a search again (`searchRetryLeft`), 0 when it does. */
         val searchRetryLeft: Int = 0,
+        /** Seconds the full transcription queue asked for (`retryLeft`): the panel's button counts them down. */
+        val startRetryLeft: Int = 0,
         val searchFor: String = "",
         val chapters: Map<String, ChaptersData> = emptyMap(),
         val chapterBusy: Set<String> = emptySet(),
@@ -230,6 +232,7 @@ class ShowModel(
     private var searchJob: Job? = null
     private var archiveJob: Job? = null
     private var searchRetryJob: Job? = null
+    private var startRetryJob: Job? = null
     private var showWatchJob: Job? = null
     private var settingsJob: Job? = null
     private var stalled = 0
@@ -677,6 +680,7 @@ class ShowModel(
 
     /** The server's code of a refused start, all its `detail` holds (`wire.rs#start_refusal`). */
     private fun startCode(error: Throwable): String? = when (error) {
+        is uniffi.nz_ffi.NzException.QueueFull -> "queue_full"
         is uniffi.nz_ffi.NzException.Server -> error.detail
         is uniffi.nz_ffi.NzException.Conflict -> error.detail
         else -> null
@@ -685,6 +689,22 @@ class ShowModel(
     /** `transcribeError`: the web's sentence for a refused start. */
     private fun startCause(error: Throwable): String =
         PodcastsCopy.transcribeCause(startCode(error)) ?: causeText(error)
+
+    /** `startRetryCountdown`: a full queue is final, its seconds only hold the panel's button. */
+    private fun countDownStart(error: Throwable) {
+        val seconds = (error as? uniffi.nz_ffi.NzException.QueueFull)?.retryAfterS?.toInt() ?: 0
+        if (seconds <= 0) return
+        startRetryJob?.cancel()
+        _state.update { it.copy(startRetryLeft = seconds, version = it.version + 1) }
+        startRetryJob = scope.launch {
+            while (_state.value.startRetryLeft > 0) {
+                delay(1_000)
+                _state.update {
+                    it.copy(startRetryLeft = (it.startRetryLeft - 1).coerceAtLeast(0), version = it.version + 1)
+                }
+            }
+        }
+    }
 
     private fun tooMany(seconds: Int) {
         _state.update {
@@ -822,6 +842,7 @@ class ShowModel(
                 watchShowTranscripts()
             } catch (error: Throwable) {
                 _state.update { setTranscript(it, episodeId, before) }
+                countDownStart(error)
                 _state.update {
                     it.copy(message = startCause(error), version = it.version + 1)
                 }
@@ -922,6 +943,7 @@ class ShowModel(
                 _state.update { setTranscript(it, episodeId, QUEUED) }
                 watchShowTranscripts()
             } catch (error: Throwable) {
+                countDownStart(error)
                 _state.update {
                     it.copy(message = startCause(error), version = it.version + 1)
                 }

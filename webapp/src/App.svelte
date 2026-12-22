@@ -10,7 +10,7 @@
   import { toasts } from "./lib/stores.js";
   import { playerShortcut, seekTarget } from "./lib/shortcuts.js";
   import { failureDelay } from "./lib/pollbackoff.js";
-  import { chunkError, lazyRoute, retryPlan } from "./lib/lazychunk.js";
+  import { chunkError, lazyRoute, warmChunks, retryPlan } from "./lib/lazychunk.js";
   import LoadFailed from "./components/LoadFailed.svelte";
   import ChunkFailed from "./routes/ChunkFailed.svelte";
   import NotFound from "./routes/NotFound.svelte";
@@ -51,14 +51,23 @@
   import Notices from "./components/Notices.svelte";
   import ContextMenu from "./components/ContextMenu.svelte";
   import PlaylistPicker from "./components/PlaylistPicker.svelte";
-  import ShareSheet from "./components/ShareSheet.svelte";
-  import ReplaceSheet from "./components/ReplaceSheet.svelte";
-  import GenreTagSheet from "./components/GenreTagSheet.svelte";
-  import CreditsSheet from "./components/CreditsSheet.svelte";
-  import ExportSheet from "./components/ExportSheet.svelte";
-  import TranscriptExportSheet from "./components/TranscriptExportSheet.svelte";
+  import LazySheet from "./components/LazySheet.svelte";
   import { maybeResumeHosting } from "./lib/party/hostbridge.js";
-  import { partySheet, genreBulkSheet, remoteSheet, immersiveOpen, current, ecoMode, motionOff } from "./lib/stores.js";
+  import {
+    partySheet,
+    genreBulkSheet,
+    remoteSheet,
+    shareSheet,
+    replaceSheet,
+    genreTagSheet,
+    creditsSheet,
+    exportSheet,
+    transcriptExportSheet,
+    immersiveOpen,
+    current,
+    ecoMode,
+    motionOff,
+  } from "./lib/stores.js";
   import { REMOTE, atLeast, claimToken, rememberRemote, forgetRemote, reloadHome } from "./lib/remote/mode.js";
   import { initRemoteHost, remoteHost } from "./lib/remote/hoststate.js";
   import PlayerBar from "./components/PlayerBar.svelte";
@@ -133,6 +142,29 @@
       (c) => (GenreBulkSheet = c),
       () => genreBulkSheet.set(null)
     );
+  // The sheets nobody opens at launch (147 kB with the podcast screen and the
+  // lyric card): fetched on their first opening, or before it in an idle moment.
+  const SHEETS = [
+    [shareSheet, () => import("./components/ShareSheet.svelte")],
+    [creditsSheet, () => import("./components/CreditsSheet.svelte")],
+    [replaceSheet, () => import("./components/ReplaceSheet.svelte")],
+    [genreTagSheet, () => import("./components/GenreTagSheet.svelte")],
+    [exportSheet, () => import("./components/ExportSheet.svelte")],
+    [transcriptExportSheet, () => import("./components/TranscriptExportSheet.svelte")],
+  ];
+  const show = () => import("./routes/Show.svelte");
+  let warmed = false;
+  function warmParts() {
+    if (warmed) return;
+    warmed = true;
+    warmChunks([
+      ...SHEETS.map(([, load]) => load),
+      show,
+      () => import("./components/LyricCard.svelte"),
+      () => import("./components/ExplorerStyles.svelte"),
+      () => import("./components/TranscriptPanel.svelte"),
+    ]);
+  }
   import NetworkIndicator from "./components/NetworkIndicator.svelte";
   import Login from "./routes/Login.svelte";
   import Home from "./routes/Home.svelte";
@@ -142,7 +174,6 @@
   import Playlist from "./routes/Playlist.svelte";
   import Library from "./routes/Library.svelte";
   import Podcasts from "./routes/Podcasts.svelte";
-  import Show from "./routes/Show.svelte";
 
   // THE HEAVY SCREENS LOAD WHEN THEY ARE OPENED, not at launch.
   //
@@ -167,7 +198,7 @@
     "/library": Library,
     "/library/:tab": Library,
     "/podcasts": Podcasts,
-    "/podcast/:id": Show,
+    "/podcast/:id": wrap({ asyncComponent: lazyRoute(show, ChunkFailed) }),
     // One route for the list and every category, so moving between them
     // updates `params` instead of remounting the page (and refetching it all).
     "/settings/:section?": wrap({ asyncComponent: lazyRoute(() => import("./routes/Settings.svelte"), ChunkFailed) }),
@@ -290,6 +321,26 @@
 
   let purgeRun = REMOTE ? Promise.resolve() : cachePurgeOwner(purgedAtBoot());
   let switching = false;
+  // The first real screen is here: the frame index.html painted goes, under it.
+  // Until then the « … » of a screen still on its way stays unseen, so a boot is
+  // one picture and not three.
+  $: booted =
+    !screenMissing &&
+    !switching &&
+    ((isDisplay || partyId || rcLink || sharedPlaylistToken || inviteToken) || $authChecked);
+  $: if (booted || screenFailure) dropBoot();
+  function dropBoot() {
+    const boot = document.getElementById("boot");
+    if (!boot || boot.className) return;
+    // The mark goes at once; the bars after the layout's own 140 ms fade over
+    // the same bars, so neither dims.
+    boot.className = "leaving";
+    setTimeout(() => {
+      boot.className = "gone";
+      setTimeout(() => boot.remove(), 200);
+    }, 200);
+  }
+
   function adoptAccount(u) {
     const change = switchAccount(u);
     if (!change || !change.action) return;
@@ -459,7 +510,8 @@
         }
         user.set(r.user);
         bootProblem = null;
-        if (r.user.onboarding === "done" || !r.user.onboarding) loadFavorites();
+        // The favourites are the `$user` block's below: asked here too, they left
+        // before `adoptAccount` had cleared the last account's, and left twice.
       } catch (e) {
         if (e && e.status === 401) {
           user.set(null);
@@ -505,6 +557,7 @@
     startHealthWatch();
     startPartyResume();
     startRemoteHosting();
+    warmParts();
   }
   // This device may have been lent (a remote-control link made on it): answer
   // whoever drives it. Once per session, only in the tab that plays.
@@ -655,36 +708,34 @@
   {#if VizScreen}
     <svelte:component this={VizScreen} />
   {:else}
-    <div class="loading">…</div>
+    <!-- The boot frame (index.html) is what shows. -->
   {/if}
 {:else if partyId}
   {#if PartyScreen}
     <svelte:component this={PartyScreen} id={partyId} />
   {:else}
-    <div class="loading">…</div>
+    <!-- The boot frame (index.html) is what shows. -->
   {/if}
 {:else if rcLink}
   {#if RemoteClaim}
     <svelte:component this={RemoteClaim} token={rcToken} />
   {:else}
-    <div class="loading">…</div>
+    <!-- The boot frame (index.html) is what shows. -->
   {/if}
 {:else if sharedPlaylistToken}
   {#if SharedPlaylist}
     <svelte:component this={SharedPlaylist} token={sharedPlaylistToken} />
   {:else}
-    <div class="loading">…</div>
+    <!-- The boot frame (index.html) is what shows. -->
   {/if}
 {:else if inviteToken}
   {#if Invite}
     <svelte:component this={Invite} token={inviteToken} savedAccount={bootSaved} />
   {:else}
-    <div class="loading">…</div>
+    <!-- The boot frame (index.html) is what shows. -->
   {/if}
-{:else if !$authChecked}
-  <div class="loading">…</div>
-{:else if switching}
-  <div class="loading">…</div>
+{:else if !$authChecked || switching}
+  <!-- The boot frame (index.html) is what shows. -->
 {:else if !$user && bootProblem}
   <div class="boot-retry">
     <h1>Le serveur ne répond pas</h1>
@@ -755,13 +806,8 @@
 <Dialog />
 <ContextMenu />
 <PlaylistPicker />
-<ShareSheet />
-<ReplaceSheet />
-<GenreTagSheet />
-<CreditsSheet />
+{#each SHEETS as [store, load]}<LazySheet {store} {load} />{/each}
 {#if GenreBulkSheet}<svelte:component this={GenreBulkSheet} />{/if}
-<ExportSheet />
-<TranscriptExportSheet />
 {#if !partyId && !inviteToken && !onboardingRequired}
   {#if PartySheet}<svelte:component this={PartySheet} />{/if}
   {#if RemoteSheet && !REMOTE}<svelte:component this={RemoteSheet} />{/if}
@@ -886,7 +932,8 @@
        ends that much later (see Notices.svelte). */
     main :global(.notices) {
       top: auto;
-      bottom: calc(var(--mini-h) + var(--tabbar-h) + var(--safe-bottom) + 16px);
+      bottom: calc(var(--mini-room) + var(--tabbar-h) + var(--safe-bottom) + 16px);
+      transition: bottom var(--dur-sheet) var(--ease-enter);
     }
     main {
       padding-bottom: calc(40px + var(--notices-h, 0px));
@@ -896,7 +943,7 @@
       grid-template-columns: 1fr;
       grid-template-rows: minmax(0, 1fr);
       height: 100dvh;
-      padding-bottom: calc(var(--mini-h) + var(--tabbar-h) + var(--safe-bottom));
+      padding-bottom: calc(var(--mini-room) + var(--tabbar-h) + var(--safe-bottom));
     }
   }
 </style>

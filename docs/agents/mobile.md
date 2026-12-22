@@ -402,7 +402,7 @@ Rules of the boundary (every lot):
   sends the request; a failure rolls back and returns an `NzError` the UI turns into a toast with
   "Réessayer". Mutations are never retried automatically (desktop's rule).
 - **Hot reads are synchronous and cheap**: `player.position()` is an atomic read, called by the UI
-  each frame only while a progress bar is on screen. Rust pushes events only on CHANGE, never on a
+  only while a progress bar is on screen, as often as its playhead moves by half a pixel. Rust pushes events only on CHANGE, never on a
   timer (a 4 Hz tick into a sleeping UI is the old app's 115 000-state backlog).
 - **Listeners per area** (`PlayerListener`, `OfflineListener`, `SessionListener`, …), each declared
   in its lot's file — never one shared event enum every lot would edit.
@@ -618,7 +618,12 @@ two library leaves had no search or sort at all.
   tab roots live in ONE `HorizontalPager`, mounted ONCE for the app in `TabLayer` (`app/Shell.kt`)
   **under** the `NavHost` whose four tab routes draw nothing: a tab is reachable by tap AND by a
   horizontal drag, and a tab that comes back is never rebuilt (SB2 — its model, its scroll and its
-  data survive, see the SB2 lot). A detail screen gets a single 48 dp `DetailBackRow` instead of a
+  data survive, see the SB2 lot). The page is composed at ONE place of `ShellFrame` whatever the
+  width, and the player is one tree (`PlayerBlock`): a turn moves the bars, it rebuilds nothing
+  (`ShellRotationTest`, `PlayerSmallWindowTest`: built 1, dropped 0; two call sites gave 3 and 2).
+  The player measures its controls FIRST and gives the sleeve what is left (a `Column` served the
+  sleeve first: 0 dp of transport at 640 × 360). The shell gives the page its ink: a transparent
+  `Scaffold` has none, and a text without a colour was black. A detail screen gets a single 48 dp `DetailBackRow` instead of a
   banner. Back goes to the SCREEN, not the route (webapp.md's rule).
 - MB0 wrote `app/.../NavGraph.kt` ONCE with every route of the inventory, each calling an entry
   composable that already exists as a stub in its feature module (`feature/<area>/.../<Area>Entry.kt`).
@@ -4040,7 +4045,7 @@ API 35 x86_64 `-no-window -no-audio`, my own port 5640, the device bench inside 
   l'appareil.** Sept chips dans une bande qui défile mettaient « Durée » et « Date d'ajout » hors
   écran à 360 dp (`LibraryScreen.kt:362`), et une chip Material sert à filtrer (multi-choix), pas à
   choisir durablement un ordre parmi sept — Apple Music et Spotify mettent un « Sort » dans un coin,
-  la direction dans le même panneau. `SortDoor` nomme l'ordre courant, `SortSheet` offre les six
+  la direction dans le même panneau. `NzListTools` porte un disque de tri dont le nom accessible dit l'ordre courant, `SortSheet` offre les six
   lignes et l'interrupteur « Décroissant » ; le tri reste local au noyau (**un** `filter` + **un**
   `sort`, **zéro requête** sur 8 000 titres), la liste revient en haut, et `SharedPreferences`
   « library » (deux clés, `apply()`) rend le même ordre au redémarrage.
@@ -4628,11 +4633,12 @@ badge, a podcast's rate — and the data behind them, in Rust.
   exister). Corrigé dans une PR séparée (une ligne + la cause qui remonte) ; depuis, le test de ce lot
   télécharge un vrai titre, coupe le lien au noyau (`setNetwork(None)`), et le lecteur REND :
   **position 0,247 s, 0 underrun, aucune requête pour ce titre**.
-- **`position()` is a frame's work, and a frame that draws nothing touches no binding.** The sheet's
-  rail reads it once per visible frame, the mini bar at the SPA's own 4 Hz, and
-  `PositionTicker.frame(drawn)` answers `null` otherwise. Device: **6 reads while the player draws,
-  0 more** after the lifecycle left STARTED, and **0 more** with the device asleep
-  (`UiDevice.sleep()`, ON_STOP — events, never a clock).
+- **`position()` is read as often as the drawing can change, and drawn in the DRAW phase.** The
+  sheet's rail (`SeekRail`) reads it each time its playhead can move by half a pixel (16 to 250 ms,
+  `railReadMs`) and on the dot of the next sung line; `drawBehind` alone reads the value, so a move
+  re-composes nothing: 62.5 reads and 62.3 recompositions a second became **6.9 and 0.9**
+  (`PlayheadCostTest`). The mini bar keeps the SPA's 4 Hz. Hidden or asleep: 0 reads, counted on
+  the device.
 - **A Compose TEST activity is not a rendering subject.** `dumpsys gfxinfo <test-pkg> framestats`
   reported **0–7 frames** for a whole fling session, and `UiDevice.swipe` moved nothing while
   `performTouchInput`/`performScrollToIndex` did: the frame budget of a 4 000-row fling therefore
@@ -10200,11 +10206,20 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   le ZIP (`listable`, les routes `/api/services/…` ne prennent pas `podcast`) : pas de bande
   d'onglets, et `services` n'est pas lu (une requête de moins, test `StandaloneExportTest`). La
   ligne sous « Exporter » dit ce qui part, comme le web : « Cet album — « Discovery » ».
-- **Un golden ne voit pas un texte gris qui change.** `changeThreshold = 0.001` (1 296 px à
-  720×1 800) : passer de « « Favoris » » à « Vos favoris — « Favoris » » dans l'encre atténuée ne
-  différait que de **587 px**, et la vérification passait (`changed:false`). Un texte qui change se
-  tient par une assertion sur le texte (`onNodeWithText`), le golden ne tient que la mise en page ;
-  après un changement de copie, réenregistrer les goldens qui la montrent et les regarder.
+- **Un golden compte des PIXELS, pas une part d'image** (`GoldenComparator`, 2026-12-22) : au plus 16 pixels à plus
+  de ±6 niveaux (0,04), sans décalage ; l'ancienne règle (0,1 % de l'image à plus de ±1 niveau, 2 px de décalage)
+  reste pour une SURFACE qui change de teinte. Seule, elle laissait passer « échec(s) » (256 px), « 1 » (82 px), une
+  phrase grise (587 px), « 60:00 » devenu « 1:00:00 » (1 895 px) et la barre d'onglets passée d'un faux gras à la
+  graisse 600 déclarée (2 534 px). Le bruit mesuré d'un autre environnement est de ±3 niveaux sur le bord des
+  cartes : 0 pixel au-delà de 0,04. `distance` de Differ = racine de la somme des carrés, SANS division par 2.
+  Un changement de copie se tient toujours aussi par `onNodeWithText` : l'assertion dit QUOI, le golden dit où.
+- **Un golden qui dit « il y a 17 j » date ses données depuis aujourd'hui** (`AdminUsersGoldenTest`) : une date
+  fixe dérivait d'un mot par mois.
+- **« À suivre · 24 titres · 1 h 05 »** (`QueueEditorList`, donc le lecteur ET la télécommande) : la somme vient de Rust
+  (`ListHandle.seconds_after`, un verrou, aucune copie), l'écran ne tient que 64 lignes. La durée est un élément à part
+  d'un `FlowRow(maxLines = 1)` : à grande police elle disparaît ENTIÈRE. Une source qui ne sait pas répond 0 : rien d'écrit.
+- **Le minuteur de sommeil dit l'heure où chaque choix s'arrête** (`stopsAt`, lue à l'ouverture du menu), comme
+  `SleepButton.svelte`.
 - **Un seul exporteur pour tout ZIP que l'application enregistre.** `ArchiveExporter.start(target, fmt,
   to, fetch)` : l'audio d'une liste comme les transcriptions d'une émission passent par le même
   brouillon privé, la même progression, la même copie SAF, le même toast avec sa cause, et un seul
@@ -10452,6 +10467,8 @@ entrant) :
   cible demandée. Un épisode enchaîné sur la ligne suivante est terminé (`episode_over`, comme le web).
   Un épisode QUITTÉ (« Suivant », un autre titre, une erreur) envoie sa dernière place derrière la
   ligne suivante (`Reports::podcast_left`) : jusqu'à 15 s en étaient perdues.
+  Ce qu'un autre appareil affiche (soirée, télécommande : `HostPlayer::now`) lit le titre et la position
+  en UNE fois (`Player::snapshot_at`), jamais `snapshot()` puis `position()`.
 - **La file enregistrée a un propriétaire** (`core/account.rs`, clé `account.last` = serveur et compte ;
   la règle du web, `lib/account.js`). Session expirée : le lecteur se vide, le disque garde tout pour le
   même compte. « Déconnexion », autre compte, autre serveur : purge, la mémoire AVANT que l'interface
@@ -11244,7 +11261,7 @@ refused page, extra `GET /api/podcasts` after unsubscribe); the progress test sa
 ## Review fixes (2026-12-21)
 
 - **A new `ListWindow` starts empty**: over a list that shrinks, call `NzPrimeWindow` before the `LazyColumn`, or one frame of `pending-<i>` keys blinks the whole page instead of moving the rows up. JVM tests run effects BEFORE the layout, so assert what `window()` had read in a host `SideEffect`, never frames alone.
-- **A refused start of a transcription crosses as the server's code alone** (`wire.rs#start_refusal`): the ordinary conversion drops a `409`'s code; the server puts `Retry-After` on a 429 only, its 503 `queue_full` has just `retry_in`.
+- **A refused start of a transcription crosses as the server's code alone** (`wire.rs#start_refusal`): the ordinary conversion drops a `409`'s code; the server puts `Retry-After` on a 429 only, its 503 `queue_full` has just `retry_in`, read for THAT code alone (`QueueFull { retry_after_s }`: the panel's button counts it down, nothing waits). Never read `retry_in` everywhere as a wait: the import limit's is an hour.
 - **Close a preview's stream before its `MediaPlayer`, and never `release()` on the main thread** (a decoder blocked in `readAt` holds it up to 20 s); in a listener, scroll under `collectLatest`: a finger cancels the scroll, which ends a plain `collect`.
 - **A loop that only feeds the screen waits with `pollBeat(ms)`, never `delay(ms)`** (`:bridge`, fed by the one `ForegroundWatcher`): no request in the background, one read at once on return, bounded tries not spent (measured: ten minutes away cost 150 reads for the remote sheet, 60 for a transcript, now 0). `delay` stays for playback, parties, remote sessions, debounces, and work the phone itself drives. A test drives it with `NzForeground.report(false)` and puts `true` back in a `finally`.
 
@@ -11266,7 +11283,16 @@ The web's `podcastProgress.js#whereToStart` is the same rule: change both. `epis
 - **What is painted is sent**: a second write on the same row or list is queued (one lane per key, only the latest value sent, the rollback is the server's last row), never dropped by a busy flag (`LanModel`, `SettingsModel.saveSourceOrder`).
 - **A write runs on `writes` (`NzWrites.scope`), a read or a poll on the screen's `scope`**: every model takes both; leaving the screen must not cancel a request, nor its failure toast.
 - **A refusal undoes its own row on the list as it is NOW, never the list captured before the request**, and a success answers the list as it is now (`library/mod.rs#Drawn`, `LibraryModel.moveBack`, `GenresModel.undo`): nothing serialises two gestures.
+- **A verdict is dated by what it judges**: a Deezer status asked before another ARL was saved, or before « Tester », yields to
+  the newer one (`Core::deezer_status`, `SettingsModel.deezerTests`), and a card composed of two reads is built from the copy as it
+  is at the end (`admin_deezer_status`). `screenFlow` reads its copy AGAIN when its refresh fails, so a write patches the core's copy and `cached` never depends on what is drawn; only a switch drawn before its answer needs more (`SettingsModel.over`).
 - **A long download inside a job takes the job's stop** (`tokio::select!` on `train::cancelled`): « Arrêter » waited for every vector batch (180 s and more behind one held answer, now 0.1 s). Leaving the genre studio stops its training, as on the web.
+
+- **A session ends with its jar AND its client** (`Core::end_client`, `Client::retire_session`): Flask signs the cookie
+  again on every answer and `/logout` revokes nothing, so one read still flying brought the account back (proved on a
+  real local server). Never empty a jar and keep it.
+- **What outlives the sign-in screen is keyed by the person**: the tab pages stay composed behind it (`TabsOwner.visit`),
+  and an in-memory page is dropped by `account_leaves` (`playlist::forget_pages`). A new `remember` or static cache does the same.
 
 ## A row's edge, a count's noun (2026-12-22)
 
@@ -11277,3 +11303,8 @@ The web's `podcastProgress.js#whereToStart` is the same rule: change both. `epis
 - **`nzCount(n, "titre")` and `nzSpan(seconds)`** (`Words.kt`, the twins of `format.js#counted` / `#span`): never
   « titre(s) » in a screen (`WordsTest` reads every module's sources). A UI test reads the narrow no-break space
   U+202F in « 8 000 » and U+00A0 before « min ».
+
+## Lists, screens and large font, after the native audit (2026-12-22)
+
+- **The playing row, a page's place, the drag and what stands above a list each have ONE source**: `NzPlayingRow` (fed by `PlayingList`, read by the row and never by the list, so a new title recomposes two rows), `rememberEntryModel` (a page's model lives as long as its back stack entry, the last 8 only; tab and scroll are saved for the older ones), `NzRowDrag` (queue AND playlist, scrolls at the edges; the window holds the page of the row in the hand, or that row turns into a skeleton and the gesture dies with it), `NzActionLine` + `NzListTools` (one line of actions, then search + sort disc; the rare acts go behind « … »).
+- **A row scrolled sideways uses `nzSideScroll`** (it leaves by the screen's edge, not by the margin), a choice sheet has no « Fermer » and a deciding sheet ends with `NzSheetActions` (« Annuler » first, the act last), text never sits in a fixed `height`, and the native copy says « tu ».

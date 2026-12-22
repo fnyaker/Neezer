@@ -634,10 +634,10 @@ class ShareSheetModel(
 internal fun shareFailure(e: Throwable): String? {
     val status = (e as? NzException.Server)?.status?.toInt() ?: return null
     return when {
-        status == 404 -> "Ce titre ne vous est plus accessible."
-        status == 409 -> "Ce titre n'est pas encore archivé : lancez-le une fois, puis réessayez."
-        status == 429 -> "Trop de demandes — réessayez dans un instant."
-        status >= 500 -> "Le serveur n'a pas pu préparer le titre. Réessayez plus tard."
+        status == 404 -> "Ce titre ne t'est plus accessible."
+        status == 409 -> "Ce titre n'est pas encore archivé : lance-le une fois, puis réessaie."
+        status == 429 -> "Trop de demandes — réessaie dans un instant."
+        status >= 500 -> "Le serveur n'a pas pu préparer le titre. Réessaie plus tard."
         else -> null
     }
 }

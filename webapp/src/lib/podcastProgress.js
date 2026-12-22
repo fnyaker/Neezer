@@ -7,7 +7,7 @@
 
 import { writable } from "svelte/store";
 import { api } from "./api.js";
-import { scopedKey, onOwnerChange } from "./account.js";
+import { activeOwner, scopedKey, onOwnerChange } from "./account.js";
 import { trackKey } from "./trackkey.js";
 
 const KEY = "podcast.progress";
@@ -42,6 +42,8 @@ export const podcastProgress = writable(map);
 onOwnerChange(() => {
   map = load();
   for (const id of Object.keys(lastSync)) delete lastSync[id];
+  unsent.clear();
+  left.clear(); // the outgoing account's: its own map keeps them
   podcastProgress.set(map);
 });
 
@@ -83,16 +85,22 @@ export function whereToStart(episodes, progress = map) {
 // -- server sync -------------------------------------------------------------
 
 const lastSync = {}; // episodeId -> epoch-ms of last successful-ish push
+const unsent = new Set(); // episodes whose position on the device the server has not heard
+const left = new Map(); // episodes left mid-way, waiting for the next title's load
 
 function pushToServer(id, entry, force = false) {
   const nowMs = Date.now();
+  unsent.add(id);
   if (!force && nowMs - (lastSync[id] || 0) < SYNC_MIN_MS) return;
   lastSync[id] = nowMs;
+  unsent.delete(id);
+  left.delete(id); // this says newer
   api
     .savePodcastProgress(id, Math.round(entry.t || 0), Math.round(entry.d || 0), !!entry.done)
     .catch(() => {
       // Let the next tick retry sooner than a full throttle window.
       lastSync[id] = nowMs - SYNC_MIN_MS + 3000;
+      unsent.add(id);
     });
 }
 
@@ -146,6 +154,34 @@ export function saveEpisodeProgress(id, t, d, force = false) {
   map = { ...map, [id]: { t, d: dur, at: Date.now(), done: false } };
   persist();
   pushToServer(id, map[id], force);
+}
+
+// The person left this episode for another title (« Suivant », a tap), or it
+// stopped on an error. Kept on the device at once; the server hears of it at
+// `sendLeftEpisodes`, behind the title chosen, so the skip waits for nothing.
+// A pause already said the same position: then nothing is written nor sent (a
+// position merely loaded, never played, must not look newer than another
+// device's). The native core's rule: nz-core `Reports::podcast_left`.
+export function leaveEpisode(id, t, d) {
+  id = String(id);
+  if (!id || !Number.isFinite(t) || t < MIN_SAVE) return;
+  const dur = Number.isFinite(d) && d > 0 ? d : 0;
+  const done = dur > 0 && t >= dur - DONE_TAIL;
+  const at = done ? dur : t;
+  const before = map[id];
+  if (before && !!before.done === done && Math.abs(before.t - at) < 1 && !unsent.has(id)) return;
+  map = { ...map, [id]: { t: at, d: dur, at: Date.now(), done } };
+  persist();
+  left.set(id, activeOwner());
+}
+
+/** Tell the server what `leaveEpisode` kept: once the next title has its audio. */
+export function sendLeftEpisodes() {
+  const due = [...left];
+  left.clear();
+  for (const [id, owner] of due) {
+    if (map[id] && owner === activeOwner()) pushToServer(id, map[id], true);
+  }
 }
 
 // An explicit resume point (a marker jump, a "reprendre ici"): bypasses the

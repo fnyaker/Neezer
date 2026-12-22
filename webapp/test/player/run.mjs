@@ -120,6 +120,14 @@ check((await live()).rate === 1.5, "and survives a reload", `${(await live()).ra
 
 // -- sleep timer ---------------------------------------------------------------
 await page.locator("footer.player .sl .trigger").click();
+{
+  // Each choice says when it stops the sound: « 5 minutes … 23:45 ».
+  const [said, want] = await page.evaluate(() => {
+    const at = (t) => new Intl.DateTimeFormat("fr-FR", { hour: "2-digit", minute: "2-digit" }).format(t);
+    return [document.querySelector(".sl .menu .at")?.textContent, [0, 1].map((late) => at(Date.now() + (5 - late) * 60000))];
+  });
+  check(want.includes(said), "a choice of the sleep timer says the hour it stops at", said);
+}
 await page.locator(".sl").getByRole("menuitemradio", { name: "5 minutes", exact: true }).click();
 await flush();
 check((await page.locator("footer.player .sl .badge").textContent()).trim() === "5 min", "the button counts down", await page.locator("footer.player .sl .badge").textContent());

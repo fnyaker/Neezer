@@ -328,7 +328,7 @@ impl Screen {
             // The note's « at least one »: an empty set means "never take
             // anything from a peer", which is not what this switch is about.
             self.error = Some(
-                "Gardez au moins une qualité : sans cela, aucun appareil proche ne serait jamais \
+                "Garde au moins une qualité : sans cela, aucun appareil proche ne serait jamais \
                  utilisé."
                     .to_owned(),
             );
@@ -456,7 +456,7 @@ impl Screen {
             }
             Ok(_) => {
                 self.error = Some(
-                    "Choisissez un port entre 1024 et 65535, ou 0 pour laisser le système choisir."
+                    "Choisis un port entre 1024 et 65535, ou 0 pour laisser le système choisir."
                         .to_owned(),
                 );
                 cx.notify();
@@ -474,7 +474,7 @@ impl Screen {
     /// nothing to say (rule 3: no endless spinner, and no premature verdict).
     fn nothing_found(&self) -> String {
         if self.snapshot.state == LanState::Off {
-            return "L'échange est désactivé sur cet appareil : activez-le pour voir vos autres \
+            return "L'échange est désactivé sur cet appareil : active-le pour voir tes autres \
                     appareils."
                 .to_owned();
         }
@@ -489,7 +489,7 @@ impl Screen {
             })
             .unwrap_or(0);
         if enrolled < 2 {
-            return "Aucun autre appareil pour l'instant : connectez-en un second avec le même \
+            return "Aucun autre appareil pour l'instant : connectes-en un second avec le même \
                     compte."
                 .to_owned();
         }
@@ -497,7 +497,7 @@ impl Screen {
             return "Recherche des appareils sur ce réseau…".to_owned();
         }
         "Aucun appareil trouvé. Sur un Wi-Fi d'hôtel, les appareils sont souvent isolés : \
-         partagez la connexion du téléphone."
+         partage la connexion du téléphone."
             .to_owned()
     }
 
@@ -733,7 +733,7 @@ impl Screen {
                     ),
             )
             .child(hint(
-                "Rien n'est partagé avec un inconnu : seuls vos appareils et les amis de \
+                "Rien n'est partagé avec un inconnu : seuls tes appareils et les amis de \
                  confiance ci-dessous peuvent se connecter.",
                 cx,
             ))
@@ -1013,8 +1013,8 @@ impl Screen {
             Load::Ready(friends) => {
                 if friends.shares_to.is_empty() && friends.trusted_by.is_empty() {
                     body = body.child(hint(
-                        "Personne pour l'instant : ajoutez le compte d'une personne de \
-                         confiance, puis choisissez ce qu'elle peut prendre.",
+                        "Personne pour l'instant : ajoute le compte d'une personne de \
+                         confiance, puis choisis ce qu'elle peut prendre.",
                         cx,
                     ));
                 }
@@ -1029,7 +1029,7 @@ impl Screen {
                     }));
                 }
                 if !friends.trusted_by.is_empty() {
-                    body = body.child(hint("Partagent avec vous", cx));
+                    body = body.child(hint("Qui partage avec toi", cx));
                     for friend in &friends.trusted_by {
                         body = body.child(
                             div()
@@ -1830,7 +1830,7 @@ mod ui {
         );
         assert_eq!(
             super::super::section_hint(SettingsSection::Lan),
-            "Vos appareils sur le même réseau, et ce que vous partagez"
+            "Tes appareils sur le même réseau, et ce que tu partages"
         );
         // The peer-set card's summary drops the track ids (a 4 000-track set must
         // not sit in the UI's state) and keeps what a row prints.

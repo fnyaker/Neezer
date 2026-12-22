@@ -35,6 +35,14 @@ NEEZER_TEST_DATABASE=mysql://neezer:neezer@localhost:3306/neezer_test \
 NS_REQUIRE_DATABASE=1 NEEZER_TEST_DATABASE=... python -m unittest tests.test_schema_external
                                                      # fail instead of skip without a URI (what CI sets)
 
+# Before EVERY push that touches mobile/ or desktop/ (once per clone: --install, a
+# pre-push hook that refuses a tree never checked). Formats, runs the Kotlin tests in
+# record mode, clippy, the server and web suites, ALL AT ONCE and to the end whatever
+# fails, then puts before/after sheets of each redrawn image in build/prepush/images/: look,
+# commit, run again. A script's work is never done by hand: a forgotten image costs a
+# whole CI round (two in one hour on 2026-12-22).
+tools/prepush.sh [--install]
+
 # Dev install (a project .venv is expected)
 pip install -e . && pip install lxml coverage        # == ci-requirements.txt
 
@@ -82,6 +90,7 @@ cd webapp && node test/queue/run.mjs [--phone]       # the queue's editing in he
 cd webapp && node test/theme/run.mjs                 # the sleeve change is a 600 ms walk, not a cut: accent at 60 Hz, no
                                                      # uncovered ground on one or two skips, reduced-motion;
                                                      # DIST=<dir> serves a build made elsewhere so it never replaces neezer/webui/dist
+cd webapp && node test/swipe/run.mjs                # touch events with the finger's own clock: sheet, cover strip, row « lire ensuite », recap
 cd webapp && node test/align/run.mjs                # left edges (panel, player, track table), a leaving notice, Papier's job cards
 cd webapp && node test/glass/run.mjs                # the ONE glass ladder (3 tiers): contrast >= 4.5:1 on 57 surfaces, one
                                                      # backdrop-filter at a time, zero in eco/reduced transparency, cost per surface
@@ -99,7 +108,7 @@ cd webapp && node test/backdrop/run.mjs              # the app's ground behind a
                                                      # data-eco), contrast over a white sleeve, and a title with NO art taking
                                                      # the ground away with no pageerror; SHOTS=<dir> for PNGs, DIST=<dir> as above
 cd webapp && node test/shell/run.mjs                 # the shell as a person meets it: toasts leaving, header bands, unknown address, menu at the
-                                                     # edge, recovery after a cut… (ONLY=toast,menu SHOTS=<dir> DIST=<dir>)
+                                                     # edge, recovery after a cut, first frame, touch targets, long press… (ONLY=toast,menu SHOTS=<dir> DIST=<dir>)
 cd webapp && node test/volume/run.mjs                # the player bar's volume: 8 px track, 22 px thumb centred (0.00 px), 44 px
                                                      # target, 14 % click -> 0.14, keyboard/mute, 1920/1440/1280/1181/641/390
 cd webapp && node test/gain/run.mjs                  # volume normalization on the graph the browser builds: the first title AND

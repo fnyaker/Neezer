@@ -260,11 +260,26 @@
     if (!openCarSettings()) toasts.push("Réglages du mode voiture indisponibles", "error");
   }
   let arlLinking = false;
+  // Sources and Serveur each read these settings when first opened: the second
+  // read must not undo what was saved, or is being typed, while it travels.
+  let settingsEdits = 0;
+  let quotaKept = null;
+  async function editSettings(body) {
+    settingsEdits++;
+    try {
+      return await api.setSettings(body);
+    } finally {
+      settingsEdits++;
+    }
+  }
   async function loadSettings() {
     dzError = null;
+    const edits = settingsEdits;
     try {
       const s = await api.getSettings();
-      quotaGb = s.upload_quota_gb;
+      if (quotaLoaded && edits !== settingsEdits) return;
+      if (!quotaLoaded || quotaGb === quotaKept) quotaGb = s.upload_quota_gb;
+      quotaKept = s.upload_quota_gb;
       publicDownload = s.public_download !== false;
       quotaLoaded = true;
       dz = s.deezer || null;
@@ -407,22 +422,24 @@
     }
   }
 
+  // A forced test (« Tester », another ARL) is newer than any verdict asked
+  // before it: the older answer, however late, is dropped.
+  let dzTests = 0;
   async function refreshDeezerStatus(force = false) {
-    if (!$user?.admin || !CAN_ADMIN) return;
+    if (!$user?.admin || !CAN_ADMIN || (!force && dzChecking)) return;
+    if (force) dzTests++;
+    const mine = dzTests;
     dzChecking = true;
-    try {
-      dzStatus = await api.deezerStatus(force);
-    } catch {
-      dzStatus = null;
-    } finally {
-      dzChecking = false;
-    }
+    const status = await api.deezerStatus(force).catch(() => null);
+    if (mine !== dzTests) return;
+    dzStatus = status;
+    dzChecking = false;
   }
 
   // The server checks the ARL against Deezer before storing it, so a refusal
   // leaves the previous one in place — pasted or captured, same path.
   async function applyArl(value, okMessage) {
-    const r = await api.setSettings({ deezer_arl: value });
+    const r = await editSettings({ deezer_arl: value });
     dz = r.deezer || dz;
     arlDraft = "";
     clearDeezerNotice();
@@ -467,7 +484,7 @@
     if (!(await confirmDialog({ title: "Revenir à l'ARL du fichier de configuration ?", confirm: "Revenir" }))) return;
     arlSaving = true;
     try {
-      const r = await api.setSettings({ deezer_arl: "" });
+      const r = await editSettings({ deezer_arl: "" });
       dz = r.deezer || dz;
       toasts.push("ARL personnalisé supprimé");
       await refreshDeezerStatus(true);
@@ -689,7 +706,7 @@
     publicDownload = want;
     publicDownloadSaving = true;
     try {
-      const s = await api.setSettings({ public_download: want });
+      const s = await editSettings({ public_download: want });
       publicDownload = s.public_download !== false;
     } catch (e) {
       publicDownload = !want;
@@ -708,7 +725,7 @@
     }
     quotaSaving = true;
     try {
-      quotaGb = (await api.setSettings({ upload_quota_gb: v })).upload_quota_gb;
+      quotaGb = quotaKept = (await editSettings({ upload_quota_gb: v })).upload_quota_gb;
       toasts.push(v === 0 ? "Quota d'upload désactivé (illimité)" : `Quota d'upload réglé à ${quotaGb} Go`);
     } catch {
       toasts.push("Échec de l'enregistrement du quota", "error");

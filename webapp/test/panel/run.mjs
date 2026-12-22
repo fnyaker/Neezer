@@ -128,15 +128,15 @@ if (DESKTOP) {
   check(rows.every((r) => r.gap >= 0 && r.gap < 24), "and the heart sits right after it", rows.map((r) => Math.round(r.gap)).join(","));
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "panel-desktop.png") });
   await page.locator(".more .pill", { hasText: "Tout lire" }).click();
-  await page.waitForTimeout(700);
-  check(
-    await page.evaluate(() => {
-      const uid = sessionStorage.getItem("__uid");
-      const pkey = (k) => `neezer:${location.origin}/${uid ? "id:" + uid : "bench"}:${k}`;
-      return JSON.parse(localStorage.getItem(pkey("player.session"))).queue.length;
-    }) === 12,
-    "‘Tout lire’ plays them",
-  );
+  // The session is written when the browser is idle: wait for it, not for a clock.
+  const queued = () => page.evaluate(() => {
+    const uid = sessionStorage.getItem("__uid");
+    const pkey = (k) => `neezer:${location.origin}/${uid ? "id:" + uid : "bench"}:${k}`;
+    return JSON.parse(localStorage.getItem(pkey("player.session")) || "{}").queue?.length;
+  });
+  const t0 = Date.now();
+  while ((await queued()) !== 12 && Date.now() - t0 < 10000) await page.waitForTimeout(100);
+  check((await queued()) === 12, "‘Tout lire’ plays them", `${await queued()} titles after ${Date.now() - t0} ms`);
 } else {
   await page.locator("footer.player .now").first().click();
   await page.waitForSelector(".m .scroller");

@@ -20,7 +20,7 @@ object DiscoveryCopy {
     const val RÉCAP_NO_YEARS = "Pas encore de récap"
     const val EXPLORER_TITLE = "Parcourir par style"
     const val ALL_STATIONS = "Toutes les stations"
-    const val STATIONS_EMPTY = "Aucun style analysé ne correspond à votre bibliothèque."
+    const val STATIONS_EMPTY = "Aucun style analysé ne correspond à ta bibliothèque."
 }
 
 /**

@@ -1196,6 +1196,14 @@ fn forget(core: &Core, id: &str) {
     open.retain(|(held, _)| *held != key);
 }
 
+/// Somebody else is about to be the person: a shared playlist they open too is
+/// not drawn with the last one's rights and heart.
+pub(crate) fn forget_pages(core: &Core) {
+    let install = key_of(core, "");
+    let mut open = OPEN.lock().unwrap_or_else(|err| err.into_inner());
+    open.retain(|(held, _)| !held.starts_with(&install));
+}
+
 /// The counted bytes of every open playlist (`NzCore::memory`'s playlist line).
 pub fn memory_bytes() -> u64 {
     let open = OPEN.lock().unwrap_or_else(|err| err.into_inner());
@@ -2081,7 +2089,7 @@ impl Core {
         let name = username.trim();
         if name.is_empty() {
             return Err(CoreError::Invalid {
-                detail: "indiquez un nom d'utilisateur".to_owned(),
+                detail: "indique un nom d'utilisateur".to_owned(),
             });
         }
         let answer = wire::post_member(self, id, name, role, Some(state.members_version())).await;
@@ -2395,6 +2403,22 @@ mod tests {
     }
 
     /// The acceptance's reorder: the move answers in memory (no request), and a
+    /// A shared list both people open: the page the first one left in memory
+    /// carried their rights and their heart to the second.
+    #[tokio::test]
+    async fn the_next_person_never_opens_the_last_ones_page() {
+        let server = PlaylistServer::start(4);
+        let core = server.core("two-people").await;
+        core.playlist(server.id()).await.expect("ada's page");
+        core.logout().await.expect("logout");
+        assert!(core.cached_playlist(server.id()).is_none());
+        core.login("other", "Bench1").await.expect("another person");
+        assert!(core.cached_playlist(server.id()).is_none());
+        core.logout().await.expect("logout");
+        core.login("bench", "Bench1").await.expect("ada again");
+        assert!(core.cached_playlist(server.id()).is_some(), "from the disk");
+    }
+
     /// `409` from another editor is survived — the server's order replaces ours
     /// after ONE re-read, and the screen is told which half moved.
     #[tokio::test]

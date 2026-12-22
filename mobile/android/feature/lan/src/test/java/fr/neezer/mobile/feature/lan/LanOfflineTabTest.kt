@@ -29,7 +29,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import uniffi.nz_ffi.PeerSetFfi
 
 /**
  * LN14's one line in `:feature:offline`: the offline page's second tab.
@@ -70,9 +69,9 @@ class LanOfflineTabTest {
         rule.waitForIdle()
 
         rule.onNodeWithText("Téléchargements").assertIsDisplayed()
-        rule.onNodeWithText("Sur vos appareils").assertIsDisplayed()
+        rule.onNodeWithText("Sur tes appareils").assertIsDisplayed()
 
-        rule.onNodeWithText("Sur vos appareils").performClick()
+        rule.onNodeWithText("Sur tes appareils").performClick()
         rule.waitForIdle()
 
         rule.onNodeWithText("Route", substring = true).assertIsDisplayed()
@@ -92,7 +91,7 @@ class LanOfflineTabTest {
         shadowOf(Looper.getMainLooper()).idle()
         rule.waitForIdle()
 
-        val tabs = rule.onAllNodesWithTextSafe("Sur vos appareils")
+        val tabs = rule.onAllNodesWithTextSafe("Sur tes appareils")
         org.junit.Assert.assertEquals("no second tab is drawn", 0, tabs)
     }
 

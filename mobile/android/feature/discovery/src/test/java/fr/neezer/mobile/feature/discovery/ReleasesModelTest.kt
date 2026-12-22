@@ -128,6 +128,20 @@ class ReleasesModelTest {
         assertTrue("the list is the only thing worth showing", model.state.value.showAll)
     }
 
+    /** « Retour » on the page (N26): what was open stays open, and nothing is asked again. */
+    @Test
+    fun comingBackKeepsWhatWasOpenAndAsksNothing() = runTest {
+        val (model, service, _) = harness()
+        model.load()
+        advanceUntilIdle()
+        model.toggleAll()
+        val open = model.state.value.showAll
+        model.load()
+        advanceUntilIdle()
+        assertEquals(open, model.state.value.showAll)
+        assertEquals("one read of the feed for the two visits", 1, service.feedReads)
+    }
+
     /** A group's titles are read from the kept feed ONCE, then cached in state. */
     @Test
     fun aGroupOpenedTwiceReadsItsRowsOnce() = runTest {
@@ -206,7 +220,7 @@ class ReleasesModelTest {
         advanceUntilIdle()
 
         assertEquals(1, service.favorited.size)
-        assertEquals(listOf("Ajouté à vos favoris"), toasts.said)
+        assertEquals(listOf("Ajouté à tes favoris"), toasts.said)
     }
 
     /** A refused write empties the heart again and says so. */

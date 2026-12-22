@@ -62,7 +62,7 @@ pub struct EnergyStep {
 /// The six notches of `flow.js#ENERGY_STEPS`, in the order the row draws them.
 pub fn energy_steps() -> Vec<EnergyStep> {
     [
-        ("Libre", None, "Le Flow suit votre écoute"),
+        ("Libre", None, "Le Flow suit ton écoute"),
         ("Très calme", Some(0.1), "Doux, posé"),
         ("Calme", Some(0.3), "Tranquille"),
         ("Modéré", Some(0.5), "Entre les deux"),
@@ -115,23 +115,15 @@ pub struct DiversityStep {
 /// The six stops of `flow.js#DIVERSITY_STEPS`.
 pub fn diversity_steps() -> Vec<DiversityStep> {
     [
-        (
-            "Prudent",
-            0.0,
-            "Presque uniquement ce que vous écoutez déjà.",
-        ),
-        (
-            "Proche",
-            0.2,
-            "Votre bibliothèque et ses voisins immédiats.",
-        ),
-        ("Voisin", 0.4, "Des artistes proches de vos favoris."),
+        ("Prudent", 0.0, "Presque uniquement ce que tu écoutes déjà."),
+        ("Proche", 0.2, "Ta bibliothèque et ses voisins immédiats."),
+        ("Voisin", 0.4, "Des artistes proches de tes favoris."),
         (
             "Exploration",
             0.6,
             "Des genres voisins, des artistes à deux pas.",
         ),
-        ("Aventure", 0.8, "Loin de vos habitudes."),
+        ("Aventure", 0.8, "Loin de tes habitudes."),
         ("Large", 1.0, "Le plus d'inconnus possible, sans boussole."),
     ]
     .into_iter()
@@ -173,15 +165,15 @@ pub fn discovery_steps() -> Vec<DiversityStep> {
         (
             "Proche",
             0.0,
-            "Des titres qui sonnent comme ce que vous écoutez",
+            "Des titres qui sonnent comme ce que tu écoutes",
         ),
-        ("Voisin", 0.25, "Les artistes proches de vos favoris"),
+        ("Voisin", 0.25, "Les artistes proches de tes favoris"),
         (
             "Exploration",
             0.5,
             "Des genres voisins, des artistes à deux pas",
         ),
-        ("Aventure", 0.75, "Loin de vos habitudes"),
+        ("Aventure", 0.75, "Loin de tes habitudes"),
     ]
     .into_iter()
     .map(|(name, value, hint)| DiversityStep {

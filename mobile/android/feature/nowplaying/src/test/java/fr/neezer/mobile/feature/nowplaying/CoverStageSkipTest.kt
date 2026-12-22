@@ -62,7 +62,7 @@ class CoverStageSkipTest {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
                 val state by model.state.collectAsState()
-                Box(Modifier.fillMaxWidth().testTag("strip")) { CoverStage(state, model, wide = false) }
+                Box(Modifier.fillMaxWidth().testTag("strip")) { CoverStage(state, model) }
             }
         }
         frames(300)

@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,7 +54,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -74,6 +72,7 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzRowSleeve
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
@@ -81,6 +80,8 @@ import fr.neezer.mobile.designsystem.NzAppearOnMount
 import fr.neezer.mobile.designsystem.NzGlassTier
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzGlass
+import fr.neezer.mobile.designsystem.nzIsPlaying
+import fr.neezer.mobile.designsystem.nzSideScroll
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzBleed
 import fr.neezer.mobile.designsystem.nzDuration
@@ -837,8 +838,7 @@ private fun TabsRow(state: SearchModel.State, actions: SearchActions) {
     )
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
+            .nzSideScroll(rememberScrollState())
             .semantics { role = Role.Tab }
             .testTag(SEARCH_TABS_TAG),
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
@@ -977,9 +977,10 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
-        CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
+        val playing = nzIsPlaying(row.key)
+        NzRowSleeve(row = row, playing = playing)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            NzRowTitle(row = row, playing = false)
+            NzRowTitle(row = row, playing = playing)
             // The fallback's mark rides the ARTIST line, where a narrow row hides
             // the quality cell (`webapp.md`: `.qinline`) — a trailing cell squeezed
             // the title to « Titr… » at 200 % (this lot's own screenshot).
@@ -1056,9 +1057,7 @@ private fun ShelfView(block: SearchBlock.Shelf, answer: SearchAnswer?, actions: 
         EntityGrid(rows, actions)
     } else {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.nzSideScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
             rows.forEach { row -> EntityCard(row, actions, Modifier.width(132.dp), 104.dp) }

@@ -1,9 +1,15 @@
 package fr.neezer.mobile.designsystem
 
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.TrackRow
@@ -17,7 +23,10 @@ import java.lang.ref.WeakReference
  * acceptance asks for are counts of calls to [window], and a fake is what makes
  * that an assertion instead of a hope. [asRowSource] adapts the real handle.
  */
-interface NzRowSource : NzPageSource<TrackRow>
+interface NzRowSource : NzPageSource<TrackRow> {
+    /** Seconds of the rows after [index] (-1: of them all); 0 when the source cannot say. */
+    fun secondsAfter(index: Int): Int = 0
+}
 
 /** The same two calls for a list whose rows are not tracks (the genre tree). */
 interface NzPageSource<out T> {
@@ -48,6 +57,9 @@ fun ListHandle.asRowSource(): NzRowSource {
             start.coerceAtLeast(0).toUInt(),
             count.coerceAtLeast(0).toUInt(),
         )
+
+        override fun secondsAfter(index: Int): Int =
+            handle.secondsAfter(index).coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
     }
 }
 
@@ -105,6 +117,13 @@ open class PageWindow<T : Any>(
         private set
 
     private var previousFirst: Int? = null
+
+    /**
+     * The row in a person's hand, -1 for none: its page stays however far the
+     * list goes. Dropped, the row turned into a skeleton under another key and
+     * took the finger's gesture with it.
+     */
+    internal var held: Int = -1
 
     /** True from the first jumped report until the viewport lands again. */
     private var flying = false
@@ -203,7 +222,7 @@ open class PageWindow<T : Any>(
 
     private fun evictAround(page: Int) {
         val keep = (page - KeepPages)..(page + KeepPages)
-        val drop = loadedPages.keys.filter { it !in keep }
+        val drop = loadedPages.keys.filter { it !in keep && (held < 0 || it != pageOf(held)) }
         for (p in drop) {
             loadedPages.remove(p)
             val start = p * pageSize
@@ -249,6 +268,28 @@ class ListWindow(source: NzRowSource, pageSize: Int = 64) : PageWindow<TrackRow>
 fun rememberListWindow(handle: ListHandle, pageSize: Int = 64): ListWindow {
     val source = remember(handle) { handle.asRowSource() }
     return remember(source, pageSize) { ListWindow(source, pageSize) }
+}
+
+/**
+ * The place of a list that is not [ready] yet. A lazy list clamps the place it
+ * restores to the rows it has: laid out over a skeleton, « Retour » lost it. The
+ * skeleton gets a state of its own, and the kept one waits for the rows.
+ *
+ * @param tab the list shown, on a page that has several: another one starts at its
+ *   top, before its first layout. The page coming back on the same one does not.
+ */
+@Composable
+fun rememberNzListPlace(ready: Boolean, tab: String = ""): LazyListState {
+    val kept = rememberLazyListState()
+    val waiting = remember { LazyListState() }
+    var shown by rememberSaveable { mutableStateOf(tab) }
+    SideEffect {
+        if (shown == tab) return@SideEffect
+        shown = tab
+        kept.requestScrollToItem(0)
+        waiting.requestScrollToItem(0)
+    }
+    return if (ready) kept else waiting
 }
 
 /**

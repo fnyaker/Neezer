@@ -7,8 +7,8 @@ import org.junit.Test
 class ShowVisibleRangeTest {
     @Test
     fun theHeaderItemsAreCounted() {
-        assertEquals(1, showHeadItems(archive = false, transcribe = false, search = false))
-        assertEquals(4, showHeadItems(archive = true, transcribe = true, search = true))
+        assertEquals(1, showHeadItems(search = false))
+        assertEquals(2, showHeadItems(search = true))
     }
 
     @Test

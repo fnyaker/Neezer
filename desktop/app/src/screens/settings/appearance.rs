@@ -38,7 +38,7 @@ pub fn body(screen: &mut Screen, _window: &mut Window, cx: &mut Context<Screen>)
     let mut theme_card = card("settings-theme", cx)
         .child(card_title("Thème", cx))
         .child(hint(
-            "Neezer suit le thème d'Omarchy : changez-le depuis le menu Omarchy et cette \
+            "Neezer suit le thème d'Omarchy : change-le depuis le menu Omarchy et cette \
              fenêtre se repeint à chaud, sans redémarrage et sans rien recharger. La palette \
              ci-dessous est celle qui est appliquée en ce moment.",
             cx,

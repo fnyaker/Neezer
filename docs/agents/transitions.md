@@ -452,7 +452,7 @@ duration cell = no animation, by rule.
 | S7 | Sidebar playlist rows (`{#each own/shared/auto}`) | a playlist created / deleted | none on mount (M4); a CREATED playlist (id not in the previous list) gets `fadeIn` once | 140 | — | Track "previous ids" in a Set; never animate the initial render. |
 | S8 | Sidebar thumbs (`Cover`) | image load | Cover's own fade (T4) | — | — | — |
 | S9 | Mobile tab bar (`MobileNav.svelte`) | route change | active colour `--dur-instant`; the active glyph `swap` | 90 / 140 | — | Its height is a contract (64 px): nothing may change size. |
-| S10 | Top bar (`TopBar.svelte`): search field (hidden on `/search`) | entering/leaving `/search` | `fade` | 140 | 140 | It is sticky in `<main>`: no transform on it (sticky + transform = jitter on scroll). |
+| S10 | Top bar (`TopBar.svelte`): search field (hidden on `/search`) | entering/leaving `/search` | `fade` | 140 | 140 | Its Flow button and level leave the same way on Home (the hero has them). It is sticky in `<main>`: no transform on it (sticky + transform = jitter on scroll). |
 | S11 | Back button (`BackButton.svelte`) | history depth 0 ↔ > 0 | `fade` | 140 | 140 | Reserve its box (visibility) so the title does not jump — M7. |
 | S12 | `main` scroll on navigation (`nav.js`) | push → top; back → restored offset | none (instant) | — | — | `main { scroll-behavior: smooth }` makes `nav.js`'s programmatic restore animate; T1 sets `scroll-behavior: auto` on `main` during a restore (or uses `scrollTo({behavior:"auto"})`), so Back lands where you were in one frame. |
 
@@ -516,7 +516,7 @@ menu, where the second click goes somewhere else, do not need it.
 | P12 | Player bar (`PlayerBar.svelte`) title/artist | track change | as P7 | 140 | — | `footer.player` contract (bench selectors) unchanged. |
 | P13 | Player bar play/pause glyph (`.pp`) | toggle | glyph `swap` (opacity + scale 0.85 → 1 instead of translate, `--dur-fast`) | 140 | — | The press must repaint in the same frame (the state flips first, M2). `.busy` spinner = status. |
 | P14 | Player bar shuffle / repeat / favourite `.on` | toggle | colour `--dur-instant`; favourite heart `swap` | 90 / 140 | — | — |
-| P15 | Player bar empty ↔ track (`{#if $current}`) | first play | `fadeIn` on `.now` | 140 | — | — |
+| P15 | Player bar empty ↔ track (`{#if $current}`) | first play | `fadeIn` on `.now`; on a phone the whole card (CSS opacity 140 + translate 200) | 140 | — | The page gives up 64 px at its BOTTOM at once: nothing moves under the finger. |
 | P16 | Player bar volume, seek, time, podcast progress | drag / playback | **none** (M6) | — | — | — |
 | P17 | `NowPlayingMore.svelte` sections (credits, artist, top, related, similar) arriving | fetch resolves | `fadeIn` per section block (M7) | 140 | — | No per-card intro; `similar === null` → content swap is M7. |
 | P18 | `Lyrics.svelte` follow-scroll | line change | `followScroll` with `scrollBehavior()` | — | — | Reduced/eco: instant jump. |

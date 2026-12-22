@@ -410,12 +410,12 @@ impl Screen {
                     Err(error) if is_missing(&error) => {
                         this.gone = true;
                         this.page =
-                            Loaded::Failed("Cette playlist ne vous est plus accessible.".into());
+                            Loaded::Failed("Cette playlist ne t'est plus accessible.".into());
                         push_toast(
                             cx,
                             &this.state,
                             ToastKind::Info,
-                            "Cette playlist ne vous est plus accessible.",
+                            "Cette playlist ne t'est plus accessible.",
                         );
                     }
                     Err(error) => {
@@ -543,14 +543,14 @@ impl Screen {
         }
         if is_forbidden(error) {
             self.editing = false;
-            self.error = Some("Vous n'avez plus le droit de modifier cette playlist.".into());
+            self.error = Some("Tu n'as plus le droit de modifier cette playlist.".into());
             self.load(cx);
             cx.notify();
             return;
         }
         if is_missing(error) {
             self.gone = true;
-            self.page = Loaded::Failed("Cette playlist ne vous est plus accessible.".into());
+            self.page = Loaded::Failed("Cette playlist ne t'est plus accessible.".into());
             cx.notify();
             return;
         }
@@ -862,7 +862,7 @@ impl Screen {
                         cx,
                         &this.state,
                         ToastKind::Info,
-                        "Vous avez quitté la playlist.",
+                        "Tu as quitté la playlist.",
                     );
                     this.back(cx);
                 }
@@ -1754,7 +1754,7 @@ impl Render for Screen {
         // the right of the facts (seen at 1280×800 on the real server).
         let facts = format!(
             "Playlist · {} · {} titre{} · {}{}",
-            playlist.owner.clone().unwrap_or_else(|| "vous".to_owned()),
+            playlist.owner.clone().unwrap_or_else(|| "toi".to_owned()),
             self.tracks.len(),
             if self.tracks.len() > 1 { "s" } else { "" },
             format_duration(total),

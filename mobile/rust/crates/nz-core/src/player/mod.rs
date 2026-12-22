@@ -5962,6 +5962,7 @@ pub fn core_cause(error: &CoreError) -> String {
         CoreError::NotReady { retry_after_s } => {
             format!("Pas encore prêt (réessayer dans {retry_after_s} s)")
         }
+        CoreError::QueueFull { .. } => "La file de transcription est pleine".to_owned(),
         CoreError::Conflict { detail }
         | CoreError::Provider { detail, .. }
         | CoreError::Server { detail, .. }

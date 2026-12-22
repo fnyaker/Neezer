@@ -19,13 +19,20 @@
   let editing = null; // group id whose members are being edited
   let confirmDel = null; // group id waiting for its second tap
 
-  async function load() {
-    try {
-      data = await api.access();
-      failed = "";
-    } catch (e) {
-      failed = failureCause(e) || "cause inconnue";
-    }
+  // One read at a time: a second « Réessayer » would land after a grant given on
+  // the first one's answer, and take it back.
+  let asking = null;
+  function load() {
+    asking ??= (async () => {
+      try {
+        data = await api.access();
+        failed = "";
+      } catch (e) {
+        failed = failureCause(e) || "cause inconnue";
+      }
+      asking = null;
+    })();
+    return asking;
   }
   onMount(load);
 

@@ -6,15 +6,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -63,33 +62,36 @@ fun LibraryWorldSelector(
         animationSpec = motion.base(),
         label = "library-world-pill",
     )
-    BoxWithConstraints(
+    Box(
         modifier
             .padding(horizontal = NzSpacing.pageX)
             .widthIn(max = 480.dp)
             .fillMaxWidth()
-            .height(54.dp)
+            .heightIn(min = 54.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(colors.s1)
             .border(1.dp, colors.ln, RoundedCornerShape(999.dp))
             .padding(4.dp),
     ) {
-        val half = (maxWidth - 4.dp) / 2
-        Box(
-            Modifier
-                .offset(x = (half + 4.dp) * right)
-                .width(half)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(999.dp))
-                .background(colors.ac),
-        )
+        // As tall as the words, whatever their size: the pill never decides.
+        Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .graphicsLayer { translationX = (size.width + 4.dp.toPx()) * right }
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.ac),
+            )
+            Spacer(Modifier.weight(1f))
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             LibraryWorld.entries.forEach { entry ->
                 val on = entry == world
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
+                        .heightIn(min = 46.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(role = Role.Tab) { onWorld(entry) }
                         .semantics { selected = on }
@@ -132,7 +134,7 @@ fun PodcastsSubbar(modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .padding(start = NzSpacing.pageX - 12.dp)
-                .height(46.dp)
+                .heightIn(min = 46.dp)
                 .semantics(mergeDescendants = true) { selected = true }
                 .drawBehind {
                     val inset = 12.dp.toPx()

@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.discovery
 
 import androidx.compose.foundation.background
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzRowSleeve
 import fr.neezer.mobile.designsystem.NzRowSource
 import fr.neezer.mobile.designsystem.ListWindow
 import androidx.compose.runtime.snapshotFlow
@@ -39,9 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.NzRowTitle
-import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
-import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
@@ -54,6 +53,7 @@ import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.designsystem.nzIsPlaying
 import fr.neezer.mobile.feature.trackactions.ListContext
 import fr.neezer.mobile.feature.trackactions.NzPlayAllButton
 import uniffi.nz_ffi.TrackRow
@@ -386,9 +386,10 @@ private fun ShelfRowView(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
         ) {
-            CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.album.ifEmpty { row.key })
+            val playing = nzIsPlaying(row.key)
+            NzRowSleeve(row = row, playing = playing, seed = row.album.ifEmpty { row.key })
             Column(Modifier.weight(1f)) {
-                NzRowTitle(row = row, playing = false)
+                NzRowTitle(row = row, playing = playing)
                 fr.neezer.mobile.designsystem.NzArtistLine(row = row, style = type.rowSub, color = colors.dim)
             }
             Text(nzDuration(row.durationS.toInt()), style = type.mono, color = colors.dim)

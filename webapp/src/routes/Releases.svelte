@@ -374,6 +374,7 @@
               <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
               <section
                 class="rel"
+                data-hold
                 on:contextmenu={(e) => menu(e, g)}
                 on:keydown={(e) => menuKey(e, (ev) => menu(ev, g))}
               >

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,6 +32,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzPaneEnter
+import fr.neezer.mobile.designsystem.rememberNzListPlace
 import fr.neezer.mobile.designsystem.rememberPaneEnter
 import uniffi.nz_ffi.TrackRow
 
@@ -89,8 +89,6 @@ fun CreditsScreen(
     state: PersonModel.State,
     actions: CreditsActions,
     modifier: Modifier = Modifier,
-    /** The playing track's key, when the shell knows it (MB11 feeds it). */
-    playingKey: String? = null,
 ) {
     val colors = Sillon.colors
     // The list's phases are one pane (D2): its key is the phase, so a skeleton →
@@ -107,7 +105,7 @@ fun CreditsScreen(
             .semantics { contentDescription = CREDITS_MARKER },
     ) {
         val wide = maxWidth >= 600.dp
-        val listState = rememberLazyListState()
+        val listState = rememberNzListPlace(ready = state.tracks != null)
         val window = state.tracks?.let { source -> remember(source, state.name) { windowFor(source) } }
         window?.let { ShowWindow(listState, it, offset = 2) }
 
@@ -184,7 +182,6 @@ fun CreditsScreen(
                 } else {
                     EntityTrackRow(
                         row = row,
-                        playing = playingKey == row.key,
                         onClick = { actions.playFrom(row) },
                         onMore = { actions.more(row) },
                         onSwipeQueue = { actions.queueNext(row) },

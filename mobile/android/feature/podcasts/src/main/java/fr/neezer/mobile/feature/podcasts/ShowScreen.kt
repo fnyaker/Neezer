@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,7 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -45,8 +43,6 @@ import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.bridge.pollBeat
-import fr.neezer.mobile.designsystem.NzSearchKeyboard
-import fr.neezer.mobile.designsystem.nzSearchActions
 import fr.neezer.mobile.feature.playlist.ExportTarget
 import fr.neezer.mobile.feature.playlist.rememberStandaloneExport
 import fr.neezer.mobile.feature.trackactions.TrackActions
@@ -55,20 +51,23 @@ import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
+import fr.neezer.mobile.designsystem.NzActionLine
+import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
-import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
-import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSheet
+import fr.neezer.mobile.designsystem.NzSheetActions
+import fr.neezer.mobile.designsystem.NzSheetWindow
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzMoreRow
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchField
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
-import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzPaneEnter
@@ -117,16 +116,19 @@ fun ShowEntry(
     LaunchedEffect(model, id, ready) {
         if (ready) EpisodePanelRequests.take(id)?.let { model.openRequested(it.episodeId) }
     }
-    val sheetOpen = state.sheet != null
     // Live for the whole page, not only while a sheet is open: every row's Play/Pause
-    // glyph and highlight come from it (audit MOBILEKT07-07). One in-memory read per 500 ms.
+    // glyph and highlight come from it (audit MOBILEKT07-07). Read when the player says
+    // something, never on a clock.
     val snapshot by rememberPlayerState(player, active = true)
     LaunchedEffect(model, snapshot?.current?.key) { model.refreshStart() }
     val export = rememberStandaloneExport()
     val transcripts = rememberTranscriptExport()
-    val position by rememberPosition(
+    // The playhead moves only what shows it: this show's playing episode, with its
+    // panel or its chapters open.
+    val heard = snapshot?.current?.key
+    val position = rememberPosition(
         player = player,
-        active = sheetOpen && snapshot?.current?.key == state.sheet,
+        active = heard != null && (heard == state.sheet || state.chapters.containsKey(heard)),
     )
 
     // The panel's own poll (`TranscriptModel.watch`, `TranscriptPanel#poll`,
@@ -172,8 +174,9 @@ fun ShowEntry(
         ),
         isAdmin = isAdmin,
         currentKey = snapshot?.current?.key,
-        playing = snapshot?.state == uniffi.nz_ffi.PlayState.PLAYING,
-        positionS = position,
+        playing = snapshot?.state == uniffi.nz_ffi.PlayState.PLAYING ||
+            snapshot?.state == uniffi.nz_ffi.PlayState.BUFFERING,
+        position = { position.value },
         modifier = modifier,
     )
 
@@ -181,30 +184,33 @@ fun ShowEntry(
     val sheet = state.sheet
     if (sheet != null) {
         val card = state.cards.values.firstOrNull { it.id == sheet } ?: state.sheetCard
-        EpisodePanelSheet(
-            episode = card,
-            transcriptFirst = state.sheetTranscript,
-            service = service,
-            chapters = state.chapters[sheet],
-            chaptersBusy = state.chapterBusy.contains(sheet),
-            chaptersFailure = state.chapterFailure[sheet],
-            markers = state.markers[sheet] ?: card?.markers.orEmpty(),
-            isCurrent = currentKeyIs(snapshot, sheet),
-            positionS = position,
-            admin = isAdmin,
-            onLoadChapters = { model.loadChapters(sheet) },
-            onRetryChapters = { model.loadChapters(sheet, force = true) },
-            onSeek = { seconds -> model.playAt(sheet, seconds) },
-            onResume = { model.playAt(sheet, 0.0) },
-            onAddMarker = { seconds -> model.addMarker(sheet, seconds) },
-            onRemoveMarker = model::removeMarker,
-            onStartTranscript = { model.startOne(sheet) },
-            onStopTranscript = { model.stopTranscript(sheet) },
-            onRestartTranscript = { language -> model.restartTranscript(sheet, language) },
-            onDeleteTranscript = { model.deleteTranscript(sheet) },
-            onOpenShow = { showId -> nav.go(AppLink.Podcast(showId)) },
-            onDismiss = model::closeSheet,
-        )
+        AtPosition(position) { at ->
+            EpisodePanelSheet(
+                episode = card,
+                transcriptFirst = state.sheetTranscript,
+                service = service,
+                chapters = state.chapters[sheet],
+                chaptersBusy = state.chapterBusy.contains(sheet),
+                chaptersFailure = state.chapterFailure[sheet],
+                markers = state.markers[sheet] ?: card?.markers.orEmpty(),
+                isCurrent = currentKeyIs(snapshot, sheet),
+                positionS = at,
+                admin = isAdmin,
+                onLoadChapters = { model.loadChapters(sheet) },
+                onRetryChapters = { model.loadChapters(sheet, force = true) },
+                onSeek = { seconds -> model.playAt(sheet, seconds) },
+                onResume = { model.playAt(sheet, 0.0) },
+                onAddMarker = { seconds -> model.addMarker(sheet, seconds) },
+                onRemoveMarker = model::removeMarker,
+                onStartTranscript = { model.startOne(sheet) },
+                onStopTranscript = { model.stopTranscript(sheet) },
+                onRestartTranscript = { language -> model.restartTranscript(sheet, language) },
+                onDeleteTranscript = { model.deleteTranscript(sheet) },
+                onOpenShow = { showId -> nav.go(AppLink.Podcast(showId)) },
+                onDismiss = model::closeSheet,
+                startRetryLeft = state.startRetryLeft,
+            )
+        }
     }
     export?.Sheet()
     transcripts?.Sheet()
@@ -295,7 +301,8 @@ fun ShowScreen(
     isAdmin: Boolean,
     currentKey: String?,
     playing: Boolean,
-    positionS: Double,
+    /** The playhead, read where it is drawn: a tick recomposes no page. */
+    position: () -> Double = { 0.0 },
     modifier: Modifier = Modifier,
     toast: @Composable (String) -> Unit = { message -> ModelMessageToast(message) },
 ) {
@@ -305,6 +312,8 @@ fun ShowScreen(
     // header with it. The header's item stays out and every item of the panel
     // carries `Modifier.nzPaneEnter(pane)`; a re-emit of the same phase plays
     // nothing, and a page of the window landing does not change the phase.
+    var more by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
     val pane = rememberPaneEnter(showPhase(state))
     val enter = Modifier.nzPaneEnter(pane)
     Box(
@@ -328,7 +337,21 @@ fun ShowScreen(
                     title = "Podcast introuvable",
                 )
             }
-            else -> ShowBody(state, actions, isAdmin, currentKey, playing, positionS, enter)
+            else -> ShowBody(
+                state = state,
+                actions = actions,
+                isAdmin = isAdmin,
+                currentKey = currentKey,
+                playing = playing,
+                position = position,
+                enter = enter,
+                onMore = { more = true },
+                onSettings = { settings = true },
+            )
+        }
+        if (state.show != null) {
+            ShowMoreSheet(more, actions, isAdmin, state.loaded > 0, onSettings = { settings = true }) { more = false }
+            ShowSettingsSheet(settings, state, actions) { settings = false }
         }
         state.message?.let { message ->
             toast(message)
@@ -352,14 +375,46 @@ private fun showPhase(state: ShowModel.State): Phase = when {
 }
 
 /** The `LazyColumn` items above episode 0. */
-internal fun showHeadItems(archive: Boolean, transcribe: Boolean, search: Boolean): Int =
-    1 + (if (archive) 1 else 0) + (if (transcribe) 1 else 0) + (if (search) 1 else 0)
+internal fun showHeadItems(search: Boolean): Int = if (search) 2 else 1
 
 /** The EPISODE range the model is told about: lazy indices minus the header items. */
 internal fun visibleEpisodes(firstLazy: Int, shownItems: Int, headItems: Int, len: Int, minRows: Int): Pair<Int, Int> {
     val from = (firstLazy - headItems).coerceAtLeast(0)
     // Inclusive end: `max(shown, minRows)` rows starting at `from`.
     return from to minOf(len - 1, from + maxOf(shownItems, minRows, 1) - 1)
+}
+
+/** « … »: what is not for every visit. */
+@Composable
+private fun ShowMoreSheet(
+    visible: Boolean,
+    actions: ShowActions,
+    isAdmin: Boolean,
+    loaded: Boolean,
+    onSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    NzSheetWindow(visible = visible, onDismiss = onDismiss) {
+        Text("Émission", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
+        actions.export?.let { open ->
+            NzMoreRow("Exporter", NzGlyph.Archive, enabled = loaded) {
+                onDismiss()
+                open()
+            }
+        }
+        if (isAdmin) {
+            NzMoreRow("Réglages de l'émission", NzGlyph.Settings) {
+                onDismiss()
+                onSettings()
+            }
+        }
+        actions.askUnsubscribe?.let { ask ->
+            NzMoreRow("Se désabonner", NzGlyph.Trash, danger = true) {
+                onDismiss()
+                ask()
+            }
+        }
+    }
 }
 
 @Composable
@@ -369,8 +424,10 @@ private fun ShowBody(
     isAdmin: Boolean,
     currentKey: String?,
     playing: Boolean,
-    positionS: Double,
+    position: () -> Double,
     enter: Modifier,
+    onMore: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     val colors = Sillon.colors
     val show = state.show ?: return
@@ -384,13 +441,9 @@ private fun ShowBody(
     // `ShowScreenMotionTest`.
     val specs = Sillon.motion.itemSpecs()
 
-    // The lazy index of episode 0: the header, then the archive and transcription
-    // cards (admin) and the search field, each only when drawn (audit MOBILEKT07-11).
-    val headItems = showHeadItems(
-        archive = isAdmin && !show.local,
-        transcribe = isAdmin && state.transcribeSupported,
-        search = state.showSearch,
-    )
+    // The lazy index of episode 0: the header, then the search field when drawn
+    // (audit MOBILEKT07-11).
+    val headItems = showHeadItems(search = state.showSearch)
     LaunchedEffect(listState, window, headItems) {
         if (window == null) return@LaunchedEffect
         snapshotFlow {
@@ -419,36 +472,37 @@ private fun ShowBody(
                 ),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
             ) {
-                // `GradientHeader` under 640 px: the 150 px sleeve ABOVE the
-                // words (a column, 16 px apart), then the kicker in capitals, the
-                // title and the count.
-                CoverImage(url = show.cover, sizeDp = 150.dp, seed = show.id)
-                Column(
-                    modifier = Modifier.padding(top = NzSpacing.s),
-                    verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                // `GradientHeader` on a phone: the sleeve beside the words, as the
+                // album's and the playlist's bands.
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = if (show.local) "PODCAST · LOCAL" else "PODCAST",
-                        style = Sillon.type.labelSmall.copy(
-                            fontSize = 12.8.sp,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
-                            letterSpacing = 0.06.em,
-                        ),
-                        color = colors.tx,
-                    )
-                    Text(
-                        text = show.title,
-                        style = Sillon.type.displaySmall.copy(fontSize = 26.sp, lineHeight = 28.sp),
-                        color = colors.tx,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    Text(
-                        text = PodcastsCopy.episodeCount(state.loaded),
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
+                    CoverImage(url = show.cover, sizeDp = 96.dp, seed = show.id)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+                        Text(
+                            text = if (show.local) "PODCAST · LOCAL" else "PODCAST",
+                            style = Sillon.type.labelSmall.copy(
+                                fontSize = 12.8.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
+                                letterSpacing = 0.06.em,
+                            ),
+                            color = colors.tx,
+                        )
+                        Text(
+                            text = show.title,
+                            style = Sillon.type.displaySmall.copy(fontSize = 26.sp, lineHeight = 28.sp),
+                            color = colors.tx,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        Text(
+                            text = PodcastsCopy.episodeCount(state.loaded),
+                            style = Sillon.type.bodySmall,
+                            color = colors.dim,
+                        )
+                    }
                 }
                 if (show.description.isNotBlank()) {
                     ExpandableText(show.description)
@@ -460,59 +514,51 @@ private fun ShowBody(
                         color = colors.dim,
                     )
                 }
-                // Wraps: « Lire », « Tout télécharger » and « Exporter » are 360 dp
-                // and more side by side.
-                androidx.compose.foundation.layout.FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                    verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                    itemVerticalAlignment = Alignment.CenterVertically,
+                val more = actions.export != null || actions.askUnsubscribe != null || isAdmin
+                NzActionLine(
                     modifier = Modifier.padding(top = NzSpacing.xs),
-                ) {
-                    fr.neezer.mobile.feature.trackactions.NzPlayAllButton(
-                        context = fr.neezer.mobile.feature.trackactions.ListContext("podcast", state.id),
-                        onPlay = actions.playAll,
-                        label = if (state.resumes) "Reprendre" else "Lire",
-                        enabled = state.loaded > 0,
-                    )
-                    // MB15's button, never a hand-made one: it already knows its
-                    // five states, its failures and its cause.
-                    DownloadButton(context = "show:${show.id}", label = "Tout télécharger")
-                    actions.export?.let { open ->
-                        NzButton(
-                            text = "Exporter",
-                            onClick = open,
-                            glyph = NzGlyph.Archive,
-                            kind = NzButtonKind.Secondary,
+                    play = {
+                        fr.neezer.mobile.feature.trackactions.NzPlayAllButton(
+                            context = fr.neezer.mobile.feature.trackactions.ListContext("podcast", state.id),
+                            onPlay = actions.playAll,
+                            label = if (state.resumes) "Reprendre" else "Lire",
                             enabled = state.loaded > 0,
                         )
-                    }
-                    actions.askUnsubscribe?.let { ask ->
-                        NzIconButton(glyph = NzGlyph.Trash, contentDescription = "Se désabonner", onClick = ask)
+                    },
+                    // MB15's button, never a hand-made one: it already knows its
+                    // five states, its failures and its cause.
+                    icons = {
+                        DownloadButton(context = "show:${show.id}", label = "Tout télécharger", compact = true)
+                    },
+                    more = if (more) {
+                        {
+                            NzIconButton(
+                                glyph = NzGlyph.More,
+                                contentDescription = "Plus d'actions sur l'émission",
+                                onClick = onMore,
+                                outlined = true,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+                val status = if (isAdmin) showStatus(state) else ""
+                var lastStatus by remember { mutableStateOf("") }
+                if (status.isNotEmpty()) lastStatus = status
+                NzAppear(visible = status.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = NzMinTouchTarget)
+                            .clip(RoundedCornerShape(NzRadius.field))
+                            .clickable(role = Role.Button, onClickLabel = "Réglages de l'émission", onClick = onSettings),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    ) {
+                        Text(lastStatus, style = Sillon.type.bodySmall, color = colors.dim)
+                        Icon(glyph = NzGlyph.ChevronRight, size = 14.dp, tint = colors.dim)
                     }
                 }
-            }
-        }
-
-        if (isAdmin && !show.local) {
-            item(key = "archive") {
-                ArchiveSwitch(
-                    state = state,
-                    onToggle = actions.toggleAuto,
-                    modifier = enter.padding(horizontal = NzSpacing.pageX),
-                )
-            }
-        }
-
-        if (isAdmin && state.transcribeSupported) {
-            item(key = "transcribe") {
-                TranscriptionCard(
-                    state = state,
-                    actions = actions,
-                    modifier = enter.padding(
-                        horizontal = NzSpacing.pageX,
-                        vertical = NzSpacing.s,
-                    ),
-                )
             }
         }
 
@@ -564,7 +610,7 @@ private fun ShowBody(
                             index = index,
                             isCurrent = currentKey == card.id,
                             playing = playing && currentKey == card.id,
-                            positionS = if (currentKey == card.id) positionS else 0.0,
+                            position = if (currentKey == card.id) position else NO_POSITION,
                             chapters = state.chapters[card.id],
                             chaptersBusy = state.chapterBusy.contains(card.id),
                             chaptersFailure = state.chapterFailure[card.id],
@@ -645,274 +691,6 @@ private fun ExpandableText(text: String) {
     }
 }
 
-/**
- * « Archiver automatiquement les nouveaux épisodes » — the show's own switch,
- * with the line that says what it has done and the bar that moves with it
- * (`Show.svelte`'s `.auto` row).
- */
-@Composable
-private fun ArchiveSwitch(
-    state: ShowModel.State,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Sillon.colors
-    val show = state.show ?: return
-    NzCard(modifier = modifier.fillMaxWidth(), onClick = onToggle) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .background(
-                        colors.ac.copy(alpha = 0.16f),
-                        RoundedCornerShape(NzRadius.field),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(glyph = NzGlyph.Archive, size = 18.dp, tint = colors.acText)
-            }
-            Column(
-                Modifier
-                    .weight(1f)
-                    .padding(horizontal = NzSpacing.m),
-                verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
-            ) {
-                Text(
-                    text = "Archiver automatiquement les nouveaux épisodes",
-                    style = Sillon.type.label,
-                    color = colors.tx,
-                )
-                Text(
-                    text = when {
-                        show.autoArchive && state.archiving -> "Archivage en cours · ${show.archiveLine}"
-                        show.autoArchive -> "Activé · ${show.archiveLine}"
-                        else -> "Désactivé · ${show.archiveLine}"
-                    },
-                    style = Sillon.type.bodySmall,
-                    color = colors.dim,
-                )
-            }
-            NzSwitch(
-                checked = show.autoArchive,
-                onCheckedChange = { onToggle() },
-                enabled = !state.archiveBusy,
-                // The sentence is DRAWN beside it, so it is the switch's NAME,
-                // not its label: `NzSwitch(label = …)` renders a second copy.
-                modifier = Modifier.semantics {
-                    contentDescription = "Archiver automatiquement les nouveaux épisodes"
-                },
-            )
-        }
-    }
-}
-
-/**
- * « Transcription des épisodes » — the admin card: the switch, the catch-up
- * mode, the language, the estimate and the batch (`Show.svelte`'s `.tr-card`).
- */
-@Composable
-private fun TranscriptionCard(
-    state: ShowModel.State,
-    actions: ShowActions,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Sillon.colors
-    val settings = state.transcribeSettings
-    NzCard(modifier = modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Transcription des épisodes",
-                    style = Sillon.type.label,
-                    color = colors.tx,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "${state.readyCount} sur ${state.archivedCount}",
-                    style = Sillon.type.labelMono,
-                    color = colors.dim,
-                )
-            }
-            when {
-                settings == null && state.transcribeFailure != null -> {
-                    Text(
-                        text = "Impossible de vérifier la transcription.",
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
-                    NzButton(
-                        text = "Réessayer",
-                        onClick = actions.retryTranscribe,
-                        kind = NzButtonKind.Ghost,
-                        glyph = NzGlyph.Refresh,
-                    )
-                }
-                settings == null -> {
-                    Skeleton(kind = NzSkeletonKind.List, count = 1)
-                }
-                settings.available -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "Transcrire automatiquement les nouveaux épisodes",
-                                style = Sillon.type.body,
-                                color = colors.tx,
-                            )
-                        }
-                        NzSwitch(
-                            checked = state.show?.autoTranscribe == true,
-                            onCheckedChange = { actions.toggleTranscribe() },
-                            enabled = !state.transcribeBusy,
-                            modifier = Modifier.semantics {
-                                contentDescription =
-                                    "Transcrire automatiquement les nouveaux épisodes"
-                            },
-                        )
-                    }
-                    ChoiceRow(
-                        title = "Rattrapage à l'activation",
-                        options = listOf(
-                            "all" to "Tout l'historique archivé",
-                            "recent" to "Les 10 épisodes archivés les plus récents",
-                            "none" to "Aucun rattrapage",
-                        ),
-                        selected = state.backlog,
-                        onSelect = actions.setBacklog,
-                    )
-                    ChoiceRow(
-                        title = "Langue de l'émission",
-                        options = TRANSCRIBE_LANGUAGES.map { code ->
-                            code to PodcastsCopy.language(code)
-                        },
-                        selected = state.show?.transcribeLanguage ?: "auto",
-                        onSelect = actions.setLanguage,
-                    )
-                    if (state.eligible.isNotEmpty()) {
-                        Text(
-                            text = PodcastsCopy.estimate(
-                                state.eligible.size,
-                                state.audioSeconds,
-                            ),
-                            style = Sillon.type.bodySmall,
-                            color = colors.dim,
-                        )
-                        FlowRow(
-                            verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                        ) {
-                            state.batchChoices.forEach { count ->
-                                NzChip(
-                                    text = if (count > 1) "$count épisodes" else "1 épisode",
-                                    selected = state.batchCount == count,
-                                    onClick = { actions.setBatchCount(count) },
-                                )
-                            }
-                        }
-                        NzButton(
-                            text = if (state.transcribeBusy) "Envoi…" else "Transcrire",
-                            onClick = actions.startBatch,
-                            enabled = !state.transcribeBusy,
-                            glyph = NzGlyph.Transcript,
-                        )
-                    } else {
-                        Text(
-                            text = "Aucun épisode archivé à transcrire.",
-                            style = Sillon.type.bodySmall,
-                            color = colors.dim,
-                        )
-                    }
-                    state.activeTranscript?.let { active ->
-                        TranscriptProgress(active, onStop = { actions.stopOne(active.id) })
-                    }
-                    if (state.queuedCount > 0) {
-                        Text(
-                            text = if (state.queuedCount > 1) {
-                                "${state.queuedCount} épisodes en attente de transcription."
-                            } else {
-                                "1 épisode en attente de transcription."
-                            },
-                            style = Sillon.type.bodySmall,
-                            color = colors.dim,
-                        )
-                    }
-                }
-                else -> {
-                    Text(
-                        text = PodcastsCopy.reason(settings.reason),
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
-                }
-            }
-            // Outside the states above, as in `Show.svelte`: the texts already
-            // written can be exported whatever the engine says today.
-            actions.exportTranscripts?.let { open ->
-                NzButton(
-                    text = "Exporter les transcriptions",
-                    onClick = open,
-                    kind = NzButtonKind.Ghost,
-                    glyph = NzGlyph.Download,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TranscriptProgress(episode: EpisodeData, onStop: () -> Unit) {
-    val colors = Sillon.colors
-    val info = episode.transcript
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = episode.title,
-                style = Sillon.type.bodySmall,
-                color = colors.tx,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "${info?.percent ?: 0} %",
-                style = Sillon.type.labelMono,
-                color = colors.dim,
-            )
-        }
-        NzButton(text = "Arrêter", onClick = onStop, kind = NzButtonKind.Ghost)
-    }
-}
-
-/** A labelled row of exclusive choices (the SPA's two `<select>`s). */
-@Composable
-private fun ChoiceRow(
-    title: String,
-    options: List<Pair<String, String>>,
-    selected: String,
-    onSelect: (String) -> Unit,
-) {
-    val colors = Sillon.colors
-    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-        Text(text = title, style = Sillon.type.bodySmall, color = colors.dim)
-        // A FLOW, not a row: at 360 dp « Les 10 épisodes archivés les plus
-        // récents » beside « Tout l'historique archivé » does not fit, and a
-        // crushed chip (one letter per line) is a bug, not a compromise.
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-            verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-        ) {
-            options.forEach { (value, label) ->
-                NzChip(
-                    text = label,
-                    selected = selected == value,
-                    onClick = { onSelect(value) },
-                )
-            }
-        }
-    }
-}
-
 /** The search field and its states (`runShowSearch`). */
 @Composable
 internal fun TranscriptSearchField(
@@ -921,52 +699,16 @@ internal fun TranscriptSearchField(
     modifier: Modifier = Modifier,
 ) {
     val colors = Sillon.colors
-    val shape = RoundedCornerShape(NzRadius.chip)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-        BasicTextField(
+        NzSearchField(
             value = state.searchQuery,
             onValueChange = actions.setSearchQuery,
-            singleLine = true,
-            textStyle = Sillon.type.body.copy(color = colors.tx),
-            cursorBrush = SolidColor(colors.acText),
-            keyboardOptions = NzSearchKeyboard,
-            keyboardActions = nzSearchActions(actions.retrySearch),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(NzMinTouchTarget)
-                .semantics { contentDescription = "Rechercher dans les épisodes" },
-            decorationBox = { inner ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(colors.s1, shape)
-                        .padding(horizontal = NzSpacing.m),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                ) {
-                    Icon(glyph = NzGlyph.SearchText, size = 16.dp, tint = colors.dim)
-                    Box(Modifier.weight(1f)) {
-                        if (state.searchQuery.isEmpty()) {
-                            Text(
-                                text = "Rechercher dans les épisodes…",
-                                style = Sillon.type.body,
-                                color = colors.dim,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        inner()
-                    }
-                    if (state.searchQuery.isNotEmpty()) {
-                        NzIconButton(
-                            glyph = NzGlyph.Close,
-                            contentDescription = "Effacer la recherche",
-                            onClick = actions.clearSearch,
-                            size = 14.dp,
-                        )
-                    }
-                }
-            },
+            placeholder = "Rechercher dans les épisodes…",
+            label = "Rechercher dans les épisodes",
+            modifier = Modifier.fillMaxWidth(),
+            glyph = NzGlyph.SearchText,
+            onSubmit = actions.retrySearch,
+            onClear = actions.clearSearch,
         )
         val term = state.searchQuery.trim()
         when {
@@ -1085,8 +827,7 @@ internal val TRANSCRIBE_LANGUAGES = listOf("auto", "fr", "en", "es", "de", "it",
 internal fun UnsubscribeSheet(visible: Boolean, busy: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     NzSheet(visible = visible, onDismiss = onDismiss) {
         Text("Se désabonner de ce podcast ?", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            NzButton(text = "Annuler", onClick = onDismiss, kind = NzButtonKind.Secondary, enabled = !busy)
+        NzSheetActions(onCancel = onDismiss, enabled = !busy) {
             NzButton(
                 text = if (busy) "Désabonnement…" else "Se désabonner",
                 onClick = onConfirm,
@@ -1108,19 +849,36 @@ internal fun ModelMessageToast(message: String) {
     LaunchedEffect(message) { NzToasts.show(message) }
 }
 
-/** The player's state, refreshed while [active]: the show page and the episode panel. */
+/**
+ * The player's state while [active]: the show page and the episode panel. The
+ * process's one feed says when to read it again ([PlayingList]); a page opened
+ * with nothing playing read the player twice a second. Without a feed (a JVM
+ * test, no core) it falls back to a beat.
+ */
 @Composable
 internal fun rememberPlayerState(
     player: PodcastsPlayer,
     active: Boolean,
-): androidx.compose.runtime.State<PlayerSnapshot?> =
-    produceState(initialValue = player.snapshot(), active) {
+): androidx.compose.runtime.State<PlayerSnapshot?> {
+    val turn by fr.neezer.mobile.feature.trackactions.PlayingList.now.collectAsState()
+    return produceState(initialValue = player.snapshot(), active, turn) {
         if (!active) return@produceState
         while (true) {
             value = player.snapshot()
+            if (turn != null) return@produceState
             pollBeat(500)
         }
     }
+}
+
+/** The panel follows the playhead in a scope of its own: the page under it does not. */
+@Composable
+private fun AtPosition(position: androidx.compose.runtime.State<Double>, content: @Composable (Double) -> Unit) {
+    content(position.value)
+}
+
+/** The playhead of a row that is not the one being heard. */
+private val NO_POSITION: () -> Double = { 0.0 }
 
 /** The hot position, read while [active] (a visible bar or chapter card). */
 @Composable

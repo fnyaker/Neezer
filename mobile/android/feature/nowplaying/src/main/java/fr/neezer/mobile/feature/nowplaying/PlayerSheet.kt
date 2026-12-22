@@ -8,6 +8,13 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,8 +23,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.offset
@@ -39,6 +44,26 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.graphics.drawscope.inset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.State
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -90,8 +115,8 @@ import uniffi.nz_ffi.Repeat
  * - it does not run the transport: every control sends a `PlayerCommand`, and the
  *   glyph it draws comes from the snapshot Rust pushed (MB3b's machine is the one
  *   truth — a facade with its own `playing` flag is the bug MB3c measured);
- * - it does not count the position: [PlayerColumn]'s frame loop reads it once per
- *   visible frame and stops when the surface leaves, so "0 FFI calls with the
+ * - it does not count the position: [SeekRail] reads it as often as its playhead
+ *   can move and stops when the surface leaves, so "0 FFI calls with the
  *   screen off" is a fact of the loop, not a hope.
  *
  * The look is Sillon's: the sleeve's own blur behind an ink ground, one accent
@@ -114,8 +139,8 @@ fun PlayerSurface(
     party: (@Composable () -> Unit)? = null,
     remote: (@Composable () -> Unit)? = null,
     /**
-     * Whether the rail reads the engine's position on every frame. A screenshot
-     * bench hands `false`: an image has no player to read, and a frame loop that
+     * Whether the rail reads the engine's position. A screenshot
+     * bench hands `false`: an image has no player to read, and a loop that
      * never ends would keep the bench from ever being idle. The DEVICE always
      * takes the default.
      */
@@ -130,47 +155,97 @@ fun PlayerSurface(
             // « À propos » as a side column from 900 dp, the words beside them from
             // 1100 dp (`DesktopNowPlaying.svelte`'s own media queries). A tablet in
             // portrait keeps the phone column rather than three squeezed strips.
-            val wide = maxWidth >= 640.dp
-            val showSide = maxWidth >= 900.dp
-            val showLyrics = maxWidth >= 1100.dp
-            if (wide) {
-                Row(Modifier.fillMaxSize()) {
-                    // The column is there for every title once the window is wide
-                    // enough: it used to come and go with the words (`!none`), and
-                    // the player's own column changed width under the sleeve. A
-                    // title without words says so inside it (`LyricsView`).
-                    if (showLyrics && lyricsState != null) {
-                        Column(
-                            Modifier
-                                .widthIn(min = 240.dp, max = 300.dp)
-                                .fillMaxHeight()
-                                .padding(top = NzSpacing.xxl, bottom = NzSpacing.l),
-                        ) {
-                            Text(
-                                text = "PAROLES",
-                                style = Sillon.type.labelMono,
-                                color = colors.dim,
-                                modifier = Modifier.padding(horizontal = NzSpacing.l),
-                            )
-                            LyricsView(
-                                lyricsState,
-                                Modifier.weight(1f).padding(horizontal = NzSpacing.l),
-                                onSeek = model::seek,
-                            )
-                        }
-                    }
-                    Box(Modifier.weight(1f)) {
-                        PlayerColumn(state, model, nav, lyricsState, onClose, wide = true, liveReads, party, remote)
-                    }
-                    if (showSide) {
-                        SideColumn(state, model, nav, about, Modifier.width(360.dp))
+            // A window too short for a column (a phone on its side, under 480 dp) is
+            // the player alone: the queue and the words keep their doors.
+            val showSide = maxWidth >= 900.dp && maxHeight >= SHORT_HEIGHT
+            val showLyrics = maxWidth >= 1100.dp && maxHeight >= SHORT_HEIGHT
+            val shape = playerShape(maxWidth, if (showSide) maxWidth - SIDE_WIDTH else maxWidth, maxHeight)
+            val roomy = maxHeight >= ROOMY_HEIGHT
+            val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+            // ONE tree for every width: a turn of the phone re-measures the player,
+            // it rebuilds nothing (audit N1).
+            Row(Modifier.fillMaxSize().windowInsetsPadding(bars.only(WindowInsetsSides.Horizontal))) {
+                // The column is there for every title once the window is wide
+                // enough: it used to come and go with the words (`!none`), and
+                // the player's own column changed width under the sleeve. A
+                // title without words says so inside it (`LyricsView`).
+                if (showLyrics && lyricsState != null) {
+                    Column(
+                        Modifier
+                            .widthIn(min = 240.dp, max = 300.dp)
+                            .fillMaxHeight()
+                            .windowInsetsPadding(bars.only(WindowInsetsSides.Vertical))
+                            .padding(top = NzSpacing.xxl, bottom = NzSpacing.l),
+                    ) {
+                        Text(
+                            text = "PAROLES",
+                            style = Sillon.type.labelMono,
+                            color = colors.dim,
+                            modifier = Modifier.padding(horizontal = NzSpacing.l),
+                        )
+                        LyricsView(
+                            lyricsState,
+                            Modifier.weight(1f).padding(horizontal = NzSpacing.l),
+                            onSeek = model::seek,
+                        )
                     }
                 }
-            } else {
-                PlayerColumn(state, model, nav, lyricsState, onClose, wide = false, liveReads, party, remote)
+                Box(Modifier.weight(1f)) {
+                    PlayerColumn(state, model, nav, lyricsState, onClose, shape, roomy, liveReads, party, remote)
+                }
+                if (showSide) {
+                    SideColumn(
+                        state,
+                        model,
+                        nav,
+                        about,
+                        Modifier.width(SIDE_WIDTH).windowInsetsPadding(bars.only(WindowInsetsSides.Vertical)),
+                    )
+                }
             }
         }
     }
+}
+
+/** Under this height a window is a phone on its side: no side column, tight type. */
+private val SHORT_HEIGHT = 480.dp
+
+/** From this height the sung line, the bars and the air before the doors all fit. */
+private val ROOMY_HEIGHT = 700.dp
+private val SIDE_WIDTH = 360.dp
+
+/** How the player's one tree is laid out (never which tree is built). */
+internal enum class PlayerShape {
+    /** The phone's column. */
+    Phone,
+
+    /** The same column in a wide window, with the wide margins. */
+    Wide,
+
+    /** The sleeve on the left, the controls on the right: a window under 640 dp of height. */
+    Split,
+
+    /** [Split] on a phone lying on its side: the title one size down, « À propos » in the row. */
+    Lying,
+    ;
+
+    val split: Boolean get() = this == Split || this == Lying
+
+    /** The sleeve's share of its column's width. */
+    val sleeve: Float
+        get() = when (this) {
+            Phone -> 0.80f
+            Wide -> 0.62f
+            Split, Lying -> 1f
+        }
+}
+
+/** [width] is what the queue beside it leaves of the [window]'s. */
+internal fun playerShape(window: Dp, width: Dp, height: Dp): PlayerShape = when {
+    width >= 560.dp && height < SHORT_HEIGHT -> PlayerShape.Lying
+    width >= 560.dp && height < 640.dp -> PlayerShape.Split
+    window >= 640.dp -> PlayerShape.Wide
+    else -> PlayerShape.Phone
 }
 
 /**
@@ -195,28 +270,16 @@ private fun PlayerColumn(
     nav: NzNavigator,
     lyrics: LyricsModel.State?,
     onClose: () -> Unit,
-    wide: Boolean,
+    shape: PlayerShape,
+    roomy: Boolean,
     liveReads: Boolean,
     party: (@Composable () -> Unit)?,
     remote: (@Composable () -> Unit)?,
 ) {
+    val wide = shape != PlayerShape.Phone
+    val lying = shape == PlayerShape.Lying
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
-
-    // The rail reads the position once per visible FRAME, and touches no binding
-    // at all once the surface is gone (the acceptance's count).
-    LaunchedEffect(visible, state.current?.key, liveReads, state.playing) {
-        if (!visible || !liveReads) return@LaunchedEffect
-        if (!state.playing) {
-            // Paused: the position cannot move (a seek writes it itself): one read, no frame loop.
-            model.framePosition(drawn = true)
-            return@LaunchedEffect
-        }
-        while (true) {
-            androidx.compose.runtime.withFrameNanos { }
-            model.framePosition(drawn = true)
-        }
-    }
 
     Column(
         Modifier
@@ -231,48 +294,196 @@ private fun PlayerColumn(
             // `statusBarsPadding()` est désormais le seul compte de l'inset, et
             // l'en-tête se colle sous la barre d'état — 2 dp, la valeur de M3 pour
             // une barre haute (glyphe à 14 dp de l'inset, centre à 26).
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            // The cutout with it: on a phone upright it is inside the status bar.
+            .windowInsetsPadding(
+                WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Vertical),
+            )
             .padding(horizontal = if (wide) NzSpacing.xl else NzSpacing.pageX)
-            .padding(top = if (wide) NzSpacing.xl else NzSpacing.xxs, bottom = NzSpacing.xs),
+            .padding(
+                top = if (shape == PlayerShape.Wide) NzSpacing.xl else NzSpacing.xxs,
+                bottom = if (lying) 0.dp else NzSpacing.xs,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         PlayerHeader(state, model, nav, onClose, wide)
-        Spacer(Modifier.height(NzSpacing.xs))
-        Column(
-            Modifier.weight(1f),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            CurrentLyric(lyrics?.activeText)
-            CoverStage(state, model, wide)
-            Spacer(Modifier.height(NzSpacing.s))
-            TrackLine(state, model, nav)
-            Spacer(Modifier.height(NzSpacing.xs))
-            SeekRail(state, model)
-            Transport(state, model)
+        PlayerBlock(
+            shape = shape,
+            modifier = Modifier.weight(1f).padding(top = if (lying) 0.dp else NzSpacing.xs),
+            lyric = { if (!shape.split) CurrentLyric(lyrics?.activeText) },
+            cover = { CoverStage(state, model, share = shape.sleeve) },
+            controls = {
+                TrackLine(state, model, nav, compact = lying)
+                Spacer(Modifier.height(if (lying) 0.dp else NzSpacing.xs))
+                SeekRail(state, model, lyrics, live = visible && liveReads)
+                Transport(state, model, compact = lying)
+            },
             // `flow-steer`: while the Flow plays, its steering sits under the
             // transport, as on the web (genres, less/more like this, energy).
-            if (state.snapshot?.contextKind == "flow" && liveReads) {
-                Spacer(Modifier.height(NzSpacing.xs))
-                fr.neezer.mobile.feature.home.FlowSteer(
-                    Modifier.fillMaxWidth(),
-                    waiting = state.index >= 0 && state.index >= state.len - 1,
-                )
-            }
-            // The thumb row belongs to the same centred block: the SPA's `.mid`
-            // holds everything above the page's bottom edge, and a 360 dp phone
-            // keeps the transport within the thumb's arc.
-            if (visible && liveReads && !wide) {
-                StripViz(playing = state.playing)
+            steer = if (state.snapshot?.contextKind == "flow" && liveReads) {
+                {
+                    fr.neezer.mobile.feature.home.FlowSteer(
+                        Modifier.fillMaxWidth(),
+                        waiting = state.index >= 0 && state.index >= state.len - 1,
+                    )
+                }
             } else {
-                Spacer(Modifier.height(NzSpacing.xl))
+                null
+            },
+            doors = {
+                // The thumb row belongs to the same centred block: the SPA's `.mid`
+                // holds everything above the page's bottom edge, and a 360 dp phone
+                // keeps the transport within the thumb's arc.
+                if (visible && liveReads && !wide && roomy) {
+                    StripViz(playing = state.playing)
+                } else {
+                    Spacer(Modifier.height(if (lying) 0.dp else if (roomy) NzSpacing.xl else NzSpacing.s))
+                }
+                Doors(state, nav, party, remote, about = lying)
+            },
+            about = { if (!lying) AboutPeek() },
+        )
+    }
+}
+
+/**
+ * The player's block under its header, measured in the order that matters: the
+ * controls take what they need, **the sleeve gets what is left** (audit N1, N14).
+ *
+ * It was a `Column`, which measures top to bottom: the sung line's three lines and
+ * the sleeve were served first, and the transport of a phone on its side got 0 dp.
+ * Here nothing a thumb presses is ever squeezed. When the window is short, in this
+ * order: the sleeve shrinks to [COVER_FLOOR], the sung line's box goes from three
+ * lines to one, then to none, the sleeve goes on shrinking, and « À propos » (the
+ * swipe up and the title's long press still open it) leaves last. Every choice
+ * depends on the window and the font alone, never on whether a line is being sung:
+ * nothing moves when one lands.
+ *
+ * One layout for the column and the two halves ([PlayerShape.split]): the children
+ * are the same nodes, so a turn moves them and restarts nothing.
+ */
+@Composable
+private fun PlayerBlock(
+    shape: PlayerShape,
+    modifier: Modifier,
+    lyric: @Composable () -> Unit,
+    cover: @Composable () -> Unit,
+    controls: @Composable () -> Unit,
+    steer: (@Composable () -> Unit)?,
+    doors: @Composable () -> Unit,
+    about: @Composable () -> Unit,
+) {
+    val lineHeight = Sillon.type.titleSmall.lineHeight
+    Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = {
+            Box { lyric() }
+            Box { cover() }
+            Column { controls() }
+            Box { steer?.invoke() }
+            Column { doors() }
+            Box { about() }
+        },
+    ) { slots, constraints ->
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        val gap = NzSpacing.s.roundToPx()
+        val between = NzSpacing.xl.roundToPx()
+        val steers = steer != null
+        val row = if (shape.split) {
+            // The controls' half first: five 48 dp doors and their gaps.
+            minOf(w, maxOf(CONTROLS_MIN.roundToPx(), minOf((w - between) * 3 / 5, CONTROLS_MAX.roundToPx())))
+        } else {
+            w
+        }
+        val left = if (shape.split) {
+            (w - between - row).coerceAtLeast(0).coerceAtMost(maxOf(h, STEER_MIN.roundToPx()))
+        } else {
+            w
+        }
+        fun natural(index: Int, width: Int) =
+            slots[index].measure(Constraints(minWidth = width, maxWidth = width))
+        val controlsBox = natural(2, row)
+        val steerBox = natural(3, if (shape.split) left else row)
+        val doorsBox = natural(4, row)
+        val aboutBox = slots[5].measure(Constraints(maxWidth = row))
+        val steerRoom = if (steers) steerBox.height + NzSpacing.xs.roundToPx() else 0
+
+        if (shape.split) {
+            val size = minOf(left, h - steerRoom).coerceAtLeast(0)
+            val coverBox = slots[1].measure(Constraints.fixed(left, size))
+            val stack = controlsBox.height + doorsBox.height + aboutBox.height
+            val total = left + between + row
+            layout(w, h) {
+                val x = (w - total) / 2
+                val coverTop = (h - size - steerRoom) / 2
+                coverBox.place(x, coverTop)
+                if (steers) steerBox.place(x, coverTop + size + NzSpacing.xs.roundToPx())
+                val right = x + left + between
+                // The doors keep a little air under the play button when there is some.
+                val air = ((h - stack) / 3).coerceIn(0, NzSpacing.m.roundToPx())
+                var y = ((h - stack - air) / 2).coerceAtLeast(0)
+                controlsBox.place(right, y)
+                y += controlsBox.height + air
+                doorsBox.place(right, y)
+                y += doorsBox.height
+                aboutBox.place(right + (row - aboutBox.width) / 2, y)
             }
-            Doors(state, nav, party, remote)
-            AboutPeek()
+        } else {
+            val pad = NzSpacing.xxs.roundToPx() * 2
+            fun lines(count: Int) = if (count == 0) 0 else (lineHeight * count).toPx().roundToInt() + pad
+            var room = h - gap - controlsBox.height - steerRoom - doorsBox.height - aboutBox.height
+            val showAbout = room >= 0
+            if (!showAbout) room += aboutBox.height
+            // The square: 80 % of a phone's width (62 % of a wide window's) and
+            // 48 % of the room under the sung line — the SPA's `min(78vw, 42vh)`.
+            fun wish(sung: Int) =
+                minOf(w * shape.sleeve, (h - sung) * 0.48f)
+            val sung = listOf(CUR_LYRIC_LINES, 1, 0).map(::lines)
+                .first { it == 0 || room - it >= minOf(wish(it), COVER_FLOOR.toPx()) }
+            val most = minOf(wish(sung), (room - sung).toFloat())
+            val lyricBox = slots[0].measure(Constraints.fixed(w, sung))
+            // The sleeve keeps its own fraction of a pixel when the width decides; a
+            // sliver is no sleeve.
+            val tallest = when {
+                most < COVER_LEAST.toPx() -> 0
+                w * shape.sleeve <= most -> ceil(most).toInt()
+                else -> most.roundToInt()
+            }
+            val coverBox = slots[1].measure(Constraints(minWidth = w, maxWidth = w, maxHeight = tallest))
+            val size = coverBox.height
+            val stack = h - room + sung + size
+            layout(w, h) {
+                var y = ((h - stack) / 2f).roundToInt().coerceAtLeast(0)
+                if (sung > 0) lyricBox.place(0, y)
+                y += sung
+                coverBox.place(0, y)
+                y += size + gap
+                controlsBox.place(0, y)
+                y += controlsBox.height
+                if (steers) {
+                    steerBox.place(0, y + NzSpacing.xs.roundToPx())
+                    y += steerRoom
+                }
+                doorsBox.place(0, y)
+                y += doorsBox.height
+                if (showAbout) aboutBox.place((w - aboutBox.width) / 2, y)
+            }
         }
     }
 }
+
+/** Under this the sung line's box yields before the sleeve does. */
+private val COVER_FLOOR = 140.dp
+
+/** Under this there is no sleeve at all. */
+private val COVER_LEAST = 48.dp
+
+/** The controls' half on a wide, short window: six 48 dp doors at the least. */
+private val CONTROLS_MIN = 328.dp
+private val CONTROLS_MAX = 520.dp
+
+/** What the Flow's steering needs under the sleeve. */
+private val STEER_MIN = 232.dp
 
 /**
  * The line being sung, over the sleeve — the web's `.cur-lyric` (P10, M16).
@@ -289,11 +500,10 @@ private fun PlayerColumn(
 @Composable
 private fun CurrentLyric(line: String?) {
     val style = Sillon.type.titleSmall
-    val box = with(LocalDensity.current) { (style.lineHeight * CUR_LYRIC_LINES).toDp() } + NzSpacing.xxs * 2
     Box(
         Modifier
-            .fillMaxWidth()
-            .height(box)
+            // [PlayerBlock] hands it its height: three lines, one or none.
+            .fillMaxSize()
             .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xxs)
             .testTag(CUR_LYRIC_TAG),
         contentAlignment = Alignment.Center,
@@ -398,11 +608,7 @@ internal fun PlayerHeader(
     // episode buffered (« Chargement… ») and the whole column jumped 48 dp.
     val lineBelow = state.current?.isEpisode == true && !wide
     Column(Modifier.fillMaxWidth()) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
-    ) {
+    HeaderRow {
         NzIconButton(
             glyph = NzGlyph.ChevronDown,
             contentDescription = "Réduire le lecteur",
@@ -413,7 +619,7 @@ internal fun PlayerHeader(
         // the whole block, so the target is 48 dp and not the 14 dp line.
         Column(
             Modifier
-                .weight(1f)
+                .fillMaxWidth()
                 .then(
                     if (episodeTap && !lineBelow) {
                         Modifier
@@ -524,6 +730,10 @@ internal fun PlayerHeader(
                 }
             }
         }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
+        ) {
         // The room's chips, in the SPA's order (§9): the episode's speed, the
         // sleep timer, then the quality badge — each a 44 dp target whatever the
         // glyph's own size.
@@ -552,6 +762,7 @@ internal fun PlayerHeader(
                 )
             },
         )
+        }
     }
     if (lineBelow) {
         val key = state.current?.key
@@ -576,12 +787,42 @@ internal fun PlayerHeader(
     }
 }
 
+/**
+ * The header's three parts: the chevron, what is playing, the chips. The middle one
+ * is centred on the WINDOW when the chips leave it [CONTEXT_MIN]; on a phone they do
+ * not, and it takes the room between them. The choice is the chips' and never the
+ * text's: a genre that lands moves nothing sideways.
+ */
+@Composable
+private fun HeaderRow(content: @Composable () -> Unit) {
+    Layout(content = content, modifier = Modifier.fillMaxWidth()) { slots, constraints ->
+        val gap = NzSpacing.xxs.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val start = slots[0].measure(loose)
+        val end = slots[2].measure(loose.copy(maxWidth = (constraints.maxWidth - start.width).coerceAtLeast(0)))
+        val even = constraints.maxWidth - 2 * (maxOf(start.width, end.width) + gap)
+        val centred = even >= CONTEXT_MIN.roundToPx()
+        val room = if (centred) even else constraints.maxWidth - start.width - end.width - 2 * gap
+        val middle = slots[1].measure(loose.copy(maxWidth = room.coerceAtLeast(0)))
+        val height = maxOf(start.height, end.height, middle.height)
+        layout(constraints.maxWidth, height) {
+            start.place(0, (height - start.height) / 2)
+            val x = if (centred) (constraints.maxWidth - middle.width) / 2 else start.width + gap
+            middle.place(x, (height - middle.height) / 2)
+            end.place(constraints.maxWidth - end.width, (height - end.height) / 2)
+        }
+    }
+}
+
+/** « EN LECTURE » and a genre: under this the middle would be a word cut short. */
+private val CONTEXT_MIN = 160.dp
+
 /** What a reader hears on the player's title: a long press opens its « À propos ». */
 internal const val TITLE_INFO_LABEL = "À propos du titre"
 
 /** The title, the names, and the heart (MB10's own optimistic `like`/`unlike`). */
 @Composable
-private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav: NzNavigator) {
+private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav: NzNavigator, compact: Boolean) {
     val colors = Sillon.colors
     val now = state.current
     val scope = rememberCoroutineScope()
@@ -620,9 +861,11 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
                 // The web's `.t`: 30 px, 800, -0.03em, 1.12 — the page title's 32/700
                 // read heavier and squeezed the heart and the radio.
                 style = Sillon.type.displaySmall.copy(
-                    fontSize = 30.sp,
+                    // One size down on a phone lying on its side: the height is
+                    // the controls'.
+                    fontSize = if (compact) 22.sp else 30.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.W800,
-                    lineHeight = 33.6.sp,
+                    lineHeight = if (compact) 25.sp else 33.6.sp,
                 ),
                 color = colors.tx,
                 maxLines = 1,
@@ -753,23 +996,53 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.chapterTicks(
     }
 }
 
-/** The rail: played on the accent, buffered in a lighter ink, the rest a hairline. */
+/** Half the thumb: what the rail keeps at each end, so a title at 0:00 has its thumb clear of the time. */
+private val THUMB_RADIUS = 7.5.dp
+
+/**
+ * The rail: played on the accent, buffered in a lighter ink, the rest a hairline.
+ *
+ * **The position is read in the DRAW phase only** (audit N24): a move of the
+ * playhead re-draws one node, it re-composes and re-lays out nothing; the two times
+ * re-compose when their second changes. And it is read as often as the drawing can
+ * change ([railReadMs]), not once per frame: a 3 min 35 title moves its playhead by
+ * about 4 px a second, for 60 to 120 reads. A finger does not wait for a read:
+ * [scrubbing] is drawn on the frame of its move.
+ */
 @Composable
-private fun SeekRail(state: NowPlayingModel.State, model: NowPlayingModel) {
+private fun SeekRail(
+    state: NowPlayingModel.State,
+    model: NowPlayingModel,
+    lyrics: LyricsModel.State?,
+    live: Boolean,
+) {
     val colors = Sillon.colors
-    var scrubbing by remember { mutableStateOf<Float?>(null) }
-    // The playhead's own flow: only THIS rail re-composes per frame.
-    val position by model.position.collectAsState()
+    val scrubbing = remember { mutableStateOf<Float?>(null) }
+    var railPx by remember { mutableIntStateOf(0) }
     val duration = state.durationS
-    val played = if (duration > 0.0) {
-        ((scrubbing?.toDouble() ?: position.positionS).coerceIn(0.0, duration)) / duration
-    } else {
-        0.0
+    val words by rememberUpdatedState(lyrics)
+
+    // No read at all once the surface is gone (the acceptance's count).
+    LaunchedEffect(live, state.current?.key, state.playing, duration, railPx) {
+        if (!live) return@LaunchedEffect
+        if (state.playing) {
+            model.followPosition(railReadMs(duration, railPx)) { words?.msToNextLine(it) }
+        } else {
+            // Paused: the position cannot move (a seek writes it itself): one read.
+            model.framePosition(drawn = true)
+        }
     }
-    val buffered = if (duration > 0.0) {
-        (position.bufferedS / duration).coerceIn(played, 1.0)
-    } else {
-        played
+
+    // Read by the draw and by the two times, never by this composition.
+    val playhead = remember(model, duration) {
+        { (scrubbing.value?.toDouble() ?: model.positionNow()).coerceIn(0.0, duration.coerceAtLeast(0.0)) }
+    }
+    val position = model.position.collectAsState()
+    val second = remember(playhead) {
+        derivedStateOf {
+            position.value
+            playhead().toInt()
+        }
     }
 
     Row(
@@ -777,83 +1050,129 @@ private fun SeekRail(state: NowPlayingModel.State, model: NowPlayingModel) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Text(nzDuration((played * duration).toInt()), style = Sillon.type.mono, color = colors.dim)
-        BoxWithConstraints(
+        Elapsed(second, duration)
+        val chapters = if (state.current?.isEpisode == true && state.chaptersKey == state.current?.key) {
+            state.chapters
+        } else {
+            emptyList()
+        }
+        Box(
             Modifier
                 .weight(1f)
                 .height(NzMinTouchTarget)
-                .semantics { contentDescription = "Position dans le titre" }
+                .onSizeChanged { railPx = it.width }
+                .railSemantics(second, duration, model)
                 .pointerInput(duration) {
                     if (duration <= 0.0) return@pointerInput
-                    detectTapGestures { offset ->
-                        model.seek((offset.x / size.width).coerceIn(0f, 1f) * duration)
-                    }
+                    detectTapGestures { offset -> model.seek(railShare(offset.x) * duration) }
                 }
                 .pointerInput(duration) {
                     if (duration <= 0.0) return@pointerInput
                     detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            scrubbing = ((offset.x / size.width).coerceIn(0f, 1f) * duration).toFloat()
-                        },
+                        onDragStart = { offset -> scrubbing.value = (railShare(offset.x) * duration).toFloat() },
                         onDragEnd = {
-                            scrubbing?.let { model.seek(it.toDouble()) }
-                            scrubbing = null
+                            scrubbing.value?.let { model.seek(it.toDouble()) }
+                            scrubbing.value = null
                         },
-                        onDragCancel = { scrubbing = null },
+                        onDragCancel = { scrubbing.value = null },
                     ) { change, _ ->
-                        scrubbing = ((change.position.x / size.width).coerceIn(0f, 1f) * duration)
-                            .toFloat()
+                        scrubbing.value = (railShare(change.position.x) * duration).toFloat()
                     }
+                }
+                .drawBehind {
+                    val now = position.value
+                    val played = if (duration > 0.0) (playhead() / duration).toFloat() else 0f
+                    val buffered = if (duration > 0.0) {
+                        (now.bufferedS / duration).toFloat().coerceIn(played, 1f)
+                    } else {
+                        played
+                    }
+                    val thumb = THUMB_RADIUS.toPx()
+                    val run = size.width - 2 * thumb
+                    val groove = 6.dp.toPx()
+                    fun bar(end: Float, ink: Color) = drawRoundRect(
+                        color = ink,
+                        topLeft = Offset(0f, (size.height - groove) / 2f),
+                        size = Size(end, groove),
+                        cornerRadius = CornerRadius(groove / 2f),
+                    )
+                    bar(size.width, colors.ln)
+                    bar(if (buffered >= 1f) size.width else thumb + run * buffered, colors.tx.copy(alpha = 0.42f))
+                    bar(thumb + run * played, colors.acMark)
+                    if (chapters.isNotEmpty()) {
+                        inset(thumb, (size.height - 8.dp.toPx()) / 2f) {
+                            chapterTicks(chapters, duration, colors.dim, colors.bg)
+                        }
+                    }
+                    // The thumb's centre follows the position (the SPA's 15 px thumb).
+                    drawCircle(colors.tx, thumb, Offset(thumb + run * played, size.height / 2f))
                 },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            val track = maxWidth
-            Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(colors.ln))
-            Box(
-                Modifier
-                    .width(track * buffered.toFloat())
-                    .height(6.dp)
-                    .clip(CircleShape)
-                    .background(colors.tx.copy(alpha = 0.42f)),
-            )
-            Box(
-                Modifier
-                    .width(track * played.toFloat())
-                    .height(6.dp)
-                    .clip(CircleShape)
-                    .background(colors.acMark),
-            )
-            if (state.current?.isEpisode == true && state.chaptersKey == state.current?.key) {
-                val chapters = state.chapters
-                val ink = colors.dim
-                val ground = colors.bg
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .drawBehind { chapterTicks(chapters, duration, ink, ground) },
-                )
-            }
-            // The thumb's centre follows the position: a 0 % title has it at the
-            // very start, a 100 % one at the very end (the SPA's 15 px thumb).
-            Box(
-                Modifier
-                    .offset(x = (track * played.toFloat()) - 7.5.dp)
-                    .size(15.dp)
-                    .clip(CircleShape)
-                    .background(colors.tx),
-            )
-        }
-        TimeEnd(playedS = played * duration, durationS = duration)
+        )
+        TimeEnd(second, duration)
     }
+}
+
+/** The share of the title under [x], on the thumb's own run. */
+private fun PointerInputScope.railShare(x: Float): Float {
+    val thumb = THUMB_RADIUS.toPx()
+    return ((x - thumb) / (size.width - 2 * thumb).coerceAtLeast(1f)).coerceIn(0f, 1f)
+}
+
+/**
+ * How long the playhead may go unread: the time it takes to move by HALF a pixel
+ * of the rail, four times a second at the least (the times, the buffer, `busy`).
+ */
+internal fun railReadMs(durationS: Double, railPx: Int): Long =
+    if (durationS <= 0.0 || railPx <= 0) RAIL_READ_MAX_MS
+    else (durationS * 1000.0 / (railPx * 2)).toLong().coerceIn(READ_FLOOR_MS, RAIL_READ_MAX_MS)
+
+private const val RAIL_READ_MAX_MS = 250L
+
+/** The left time, in the room of the title's own length: the rail never moves past 9:59. */
+@Composable
+private fun Elapsed(second: State<Int>, duration: Double) {
+    Box(contentAlignment = Alignment.CenterEnd) {
+        Text(
+            nzDuration(duration.toInt()),
+            style = Sillon.type.mono,
+            maxLines = 1,
+            modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+        )
+        Text(nzDuration(second.value), style = Sillon.type.mono, color = Sillon.colors.dim, maxLines = 1)
+    }
+}
+
+/** What TalkBack reads and turns: a slider in seconds, its place said in words. */
+private fun Modifier.railSemantics(second: State<Int>, duration: Double, model: NowPlayingModel): Modifier =
+    semantics {
+        contentDescription = "Position dans le titre"
+        val total = duration.toInt()
+        if (total > 0) {
+            val at = second.value.coerceIn(0, total)
+            stateDescription = "${spokenTime(at)} sur ${spokenTime(total)}"
+            // Twenty steps: one swipe up or down is a twentieth of the title.
+            progressBarRangeInfo = ProgressBarRangeInfo(at.toFloat(), 0f..total.toFloat())
+            setProgress { target ->
+                model.seek(target.coerceIn(0f, total.toFloat()).toDouble())
+                true
+            }
+        }
+    }
+
+/** « 1 minute 12 secondes »: a time read aloud, never « une heure douze ». */
+internal fun spokenTime(seconds: Int): String {
+    val s = seconds.coerceAtLeast(0)
+    fun part(n: Int, unit: String) = if (n > 0) "$n $unit${if (n > 1) "s" else ""}" else null
+    return listOfNotNull(part(s / 3600, "heure"), part(s % 3600 / 60, "minute"), part(s % 60, "seconde"))
+        .joinToString(" ").ifEmpty { "0 seconde" }
 }
 
 /** Shuffle, previous, play/pause (68 dp), next, repeat. */
 @Composable
-private fun Transport(state: NowPlayingModel.State, model: NowPlayingModel) {
+private fun Transport(state: NowPlayingModel.State, model: NowPlayingModel, compact: Boolean) {
     val colors = Sillon.colors
     Row(
-        Modifier.fillMaxWidth().padding(top = NzSpacing.xs),
+        Modifier.fillMaxWidth().padding(top = if (compact) 0.dp else NzSpacing.xs),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -872,7 +1191,7 @@ private fun Transport(state: NowPlayingModel.State, model: NowPlayingModel) {
         )
         Box(
             Modifier
-                .size(68.dp)
+                .size(if (compact) 60.dp else 68.dp)
                 .clip(CircleShape)
                 .background(colors.btn)
                 .clickable(role = Role.Button) { model.toggle() },
@@ -925,6 +1244,8 @@ private fun Doors(
     nav: NzNavigator,
     party: (@Composable () -> Unit)?,
     remote: (@Composable () -> Unit)?,
+    /** « À propos » as a door of the row: a phone on its side has no line under it. */
+    about: Boolean = false,
 ) {
     val colors = Sillon.colors
     val density = LocalDensity.current
@@ -938,11 +1259,11 @@ private fun Doors(
             ((if (episode) 0 else measurer.measure("Paroles", Sillon.type.label).size.width) +
                 measurer.measure("File · ${state.upcoming}", Sillon.type.label).size.width).toDp()
         }
-        val icons = 1 + (if (party != null) 1 else 0) + (if (remote != null) 1 else 0)
+        val icons = 1 + (if (party != null) 1 else 0) + (if (remote != null) 1 else 0) + (if (about) 1 else 0)
         val needed = NzMinTouchTarget * icons + words + NzSpacing.s * 4 + NzSpacing.xs * (icons + 1)
         val labelled = maxWidth >= needed
         Row(
-            Modifier.fillMaxWidth().padding(vertical = NzSpacing.xxs),
+            Modifier.fillMaxWidth().padding(vertical = if (about) 0.dp else NzSpacing.xxs),
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -996,6 +1317,11 @@ private fun Doors(
                     }
                 } else {
                     Icon(NzGlyph.Queue, size = 20.dp, tint = colors.dim)
+                }
+            }
+            if (about) {
+                Door(contentDescription = "À propos du titre", onClick = { NowPlayingState.showPane(Pane.About) }) {
+                    Icon(NzGlyph.ChevronUp, size = 20.dp, tint = colors.dim)
                 }
             }
         }

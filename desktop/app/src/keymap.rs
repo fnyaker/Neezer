@@ -171,7 +171,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: "d",
-        label: "Écarter le titre",
+        label: "Je n'aime pas",
     },
     Shortcut {
         keys: "t",

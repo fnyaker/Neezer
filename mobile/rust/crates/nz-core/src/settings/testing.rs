@@ -39,12 +39,21 @@ impl Hit {
     }
 }
 
+/// The credential the fake holds: a saved ARL and its verdict.
+#[derive(Default)]
+struct Deezer {
+    saved: bool,
+    expired: bool,
+}
+
 /// The fake server: a port, a request log, and a per-route status a test can
 /// break on purpose.
 pub struct SettingsServer {
     address: String,
     log: Arc<Mutex<Vec<Hit>>>,
     broken: Arc<Mutex<Vec<String>>>,
+    /// The Deezer credential, as the server holds it.
+    deezer: Arc<Mutex<Deezer>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     connections: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
@@ -56,12 +65,14 @@ impl SettingsServer {
         let address = format!("http://{}", listener.local_addr().expect("its address"));
         let log = Arc::new(Mutex::new(Vec::new()));
         let broken = Arc::new(Mutex::new(Vec::new()));
+        let deezer = Arc::new(Mutex::new(Deezer::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let connections: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> =
             Arc::new(Mutex::new(Vec::new()));
 
         let shared_log = Arc::clone(&log);
         let shared_broken = Arc::clone(&broken);
+        let shared_deezer = Arc::clone(&deezer);
         let stopping = Arc::clone(&stop);
         let shared_connections = Arc::clone(&connections);
         let thread = std::thread::spawn(move || {
@@ -69,11 +80,12 @@ impl SettingsServer {
                 let Ok(stream) = stream else { break };
                 let log = Arc::clone(&shared_log);
                 let broken = Arc::clone(&shared_broken);
+                let deezer = Arc::clone(&shared_deezer);
                 let handle = std::thread::spawn(move || {
                     let Ok(mut stream) = stream.try_clone() else {
                         return;
                     };
-                    serve(&mut stream, &log, &broken);
+                    serve(&mut stream, &log, &broken, &deezer);
                 });
                 shared_connections
                     .lock()
@@ -88,6 +100,7 @@ impl SettingsServer {
             address,
             log,
             broken,
+            deezer,
             stop,
             thread: Some(thread),
             connections,
@@ -147,6 +160,14 @@ impl SettingsServer {
             .clear();
     }
 
+    /// The credential dies, or works again.
+    pub fn expire_deezer(&self, expired: bool) {
+        self.deezer
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .expired = expired;
+    }
+
     /// Makes `route` answer `status` from now on (the failure tests).
     pub fn break_route(&self, route: &str, status: u16) {
         self.broken
@@ -178,7 +199,12 @@ impl Drop for SettingsServer {
 }
 
 /// One request, one answer, one closed connection (every client reopens).
-fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<String>>) {
+fn serve(
+    stream: &mut TcpStream,
+    log: &Mutex<Vec<Hit>>,
+    broken: &Mutex<Vec<String>>,
+    deezer: &Mutex<Deezer>,
+) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 2048];
     while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -245,7 +271,20 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<Strin
                 .replace(r#""main":"deezer""#, r#""main":"youtube""#)
                 .into_bytes(),
         ),
-        None => answer_for(&method, &route),
+        None => {
+            let (status, extra, mut answer) = answer_for(&method, &route);
+            let mut held = deezer.lock().unwrap_or_else(|err| err.into_inner());
+            if method == "POST" && body.contains("aaaa") {
+                held.saved = true;
+            }
+            if route == "/api/settings" && held.saved {
+                answer = SERVER_SETTINGS.replace("…a1b2", "…aaaa").into_bytes();
+            }
+            if route == "/api/deezer/status" && held.expired {
+                answer = br#"{"ok":false,"reason":"arl","admin":true}"#.to_vec();
+            }
+            (status, extra, answer)
+        }
     };
     crate::core::gate::pass(stream, &method, &route);
     let head = format!(
@@ -340,6 +379,9 @@ fn answer_for(method: &str, route: &str) -> (u16, String, Vec<u8>) {
         ("GET", "/api/access") => ACCESS,
         // `access_set_grants`: the account's grants once the change is in.
         ("PUT", "/api/access/grants") => r#"{"grants":{"*":["all"],"stream":["u:u2"]}}"#,
+        ("POST", "/api/groups") => r#"{"id":"g2","name":"Bureau","members":[]}"#,
+        ("PUT", "/api/groups/g1") => r#"{"id":"g1","name":"Maison","members":[]}"#,
+        ("DELETE", "/api/groups/g2") => r#"{"ok":true}"#,
         ("GET", "/api/services") => SERVICES,
         ("POST", "/api/services/youtube/connect") => r#"{"ok":true,"account":"nadia"}"#,
         ("GET", "/api/settings") | ("POST", "/api/settings") => SERVER_SETTINGS,

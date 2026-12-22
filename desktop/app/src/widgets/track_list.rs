@@ -169,6 +169,21 @@ impl Default for TrackList {
     }
 }
 
+/// « Aimer » or « Je n'aime pas » on the selected row, for every screen that
+/// draws this list: the key and the menu say the same thing everywhere.
+pub fn verdict(state: &Entity<AppState>, list: &TrackList, like: bool, cx: &mut App) {
+    let Some(track) = list.selected().and_then(|index| list.row(index)).cloned() else {
+        return;
+    };
+    state.update(cx, |state, cx| {
+        if like {
+            state.like_title(&track);
+        } else {
+            state.toggle_title_dislike(&track, cx);
+        }
+    });
+}
+
 impl TrackList {
     pub fn new() -> Self {
         Self {

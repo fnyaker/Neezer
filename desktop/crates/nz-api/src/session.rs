@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use reqwest::Url;
 use reqwest::cookie::CookieStore;
@@ -36,6 +37,11 @@ pub struct SessionJar {
     path: Option<PathBuf>,
     /// `origin` → `[(name, value)]`. Never printed (see the `Debug` impl).
     cookies: Mutex<BTreeMap<String, Vec<(String, String)>>>,
+    /// The session is over ([`SessionJar::retire`]). Set under `cookies`.
+    retired: AtomicBool,
+    /// One write of the file at a time: they share their temporary file, and
+    /// none may land behind [`SessionJar::retire`]'s own.
+    writing: Mutex<()>,
 }
 
 impl fmt::Debug for SessionJar {
@@ -60,6 +66,8 @@ impl SessionJar {
         Self {
             path: None,
             cookies: Mutex::new(BTreeMap::new()),
+            retired: AtomicBool::new(false),
+            writing: Mutex::new(()),
         }
     }
 
@@ -70,6 +78,8 @@ impl SessionJar {
         Self {
             path: Some(path),
             cookies: Mutex::new(cookies),
+            retired: AtomicBool::new(false),
+            writing: Mutex::new(()),
         }
     }
 
@@ -103,6 +113,30 @@ impl SessionJar {
             held.clear();
         }
         self.persist();
+    }
+
+    /// The session of `base` is over: its cookie goes, from the file too, and
+    /// this jar keeps nothing any more. The server signs its cookie again on
+    /// EVERY answer (Flask's permanent session), so an answer still on its way
+    /// at the logout put the session back. The next session has its own jar.
+    pub fn retire(&self, base: &Url) {
+        let _writing = self.writing.lock().unwrap_or_else(|err| err.into_inner());
+        let left = {
+            let mut cookies = self.held();
+            self.retired.store(true, Ordering::SeqCst);
+            cookies.remove(&origin_of(base));
+            std::mem::take(&mut *cookies)
+        };
+        if !self.write(&left)
+            && let Some(path) = self.path.as_ref()
+        {
+            // A full disk must not sign the person back in at the next launch.
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    pub fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::SeqCst)
     }
 
     /// Takes a cookie the person's browser already holds (lot MB4's migration
@@ -140,6 +174,9 @@ impl SessionJar {
                 continue;
             }
             let mut cookies = self.held();
+            if self.is_retired() {
+                return 0;
+            }
             let held = cookies.entry(origin.clone()).or_default();
             if held.len() >= MAX_COOKIES_PER_ORIGIN && !held.iter().any(|(held, _)| held == name) {
                 continue;
@@ -165,17 +202,23 @@ impl SessionJar {
         self.len(base) == 0
     }
 
-    /// Write the jar to its file, atomically and mode `0600`. A failure is
-    /// logged without any cookie content: losing the persisted jar costs one
-    /// sign-in, never a request.
     fn persist(&self) {
-        let Some(path) = self.path.as_ref() else {
+        let _writing = self.writing.lock().unwrap_or_else(|err| err.into_inner());
+        if self.is_retired() {
             return;
+        }
+        let cookies = self.held().clone();
+        self.write(&cookies);
+    }
+
+    /// Write `cookies` to the file, atomically and mode `0600`. A failure is
+    /// logged without any cookie content: losing the persisted jar costs one
+    /// sign-in, never a request. Called with `writing` held.
+    fn write(&self, cookies: &BTreeMap<String, Vec<(String, String)>>) -> bool {
+        let Some(path) = self.path.as_ref() else {
+            return true;
         };
-        let body = {
-            let cookies = self.held();
-            serde_json::to_vec(&*cookies).unwrap_or_default()
-        };
+        let body = serde_json::to_vec(cookies).unwrap_or_default();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -196,9 +239,10 @@ impl SessionJar {
             file.sync_all()?;
             std::fs::rename(&tmp, path)
         })();
-        if let Err(err) = written {
+        if let Err(err) = &written {
             tracing::warn!(path = %path.display(), error = %err, "the session file could not be written");
         }
+        written.is_ok()
     }
 
     /// Store one `Set-Cookie` header for `url`.
@@ -230,6 +274,9 @@ impl SessionJar {
 
         let origin = origin_of(url);
         let mut cookies = self.held();
+        if self.is_retired() {
+            return;
+        }
         let held = cookies.entry(origin).or_default();
         held.retain(|(held_name, _)| held_name != name);
         if !erased && held.len() < MAX_COOKIES_PER_ORIGIN {
@@ -403,6 +450,32 @@ mod tests {
         jar.set_cookies(&mut headers, &base);
         jar.clear(&base);
         assert!(CookieStore::cookies(&SessionJar::at(&path), &base).is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// An answer signed for the session that just ended lands late: nothing of
+    /// it is kept, in memory or on disk, nor over the next person's session.
+    #[test]
+    fn a_retired_jar_keeps_no_late_cookie() {
+        let path = temp_path();
+        let base = url("http://127.0.0.1:5000");
+        let other = url("https://music.example.org");
+        let jar = SessionJar::at(&path);
+        jar.seed(base.as_str(), "session=ada");
+        jar.seed(other.as_str(), "session=elsewhere");
+        jar.retire(&base);
+        let next = SessionJar::at(&path);
+        assert!(next.is_empty(&base));
+        assert_eq!(next.len(&other), 1, "another server's session stays");
+        next.seed(base.as_str(), "session=bob");
+
+        let late = header("session=ada-again; Path=/");
+        jar.set_cookies(&mut std::iter::once(&late), &base);
+        jar.seed(base.as_str(), "session=ada");
+        jar.clear(&base);
+        assert!(CookieStore::cookies(&jar, &base).is_none());
+        let kept = CookieStore::cookies(&SessionJar::at(&path), &base).expect("their session");
+        assert_eq!(kept.to_str().unwrap(), "session=bob");
         let _ = std::fs::remove_file(&path);
     }
 
