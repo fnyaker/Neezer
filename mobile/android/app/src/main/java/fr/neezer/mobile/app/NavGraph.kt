@@ -2,6 +2,17 @@ package fr.neezer.mobile.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,10 +23,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -28,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.filter
@@ -313,6 +324,7 @@ fun NzApp(graph: AppGraph) {
             val wide = maxWidth >= 640.dp
             ShellFrame(
                 wide = wide,
+                chrome = hasChrome(destination, startRoute),
                 bottomBar = {
                     Column {
                         // M6 : la barre « Contrôlé par X · Couper » se glisse
@@ -330,22 +342,33 @@ fun NzApp(graph: AppGraph) {
                         // cesse de lire la position quatre fois par seconde pour
                         // personne.
                         if (!NowPlayingState.open) MiniPlayer(onClick = { graph.openPlayer() })
-                        TabBarHost(
-                            destination = destination,
-                            pager = pager,
-                            scope = scope,
-                            onOpenTab = { tab -> nav.openTab(tab) },
-                            onOpenSettings = { nav.openSettings() },
-                        )
+                        // Wide, the rail holds the tabs: only the player stays below.
+                        if (!wide) {
+                            TabBarHost(
+                                destination = destination,
+                                pager = pager,
+                                scope = scope,
+                                onOpenTab = { tab -> nav.openTab(tab) },
+                                onOpenSettings = { nav.openSettings() },
+                            )
+                        }
                     }
                 },
-                rail = { WideShell(nav, destination) },
+                rail = {
+                    RailItems(
+                        selected = selectedIndexOf(destination),
+                        onPick = { index ->
+                            val tab = tabOfPage(index)
+                            if (tab != null) nav.openTab(tab) else nav.openSettings()
+                        },
+                    )
+                },
                 backRow = {
                     // La rangée du retour n'existe que si l'écran n'est pas une
                     // racine d'onglet (ni Réglages) ET qu'il y a quelque part où
                     // revenir : sur l'accueil, la flèche n'aurait rien à faire.
                     if (selectedIndexOf(destination) < 0 && nav.previousBackStackEntry != null) {
-                        DetailBackRow { graph.back() }
+                        DetailBackRow(centered = wide) { graph.back() }
                     }
                 },
                 content = {
@@ -429,7 +452,17 @@ internal fun ShellFrame(
     backRow: @Composable () -> Unit,
     content: @Composable () -> Unit,
     overlay: @Composable () -> Unit,
+    /** The tabs and the player around the page (`hasChrome`): not on the way in. */
+    chrome: Boolean = true,
 ) {
+    // They come with the first page after the sign-in, as a fade: their place is
+    // taken on the frame of the page's own change, so nothing moves twice.
+    val shown = androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (chrome) 1f else 0f,
+        animationSpec = Sillon.motion.base(),
+        label = "shell-chrome",
+    )
+    val fade = Modifier.graphicsLayer { alpha = shown.value }
     // The shell's ground: the theme's flat colour, then the playing sleeve
     // blurred over it (`GlobalBackdrop.svelte`) — every page below is
     // transparent, so its glass cards and bars show the cover through.
@@ -444,29 +477,60 @@ internal fun ShellFrame(
         )
         androidx.compose.runtime.CompositionLocalProvider(
             fr.neezer.mobile.designsystem.LocalNzPageGround provides androidx.compose.ui.graphics.Color.Transparent,
+            // A transparent `Scaffold` has no ink of its own: a text without a colour
+            // (« Adresse du serveur ») was Compose's black, on ink.
+            androidx.compose.material3.LocalContentColor provides Sillon.colors.tx,
             // A sheet's glass shows THIS ground, aligned to the window (the web's
             // tier 3: 78 % over the veil, `backdrop-filter` on the page).
             fr.neezer.mobile.designsystem.LocalNzSheetGround provides shellSheetGround,
         ) {
-            if (wide) {
-                Row(Modifier.fillMaxSize()) {
-                    rail()
-                    Column(Modifier.fillMaxSize()) {
-                        // M6 : « quelqu'un pilote ce lecteur » se voit depuis N'IMPORTE
-                        // quel écran, en haut de la colonne de contenu sur large.
-                        RemoteHostNotice(Modifier.fillMaxWidth())
-                        Box(Modifier.fillMaxSize()) { content() }
+            // ONE place in the tree for the page, whatever the width: a turn of the
+            // phone moves the bars around it and rebuilds nothing (audit N3: two
+            // call sites gave `built=3 dropped=2` after two turns, and with them
+            // went what was typed, the scroll and the open sheet).
+            val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+            Row(Modifier.fillMaxSize()) {
+                if (wide && chrome) {
+                    Column(
+                        fade
+                            .fillMaxHeight()
+                            // The SPA's sidebar is glass over the shell's ground.
+                            .background(Sillon.colors.glassBg)
+                            .windowInsetsPadding(bars.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
+                            .width(RAIL_WIDTH),
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    ) {
+                        // The way back has its place whether it is there or not: the
+                        // items never move, and a short window keeps its height.
+                        Box(Modifier.fillMaxWidth().height(RAIL_BACK)) { backRow() }
+                        rail()
                     }
                 }
-            } else {
                 Scaffold(
-                    // L1 : plus de bandeau. The default insets hand the status bar to
-                    // the content, so no screen needs `statusBarsPadding()` of its own
-                    // and nothing is drawn over the page — the bar the top used to hold
-                    // is gone, its two words live on: « Retour » is the detail row
-                    // below, « Réglages » is the bar's fifth item.
-                    contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
-                    bottomBar = bottomBar,
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(if (wide && chrome) Modifier.consumeWindowInsets(bars.only(WindowInsetsSides.Start)) else Modifier),
+                    // L1 : plus de bandeau. The insets hand the status bar (and the
+                    // cutout of a phone on its side) to the content, so no screen
+                    // needs `statusBarsPadding()` of its own.
+                    contentWindowInsets = if (wide && chrome) {
+                        bars.only(WindowInsetsSides.Vertical + WindowInsetsSides.End)
+                    } else {
+                        bars
+                    },
+                    bottomBar = {
+                        // The phone's tab bar pads for the gesture bar itself; the
+                        // mini player alone has to be told.
+                        if (chrome) Box(
+                            if (wide) {
+                                fade.windowInsetsPadding(
+                                    bars.only(WindowInsetsSides.Bottom + WindowInsetsSides.End),
+                                )
+                            } else {
+                                fade
+                            },
+                        ) { bottomBar() }
+                    },
                     // Transparent: the ground is the shell's (above), not a flat page.
                     containerColor = androidx.compose.ui.graphics.Color.Transparent,
                 ) { padding ->
@@ -474,7 +538,7 @@ internal fun ShellFrame(
                     // les deux, et sans la seconde un écran qui appelle
                     // `statusBarsPadding()` (le lecteur) compte l'inset deux fois.
                     Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-                        backRow()
+                        if (!wide || !chrome) backRow()
                         Box(Modifier.weight(1f).fillMaxWidth()) { content() }
                     }
                 }
@@ -488,28 +552,41 @@ internal fun ShellFrame(
     }
 }
 
+/** The rail's width (Material's own) and the room its way back always holds. */
+private val RAIL_WIDTH = 80.dp
+private val RAIL_BACK = 56.dp
+
 /**
- * The wide shell's rail: the SAME five items and glyphs as the phone's bar (L1),
- * so the two shells no longer disagree about what the app has. It navigates
- * routes directly — on a wide window the reading column is not a pager.
+ * The wide shell's rail: the SAME items and glyphs as the phone's bar (L1), so
+ * the two shells never disagree about what the app has. It navigates routes
+ * directly — on a wide window the reading column is not a pager. Past a 130 %
+ * font the words go and the glyphs stay, as on the bar (`NzTabBar`): four items
+ * and the way back hold in the 312 dp a phone on its side leaves.
  */
 @Composable
-private fun WideShell(nav: NavHostController, destination: NavDestination?) {
-    val selected = selectedIndexOf(destination)
-    // The SPA's sidebar is glass over the shell's ground (`--glass-bg`): the
-    // rail's default opaque surface hid the sleeve on a wide window.
-    NavigationRail(containerColor = fr.neezer.mobile.designsystem.Sillon.colors.glassBg) {
-        TAB_ITEMS.forEachIndexed { index, item ->
-            NavigationRailItem(
-                selected = selected == index,
-                onClick = {
-                    val tab = tabOfPage(index)
-                    if (tab != null) nav.openTab(tab) else nav.openSettings()
-                },
-                icon = { Icon(item.glyph, size = 24.dp, contentDescription = null) },
-                label = { Text(item.label) },
-            )
-        }
+internal fun RailItems(selected: Int, onPick: (Int) -> Unit) {
+    val labels = LocalDensity.current.fontScale <= 1.3f
+    val colors = Sillon.colors
+    TAB_ITEMS.forEachIndexed { index, item ->
+        NavigationRailItem(
+            selected = selected == index,
+            onClick = { onPick(index) },
+            icon = {
+                Icon(
+                    item.glyph,
+                    size = 22.dp,
+                    tint = if (selected == index) colors.onac else colors.dim,
+                    contentDescription = if (labels) null else item.label,
+                )
+            },
+            label = if (labels) ({ Text(item.label) }) else null,
+            // The bar's own pair (`NzTabBar`): the accent pill, the rest quiet.
+            colors = NavigationRailItemDefaults.colors(
+                selectedTextColor = colors.tx,
+                indicatorColor = colors.ac,
+                unselectedTextColor = colors.dim,
+            ),
+        )
     }
 }
 

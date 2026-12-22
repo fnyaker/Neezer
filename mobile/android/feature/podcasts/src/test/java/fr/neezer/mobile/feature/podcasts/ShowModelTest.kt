@@ -854,6 +854,16 @@ class ShowModelTest {
         assertEquals("La file de transcription est pleine.", model.state.value.message)
         assertEquals(2, service.count("startTranscript:"))
         assertEquals(emptyList<Int>(), waits)
+
+        // The panel's button counts the server's 60 s down, and nothing is asked by itself.
+        assertEquals(60, model.state.value.startRetryLeft)
+        advanceTimeBy(20_500)
+        runCurrent()
+        assertEquals(40, model.state.value.startRetryLeft)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(0, model.state.value.startRetryLeft)
+        assertEquals(2, service.count("startTranscript:"))
     }
 
     /** Rows 8, 18: a hidden tab reads nothing (`Show.svelte:527`); back on screen, one read at once. */

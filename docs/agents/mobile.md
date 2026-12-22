@@ -402,7 +402,7 @@ Rules of the boundary (every lot):
   sends the request; a failure rolls back and returns an `NzError` the UI turns into a toast with
   "Réessayer". Mutations are never retried automatically (desktop's rule).
 - **Hot reads are synchronous and cheap**: `player.position()` is an atomic read, called by the UI
-  each frame only while a progress bar is on screen. Rust pushes events only on CHANGE, never on a
+  only while a progress bar is on screen, as often as its playhead moves by half a pixel. Rust pushes events only on CHANGE, never on a
   timer (a 4 Hz tick into a sleeping UI is the old app's 115 000-state backlog).
 - **Listeners per area** (`PlayerListener`, `OfflineListener`, `SessionListener`, …), each declared
   in its lot's file — never one shared event enum every lot would edit.
@@ -618,7 +618,12 @@ two library leaves had no search or sort at all.
   tab roots live in ONE `HorizontalPager`, mounted ONCE for the app in `TabLayer` (`app/Shell.kt`)
   **under** the `NavHost` whose four tab routes draw nothing: a tab is reachable by tap AND by a
   horizontal drag, and a tab that comes back is never rebuilt (SB2 — its model, its scroll and its
-  data survive, see the SB2 lot). A detail screen gets a single 48 dp `DetailBackRow` instead of a
+  data survive, see the SB2 lot). The page is composed at ONE place of `ShellFrame` whatever the
+  width, and the player is one tree (`PlayerBlock`): a turn moves the bars, it rebuilds nothing
+  (`ShellRotationTest`, `PlayerSmallWindowTest`: built 1, dropped 0; two call sites gave 3 and 2).
+  The player measures its controls FIRST and gives the sleeve what is left (a `Column` served the
+  sleeve first: 0 dp of transport at 640 × 360). The shell gives the page its ink: a transparent
+  `Scaffold` has none, and a text without a colour was black. A detail screen gets a single 48 dp `DetailBackRow` instead of a
   banner. Back goes to the SCREEN, not the route (webapp.md's rule).
 - MB0 wrote `app/.../NavGraph.kt` ONCE with every route of the inventory, each calling an entry
   composable that already exists as a stub in its feature module (`feature/<area>/.../<Area>Entry.kt`).
@@ -4628,11 +4633,12 @@ badge, a podcast's rate — and the data behind them, in Rust.
   exister). Corrigé dans une PR séparée (une ligne + la cause qui remonte) ; depuis, le test de ce lot
   télécharge un vrai titre, coupe le lien au noyau (`setNetwork(None)`), et le lecteur REND :
   **position 0,247 s, 0 underrun, aucune requête pour ce titre**.
-- **`position()` is a frame's work, and a frame that draws nothing touches no binding.** The sheet's
-  rail reads it once per visible frame, the mini bar at the SPA's own 4 Hz, and
-  `PositionTicker.frame(drawn)` answers `null` otherwise. Device: **6 reads while the player draws,
-  0 more** after the lifecycle left STARTED, and **0 more** with the device asleep
-  (`UiDevice.sleep()`, ON_STOP — events, never a clock).
+- **`position()` is read as often as the drawing can change, and drawn in the DRAW phase.** The
+  sheet's rail (`SeekRail`) reads it each time its playhead can move by half a pixel (16 to 250 ms,
+  `railReadMs`) and on the dot of the next sung line; `drawBehind` alone reads the value, so a move
+  re-composes nothing: 62.5 reads and 62.3 recompositions a second became **6.9 and 0.9**
+  (`PlayheadCostTest`). The mini bar keeps the SPA's 4 Hz. Hidden or asleep: 0 reads, counted on
+  the device.
 - **A Compose TEST activity is not a rendering subject.** `dumpsys gfxinfo <test-pkg> framestats`
   reported **0–7 frames** for a whole fling session, and `UiDevice.swipe` moved nothing while
   `performTouchInput`/`performScrollToIndex` did: the frame budget of a 4 000-row fling therefore
@@ -10452,6 +10458,8 @@ entrant) :
   cible demandée. Un épisode enchaîné sur la ligne suivante est terminé (`episode_over`, comme le web).
   Un épisode QUITTÉ (« Suivant », un autre titre, une erreur) envoie sa dernière place derrière la
   ligne suivante (`Reports::podcast_left`) : jusqu'à 15 s en étaient perdues.
+  Ce qu'un autre appareil affiche (soirée, télécommande : `HostPlayer::now`) lit le titre et la position
+  en UNE fois (`Player::snapshot_at`), jamais `snapshot()` puis `position()`.
 - **La file enregistrée a un propriétaire** (`core/account.rs`, clé `account.last` = serveur et compte ;
   la règle du web, `lib/account.js`). Session expirée : le lecteur se vide, le disque garde tout pour le
   même compte. « Déconnexion », autre compte, autre serveur : purge, la mémoire AVANT que l'interface
@@ -11244,7 +11252,7 @@ refused page, extra `GET /api/podcasts` after unsubscribe); the progress test sa
 ## Review fixes (2026-12-21)
 
 - **A new `ListWindow` starts empty**: over a list that shrinks, call `NzPrimeWindow` before the `LazyColumn`, or one frame of `pending-<i>` keys blinks the whole page instead of moving the rows up. JVM tests run effects BEFORE the layout, so assert what `window()` had read in a host `SideEffect`, never frames alone.
-- **A refused start of a transcription crosses as the server's code alone** (`wire.rs#start_refusal`): the ordinary conversion drops a `409`'s code; the server puts `Retry-After` on a 429 only, its 503 `queue_full` has just `retry_in`.
+- **A refused start of a transcription crosses as the server's code alone** (`wire.rs#start_refusal`): the ordinary conversion drops a `409`'s code; the server puts `Retry-After` on a 429 only, its 503 `queue_full` has just `retry_in`, read for THAT code alone (`QueueFull { retry_after_s }`: the panel's button counts it down, nothing waits). Never read `retry_in` everywhere as a wait: the import limit's is an hour.
 - **Close a preview's stream before its `MediaPlayer`, and never `release()` on the main thread** (a decoder blocked in `readAt` holds it up to 20 s); in a listener, scroll under `collectLatest`: a finger cancels the scroll, which ends a plain `collect`.
 - **A loop that only feeds the screen waits with `pollBeat(ms)`, never `delay(ms)`** (`:bridge`, fed by the one `ForegroundWatcher`): no request in the background, one read at once on return, bounded tries not spent (measured: ten minutes away cost 150 reads for the remote sheet, 60 for a transcript, now 0). `delay` stays for playback, parties, remote sessions, debounces, and work the phone itself drives. A test drives it with `NzForeground.report(false)` and puts `true` back in a `finally`.
 

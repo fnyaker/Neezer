@@ -264,7 +264,8 @@ jobs:
         run: node test/menu/run.mjs
       # The shell as a person meets it (web audit 2026-12): toasts leaving at
       # their own size, header bands on the three themes, an unknown address, a
-      # menu at the bottom edge, a screen recovering after a cut (22/35 red).
+      # menu at the bottom edge, a screen recovering after a cut, the frame painted
+      # before the bundle, an empty phone player, a long press on an iPhone.
       - name: Shell (toasts, bands, unknown address, menu edge, recovery)
         run: node test/shell/run.mjs
       # What is HEARD at a pause and at a change of title, measured on the

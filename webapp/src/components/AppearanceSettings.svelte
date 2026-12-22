@@ -147,8 +147,8 @@
         on:click={() => setTheme(c.id)}
         style={`--p-bg:${c.bg};--p-s1:${c.s1};--p-tx:${c.tx};--p-ac:${c.ac}`}
       >
-        <span class="swatch" aria-hidden="true">
-          <span class="sheet">
+        <span class="mock" aria-hidden="true">
+          <span class="page">
             <span class="line l1"></span>
             <span class="line l2"></span>
           </span>
@@ -262,7 +262,7 @@
     }
     /* A stacked card is as wide as the page: a 96 px band under a 360 px card
        read as a progress bar, not as a screen. */
-    .swatch {
+    .mock {
       height: 112px;
     }
   }
@@ -295,7 +295,7 @@
   }
   /* The little screen: the theme's page, one of its cards, its ink, its accent
      (--bg / --s1 / --tx / --ac, DESIGN §6). */
-  .swatch {
+  .mock {
     display: block;
     position: relative;
     height: 96px;
@@ -305,7 +305,8 @@
     color: var(--p-tx);
     overflow: hidden;
   }
-  .sheet {
+  /* Not `.sheet`: that name is the glass of app.css, and painted the live theme over Papier. */
+  .page {
     display: flex;
     flex-direction: column;
     justify-content: center;

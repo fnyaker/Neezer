@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination
+import androidx.navigation.NavDestination.Companion.hasRoute
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzDur
 import fr.neezer.mobile.designsystem.NzEase
@@ -106,6 +107,19 @@ fun NavDestination?.isOn(tab: Tab): Boolean {
 private fun NavDestination?.isSettings(): Boolean {
     val name = this?.route ?: return false
     return name.startsWith(Routes.Settings::class.qualifiedName ?: return false)
+}
+
+/**
+ * Whether the shell draws its tabs and its player around the page. Not on the way
+ * in — the server, the sign-in, an invitation, the preparation: there is no
+ * account to browse yet (`App.svelte` draws none either). `null` is the frame
+ * before the graph exists: [start] says where it opens.
+ */
+internal fun hasChrome(destination: NavDestination?, start: Any): Boolean = if (destination == null) {
+    start !is Routes.Setup && start !is Routes.Login && start !is Routes.Onboarding
+} else {
+    !destination.hasRoute<Routes.Setup>() && !destination.hasRoute<Routes.Login>() &&
+        !destination.hasRoute<Routes.Invite>() && !destination.hasRoute<Routes.Onboarding>()
 }
 
 /**
@@ -380,13 +394,15 @@ fun TabBarHost(
  * Its own inset is zero: the `Scaffold`'s content padding already carries the
  * status bar, and adding it twice is the 24 dp of air that made the old bar look
  * detached.
+ *
+ * @param centered on the wide shell's rail, over its items.
  */
 @Composable
-fun DetailBackRow(onBack: () -> Unit) {
+fun DetailBackRow(centered: Boolean = false, onBack: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().height(56.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Start,
+        horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
     ) {
         NzIconButton(
             glyph = NzGlyph.ChevronLeft,

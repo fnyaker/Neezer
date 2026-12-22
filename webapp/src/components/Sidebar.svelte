@@ -25,7 +25,7 @@
   import { online } from "../lib/net.js";
   import { signOut, failureCause } from "../lib/api.js";
   import { userPlaylists, playlistsError, runDeezerSync, deleteFolder, flushPlaylistFolderOrders, isSharedPlaylist } from "../lib/actions.js";
-  import { isLocalId } from "../lib/format.js";
+  import { counted, isLocalId } from "../lib/format.js";
   import { grooveTint } from "../lib/sillon.js";
   import { groupPlaylists } from "../lib/playlistfolders.js";
   // The folio's motion (docs/agents/transitions.md S4–S7): colour on the
@@ -63,6 +63,8 @@
   let foldEl;
 
   let forcedFor = null;
+  // The name keeps the row's whole width; its count is on the playlist's page.
+  const rowTitle = (p) => `${p.title} · ${counted(p.nb_tracks || 0, "titre")}`;
   $: viewed = ($playlists || []).find((p) => $location === "/playlist/" + p.id);
   $: if (!viewed && forcedFor) forcedFor = null;
   $: if (viewed?.id && viewed.id !== forcedFor) {
@@ -190,7 +192,7 @@
 {#snippet folderRows(f)}
   {#each f.playlists as p (p.id)}
     <li>
-      <a use:link href={"/playlist/" + p.id} class="pl-row child" class:active={isOn("/playlist/" + p.id)}>
+      <a use:link href={"/playlist/" + p.id} class="pl-row child" class:active={isOn("/playlist/" + p.id)} title={rowTitle(p)}>
         <span
           class="thumb"
           style={p.cover ? undefined : `background-image:${thumb(p)}`}
@@ -207,7 +209,6 @@
           {/if}
         </span>
         <span class="pl-name">{p.title}</span>
-        <span class="pl-n mono">{p.nb_tracks || 0}</span>
       </a>
     </li>
   {:else}
@@ -219,7 +220,7 @@
 {#snippet autoRows()}
   {#each auto as p (p.id)}
     <li>
-      <a use:link href={"/playlist/" + p.id} class="pl-row" class:active={isOn("/playlist/" + p.id)}>
+      <a use:link href={"/playlist/" + p.id} class="pl-row" class:active={isOn("/playlist/" + p.id)} title={rowTitle(p)}>
         <span
           class="thumb"
           style={p.cover ? undefined : `background-image:${thumb(p)}`}
@@ -230,7 +231,6 @@
           {/if}
         </span>
         <span class="pl-name">{p.title}</span>
-        <span class="pl-n mono">{p.nb_tracks || 0}</span>
       </a>
     </li>
   {/each}
@@ -345,7 +345,7 @@
           <ul class="pl-list">
             {#each own as p (p.id)}
               <li>
-                <a use:link href={"/playlist/" + p.id} class="pl-row" class:active={isOn("/playlist/" + p.id)} in:fadeIn={{ duration: fadeMs(p) }}>
+                <a use:link href={"/playlist/" + p.id} class="pl-row" class:active={isOn("/playlist/" + p.id)} title={rowTitle(p)} in:fadeIn={{ duration: fadeMs(p) }}>
                   <span
                     class="thumb"
                     style={p.cover ? undefined : `background-image:${thumb(p)}`}
@@ -362,7 +362,6 @@
                     {/if}
                   </span>
                   <span class="pl-name">{p.title}</span>
-                  <span class="pl-n mono">{p.nb_tracks || 0}</span>
                 </a>
               </li>
             {/each}
@@ -390,7 +389,7 @@
                   class="pl-row"
                   class:active={isOn("/playlist/" + p.id)}
                   in:fadeIn={{ duration: fadeMs(p) }}
-                  title={p.owner ? `Partagée par ${p.owner}` : "Partagée avec toi"}
+                  title={`${rowTitle(p)} · ${p.owner ? `partagée par ${p.owner}` : "partagée avec toi"}`}
                 >
                   <span
                     class="thumb"
@@ -409,7 +408,6 @@
                   </span>
                   <span class="pl-name">{p.title}</span>
                   <span class="pl-shared" aria-hidden="true"><Icon name="users" size={13} /></span>
-                  <span class="pl-n mono">{p.nb_tracks || 0}</span>
                 </a>
               </li>
             {/each}

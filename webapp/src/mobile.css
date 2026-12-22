@@ -21,6 +21,10 @@
        with a home indicator keeps the same comfortable controls. */
     --mini-h: 64px;
     --tabbar-h: 64px;
+    /* What the page gives up to the card: nothing until a title is there
+       (PlayerBar sets `data-player` on <html>), and never taken back after, so
+       a page scrolled to its end does not jump. */
+    --mini-room: 0px;
     /* The player's own height token, read by the page's bottom padding, the
        remote-control wait screen and the toast anchor. Desktop keeps 88. */
     --player-h: 64px;
@@ -29,5 +33,8 @@
     /* app.css already lays the page out on this margin; exposing it as a token
        lets a bleeding element (a shelf, a header) stay aligned to it. */
     --page-x: 20px;
+  }
+  :root[data-player] {
+    --mini-room: var(--mini-h);
   }
 }

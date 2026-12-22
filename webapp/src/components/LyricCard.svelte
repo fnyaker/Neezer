@@ -774,10 +774,11 @@
 <svelte:window on:keydown|capture={onKey} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-<div class="lc-backdrop" transition:veil={{ for: "sheet" }} on:click={onBackdropClick} on:wheel|nonpassive={onWheel}>
+<!-- |global: LazyPart puts one more block between this and the {#if} that opens it. -->
+<div class="lc-backdrop" transition:veil|global={{ for: "sheet" }} on:click={onBackdropClick} on:wheel|nonpassive={onWheel}>
   <div
     class="lc-sheet"
-    transition:sheet
+    transition:sheet|global
     bind:this={sheetEl}
     role="dialog"
     aria-modal="true"

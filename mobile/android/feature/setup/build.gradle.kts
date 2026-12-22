@@ -8,6 +8,8 @@ plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    // T3: verifying goldens (see :testkit).
+    id("io.github.takahirom.roborazzi")
 }
 
 android {
@@ -28,10 +30,13 @@ android {
         buildConfig = false
     }
 
+    // The coordinates only this module's tests need (the catalog is shared).
+    lint {
+        disable += "UseTomlInstead"
+    }
+
     testOptions {
-        unitTests {
-            isIncludeAndroidResources = true
-        }
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -62,6 +67,20 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     // `DeezerLoginActivity`'s renderer death: a real activity, a shadow WebView.
+    // `SetupScreenTest` draws the two steps on Robolectric.
+    testImplementation(project(":testkit"))
+    testImplementation(libs.roborazzi)
     testImplementation("org.robolectric:robolectric:4.18")
     testImplementation("androidx.test:core:1.7.0")
+    testImplementation("androidx.test.ext:junit:1.3.0")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// The one committed golden root (T3, see `:testkit`), by absolute path.
+val goldenRoot = rootProject.layout.projectDirectory.dir("screenshots")
+
+tasks.withType<Test>().configureEach {
+    systemProperty("nz.goldens", goldenRoot.asFile.absolutePath)
+    inputs.dir(goldenRoot)
 }

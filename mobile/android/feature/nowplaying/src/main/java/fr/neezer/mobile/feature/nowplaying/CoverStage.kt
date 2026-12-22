@@ -68,7 +68,7 @@ private const val CENTRED = 0.01f
  *    cropped it at the top-start, so the sleeve's optical centre was off.
  */
 @Composable
-internal fun CoverStage(state: NowPlayingModel.State, model: NowPlayingModel, wide: Boolean) {
+internal fun CoverStage(state: NowPlayingModel.State, model: NowPlayingModel, share: Float = 0.80f) {
     val colors = Sillon.colors
     val pages = maxOf(1, state.len)
     val pager = rememberPagerState(initialPage = state.index.coerceIn(0, pages - 1)) { pages }
@@ -142,8 +142,10 @@ internal fun CoverStage(state: NowPlayingModel.State, model: NowPlayingModel, wi
     }
 
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        val fraction = if (wide) 0.62f else 0.80f
-        val size = minOf(maxWidth * fraction, maxHeight * 0.48f)
+        // The height is the block's to give (`PlayerBlock`): the transport is
+        // measured first, the sleeve takes what is left.
+        val size = minOf(maxWidth * share, maxHeight)
+        if (size < 1.dp) return@BoxWithConstraints
         HorizontalPager(
             state = pager,
             // Only what the strip shows: the current sleeve and the two peeking

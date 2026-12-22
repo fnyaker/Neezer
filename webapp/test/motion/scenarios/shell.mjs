@@ -198,7 +198,7 @@ export const scenarios = [
       if (NARROW(page)) return;
       await closePanel(page);
       await ensure(page, "/", "main .home");
-      await page.waitForSelector("footer.player", { timeout: 30000 });
+      await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
       await baseline(page);
     },
     async act(page) {

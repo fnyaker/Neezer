@@ -99,7 +99,7 @@ cd webapp && node test/backdrop/run.mjs              # the app's ground behind a
                                                      # data-eco), contrast over a white sleeve, and a title with NO art taking
                                                      # the ground away with no pageerror; SHOTS=<dir> for PNGs, DIST=<dir> as above
 cd webapp && node test/shell/run.mjs                 # the shell as a person meets it: toasts leaving, header bands, unknown address, menu at the
-                                                     # edge, recovery after a cut… (ONLY=toast,menu SHOTS=<dir> DIST=<dir>)
+                                                     # edge, recovery after a cut, first frame, touch targets, long press… (ONLY=toast,menu SHOTS=<dir> DIST=<dir>)
 cd webapp && node test/volume/run.mjs                # the player bar's volume: 8 px track, 22 px thumb centred (0.00 px), 44 px
                                                      # target, 14 % click -> 0.14, keyboard/mute, 1920/1440/1280/1181/641/390
 cd webapp && node test/gain/run.mjs                  # volume normalization on the graph the browser builds: the first title AND

@@ -65,7 +65,7 @@ const page = await ctx.newPage();
 await login(page, base);
 await page.goto(base + "/app/");
 await page.waitForSelector("nav.mobilenav", { timeout: 30000 });
-await page.waitForSelector("footer.player", { timeout: 30000 });
+await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
 
 const { check, state } = checker();
 const cdp = await ctx.newCDPSession(page);

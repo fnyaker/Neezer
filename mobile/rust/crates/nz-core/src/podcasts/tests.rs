@@ -658,10 +658,8 @@ async fn a_refused_start_keeps_its_code_and_only_a_throttle_waits() {
     server.forget();
     assert_eq!(
         core.start_transcript(EPISODE_QUEUE_FULL, None, false).await,
-        Err(CoreError::Server {
-            status: 503,
-            detail: "queue_full".to_owned()
-        })
+        Err(CoreError::QueueFull { retry_after_s: 60 }),
+        "with the seconds the panel counts down"
     );
     assert_eq!(server.count(), 1, "a full queue is asked once");
     assert_eq!(

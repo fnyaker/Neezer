@@ -395,6 +395,19 @@ impl PlayerApi {
         self.inner.as_ref().ok()
     }
 
+    /// The picture and the position of the row it names, in ONE read
+    /// ([`Player::snapshot_at`]): what this phone publishes to another device.
+    /// `None`: its voice has just handed over to the next row's.
+    pub(crate) fn snapshot_at(&self) -> (PlayerSnapshot, Option<f64>) {
+        match self.player() {
+            Some(player) => {
+                let (snapshot, at) = player.snapshot_at();
+                (snapshot_of(snapshot), at)
+            }
+            None => (self.snapshot(), Some(0.0)),
+        }
+    }
+
     /// The core behind this player, for a lot's own `impl PlayerApi` block.
     pub(crate) fn core_ref(&self) -> &Arc<nz_core::core::Core> {
         &self.core
@@ -1471,6 +1484,89 @@ mod tests {
         assert!(
             dbfs > -20.0,
             "the rendered signal is {dbfs:.2} dBFS, far below a half-scale tone"
+        );
+        api.shutdown();
+        core.shutdown();
+    }
+
+    /// A title is published with ITS position, whatever the presses: read in two
+    /// calls (the picture a listener kept, then the clock), a « Suivant » fell
+    /// between them and the other phone showed one title at another's place.
+    /// `Suivant` + a seek to 2 s, `Précédent` + a seek to 1 s, read meanwhile:
+    /// the first title is at 0 or 1 s, the second at 0 or 2 s, never crossed.
+    #[test]
+    fn a_title_is_published_with_its_own_position() {
+        let server = ToneServer::start(tone_flac());
+        let core = test_core("one-read");
+        let api = core.player();
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime for the probe");
+        runtime
+            .block_on(core.set_server(server.base.clone()))
+            .expect("the bench answers /api/version");
+        let host = crate::remote::host_player(Arc::clone(&api));
+        let track = |n: u32| TrackRef {
+            key: format!("tone3-{n}"),
+            id: format!("tone3-{n}"),
+            title: format!("Titre {n}"),
+            duration_s: 3,
+            ..Default::default()
+        };
+        api.command(
+            PlayerCommand::PlayQueue {
+                tracks: vec![track(1), track(2)],
+                start: 0,
+                context: None,
+            },
+            0,
+        );
+        api.command(PlayerCommand::Pause, 0);
+
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pressing = {
+            let (api, over) = (Arc::clone(&api), Arc::clone(&over));
+            let jump = |index: u32| PlayerCommand::Jump {
+                index,
+                key: format!("tone3-{}", index + 1),
+            };
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    api.command(jump(1), 0);
+                    api.command(PlayerCommand::Seek { s: 2.0 }, 0);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    api.command(jump(0), 0);
+                    api.command(PlayerCommand::Seek { s: 1.0 }, 0);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                over.store(true, Ordering::SeqCst);
+            })
+        };
+        let (mut read, mut crossed) = (0u32, Vec::new());
+        while !over.load(Ordering::SeqCst) {
+            let now = host.now();
+            read += 1;
+            let title = now
+                .current
+                .as_ref()
+                .map_or(-1, |row| match row.id.as_str() {
+                    "tone3-1" => 0,
+                    _ => 1,
+                });
+            let own = if now.index == 0 { 1.0 } else { 2.0 };
+            // The voice may start a few milliseconds in: only the OTHER
+            // title's second is a crossing.
+            let strayed = (now.p - (3.0 - own)).abs() < 0.2;
+            if title != now.index || strayed {
+                crossed.push((now.index, title, now.p));
+            }
+        }
+        pressing.join().expect("the presses");
+        println!("MEASURE one read: {read} reads, {} crossed", crossed.len());
+        assert!(read > 200, "read while it was pressed: {read}");
+        assert!(
+            crossed.is_empty(),
+            "{} of {read}: {:?}",
+            crossed.len(),
+            crossed.first()
         );
         api.shutdown();
         core.shutdown();

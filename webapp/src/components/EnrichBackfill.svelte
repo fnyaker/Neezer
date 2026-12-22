@@ -157,6 +157,14 @@
     white-space: nowrap;
   }
   .check input {
+    width: 18px;
+    height: 18px;
     accent-color: var(--accent, #22d3ee);
+  }
+  @media (pointer: coarse) {
+    .check {
+      min-height: 44px;
+      margin-block: -10px;
+    }
   }
 </style>

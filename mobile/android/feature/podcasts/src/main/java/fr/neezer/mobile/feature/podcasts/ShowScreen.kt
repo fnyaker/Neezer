@@ -204,6 +204,7 @@ fun ShowEntry(
             onDeleteTranscript = { model.deleteTranscript(sheet) },
             onOpenShow = { showId -> nav.go(AppLink.Podcast(showId)) },
             onDismiss = model::closeSheet,
+            startRetryLeft = state.startRetryLeft,
         )
     }
     export?.Sheet()

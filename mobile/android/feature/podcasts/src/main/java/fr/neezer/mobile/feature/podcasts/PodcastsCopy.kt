@@ -96,6 +96,9 @@ object PodcastsCopy {
         else -> null
     }
 
+    /** The panel's button while the full queue counts down (`TranscriptPanel.svelte`'s `retryLeft`). */
+    fun retryIn(seconds: Int): String = "Réessayez dans $seconds s"
+
     /** The batch sizes the transcription card offers (`batchOptions`). */
     fun batchChoices(eligible: Int): List<Int> {
         if (eligible <= 0) return emptyList()

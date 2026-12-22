@@ -98,11 +98,30 @@ function precompress() {
   };
 }
 
+// The stylesheet, moved from <head> to just before #app: a sheet in the head
+// holds the first paint for its whole download, and the boot frame above it needs
+// none of it. #app and the module script still wait for it (a sheet in the body
+// blocks what follows, scripts included).
+function paintBeforeStyles() {
+  return {
+    name: "neezer-paint-before-styles",
+    enforce: "post",
+    transformIndexHtml: {
+      order: "post",
+      handler(html) {
+        const links = [];
+        const rest = html.replace(/\n?\s*<link rel="stylesheet"[^>]*>/g, (m) => (links.push(m.trim()), ""));
+        return rest.replace('<div id="app">', links.join("\n    ") + '\n    <div id="app">');
+      },
+    },
+  };
+}
+
 // Served by Flask under /app, so assets must be referenced from /app/.
 // Build output goes straight into the Python package so it ships in Docker.
 // Svelte preprocessing (incl. TS) is configured in svelte.config.js.
 export default defineConfig({
-  plugins: [svelte(), buildStamp(), precompress()],
+  plugins: [svelte(), paintBeforeStyles(), buildStamp(), precompress()],
   base: "/app/",
   define: {
     __APP_BUILD__: JSON.stringify(BUILD_ID),

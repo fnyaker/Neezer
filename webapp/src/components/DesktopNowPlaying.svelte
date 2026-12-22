@@ -7,7 +7,7 @@
   import { onMount, onDestroy, tick } from "svelte";
   import { REMOTE, CAN_KEEP, CAN_BROWSE } from "../lib/remote/mode.js";
   import { push } from "svelte-spa-router";
-  import { fade, fadeIn, swap } from "../lib/motion.js";
+  import { animate, DUR, EASE_CSS, fade, fadeIn, swap } from "../lib/motion.js";
   import {
     player,
     current,
@@ -15,6 +15,7 @@
     favorites,
     disliked,
     immersiveOpen,
+    immersiveShown,
     seekTo,
     buffered,
     openMenu,
@@ -67,7 +68,7 @@
   import { servedStyleLabel } from "../lib/trackverdict.js";
   import Visualizer from "./Visualizer.svelte";
   import EcoToggle from "./EcoToggle.svelte";
-  import { currentLyricLine } from "../lib/lyrics.js";
+  import { currentLyricLine, lyricsState } from "../lib/lyrics.js";
   import Cover from "./Cover.svelte";
   import Lyrics from "./Lyrics.svelte";
   import PartyButton from "./PartyButton.svelte";
@@ -126,6 +127,29 @@
   $: if (roomy && tab === "lyrics") tab = "queue";
   $: if (wide && tab === "more") tab = "queue";
 
+  // The words' own column, folded for a title the server knows has none. The
+  // player slides to its new centre instead of jumping there; the queue, on the
+  // other side, does not move. (Read before the DOM changes, played after.)
+  let mainEl;
+  let lyricsCol = false;
+  let placed = 0; // tells the animation the sleeve has a new place
+  $: setLyricsCol(roomy && CAN_BROWSE && !$current?.podcast && $lyricsState !== "none");
+  function setLyricsCol(want) {
+    if (want === lyricsCol) return;
+    lyricsCol = want;
+    const from = mainEl?.getBoundingClientRect().left;
+    if (from === undefined) return;
+    tick().then(() => {
+      const dx = from - mainEl.getBoundingClientRect().left;
+      if (Math.abs(dx) < 1) return;
+      const slide = animate(mainEl, [{ transform: `translateX(${dx}px)` }, { transform: "none" }], {
+        duration: DUR.base,
+        easing: EASE_CSS.standard,
+      });
+      Promise.resolve(slide?.finished).then(() => (placed += 1), () => {});
+    });
+  }
+
   // The artwork's box, handed to the animation so its scenes lay themselves out
   // AROUND the cover instead of behind it (lib/viz/geometry.js). An element
   // rather than a measurement: the cover is min(330px, 46vh, 100%) wide and
@@ -141,20 +165,6 @@
     OPUS_128: "Opus 128",
     OPUS_64: "Opus 64",
   };
-  // "Plus ▾": the same menu the rows and the bar's ⋯ open — everything that can
-  // be done to this title, minus what the named pills already say.
-  function plusMenu(e) {
-    if (!$current) return;
-    const r = e.currentTarget.getBoundingClientRect();
-    const coords = {
-      clientX: r.left,
-      clientY: r.bottom + 6,
-      preventDefault() {},
-      stopPropagation() {},
-    };
-    openMenu(coords, buildTrackMenu($current, go));
-  }
-
   function trackMenu(e) {
     e.preventDefault();
     e.stopPropagation();
@@ -219,6 +229,13 @@
   $: vmode = effectiveMode($vizMode, $vizBeatDetect, $ecoMode);
   $: fullBleed = $vizFullBleed && (MODE_BY_ID.get(vmode)?.fullBleed ?? false);
   $: stripViz = vmode === "bars";
+  // The player opens first; the animation (its modules, its GL context, its
+  // shaders) starts once the opening has been drawn, and stays for the exit. One
+  // frame later, not in the flush that says so: building it held back the
+  // hand-over of the app's ground by 90 to 350 ms.
+  let staged = false;
+  let staging = 0;
+  $: if ($immersiveShown && !staging) staging = requestAnimationFrame(() => (staging = setTimeout(() => (staged = true))));
   // The genre is the SERVER's answer and nothing else (the analyser pins it,
   // audio/engine.js adoptVerdict, and runs no classifier of its own): a track
   // the server has no genre for shows none.
@@ -328,8 +345,8 @@
   {/if}
   <div class="scrim"></div>
 
-  {#if fullBleed}
-    <div class="viz-full" aria-hidden="true">
+  {#if fullBleed && staged}
+    <div class="viz-full" aria-hidden="true" in:fadeIn>
       <Visualizer
         mode={vmode}
         quality={$vizQuality}
@@ -337,13 +354,14 @@
         intensity={$vizIntensity}
         fps={$vizFps}
         layout="full"
-        active={$immersiveOpen}
+        active={$immersiveShown}
         paused={!$playing}
         scopeOrientation={$vizScopeOrientation}
         scopeColour={$vizScopeColour}
         world={$vizWorld}
         flash={$flashLevel}
         occluder={coverBox}
+        {placed}
       />
     </div>
   {/if}
@@ -375,13 +393,13 @@
   </header>
 
   <div class="stage">
-    {#if roomy && CAN_BROWSE && !podcast}
-      <aside class="lyrics-col" aria-label="Paroles">
+    {#if lyricsCol}
+      <aside class="lyrics-col" aria-label="Paroles" in:fadeIn>
         <header class="col-h"><span class="label-mono">Paroles</span></header>
         <div class="lyrics-body"><Lyrics floating /></div>
       </aside>
     {/if}
-    <section class="main" class:steer={CAN_KEEP && $flowLive} class:strip={stripViz}>
+    <section class="main" bind:this={mainEl} class:steer={CAN_KEEP && $flowLive} class:strip={stripViz}>
       <div class="cur-lyric" aria-hidden="true">
         {#if $currentLyricLine && !$ecoMode}
           {#key $currentLyricLine}
@@ -434,9 +452,6 @@
           <button class="pill" on:click={() => startTrackRadio($current)}><Icon name="radio" size={15} /> Radio du titre</button>
           <button class="pill" on:click={() => openShare($current)}><Icon name="share" size={15} /> Partager</button>
         {/if}
-        {#if CAN_BROWSE}
-          <button class="pill" on:click={plusMenu} aria-haspopup="menu">Plus <Icon name="chevronDown" size={14} /></button>
-        {/if}
       </div>
 
       <div class="seek">
@@ -462,16 +477,16 @@
 
       {#if stripViz}
         <div class="viz">
-          <Visualizer
+          {#if staged}<Visualizer
             mode="bars"
             quality={$vizQuality}
             palette={$vizPalette}
             intensity={$vizIntensity}
             fps={$vizFps}
             layout="strip"
-            active={$immersiveOpen}
+            active={$immersiveShown}
             paused={!$playing}
-          />
+          />{/if}
         </div>
       {/if}
 
@@ -500,7 +515,7 @@
             <RemoteButton size={19} />
           {/if}
           {#if CAN_BROWSE}
-            <button class="sm" on:click={trackMenu} aria-label="Plus d'options"><Icon name="more" size={20} /></button>
+            <button class="sm" on:click={trackMenu} aria-label="Plus d'options" aria-haspopup="menu"><Icon name="more" size={20} /></button>
             <EcoToggle />
           {/if}
         </div>

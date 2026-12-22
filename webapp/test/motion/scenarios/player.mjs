@@ -258,12 +258,19 @@ export const scenarios = [
       // component's root element (a local transition cannot play there).
       await settled(page, ".player-host");
       // P3: the app's ground is gone at rest (the player brings its own) …
-      await page.evaluate(() => {
-        const gb = document.querySelector(".gb");
-        if (!gb) return;
-        const shown = getComputedStyle(gb).display !== "none";
-        if (shown) throw new Error("GlobalBackdrop still painted under the open player");
-      });
+      // It goes on `introend`, an event after the animation's last frame.
+      await page
+        .waitForFunction(
+          () => {
+            const gb = document.querySelector(".gb");
+            return !gb || getComputedStyle(gb).display === "none";
+          },
+          null,
+          { polling: 16, timeout: 1000 },
+        )
+        .catch(() => {
+          throw new Error("GlobalBackdrop still painted under the open player");
+        });
       await closePlayer(page);
       // … and it comes back on `outrostart`, not on a timer.
       await page.waitForFunction(() => {

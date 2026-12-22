@@ -168,7 +168,7 @@
   {#if headers}
     <div class="heads" class:noalbum={!showAlbum} class:over aria-hidden="true">
       {#if !over}<span class="h-num">#</span>{/if}
-      <span class="h-title">Titre</span>
+      <span class="h-title" class:sleeve={showCover}>Titre</span>
       {#if showAlbum}<span class="h-alb">Album</span>{/if}
       <span class="h-q">Qualité</span>
       <span class="h-acts"></span>
@@ -238,6 +238,10 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* Over the title, not over its sleeve (44 px and the row's gap). */
+  .h-title.sleeve {
+    padding-left: 56px;
   }
   .h-dur {
     text-align: right;

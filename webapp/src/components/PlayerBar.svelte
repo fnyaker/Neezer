@@ -215,6 +215,9 @@
   const canKeep = atLeast("full");
   const canQueue = atLeast("read");
 
+  // The phone's page makes room for the card once there is one (mobile.css).
+  $: if ($current) document.documentElement.dataset.player = "on";
+
   $: progress = $player.duration ? ($player.currentTime / $player.duration) * 100 : 0;
   // Buffered region (lighter fill), clamped to never read below the playhead.
   $: bufferedPct = $player.duration
@@ -333,9 +336,9 @@
          engine, and links are the owner's to make (and the sleep timer runs
          where the audio is). -->
     {#if !REMOTE}
-      <SleepButton size={17} />
-      <PartyButton size={17} />
-      <RemoteButton size={17} />
+      <SleepButton size={18} />
+      <PartyButton size={18} />
+      <RemoteButton size={18} />
     {/if}
     {#if canQueue}
       <button class="sm" class:on={$nowPlayingOpen} aria-pressed={$nowPlayingOpen} on:click={() => nowPlayingOpen.update((v) => !v)} title="File d'attente" aria-label="File d'attente">
@@ -364,7 +367,7 @@
     {#if canQueue}
       <button class="sm" on:click={trackMenu} title="Plus d'options" aria-label="Plus d'options"><Icon name="more" size={18} /></button>
     {/if}
-    <button class="sm max" on:click={openFull} disabled={!$current} title="Plein écran" aria-label="Plein écran"><Icon name="maximize" size={17} /></button>
+    <button class="sm max" on:click={openFull} disabled={!$current} title="Plein écran" aria-label="Plein écran"><Icon name="maximize" size={18} /></button>
   </div>
 
   <!-- phone only: the 2 px progress line along the mini card's bottom edge -->
@@ -600,7 +603,7 @@
     );
   }
   /* The level: an 8 px track, a 22 px thumb whose centre rides the track's own
-     ends, a 44 px hit box, and the value under it — the same language as the
+     ends, a 44 px hit box, and the value under it on hover — the same language as the
      equaliser's faders, sized for the bar. The native input is invisible and
      does the keyboard, the screen reader and the pointer mapping (its thumb is
      22 px, so a click at 14 % of the TRACK is 14 %). */
@@ -614,7 +617,7 @@
     position: absolute;
     left: 11px;
     right: 11px;
-    top: 20px;
+    top: 50%;
     height: 8px;
     border-radius: 4px;
     background: var(--bg);
@@ -634,7 +637,7 @@
   .vol-thumb {
     position: absolute;
     left: calc(11px + (100% - 22px) * var(--p, 0));
-    top: 20px;
+    top: 50%;
     width: 22px;
     height: 22px;
     border-radius: 50%;
@@ -657,6 +660,12 @@
     text-align: center;
     color: var(--dim);
     pointer-events: none;
+    opacity: 0;
+    transition: opacity var(--dur-fast) var(--ease-standard);
+  }
+  .vol-wrap:hover .vol-val,
+  .vol-wrap:focus-within .vol-val {
+    opacity: 1;
   }
   input.vol {
     position: absolute;
@@ -719,6 +728,20 @@
     height: 34px;
     border-radius: 8px;
     flex: none;
+  }
+  /* The devices' buttons draw 25 px on their own: here they are the same 34 px
+     box as their neighbours, one step apart. */
+  .extra :global(.pb),
+  .extra :global(.rb) {
+    justify-content: center;
+    min-width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    flex: none;
+  }
+  .extra :global(.pb:not(.live):hover),
+  .extra :global(.rb:not(.live):hover) {
+    background: var(--s2);
   }
   .extra .sm:hover {
     color: var(--tx);
@@ -875,14 +898,34 @@
     .next {
       display: grid;
       place-items: center;
+      position: relative;
       width: 36px;
       height: 36px;
       color: var(--tx);
     }
-    /* Nothing playing: the card keeps its shape and its words, without a
-       transport that would do nothing. */
-    .player.empty .controls {
-      display: none;
+    /* Drawn at 36, 44 under the finger. */
+    .next::after {
+      content: "";
+      position: absolute;
+      inset: -4px;
+    }
+    /* Nothing playing: no card. It rises into place with the first title and
+       leaves the same way (a state of the element, not an {#if}: the engine's
+       own controls stay mounted). */
+    .player {
+      transition:
+        transform var(--dur-base) var(--ease-enter),
+        opacity var(--dur-fast) var(--ease-standard),
+        visibility 0s;
+    }
+    .player.empty {
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(8px);
+      transition:
+        transform var(--dur-fast) var(--ease-exit),
+        opacity var(--dur-fast) var(--ease-standard),
+        visibility 0s var(--dur-fast);
     }
     .mini-progress {
       display: block;

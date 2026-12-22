@@ -20,6 +20,9 @@
 
   $: step = stepOf($discoveryLevel);
 
+  // The home opens on the Flow itself (HomeHero): one Flow on screen, not two.
+  $: home = $location === "/" || $location === "";
+
   let flowLoading = false;
 
   // The bar's own width, not the window's: with the File panel open at 1025 px
@@ -123,21 +126,25 @@
 
   <span class="grow"></span>
 
-  <a
-    use:link
-    href="/settings/discovery"
-    class="chip level"
-  >
-    {step.name} · Flow
-  </a>
+  {#if !home}
+    <a
+      use:link
+      href="/settings/discovery"
+      class="chip level"
+      transition:fade={{ duration: DUR.fast, out: DUR.fast }}
+    >
+      {step.name} · Flow
+    </a>
+  {/if}
 
-  {#if !REMOTE}
+  {#if !REMOTE && !home}
     <button
       class="btn btn-primary flow"
       on:click={launchFlow}
       disabled={flowLoading}
       aria-busy={flowLoading}
       aria-label="Lancer mon Flow"
+      transition:fade={{ duration: DUR.fast, out: DUR.fast }}
     >
       <Icon name="play" size={14} />
       <span class="label">Lancer mon Flow</span>
@@ -246,6 +253,9 @@
     }
     .kbd {
       display: none;
+    }
+    .search ~ .grow {
+      display: none; /* the field takes the row, whatever stands beside it */
     }
     /* Later in the sheet than the compact rule above, and as specific: the
        glyph keeps §10's 44 px under a finger. */

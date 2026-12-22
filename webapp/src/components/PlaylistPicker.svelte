@@ -206,13 +206,15 @@
     if (!title) return;
     if (mode === "queue" && !queueRefs.length) return;
     busy = true;
+    // Closed BEFORE the confirmation is said, so the toast lands at the bottom
+    // like every other (over this sheet it would go to the top: Toasts.svelte);
+    // a sheet opened meanwhile for something else stays.
     const mine = picker;
+    const made = { done: () => picker === mine && closePlaylistPicker() };
     try {
-      let r = null;
-      if (mode === "queue") r = await saveQueueAsPlaylist(title, queueRefs);
-      else if (mode === "track" && track) r = await createPlaylistFrom(title, [trackRef(track)]);
-      else r = await createPlaylistFrom(title, []);
-      if (r && picker === mine) closePlaylistPicker();
+      if (mode === "queue") await saveQueueAsPlaylist(title, queueRefs, made);
+      else if (mode === "track" && track) await createPlaylistFrom(title, [trackRef(track)], null, made);
+      else await createPlaylistFrom(title, [], null, made);
     } finally {
       busy = false;
     }

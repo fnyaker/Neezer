@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -77,7 +78,12 @@ class EpisodePanelTabTest {
 
     private var chapterLoads = 0
 
-    private fun host(level: NzMotionLevel, chapters: uniffi.nz_ffi.ChaptersData? = chaptersOf("ep1")) {
+    private fun host(
+        level: NzMotionLevel,
+        chapters: uniffi.nz_ffi.ChaptersData? = chaptersOf("ep1"),
+        episode: EpisodeData = this.episode,
+        startRetryLeft: Int = 0,
+    ) {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = level) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
@@ -102,11 +108,25 @@ class EpisodePanelTabTest {
                         onDeleteTranscript = {},
                         onOpenShow = {},
                         onDismiss = {},
+                        startRetryLeft = startRetryLeft,
                     )
                 }
             }
         }
         rule.waitForIdle()
+    }
+
+    /** A full queue's seconds are on the button, which asks nothing meanwhile (`TranscriptPanel.svelte`). */
+    @Test
+    fun aFullQueueCountsDownOnTheButton() {
+        host(
+            NzMotionLevel.Off,
+            chapters = null,
+            episode = episode("ep1", title = "Le grand récit"),
+            startRetryLeft = 58,
+        )
+        rule.onNodeWithText("La file de transcription est pleine.").assertExists()
+        rule.onNodeWithText("Réessayez dans 58 s").assertExists().assertIsNotEnabled()
     }
 
     /** MOBILEKT07-14: opening the panel asks for the chapters ONCE, not once per change. */

@@ -14,6 +14,8 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    // T3: verifying goldens (see :testkit).
+    id("io.github.takahirom.roborazzi")
 }
 
 // WHICH ABIs THIS BUILD PACKS, from `NZ_ABIS` (space-separated, unset = all
@@ -222,6 +224,8 @@ dependencies {
     // settle: that needs Robolectric's Android runtime plus the Compose test
     // rule (the same recipe `:designsystem` uses, and the reason its versions
     // are written here rather than in the catalog, which MB0 owns).
+    testImplementation(project(":testkit"))
+    testImplementation(libs.roborazzi)
     testImplementation("org.robolectric:robolectric:4.18")
     testImplementation("androidx.test:core:1.7.0")
     testImplementation("androidx.test.ext:junit:1.3.0")
@@ -247,6 +251,11 @@ dependencies {
 // captures des modules de fonctionnalité, jamais par une arithmétique `../../..`.
 val repoRoot = rootProject.layout.projectDirectory.dir("../..")
 
+// The one committed golden root (T3, see `:testkit`), by absolute path.
+val goldenRoot = rootProject.layout.projectDirectory.dir("screenshots")
+
 tasks.withType<Test>().configureEach {
     systemProperty("nz.repoRoot", repoRoot.asFile.absolutePath)
+    systemProperty("nz.goldens", goldenRoot.asFile.absolutePath)
+    inputs.dir(goldenRoot)
 }

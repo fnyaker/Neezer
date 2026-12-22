@@ -8,7 +8,7 @@
   import { tick, onMount, onDestroy } from "svelte";
   import { REMOTE, CAN_KEEP, CAN_BROWSE } from "../lib/remote/mode.js";
   import { push } from "svelte-spa-router";
-  import { sheet, swap, motionLevel } from "../lib/motion.js";
+  import { fadeIn, sheet, swap, motionLevel } from "../lib/motion.js";
   import { tracker, projected, settle, eventTime, claimDrag, releaseDrag } from "../lib/gesture.js";
   import {
     player,
@@ -113,6 +113,13 @@
   $: vmode = effectiveMode($vizMode, $vizBeatDetect, $ecoMode);
   $: fullBleed = $vizFullBleed && (MODE_BY_ID.get(vmode)?.fullBleed ?? false);
   $: stripViz = vmode === "bars";
+  // The player opens first; the animation (its modules, its GL context, its
+  // shaders) starts once the opening has been drawn, and stays for the exit. One
+  // frame later, not in the flush that says so: building it held back the
+  // hand-over of the app's ground by 90 to 350 ms.
+  let staged = false;
+  let staging = 0;
+  $: if ($immersiveShown && !staging) staging = requestAnimationFrame(() => (staging = setTimeout(() => (staged = true))));
   // The genre is the SERVER's answer and nothing else (the analyser pins it,
   // audio/engine.js adoptVerdict, and runs no classifier of its own): a track
   // the server has no genre for shows none.
@@ -1146,8 +1153,8 @@
   {/if}
   <div class="scrim"></div>
 
-  {#if fullBleed}
-    <div class="viz-full" aria-hidden="true">
+  {#if fullBleed && staged}
+    <div class="viz-full" aria-hidden="true" in:fadeIn>
       <Visualizer
         mode={vmode}
         quality={$vizQuality}
@@ -1240,7 +1247,7 @@
              goes at once, the new one fades in where it stands). -->
         {#key trackKey($current)}
           <div class="txt" in:swap>
-            <button class="t" on:click={() => trackEntityRef($current, "album", $current.album) && go("/album/" + trackEntityRef($current, "album", $current.album))} on:contextmenu={titleInfo}>{$current.title}</button>
+            <button class="t" on:click={() => trackEntityRef($current, "album", $current.album) && go("/album/" + trackEntityRef($current, "album", $current.album))} data-hold on:contextmenu={titleInfo}>{$current.title}</button>
             <span class="a" class:status={$playbackLabel}>{#if $playbackLabel}{$playbackLabel}{:else}<ArtistLine track={$current} navigate={go} />{/if}</span>
           </div>
         {/key}
@@ -1277,7 +1284,7 @@
 
       {#if stripViz}
         <div class="viz">
-          <Visualizer
+          {#if staged}<Visualizer
             mode="bars"
             quality={$vizQuality}
             palette={$vizPalette}
@@ -1286,7 +1293,7 @@
             layout="strip"
             active={$immersiveShown}
             paused={!$playing}
-          />
+          />{/if}
         </div>
       {/if}
     </div>
@@ -1432,6 +1439,10 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    /* Not merely hidden: the blurred sleeve is 1.3 times the screen, and a box
+       that hides its overflow can still be scrolled by code — the whole player
+       slid 60 px aside with the queue open. */
+    overflow: clip;
     /* opaque base: the page behind never shows through, and it follows the
        theme — Papier's player reads as paper, not as a dark screen with ink
        text on it. */
@@ -2108,6 +2119,7 @@
     justify-content: center;
     gap: 6px;
     align-self: center;
+    margin-top: 8px;
     min-height: 44px;
     padding: 2px 14px;
     border-radius: 999px;

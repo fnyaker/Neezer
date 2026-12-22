@@ -27,6 +27,10 @@ pub enum NzError {
     /// The server is not ready yet (a `503` with a `Retry-After`): the UI may
     /// offer to wait exactly that long.
     NotReady { retry_after_s: u32 },
+    /// The server's transcription queue is full: a refusal the screen shows with
+    /// its own countdown, never a wait the app sits through ([`NotReady`](Self::NotReady)
+    /// is). `retry_after_s` is 0 when the server did not say.
+    QueueFull { retry_after_s: u32 },
     /// The server refused the change because someone else changed the same
     /// thing (the `409`s: playlist revision, role). `detail` is the server's own
     /// sentence, empty when it had none.
@@ -81,6 +85,7 @@ impl From<nz_core::core::CoreError> for NzError {
             Core::Session => NzError::Session,
             Core::RemoteEnded { restored } => NzError::RemoteEnded { restored },
             Core::NotReady { retry_after_s } => NzError::NotReady { retry_after_s },
+            Core::QueueFull { retry_after_s } => NzError::QueueFull { retry_after_s },
             Core::Conflict { detail } => NzError::Conflict { detail },
             Core::Provider {
                 status,
@@ -116,6 +121,10 @@ pub fn nz_error_text(e: &NzError) -> String {
             "Le serveur se prépare, réessaie dans {} s",
             (*retry_after_s).max(1)
         ),
+        NzError::QueueFull { retry_after_s: 0 } => "La file de transcription est pleine".into(),
+        NzError::QueueFull { retry_after_s } => {
+            format!("La file de transcription est pleine. Réessayez dans {retry_after_s} s.")
+        }
         NzError::Conflict { detail } => {
             if detail.is_empty() {
                 "Quelqu'un d'autre a modifié la même chose".into()
@@ -199,6 +208,8 @@ mod tests {
             NzError::RemoteEnded { restored: true },
             NzError::RemoteEnded { restored: false },
             NzError::NotReady { retry_after_s: 0 },
+            NzError::QueueFull { retry_after_s: 0 },
+            NzError::QueueFull { retry_after_s: 60 },
             NzError::Conflict {
                 detail: String::new(),
             },
@@ -252,6 +263,7 @@ mod tests {
             Core::Session,
             Core::RemoteEnded { restored: true },
             Core::NotReady { retry_after_s: 30 },
+            Core::QueueFull { retry_after_s: 60 },
             Core::Conflict {
                 detail: "version".into(),
             },
@@ -294,7 +306,7 @@ mod tests {
         }
         assert_eq!(
             tags.len(),
-            12,
+            13,
             "no two failures collapsed into one: {tags:?}"
         );
     }

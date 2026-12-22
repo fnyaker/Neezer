@@ -31,16 +31,15 @@
   <div class="qhead">
     <div class="qbar">
       <span class="qcount">À suivre · {upcoming} titre{upcoming > 1 ? "s" : ""}</span>
-      <button class="qclear" on:click={clearAll} aria-label="Vider la file" title="Vider la file">
+      <!-- Sillon §7: what is left of the queue is a list one keeps — the same
+           sheet that saves a track saves the whole run. -->
+      <button class="qact qsave" on:click={openQueueSave} aria-label="Enregistrer en playlist" title="Enregistrer en playlist">
+        <Icon name="plus" size={17} />
+      </button>
+      <button class="qact qclear" on:click={clearAll} aria-label="Vider la file" title="Vider la file">
         <Icon name="trash" size={15} />
       </button>
     </div>
-    <!-- Sillon §7: what is left of the queue is a list one keeps — the same
-         sheet that saves a track saves the whole run. -->
-    <button class="qsave" on:click={openQueueSave}>
-      <Icon name="plus" size={14} />
-      Enregistrer en playlist
-    </button>
   </div>
 {/if}
 
@@ -48,19 +47,16 @@
   /* --qh-x: the side margin of the list under it, set by the panel. */
   .qhead {
     flex: none;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
     padding: 10px calc(var(--qh-x, 0px) + 4px) 8px;
   }
   .qbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 2px;
     min-width: 0;
   }
   .qcount {
+    flex: 1;
     font-family: var(--font-mono);
     font-size: 11px;
     font-weight: 500;
@@ -72,36 +68,24 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .qclear {
+  .qact {
     flex: none;
     display: grid;
     place-items: center;
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
     border-radius: 8px;
     color: var(--dim);
   }
-  .qclear:hover {
+  .qact:hover {
     color: var(--tx);
     background: var(--glass-hover);
   }
-  /* The accent action of the header: what a finished listen becomes. */
-  .qsave {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 14px;
-    border-radius: 999px;
-    background: var(--ac);
-    color: var(--onac);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.01em;
-    white-space: nowrap;
-  }
-  .qsave:hover {
-    filter: brightness(1.06);
+  @media (pointer: coarse) {
+    .qact {
+      width: 44px;
+      height: 44px;
+      margin-block: -6px;
+    }
   }
 </style>

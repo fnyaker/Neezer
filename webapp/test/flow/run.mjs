@@ -52,7 +52,7 @@ await ctx.route(/\/api\/flow\/next/, (r) => {
 });
 
 await page.goto(base + "/app/#/");
-await page.locator('button:has-text("Lancer mon Flow")').first().click();
+await page.locator('button.flow').first().click();
 await page.waitForTimeout(1500);
 await page.locator('button[aria-label="Ouvrir le lecteur plein écran"]').first().click();
 await page.waitForSelector(".m .slide img");

@@ -1,0 +1,56 @@
+{
+  "action": "playback/leave-episode",
+  "web": "webapp/src/components/Player.svelte leaveLoadedEpisode → podcastProgress.js#leaveEpisode/sendLeftEpisodes (flushListen)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/analyses",
+    "/api/lyrics/",
+    "/api/podcast/cover/",
+    "/api/stream/",
+    "/api/audio/edges",
+    "/api/download",
+    "/api/track/",
+    "/api/remote/"
+  ],
+  "loose": [
+    "Range"
+  ],
+  "unordered": true,
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/listen",
+      "q": {},
+      "b": [
+        "context",
+        "id",
+        "listened",
+        "next_id",
+        "shuffle"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/podcast/progress",
+      "q": {},
+      "b": [
+        "duration",
+        "episode_id",
+        "finished",
+        "position"
+      ],
+      "h": {}
+    }
+  ]
+}

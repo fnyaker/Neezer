@@ -115,6 +115,8 @@ fun EpisodePanelSheet(
     onDeleteTranscript: () -> Unit,
     onOpenShow: (String) -> Unit,
     onDismiss: () -> Unit,
+    /** Seconds the full transcription queue asked for, 0 when a start may be asked. */
+    startRetryLeft: Int = 0,
     /** The episode is being read (the player's door): a skeleton, not « pas chargé ». */
     loading: Boolean = false,
     /** Why there is no episode to show, when the caller knows. */
@@ -178,6 +180,7 @@ fun EpisodePanelSheet(
             onDeleteTranscript = onDeleteTranscript,
             onOpenShow = onOpenShow,
             transcriptExport = transcriptExport,
+            startRetryLeft = startRetryLeft,
         )
     }
 }
@@ -207,6 +210,7 @@ private fun EpisodePanelBody(
     onDeleteTranscript: () -> Unit,
     onOpenShow: (String) -> Unit,
     transcriptExport: EpisodeTranscriptExport? = null,
+    startRetryLeft: Int = 0,
 ) {
     val colors = Sillon.colors
     val transcriptState = model?.state?.collectAsState()?.value
@@ -270,6 +274,7 @@ private fun EpisodePanelBody(
                     onRestart = onRestartTranscript,
                     onDelete = onDeleteTranscript,
                     export = transcriptExport,
+                    retryLeft = startRetryLeft,
                 )
             }
         }
@@ -1104,6 +1109,10 @@ class TranscriptModel(
     }
 }
 
+/** Why the button counts down, `null` when it does not. */
+private fun startLine(retryLeft: Int): String? =
+    if (retryLeft > 0) PodcastsCopy.transcribeCause("queue_full") else null
+
 /** The transcript itself: the states, the lines, the search, the pages. */
 @Composable
 private fun TranscriptBlock(
@@ -1119,6 +1128,7 @@ private fun TranscriptBlock(
     onRestart: (String) -> Unit,
     onDelete: () -> Unit,
     export: EpisodeTranscriptExport? = null,
+    retryLeft: Int = 0,
 ) {
     val colors = Sillon.colors
     if (model == null || state == null) {
@@ -1164,14 +1174,15 @@ private fun TranscriptBlock(
                 } else {
                     Text("Transcrire cet épisode", style = Sillon.type.label, color = colors.tx)
                     Text(
-                        text = PodcastsCopy.SERVER_CONTINUES,
+                        text = startLine(retryLeft) ?: PodcastsCopy.SERVER_CONTINUES,
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
                     NzButton(
-                        text = "Transcrire cet épisode",
+                        text = if (retryLeft > 0) PodcastsCopy.retryIn(retryLeft) else "Transcrire cet épisode",
                         onClick = onStart,
                         glyph = NzGlyph.Transcript,
+                        enabled = retryLeft == 0,
                     )
                 }
             }
@@ -1194,12 +1205,14 @@ private fun TranscriptBlock(
             }
             state.status == "error" -> {
                 Text("La transcription a échoué.", style = Sillon.type.label, color = colors.tx)
+                startLine(retryLeft)?.let { Text(it, style = Sillon.type.bodySmall, color = colors.dim) }
                 if (admin) {
                     NzButton(
-                        text = "Relancer",
+                        text = if (retryLeft > 0) PodcastsCopy.retryIn(retryLeft) else "Relancer",
                         onClick = { onRestart("auto") },
                         kind = NzButtonKind.Ghost,
                         glyph = NzGlyph.Refresh,
+                        enabled = retryLeft == 0,
                     )
                 }
             }

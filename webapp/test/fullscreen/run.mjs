@@ -105,7 +105,7 @@ flowPage.on("pageerror", (e) => console.log("pageerror:", e.message));
 await page.close();
 await flowPage.setViewportSize({ width: 1440, height: 900 });
 await flowPage.goto(base + "/app/#/");
-await flowPage.locator('button:has-text("Lancer mon Flow")').click();
+await flowPage.locator('button.flow').click();
 await flowPage.waitForTimeout(1000);
 await flowPage.locator('button[aria-label="Plein écran"]').first().click();
 await flowPage.waitForSelector(".d .flowctl");

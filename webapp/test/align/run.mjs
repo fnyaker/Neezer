@@ -59,8 +59,8 @@ const spread = (xs) => (xs.includes(null) ? Infinity : Math.max(...xs) - Math.mi
   const { ctx, page } = await open(DESKTOP);
   await go(page, `/playlist/${ids.small}`, ".row.track");
   const heads = await lefts(page, [".h-title", ".h-alb"]);
-  const cells = await lefts(page, [".row.track .thumb .cover", ".row.track .alb"]);
-  check(Math.abs(heads[0] - cells[0]) <= 1, "table: « Titre » starts over the covers", `${heads[0]} / ${cells[0]}`);
+  const cells = await lefts(page, [".row.track .t", ".row.track .alb"]);
+  check(Math.abs(heads[0] - cells[0]) <= 1, "table: « Titre » starts over the titles", `${heads[0]} / ${cells[0]}`);
   check(Math.abs(heads[1] - cells[1]) <= 1, "table: « Album » starts over the albums", `${heads[1]} / ${cells[1]}`);
   await page.locator(".row.track .titles").first().click();
   await page.locator('button[aria-label="File d\'attente"]').click();

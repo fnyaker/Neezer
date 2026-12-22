@@ -1229,12 +1229,13 @@ const countLabel = (n) => counted(n, "titre");
 // Create a playlist from the picker (a title, or a title + the track being
 // added). Optimistic on the LIST, not on the tracks: the server is the one
 // that decides the rows, and the answer is what closes the form.
-export async function createPlaylistFrom(title, refs = [], folder = null) {
+export async function createPlaylistFrom(title, refs = [], folder = null, { done } = {}) {
   const name = (title || "").trim();
   const list = (refs || []).filter(Boolean);
   if (!name) return null;
   try {
     const r = await postNewPlaylist(name, list, folder);
+    done?.();
     if (list.length === 1) toasts.push(`Ajouté à « ${name} »`, "info", 2400);
     else if (list.length > 1) toasts.push(`${countLabel(list.length)} ajoutés à « ${name} »`, "info", 2400);
     else toasts.push(`Playlist « ${name} » créée`, "info", 2400);
@@ -1250,12 +1251,13 @@ export async function createPlaylistFrom(title, refs = [], folder = null) {
 
 // "Enregistrer la file en playlist": the queue's titles, IN ORDER, become a
 // new playlist. One request, no new route — api.createPlaylist takes the refs.
-export async function saveQueueAsPlaylist(title, refs = []) {
+export async function saveQueueAsPlaylist(title, refs = [], { done } = {}) {
   const name = (title || "").trim();
   const list = (refs || []).filter(Boolean);
   if (!name) return null;
   try {
     const r = await postNewPlaylist(name, list);
+    done?.();
     toasts.push(`File enregistrée dans « ${name} » · ${countLabel(list.length)}`, "info", 2400);
     return r;
   } catch {

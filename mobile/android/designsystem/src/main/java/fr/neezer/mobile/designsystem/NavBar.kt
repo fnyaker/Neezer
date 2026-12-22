@@ -71,7 +71,7 @@ fun NzTabBar(
 ) {
     val colors = Sillon.colors
     val showLabels = LocalDensity.current.fontScale <= 1.3f
-    Column(modifier.fillMaxWidth().navigationBarsPadding()) {
+    Column(modifier.fillMaxWidth()) {
         // The SPA's `border-top: 1px solid var(--ln)`, with `.mobilenav`'s
         // tier-1 aliases (`--s1: --glass-bg`, `--ln: --glass-border`): the
         // cover ground shows through the bar. Eco keeps the opaque pair.
@@ -80,8 +80,10 @@ fun NzTabBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(NzSpacing.tabBar)
-                .background(if (eco) colors.s1 else colors.glassBg),
+                // The ground goes on under the gesture bar; the items stop above it.
+                .background(if (eco) colors.s1 else colors.glassBg)
+                .navigationBarsPadding()
+                .height(NzSpacing.tabBar),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEachIndexed { index, item ->

@@ -169,6 +169,19 @@
     d.style.setProperty("--ac-mark", vars.ink);
   }
 
+  // The frame index.html paints while the bundle comes down: the app's own bars
+  // for somebody who is signed in and opens a screen of the app; the ground and
+  // the mark for every other page (login, an invitation, a party, a projector).
+  var app = false;
+  try {
+    app =
+      !!localStorage.getItem("auth.user") &&
+      !/\/(rc|party|invite|shared|viz|onboarding)(\/|$)/.test(location.hash + location.pathname);
+  } catch (e) {
+    /* no storage: the mark alone */
+  }
+  d.setAttribute("data-boot", app ? "app" : "mark");
+
   var m = document.querySelector('meta[name="theme-color"]');
   if (m) m.setAttribute("content", BG[t]);
 })();

@@ -87,6 +87,9 @@
   // artwork); "square" takes the largest centred square inside it, which is
   // what the mobile cover carousel actually shows.
   export let occluderShape = "box";
+  // Changed by the host when the artwork MOVED without changing size (a column
+  // folded beside it): no observer sees that.
+  export let placed = 0;
   // The oscilloscope's own two settings.
   export let scopeOrientation = "horizontal";
   export let scopeColour = "duo";
@@ -588,6 +591,10 @@
     watched = occluder;
     if (watched) ro.observe(watched);
     sizeCanvas();
+  }
+  $: replace(placed);
+  function replace(n) {
+    if (n) sizeCanvas();
   }
   function sceneOptions() {
     return {

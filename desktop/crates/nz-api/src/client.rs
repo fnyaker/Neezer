@@ -2390,7 +2390,15 @@ impl Api {
         // the wait is kept, from the header or from the body.
         let retry_after = if matches!(status, 429 | 503) {
             retry_after.or_else(|| {
-                let seconds = parsed.get("retry_after")?.as_f64()?;
+                // A full transcription queue says it as `retry_in`. That name
+                // alone is not a wait to sit through: the import limit's is an
+                // hour (`rate_limited`), and it stays a refusal.
+                let named = parsed.get("retry_after").or_else(|| {
+                    (code.as_deref() == Some("queue_full"))
+                        .then(|| parsed.get("retry_in"))
+                        .flatten()
+                });
+                let seconds = named?.as_f64()?;
                 (seconds.is_finite() && seconds >= 0.0)
                     .then(|| seconds.ceil().min(f64::from(u32::MAX)) as u32)
             })
@@ -3383,6 +3391,16 @@ mod tests {
         );
         assert_eq!(wait(429, &none, "{\"retry_after\":2.2}"), Some(3));
         assert_eq!(wait(503, &none, ""), None, "nothing said, nothing kept");
+        assert_eq!(
+            wait(503, &none, r#"{"code":"queue_full","retry_in":60}"#),
+            Some(60),
+            "a full transcription queue names its wait `retry_in`"
+        );
+        assert_eq!(
+            wait(429, &none, r#"{"code":"rate_limited","retry_in":3600}"#),
+            None,
+            "the import limit's hour is a refusal, not a wait"
+        );
         assert_eq!(
             wait(500, &header, ""),
             None,

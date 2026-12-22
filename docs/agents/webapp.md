@@ -280,8 +280,7 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   `.dialog`, the **top bar's lower rim** (a sticky bar's only visible edge), the **sidebar's right
   edge** (`--glass-beam-y`), the **player bar's top edge**, the phone's **thumb-row doors** and its
   swipe-up door (34 %/26 % clear glass on the frosted sleeve — no filter, and an INSET ring so the
-  five 44 px targets still fit a 360 px phone), the queue's accent action `.ql .qsave` (from app.css,
-  since `QueueList.svelte` is another agent's file) and the queue's hover (`--ql-hover`). `.field` is
+  five 44 px targets still fit a 360 px phone), the queue's hover (`--ql-hover`). `.field` is
   a WELL instead (a dark line above, a light one below).
   **The material arrives instead of appearing**: `@starting-style` makes a menu's/sheet's first style
   a clear pane and `transition: background-color 160 ms` walks the tint in — no keyframes, no timer,
@@ -323,7 +322,7 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   black stayed dark on Papier under ink (title 1.5:1, second line 1.11:1; now 14.5 and 5.2).
 - **The bar's level speaks the faders' language** (`components/PlayerBar.svelte`): an 8 px track
   inset by the thumb's radius, a 22 px thumb whose centre rides the track's ends, a 44 px hit box,
-  the fill inside the track, and the value (`14 %`, mono 10 px) under it. The native range is
+  the fill inside the track, and the value (`14 %`, mono 10 px) under it, shown on hover or focus only. The native range is
   invisible on top and does the mapping — its thumb is 22 px, so a click at 14 % of the TRACK is
   14 % (the surviving 10 px thumb rule made it 21 %) — which keeps the keyboard and the screen
   reader for free. Measured at 1920/1440/1280/1181: thumb centre on the track centre to 0.00 px both
@@ -552,14 +551,16 @@ shelf has a title yet.
 
 **≤ 640 px is a different SHELL, not a narrower desktop** (`src/mobile.css`, `lib/viewport.js`,
 `components/MobileNav.svelte`, `PlayerBar.svelte`'s mobile block, `App.svelte`). One column sized to
-`100dvh` (a phone's URL bar makes `vh` lie), its bottom padded by `--mini-h + --tabbar-h + --safe-bottom`;
+`100dvh` (a phone's URL bar makes `vh` lie), its bottom padded by `--mini-room + --tabbar-h + --safe-bottom` (`--mini-room` is 0 until a title
+exists, then `--mini-h`: the empty card is not there and its 64 px are the page's; what FLOATS above
+the card keeps the constant `--mini-h`, so it never jumps);
 the tab bar is EXACTLY 64 px of content (box-sizing content-box, the home indicator added as padding
 UNDER it, never folded into the height) and the mini player is a 64 px card floating 8 px above it, 12 px
 from each side. Tokens are structure only (`--mini-h --tabbar-h --player-h --safe-top --safe-bottom`,
 `--page-x` already 20) — the colours stay the theme's. ONE breakpoint: `MOBILE_MQ` in `lib/viewport.js`
 is what JavaScript reads, the `@media (max-width: 640px)` blocks are the same number in CSS; 641 px is
 a narrow DESKTOP (sidebar + 88 px bar). The mini card keeps the bench contract (`footer.player`,
-`.now`, `.info`, `.info .t`, `.pp`, `.next`) and carries only sleeve, names, play 44, next 36 and a 2 px
+`.now`, `.info`, `.info .t`, `.pp`, `.next`) and carries only sleeve, names, play 44, next 36 (a 44 px target around it) and a 2 px
 progress line; everything else is hidden, the card itself opens the full-screen player. **A press on a
 control must not bubble into the card's tap target**: `player.toggle()` re-renders the icon, so by the time
 the event reaches `<footer>` its `target` is a DETACHED glyph and `closest("button")` finds nothing —
@@ -1371,6 +1372,27 @@ start again from the careful default.
 - **`LoadFailed` asks again by itself when the link is back** (`net.js#recoveredAt`, at most one per 15 s).
 - **A token used outside the file that defines it is declared in `app.css`, with no literal fallback**:
   the fallback is a dark colour, invisible until somebody uses Papier (1.10:1).
+- **`index.html` paints the shell's bands itself** (`#boot`, inline style, no script: CSP) and the
+  build moves the stylesheet link after it (`vite.config.js#paintBeforeStyles`): the browser holds
+  the first paint for a stylesheet in the head. Its colours and widths are copies of the real
+  bands: change one, change the other (`test/boot.test.mjs`, the bench's `boot`). `data-boot` says
+  whether an app, or only the mark, is coming (login, party, remote, share).
+- **A panel nobody opened at launch is lazy through `LazySheet`/`LazyPart`**: the worker precaches
+  every file of the build, so it opens offline; `warmChunks` loads them when idle, only from that
+  cache. A sheet mounted already open skips its entrance: `LazySheet` mounts it closed, then opens it.
+- **iOS Safari sends no `contextmenu`** (WebKit 213953). `lib/longpress.js` sends one after 500 ms
+  still within 10 px, there only. An element with `on:contextmenu` carries `aria-haspopup="menu"` or
+  `data-hold`, or its menu does not exist on an iPhone (`test/longpress.test.mjs` refuses it).
+- **The full-screen player opens, THEN builds its canvas** (`staged`, one frame after `introend`): built
+  during the slide it held the main thread 580-646 ms; built in the `introend` flush it held the ground's
+  hand-over 90-350 ms.
+- **A class name is unique in its component**: Apparence's little screens took the name of the colour
+  button, then of the accent strip, and were drawn as a sliver.
+- **A title started from Home never brings « Reprendre » in**: it would narrow the hero under the
+  finger. The card is decided when the screen opens.
+- **`overflow: hidden` still scrolls by code**; the full-screen player uses `clip`, its blurred
+  sleeve being 1.3 times the screen.
+- **What deletes is `#c92a2f` under white, never the accent** (`Dialog` `danger`): on Encre both were lemon.
 
 ## One left edge, one name per token, real plurals (2026-12-22)
 

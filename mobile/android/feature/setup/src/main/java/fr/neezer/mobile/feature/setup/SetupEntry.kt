@@ -28,6 +28,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzSwap
+import fr.neezer.mobile.designsystem.NzAppearOnMount
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.clickable
 import android.app.Activity
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -107,97 +119,120 @@ fun SetupEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
         return
     }
 
-    val server by setup.state.collectAsState()
-    val account by login.state.collectAsState()
+    SetupScreen(setup, login, migration, nav, { runCatching { core?.server()?.origin }.getOrNull() }, modifier)
+}
 
+/** The setup screen on its two models, so a test draws it without a core. */
+@Composable
+internal fun SetupScreen(
+    setup: SetupModel,
+    login: LoginModel,
+    migration: MigrationRunner.State,
+    nav: NzNavigator,
+    /** The server the core holds now (its origin), `null` on a fresh install. */
+    origin: () -> String?,
+    modifier: Modifier = Modifier,
+) {
+    val server by setup.state.collectAsState()
+    // The address the app already has, in its field: a person who comes back from
+    // the sign-in corrects it instead of typing it all again.
+    LaunchedEffect(setup) { if (server.host.isBlank()) setup.seed(origin()?.removePrefix("https://"), null) }
+
+    SetupPage(modifier) {
+        MigrationNotice(migration)
+
+        // One step replaces the other in place (140 ms), both ways.
+        NzSwap(targetState = server.saved, label = "setup-step") { saved ->
+            if (saved == true) {
+                LoginForm(login, nav, remember { origin() }, onServer = setup::edit)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
+                    ServerCard(setup, server)
+                    server.probe?.let { probe ->
+                        NzAppearOnMount { CertificateCard(probe, onAccept = { setup.acceptPin() }) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The two steps' page: a readable column, centred in a window wider than it. */
+@Composable
+private fun SetupPage(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = NzSpacing.l, vertical = NzSpacing.m),
-        verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        MigrationNotice(migration)
+        Column(
+            Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            content = content,
+        )
+    }
+}
 
-        // Où l'on est déjà : sans ça, « Changer de serveur » demandait de
-        // retaper une adresse sans dire laquelle on quitte.
-        val current = remember(core) { runCatching { core?.server()?.origin }.getOrNull() }
-        if (current != null && !server.saved) {
-            Text(
-                text = "Serveur actuel : $current",
-                style = Sillon.type.bodySmall,
-                color = Sillon.colors.dim,
+/** The address, and the one or two things to do with it. */
+@Composable
+private fun ServerCard(setup: SetupModel, server: SetupModel.State) {
+    NzCard {
+        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
+            Text("Adresse du serveur", style = Sillon.type.titleSmall)
+            NzField(
+                value = server.host,
+                onValueChange = setup::onHost,
+                label = "Serveur",
+                placeholder = "music.example.org",
+                keyboard = KeyboardType.Uri,
             )
-        }
-
-        if (!server.saved) {
-            NzCard {
-                Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
-                    Text("Adresse du serveur", style = Sillon.type.titleSmall)
-                    NzField(
-                        value = server.host,
-                        onValueChange = setup::onHost,
-                        label = "Serveur",
-                        placeholder = "music.example.org",
-                        keyboard = KeyboardType.Uri,
-                    )
-                    NzField(
-                        value = server.port,
-                        onValueChange = setup::onPort,
-                        label = "Port (facultatif)",
-                        placeholder = "4533",
-                        keyboard = KeyboardType.Number,
-                        // The last field: the keyboard's « OK » is « Vérifier le
-                        // serveur » (a `<form>`'s Entrée on the web's login); the
-                        // model asks nothing for an empty address or a probe in flight.
-                        imeAction = ImeAction.Done,
-                        onImeAction = { setup.check() },
-                    )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Vérifier le certificat", style = Sillon.type.label)
-                        NzSwitch(
-                            checked = server.verifySsl,
-                            onCheckedChange = setup::onVerifySsl,
-                            label = "Vérifier le certificat",
-                        )
-                    }
-                    server.cause?.let { cause ->
-                        Text(cause, style = Sillon.type.bodySmall, color = Sillon.colors.hrt)
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+            NzField(
+                value = server.port,
+                onValueChange = setup::onPort,
+                label = "Port (facultatif)",
+                placeholder = "4533",
+                keyboard = KeyboardType.Number,
+                // The last field: the keyboard's « OK » is « Vérifier le
+                // serveur » (a `<form>`'s Entrée on the web's login); the
+                // model asks nothing for an empty address or a probe in flight.
+                imeAction = ImeAction.Done,
+                onImeAction = { setup.check() },
+            )
+            // The switch writes its own label, and the whole row turns it.
+            NzSwitch(
+                checked = server.verifySsl,
+                onCheckedChange = setup::onVerifySsl,
+                modifier = Modifier.fillMaxWidth(),
+                label = "Vérifier le certificat",
+            )
+            server.cause?.let { cause ->
+                NzAppearOnMount { Text(cause, style = Sillon.type.bodySmall, color = Sillon.colors.hrt) }
+            }
+            // One under the other: side by side, « Continuer quand même » was
+            // « Continuer qu… » at 360 dp and « Cont… » at a 130 % font.
+            Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                NzButton(
+                    text = if (server.checking) "Vérification…" else "Vérifier le serveur",
+                    onClick = { setup.check() },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = server.canCheck,
+                    glyph = NzGlyph.Check,
+                )
+                if (server.cause != null) {
+                    NzAppearOnMount {
                         NzButton(
-                            text = if (server.checking) "Vérification…" else "Vérifier le serveur",
-                            onClick = { setup.check() },
-                            enabled = server.canCheck,
-                            glyph = NzGlyph.Check,
-                        )
-                        if (server.cause != null) {
-                            NzButton(
-                                text = "Continuer quand même",
-                                onClick = { setup.continueAnyway() },
-                                kind = NzButtonKind.Secondary,
-                            )
-                        }
-                        if (server.checking) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = Sillon.colors.ac,
-                                strokeWidth = 2.dp,
-                            )
+                            onClick = { setup.continueAnyway() },
+                            modifier = Modifier.fillMaxWidth(),
+                            kind = NzButtonKind.Secondary,
+                        ) {
+                            // Whole at a 200 % font too: it takes a second line.
+                            Text("Continuer quand même", style = Sillon.type.label, textAlign = TextAlign.Center)
                         }
                     }
                 }
             }
-            server.probe?.let { probe -> CertificateCard(probe, onAccept = { setup.acceptPin() }) }
-        } else {
-            LoginForm(login, nav)
         }
     }
 }
@@ -230,15 +265,18 @@ fun LoginEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
     // A launch that already has a cookie restores silently: this screen is
     // shown only when nobody is signed in.
     LaunchedEffect(Unit) { login.restore { nav.openHomeAfterSignIn() } }
-    Column(
-        modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = NzSpacing.l, vertical = NzSpacing.m),
-        verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
-    ) {
-        LoginForm(login, nav)
-    }
+    LoginScreen(login, nav, { runCatching { core?.server()?.origin }.getOrNull() }, modifier)
+}
+
+/** The sign-in on its model, so a test draws it without a core. */
+@Composable
+internal fun LoginScreen(
+    login: LoginModel,
+    nav: NzNavigator,
+    origin: () -> String?,
+    modifier: Modifier = Modifier,
+) {
+    SetupPage(modifier) { LoginForm(login, nav, remember { origin() }, onServer = nav::openSetup) }
 }
 
 /**
@@ -252,7 +290,7 @@ fun LoginEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
  * mis-detected them (owner's report on v1.6.5).
  */
 @Composable
-private fun LoginForm(model: LoginModel, nav: NzNavigator) {
+private fun LoginForm(model: LoginModel, nav: NzNavigator, origin: String?, onServer: () -> Unit) {
     val state by model.state.collectAsState()
     val autofill = LocalAutofillManager.current
     // ONE submit path for the button and the keyboard's "Done": the same
@@ -266,6 +304,7 @@ private fun LoginForm(model: LoginModel, nav: NzNavigator) {
     NzCard {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
             Text("Ton compte", style = Sillon.type.titleSmall)
+            if (origin != null) ServerLine(origin, onServer)
             NzField(
                 value = state.username,
                 onValueChange = model::onUsername,
@@ -287,21 +326,48 @@ private fun LoginForm(model: LoginModel, nav: NzNavigator) {
                 onImeAction = submit,
             )
             state.cause?.let { cause ->
-                Text(cause, style = Sillon.type.bodySmall, color = Sillon.colors.hrt)
-                NzButton(
-                    text = "Réessayer",
-                    onClick = submit,
-                    kind = NzButtonKind.Secondary,
-                    enabled = state.canSubmit,
-                )
+                NzAppearOnMount { Text(cause, style = Sillon.type.bodySmall, color = Sillon.colors.hrt) }
             }
+            // The one button, before and after a failure: it asks again as it is.
             NzButton(
                 text = if (state.busy) "Connexion…" else "Se connecter",
                 onClick = submit,
+                modifier = Modifier.fillMaxWidth(),
                 enabled = state.canSubmit,
                 glyph = NzGlyph.User,
             )
         }
+    }
+}
+
+/**
+ * The server this account is on, and the way back to its address: a mistyped one
+ * that was « continuée quand même » had no other door than Réglages (audit N7).
+ */
+@Composable
+private fun ServerLine(origin: String, onServer: () -> Unit) {
+    val colors = Sillon.colors
+    val name = origin.removePrefix("https://")
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = NzMinTouchTarget)
+            .clip(RoundedCornerShape(NzRadius.field))
+            .clickable(role = Role.Button, onClickLabel = "Changer de serveur", onClick = onServer)
+            .semantics(mergeDescendants = true) { contentDescription = "Serveur $name" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        Icon(glyph = NzGlyph.Server, size = 18.dp, tint = colors.dim)
+        Text(
+            name,
+            style = Sillon.type.body,
+            color = colors.tx,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(glyph = NzGlyph.Edit, size = 18.dp, tint = colors.dim)
     }
 }
 

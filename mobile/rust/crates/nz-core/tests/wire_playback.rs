@@ -342,6 +342,81 @@ fn next_sends_what_the_web_sends() {
     cleanup(dir);
 }
 
+/// An episode left in the middle (`Player.svelte#leaveLoadedEpisode`): its place
+/// reaches the server behind the title chosen, with the listen. ONE
+/// `POST /api/podcast/progress`, no more.
+#[test]
+fn leaving_an_episode_sends_what_the_web_sends() {
+    let bench = bench(&["--podcasts"]);
+    let runtime = runtime();
+    let show = bench.ids["podcast"]["show"]
+        .as_str()
+        .expect("the seed's show")
+        .to_owned();
+    let web = runtime.block_on(common::raw_client(&bench, "bench"));
+    let (core, dir, _) = runtime.block_on(on_the_page(&bench));
+    let page = runtime.block_on(core.show(&show)).expect("the show page");
+    let first = page.episodes[0].id.clone();
+    // It resumes at 20 s of the 40 the file holds, as in the recording.
+    runtime
+        .block_on(web.save_podcast_progress(&first, 20, 40, false))
+        .expect("another device's position");
+    assert!(runtime.block_on(core.sync_progress_once()), "pulled");
+    let player = Player::open(Arc::clone(&core)).expect("the player");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let from = bench.wire_mark();
+    player.command(
+        Command::PlayQueue {
+            tracks: page
+                .episodes
+                .iter()
+                .map(|episode| TrackRef {
+                    key: episode.id.clone(),
+                    id: episode.id.clone(),
+                    title: episode.title.clone(),
+                    duration_s: episode.duration_s,
+                    episode: true,
+                    ..TrackRef::default()
+                })
+                .collect(),
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    pump_until(&mut sink, 60.0, "the episode sounds where it was", || {
+        sounding(&player, 0, 20.3)
+    });
+    let mut seen = bench.wire_since(from, 0).len();
+    let mut since = Instant::now();
+    pump_until(&mut sink, 30.0, "quiet", || {
+        let now = bench.wire_since(from, 0).len();
+        if now != seen {
+            seen = now;
+            since = Instant::now();
+        }
+        since.elapsed() >= common::WIRE_QUIET
+    });
+    let mark = bench.wire_mark();
+    player.command(Command::Next, 2);
+    pump_until(&mut sink, 60.0, "the place and the listen", || {
+        logged(&bench, mark, "POST", "/api/podcast/progress")
+            && logged(&bench, mark, "POST", "/api/listen")
+    });
+    println!("MEASURE leave: {:#?}", lines(&bench.wire_since(mark, 0)));
+    bench.assert_wire(mark, "playback/leave-episode");
+    let server = runtime
+        .block_on(web.podcast_progress())
+        .expect("the server's map");
+    let place = server.progress[&first].position;
+    assert!(
+        (20..26).contains(&place),
+        "the place it was left at: {place}"
+    );
+    player.shutdown();
+    cleanup(dir);
+}
+
 /// [06-track-actions 31] « Lancer la radio » on a title, nothing playing
 /// (`actions.js:870` `startTrackRadio`): the station is asked FIRST and nothing
 /// plays until it answers; then the seed sounds, first of the new queue

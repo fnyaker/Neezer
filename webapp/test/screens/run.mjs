@@ -157,7 +157,7 @@ async function openShell(context) {
   // navigation is what makes the shell boot signed in.
   await page.goto(base + "/app/");
   await page.waitForSelector("nav.mobilenav", { timeout: 30000 });
-  await page.waitForSelector("footer.player", { timeout: 30000 });
+  await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
   await page.waitForTimeout(700); // fonts settle before the pixels are read
   // The bench server has the Deezer proxy off, so the shell raises a persistent
   // notice above the content ("Le proxy Deezer est désactivé sur ce serveur").

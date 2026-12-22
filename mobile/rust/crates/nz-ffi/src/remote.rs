@@ -427,18 +427,13 @@ fn service() -> Result<Arc<service::Remote>, NzError> {
     })
 }
 
-/// The phone's player as the host side needs it: a cached snapshot (the player
-/// pushes on CHANGE), an atomic queue version, and the one transport path.
+/// The phone's player as the host side needs it: the state read whole at each
+/// publish, an atomic queue version, and the one transport path.
 struct FfiPlayer {
     player: Arc<PlayerApi>,
-    /// The last snapshot the player pushed. Read by the 120 ms publish step, so
-    /// that step locks nothing of the player's.
-    snapshot: Mutex<PlayerSnapshot>,
     /// `PlayerListener::on_queue_changed`'s last number: what decides whether
     /// 4 000 rows are cloned.
     queue_version: AtomicU64,
-    /// Whether a snapshot has ever arrived (before it, ask the player directly).
-    seeded: AtomicU64,
     /// The titles the player gave up on (`on_fault`), published 15 s each as
     /// `state.fault` so the person driving this phone is told too.
     faults: Mutex<nz_core::remote::FaultNews>,
@@ -448,36 +443,9 @@ impl FfiPlayer {
     fn new(player: Arc<PlayerApi>) -> Arc<FfiPlayer> {
         Arc::new(FfiPlayer {
             player,
-            snapshot: Mutex::new(PlayerSnapshot {
-                state: crate::player::PlayState::Stopped,
-                current: None,
-                index: None,
-                len: 0,
-                shuffle: false,
-                repeat: crate::player::Repeat::Off,
-                volume: 1.0,
-                muted: false,
-                streaming: false,
-                sleep: None,
-                error: None,
-                fault: None,
-                version: 0,
-                context_kind: None,
-                context_id: None,
-            }),
             queue_version: AtomicU64::new(0),
-            seeded: AtomicU64::new(0),
             faults: Mutex::new(nz_core::remote::FaultNews::default()),
         })
-    }
-
-    fn view(&self) -> PlayerSnapshot {
-        if self.seeded.load(Ordering::Acquire) == 0 {
-            // The first step of a fresh attach: the player's own answer is the
-            // only truth, and the listener takes over from the next change.
-            return self.player.snapshot();
-        }
-        lock(&self.snapshot).clone()
     }
 }
 
@@ -487,10 +455,8 @@ impl FfiPlayer {
 struct Feed(Arc<FfiPlayer>);
 
 impl PlayerListener for Feed {
-    fn on_snapshot(&self, snapshot: PlayerSnapshot) {
-        *lock(&self.0.snapshot) = snapshot;
-        self.0.seeded.store(1, Ordering::Release);
-    }
+    // The state is read whole when it is published (`now`), never kept here.
+    fn on_snapshot(&self, _: PlayerSnapshot) {}
 
     fn on_queue_changed(&self, version: u64) {
         self.0.queue_version.store(version, Ordering::Release);
@@ -506,13 +472,21 @@ impl PlayerListener for Feed {
 
 impl HostPlayer for FfiPlayer {
     fn now(&self) -> HostNow {
-        let snapshot = self.view();
-        let position = self.player.position();
+        // One read: in two, a « Suivant » fell between them and one title was
+        // published with another's position (`party/host.rs` has the same).
+        let (snapshot, heard) = self.player.snapshot_at();
+        let listed = snapshot.current.as_ref().map_or(0.0, |now| now.duration_s);
+        let duration = if listed > 0.0 {
+            listed
+        } else {
+            self.player.position().duration_s.max(0.0)
+        };
         HostNow {
             index: snapshot.index.map(i64::from).unwrap_or(-1),
             playing: matches!(snapshot.state, crate::player::PlayState::Playing),
-            p: position.position_s.max(0.0),
-            duration: position.duration_s.max(0.0),
+            // Handed over already: this title is at its end.
+            p: heard.unwrap_or(duration).max(0.0),
+            duration,
             volume: f64::from(snapshot.volume),
             muted: snapshot.muted,
             shuffle: snapshot.shuffle,
@@ -673,6 +647,13 @@ fn track_ref(track: core_player::TrackRef) -> TrackRef {
     }
 }
 
+/// The phone's player as the remote host drives it, following its own news.
+pub(crate) fn host_player(player: Arc<PlayerApi>) -> Arc<dyn HostPlayer> {
+    let adapter = FfiPlayer::new(Arc::clone(&player));
+    player.subscribe(Box::new(Feed(Arc::clone(&adapter))));
+    adapter
+}
+
 /// Bind the process's remote-control service AND the phone's player to it.
 ///
 /// One call from `:feature:remote`'s own door (`RemoteCore`), which every call of
@@ -683,10 +664,7 @@ fn track_ref(track: core_player::TrackRef) -> TrackRef {
 pub async fn remote_attach(core: Arc<NzCore>) -> Result<(), NzError> {
     let service = service::attach(core.core());
     if !service.has_player() {
-        let player = core.player();
-        let adapter = FfiPlayer::new(Arc::clone(&player));
-        player.subscribe(Box::new(Feed(Arc::clone(&adapter))));
-        service.attach_player(adapter);
+        service.attach_player(host_player(core.player()));
     }
     // This device's id, the one a link points at: created on first attach, so a
     // link made later names a phone the server already knows.

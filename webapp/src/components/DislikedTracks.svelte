@@ -96,6 +96,7 @@
         <!-- svelte-ignore a11y-no-static-element-interactions a11y-no-noninteractive-element-interactions -->
         <li
           tabindex="-1"
+          data-hold
           on:contextmenu={(e) => menu(e, artistMenu(a))}
           on:keydown={(e) => menuKey(e, (ev) => menu(ev, artistMenu(a)))}
         >
@@ -120,6 +121,7 @@
         <!-- svelte-ignore a11y-no-static-element-interactions a11y-no-noninteractive-element-interactions -->
         <li
           tabindex="-1"
+          data-hold
           on:contextmenu={(e) => menu(e, trackMenu(t))}
           on:keydown={(e) => menuKey(e, (ev) => menu(ev, trackMenu(t)))}
         >

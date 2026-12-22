@@ -84,3 +84,27 @@ test("no style falls back to a dark literal for a token every theme defines", ()
   assert.deepEqual(bad, []);
   assert.match(read("app.css"), /--surface-2: var\(--s2\);/);
 });
+
+test("the unopened sheets are warmed from the worker's cache, never over the link", async (t) => {
+  const { warmChunks } = await load("lib/lazychunk.js");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const run = async (controller) => {
+    const asked = [];
+    const win = { navigator: { serviceWorker: { controller } }, setTimeout };
+    warmChunks([async () => asked.push(1), async () => (asked.push(2), Promise.reject(new Error("gone"))), async () => asked.push(3)], { win });
+    for (let i = 0; i < 12; i++) {
+      t.mock.timers.tick(6000);
+      for (let k = 0; k < 6; k++) await Promise.resolve();
+    }
+    return asked;
+  };
+  assert.deepEqual(await run(null), []);
+  assert.deepEqual(await run({}), [1, 2, 3], "one after the other, a failure stops nothing");
+});
+
+test("a party's host sheet has no clock figures, and a guest's button keeps its halo", () => {
+  assert.doesNotMatch(read("components/PartySheet.svelte"), /Horloge de cet appareil/);
+  // The button stands 20 px from the screen's edge: blur + spread must stay inside.
+  const [, blur, spread] = read("routes/Party.svelte").match(/\.primary \{[^}]*box-shadow: 0 \d+px (\d+)px(?: (-?\d+)px)? color-mix/s);
+  assert.ok(+blur + +(spread || 0) <= 20, `${blur} ${spread}`);
+});

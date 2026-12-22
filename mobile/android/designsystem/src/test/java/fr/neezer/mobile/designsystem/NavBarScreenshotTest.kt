@@ -13,7 +13,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -151,6 +155,50 @@ class NavBarGoldenTest {
             }
         }
         rule.capture("designsystem-barre-${theme.name.lowercase()}-${width}dp-f$scale.png")
+    }
+}
+
+/** The bar over a real gesture inset; no golden, so no [ScreenGoldenRule]. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+class NavBarInsetTest {
+
+    @get:Rule
+    val rule = createAndroidComposeRule<androidx.activity.ComponentActivity>()
+
+    /** Under the gesture bar, the bar's own ground: not a strip of page (audit N30). */
+    @Test
+    fun theGroundGoesUnderTheGestureBar() {
+        val insets = androidx.core.view.WindowInsetsCompat.Builder()
+            .setInsets(
+                androidx.core.view.WindowInsetsCompat.Type.navigationBars(),
+                androidx.core.graphics.Insets.of(0, 0, 0, 48),
+            )
+            .build()
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets)) {
+                    Column(Modifier.fillMaxSize().background(Color.Red)) {
+                        Spacer(Modifier.weight(1f))
+                        NzTabBar(items = TAB_ITEMS_FOR_TEST, selected = -1, onPick = {})
+                    }
+                }
+            }
+        }
+        // Drawn by hand: the override lives in a window of its own, and the test
+        // rule's capture waits for a redraw that never comes.
+        val image = rule.runOnIdle {
+            val view = rule.activity.window.decorView
+            android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+                .also { view.draw(android.graphics.Canvas(it)) }
+        }
+        val under = Color(image.getPixel(4, image.height - 6))
+        val inBar = Color(image.getPixel(4, image.height - 48 - 20))
+        val tab = rule.onNodeWithContentDescription("Accueil").getUnclippedBoundsInRoot()
+        println("MEASURE bar ground: under=$under in=$inBar height=${tab.bottom - tab.top}")
+        assertEquals("the bar's ground stops above the gesture bar", inBar, under)
+        assertEquals("the items stay above it", 64f, (tab.bottom - tab.top).value, 0.5f)
     }
 }
 

@@ -884,7 +884,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: 36px;
+    min-height: 44px;
     font-size: 0.9rem;
   }
   .pick input {

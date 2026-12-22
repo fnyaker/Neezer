@@ -207,7 +207,7 @@ export const scenarios = [
     async setup(page) {
       await dismiss(page);
       await at(page, "#/library");
-      await page.waitForSelector("footer.player", { timeout: 30000 });
+      await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
       await quiet(page);
       state.ready = (await page.locator("button[aria-label^=\"Soirée d'écoute\"]:visible").count()) > 0;
       if (!state.ready)
@@ -230,7 +230,7 @@ export const scenarios = [
     async setup(page) {
       await dismiss(page);
       await at(page, "#/library");
-      await page.waitForSelector("footer.player", { timeout: 30000 });
+      await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
       await quiet(page);
       state.ready = (await page.locator('button[aria-label^="Contrôle à distance"]:visible').count()) > 0;
       if (!state.ready)

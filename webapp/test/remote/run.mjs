@@ -145,7 +145,7 @@ async function openApp(user, password) {
   );
   if (!ok) throw new Error(`login ${user} refused`);
   await page.reload();
-  await page.waitForSelector("footer.player", { timeout: 30000 });
+  await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
   return { context, page };
 }
 
@@ -320,7 +320,7 @@ try {
 
   // -- the owner reloads --------------------------------------------------------------
   await owner.reload();
-  await owner.waitForSelector("footer.player", { timeout: 30000 });
+  await owner.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
   await sleep(1500);
   await friend.click("footer.player button.next");
   r = await until(async () => (await ownerState(owner)).index === 1, { timeout: 10000 });
@@ -337,7 +337,7 @@ try {
   const offer = r.value ? await friend.textContent('[role="alertdialog"] button') : "";
   check("…and offers the friend's own account back", /friend/.test(offer || ""), (offer || "").trim());
   await friend.click('[role="alertdialog"] button');
-  await friend.waitForSelector("footer.player", { timeout: 30000 });
+  await friend.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
   const me = await friend.evaluate(async () => (await (await fetch("/api/me")).json()));
   check("the friend is themself again, with no grant", me.user && me.user.name === "friend" && !me.remote, JSON.stringify(me));
   const ownerAfter = await ownerState(owner);

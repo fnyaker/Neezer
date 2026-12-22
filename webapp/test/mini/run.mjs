@@ -52,7 +52,7 @@ async function openPhone() {
   await login(page, base);
   await page.goto(base + "/app/");
   await page.waitForSelector("nav.mobilenav", { timeout: 30000 });
-  await page.waitForSelector("footer.player", { timeout: 30000 });
+  await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
   await page.goto(base + "/app/#/playlist/" + ids.big);
   await page.locator('button.play[aria-label="Lire"]').first().click({ force: true });
   await page.waitForFunction(

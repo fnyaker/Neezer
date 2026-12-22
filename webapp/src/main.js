@@ -10,6 +10,7 @@ import { mount } from "svelte";
 import App from "./App.svelte";
 import { dropFreshMarker } from "./lib/hardreload.js";
 import { initTheme } from "./lib/theme.js";
+import { installLongPress } from "./lib/longpress.js";
 
 dropFreshMarker();
 // The theme (Encre / Papier / Pochette) before the first screen is built:
@@ -17,6 +18,8 @@ dropFreshMarker();
 // re-reads it, keeps <meta name="theme-color"> honest and starts the sleeve
 // colour watch Pochette needs.
 initTheme();
+// iPhone: a finger held on a title opens its menu, as everywhere else.
+installLongPress();
 
 // Note: the Android app (android/) needs no webapp-side bridge — it injects a
 // navigator.mediaSession shim into its WebView and feeds off the mediaSession

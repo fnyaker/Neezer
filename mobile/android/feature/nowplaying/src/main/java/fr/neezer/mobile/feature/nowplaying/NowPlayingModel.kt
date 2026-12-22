@@ -56,6 +56,9 @@ import uniffi.nz_ffi.SleepTimer
  *   handle when Rust says the queue changed (`onQueueChanged`); the screen
  *   windows it (`rememberListWindow`), so 4 000 rows never cross whole.
  */
+/** Never more than one read per frame of a 60 Hz screen. */
+internal const val READ_FLOOR_MS = 16L
+
 class NowPlayingModel(
     private val player: PlayerPort,
     private val service: NowPlayingService,
@@ -187,6 +190,23 @@ class NowPlayingModel(
             held.playing != position.playing
         ) {
             _state.update { it.copy(position = position) }
+        }
+    }
+
+    /** The playhead as it stands: what the last read or the last seek said. */
+    fun positionNow(): Double = _position.value.positionS
+
+    /**
+     * Reads the playhead for as long as it is called, every [stepMs] — and on the
+     * dot of the next sung line, which [nextLineMs] gives from a position in ms:
+     * the words change on their time whatever the rail's pace.
+     */
+    suspend fun followPosition(stepMs: Long, nextLineMs: (Double) -> Double? = { null }) {
+        while (true) {
+            framePosition(drawn = true)
+            val line = nextLineMs(positionNow() * 1000.0)
+            val wait = if (line == null) stepMs else minOf(stepMs, kotlin.math.ceil(line).toLong())
+            kotlinx.coroutines.delay(wait.coerceAtLeast(READ_FLOOR_MS))
         }
     }
 
