@@ -15,7 +15,6 @@ answered with the image CDN's address, which costs Deezer no call.
 from __future__ import annotations
 
 import logging
-import math
 import os.path
 import shutil
 import re
@@ -70,9 +69,10 @@ from deezerpy.errors import is_transport_failure
 
 from ..deezer.provider import TrackUnavailable
 from ..managers.user import UserManager
+from ..numparse import read_float, read_int
 from ..ratelimit import auth_limiter
 from .. import access, playlist_access as placcess, radio, similar
-from . import refs
+from . import refs, uploadquota
 from ..utils import like_term
 from .refs import cover_url_for
 
@@ -891,6 +891,8 @@ def _valid_id(value):
 # never drifts from a running counter.
 
 _QUOTA_META_KEY = "upload_quota_gb"
+# A petabyte: beyond any disk, and a figure the settings column can hold.
+_QUOTA_MAX_GB = 1_000_000.0
 
 
 def _quota_gb() -> float:
@@ -898,17 +900,19 @@ def _quota_gb() -> float:
     row = Meta.get_or_none(Meta.key == _QUOTA_META_KEY)
     if row is not None:
         try:
-            return max(0.0, float(row.value))
+            return read_float(row.value, 0.0, _QUOTA_MAX_GB)
         except (TypeError, ValueError):
             pass
     try:
-        return max(0.0, float(current_app.config["WEBAPP"].get("upload_quota_gb") or 0))
+        return read_float(
+            current_app.config["WEBAPP"].get("upload_quota_gb") or 0, 0.0, _QUOTA_MAX_GB
+        )
     except (TypeError, ValueError):
         return 0.0
 
 
 def _set_quota_gb(value: float) -> None:
-    value = max(0.0, float(value))
+    value = read_float(value, 0.0, _QUOTA_MAX_GB)
     # Store whole numbers without a trailing ".0" so the UI shows "5", not "5.0".
     s = str(int(value)) if value == int(value) else repr(value)
     row = Meta.get_or_none(Meta.key == _QUOTA_META_KEY)
@@ -2296,10 +2300,9 @@ def search():
     if not query:
         return jsonify(empty)
     try:
-        limit = int(request.args.get("limit", 25))
-    except (TypeError, ValueError):
+        limit = read_int(request.args.get("limit", 25), 1, 50)
+    except ValueError:
         limit = 25
-    limit = max(1, min(limit, 50))
 
     def local():
         # Local files — always available, even when Deezer is unreachable.
@@ -2413,7 +2416,7 @@ def search_podcasts():
     if not query or dzapi is None:
         return jsonify({"podcasts": []})
     try:
-        limit = max(1, min(int(request.args.get("limit", 25)), 50))
+        limit = read_int(request.args.get("limit", 25), 1, 50)
     except (TypeError, ValueError):
         limit = 25
     res = [
@@ -3065,7 +3068,7 @@ def radio_next():
     kind = seed.get("kind")
     sid = str(seed.get("id") or "")[:64]
     try:
-        n = max(1, min(int(data.get("n") or _RADIO_SIZE), _RADIO_SIZE))
+        n = read_int(data.get("n") or _RADIO_SIZE, 1, _RADIO_SIZE)
     except (TypeError, ValueError):
         n = _RADIO_SIZE
     recent = _ref_list(data, "recent", 20)
@@ -3572,7 +3575,7 @@ def _episode_limit(raw):
     if raw is None or raw == "":
         return PODCAST_EPISODES_PAGE, None
     try:
-        value = int(str(raw))
+        value = read_int(raw)
     except (TypeError, ValueError):
         return None, (jsonify({"error": "invalid limit"}), 400)
     if value < 1 or value > PODCAST_EPISODES_MAX:
@@ -3905,8 +3908,8 @@ def save_podcast_progress():
     if episode is None:
         return jsonify({"error": "not found"}), 404
     try:
-        position = int(float(data.get("position") or 0))
-        duration = int(float(data.get("duration") or 0))
+        position = int(read_float(data.get("position") or 0))
+        duration = int(read_float(data.get("duration") or 0))
     except (TypeError, ValueError, OverflowError):
         return jsonify({"error": "invalid position"}), 400
     if not (0 <= position <= _MAX_POSITION) or not (0 <= duration <= _MAX_POSITION):
@@ -4023,7 +4026,7 @@ def add_episode_marker(eid):
         return jsonify({"error": "not found"}), 404
     data = _json_object()
     try:
-        position = int(float(data.get("position")))
+        position = int(read_float(data.get("position")))
     except (TypeError, ValueError, OverflowError):
         return jsonify({"error": "invalid position"}), 400
     if not (0 <= position <= _MAX_POSITION):
@@ -4129,7 +4132,7 @@ def report_listen():
         # may not read.
         return jsonify({"error": "not found"}), 404
     try:
-        listened = int(data.get("listened") or 0)
+        listened = read_int(data.get("listened") or 0, 0, 86400)
     except (TypeError, ValueError):
         listened = 0
     _record_play(track, listened)
@@ -4295,38 +4298,6 @@ def _stub_entity(kind, deezer_id, data):
     return library.upsert_album(deezer_id, title, artist, None)
 
 
-def _star_playlist_when_there(app, provider, deezer_id, user_id, user_name, title):
-    """Worker: import a Deezer playlist nobody here has, then star it for
-    ``user_id``. The star of a playlist that was never imported therefore shows
-    up once the import is done (a few seconds), not at the click."""
-    from ..db import StarredPlaylist, User, close_connection, open_connection
-    from ..deezer import ids as dz_ids
-    from ..deezer.importer import DeezerImporter
-
-    try:
-        with app.app_context():
-            open_connection(reuse=True)
-            try:
-                raw = provider.get_playlist_tracks(deezer_id)
-                importer = DeezerImporter(provider, user_name)
-                name = title
-                if not name:
-                    page = provider.dz.gw.get_playlist_page(deezer_id)
-                    name = ((page or {}).get("DATA") or {}).get("TITLE") or "Playlist"
-                pl, _ = importer._materialize_playlist(
-                    dz_ids.playlist_uuid(deezer_id), name, deezer_id, raw
-                )
-                user = User.get_or_none(User.id == user_id)
-                if user is not None and not StarredPlaylist.select().where(
-                    StarredPlaylist.user == user, StarredPlaylist.starred == pl
-                ).exists():
-                    StarredPlaylist.create(user=user, starred=pl, date=now())
-            finally:
-                close_connection()
-    except Exception:
-        _log_deezer_failure("import of favourited playlist %s failed", deezer_id)
-
-
 @webapi.route("/favorite/<kind>", methods=["POST"])
 @login_required
 def favorite_entity(kind):
@@ -4374,6 +4345,7 @@ def favorite_entity(kind):
     if row is None:
         if kind == "playlist":
             if not on:
+                favimport.cancel(request.webuser.id, deezer_id)
                 return jsonify({"ok": True, "favorite": False})
             if provider is None:
                 return _deezer_disabled()
@@ -4390,8 +4362,20 @@ def favorite_entity(kind):
             row = _stub_entity(kind, deezer_id, data)
             if row is None:
                 return jsonify({"error": "missing title"}), 400
+    title = _name_field(data, "title")
     if row is not None:
         _set_star(row, on, star)
+        if kind == "playlist" and deezer_id:
+            favimport.cancel(request.webuser.id, deezer_id)
+    elif not app.testing:
+        try:
+            favimport.request_import(app, request.webuser.id, deezer_id, title)
+        except favimport.Full:
+            return (
+                jsonify({"error": "Trop de playlists sont déjà en attente d'import"}),
+                429,
+                {"Retry-After": "30"},
+            )
     if on and deezer_id and _is_admin():
         # A favourited album, playlist or artist is now yours: archive everything
         # it holds, in the background. For an artist that means the FULL
@@ -4399,19 +4383,17 @@ def favorite_entity(kind):
         from ..deezer import backfill
 
         backfill.archive_entity(app, provider, kind, deezer_id)
+    out = {"ok": True, "favorite": on}
     if pending:
-        args = (
-            app, provider, deezer_id, request.webuser.id, request.webuser.name,
-            _name_field(data, "title"),
-        )
-        if current_app.testing:
-            _star_playlist_when_there(*args)
-        else:
-            threading.Thread(
-                target=_star_playlist_when_there, args=args,
-                name="star-playlist", daemon=True,
-            ).start()
-    return jsonify({"ok": True, "favorite": on})
+        # Starred once it is imported (a few seconds), not at the click:
+        # ``/favorites/pending`` says which hearts wait, and why one failed.
+        out["pending"] = True
+        if app.testing:
+            try:
+                favimport.star_when_there(app, request.webuser, deezer_id, title, provider)
+            except Exception:
+                _log_deezer_failure("import of favourited playlist %s failed", deezer_id)
+    return jsonify(out)
 
 
 # -- playlist management -----------------------------------------------------
@@ -5108,18 +5090,39 @@ def upload():
     if not files:
         return jsonify({"error": "no files"}), 400
 
-    from ..deezer import library, local
-
     user = request.webuser
     # Resolve the quota once. 0 means unlimited (admins always, or a disabled
-    # cap); otherwise seed the running total from what the user already has on
-    # disk so this batch is checked against their real usage.
-    quota_bytes, used = 0, 0
+    # cap); otherwise this batch is checked against what the person has on disk
+    # and what their other uploads in flight have already taken.
+    quota_bytes = 0
     if not _is_admin():
         gb = _quota_gb()
         if gb > 0:
             quota_bytes = int(gb * 1024**3)
-            used = _user_upload_usage(archive_dir, user)
+    if not quota_bytes:
+        return _store_uploads(archive_dir, user, files, 0, None)
+    with uploadquota.open_ledger(
+        user.id, lambda: _user_upload_usage(archive_dir, user)
+    ) as ledger:
+        return _store_uploads(archive_dir, user, files, quota_bytes, ledger)
+
+
+def _free_upload_path(path):
+    """``path``, else its first free ``(n)`` form, created empty: another upload
+    of the same name cannot be given it too."""
+    base, ext = os.path.splitext(path)
+    dest, n = path, 0
+    while True:
+        try:
+            with open(dest, "xb"):
+                return dest
+        except FileExistsError:
+            n += 1
+            dest = f"{base} ({n}){ext}"
+
+
+def _store_uploads(archive_dir, user, files, quota_bytes, ledger):
+    from ..deezer import library, local
 
     root = library.get_root_folder(archive_dir)
     dest_dir = _user_upload_dir(archive_dir, user)
@@ -5132,24 +5135,29 @@ def upload():
         if not name or ext not in local.AUDIO_EXTS:
             skipped.append(f.filename)
             continue
-        # Refuse anything that would exceed the quota BEFORE writing it to disk.
-        if quota_bytes:
-            size = _stream_size(f.stream)
-            if used + size > quota_bytes:
-                quota_hit = True
-                skipped.append(f.filename)
-                continue
-        base, e = os.path.splitext(os.path.join(dest_dir, name))
-        dest, n = base + e, 0
-        while os.path.exists(dest):
-            n += 1
-            dest = f"{base} ({n}){e}"
+        dest = os.path.join(dest_dir, name)
         # Belt and braces: _safe_upload_name already strips separators and
         # leading dots, so this can only fail if that ever regresses.
         if os.path.dirname(os.path.abspath(dest)) != os.path.abspath(dest_dir):
             skipped.append(f.filename)
             continue
-        f.save(dest)
+        # Refuse anything that would exceed the quota BEFORE writing it to disk.
+        size = _stream_size(f.stream) if ledger is not None else 0
+        if ledger is not None and not ledger.reserve(size, quota_bytes):
+            quota_hit = True
+            skipped.append(f.filename)
+            continue
+        try:
+            dest = _free_upload_path(dest)
+            try:
+                f.save(dest)
+            except BaseException:
+                os.remove(dest)
+                raise
+        except BaseException:
+            if ledger is not None:
+                ledger.adjust(-size)
+            raise
         try:
             # Tagged with its uploader: uploads are private to their owner
             # (see Track.visible_clause), unlike scanned library files.
@@ -5158,10 +5166,6 @@ def upload():
             logger.warning("Upload import failed for %s", name, exc_info=True)
             track = None
         if track is not None:
-            try:
-                used += os.path.getsize(dest)
-            except OSError:
-                pass
             # Measured now, like an archive is: its tempo and its genre (the
             # one its tags name wins, analysis.file_genre) are then the
             # server's answer by the time it is first played. Never blocks.
@@ -5181,6 +5185,8 @@ def upload():
         else:
             try:
                 os.remove(dest)  # unreadable audio -> don't keep it around
+                if ledger is not None:
+                    ledger.adjust(-size)
             except OSError:
                 pass
             skipped.append(f.filename)
@@ -5188,7 +5194,7 @@ def upload():
     resp = {"imported": imported, "skipped": skipped, "count": len(imported)}
     if quota_bytes:
         resp["quota"] = quota_bytes
-        resp["used"] = used
+        resp["used"] = ledger.used
         resp["quota_exceeded"] = quota_hit
     return jsonify(resp)
 
@@ -5306,10 +5312,10 @@ def set_settings():
     data = _json_object()
     if "upload_quota_gb" in data:
         try:
-            v = float(data["upload_quota_gb"])
-        except (TypeError, ValueError):
+            v = read_float(data["upload_quota_gb"])
+        except ValueError:
             return jsonify({"error": "invalid upload_quota_gb"}), 400
-        if not math.isfinite(v) or v < 0:
+        if v < 0 or v > _QUOTA_MAX_GB:
             return jsonify({"error": "invalid upload_quota_gb"}), 400
         _set_quota_gb(v)
 
@@ -5583,10 +5589,10 @@ def _offset_seconds(raw):
     sorts), so they are refused with the junk strings.
     """
     try:
-        value = float(raw)
-    except (TypeError, ValueError):
+        value = read_float(raw)
+    except ValueError:
         return None
-    if not math.isfinite(value) or value < 0:
+    if value < 0:
         return None
     return value
 
@@ -6105,11 +6111,16 @@ def _album_cover_response(cid, vetted):
         alb = Album[uuid.UUID(str(cid))]
     except (ValueError, Album.DoesNotExist):
         return None
-    first = alb.tracks.first()
-    if first is not None and not vetted and not _may_access_track(first):
-        # Someone else's private upload: indistinguishable from an unknown id.
-        return jsonify({"error": "not found"}), 404
-    local = library.album_cover_file(alb)
+    tracks = alb.tracks
+    if not vetted:
+        # One album can hold the shared titles and somebody's private uploads:
+        # whichever row came first used to answer for all of them.
+        readable = Track.visible(alb.tracks, request.webuser)
+        if readable.first() is None and tracks.first() is not None:
+            # Only someone else's uploads: indistinguishable from an unknown id.
+            return jsonify({"error": "not found"}), 404
+        tracks = readable
+    local = library.album_cover_file(alb, tracks)
     if local:
         return send_file(local, conditional=True)
     # The store next: once this server has fetched the sleeve it is OURS, kept
@@ -6120,8 +6131,8 @@ def _album_cover_response(cid, vetted):
     stored = coverstore.local_cover(_cover_archive_dir(), "album", alb.id)
     if stored:
         return send_file(stored, mimetype="image/jpeg", conditional=True)
-    for tr in alb.tracks.where(Track.last_modification > 0).limit(20):
-        if (vetted or _may_access_track(tr)) and os.path.isfile(tr.path):
+    for tr in tracks.where(Track.last_modification > 0).limit(20):
+        if os.path.isfile(tr.path):
             found = _serve_embedded_cover(tr)
             if not isinstance(found, tuple):  # (json, 404) when it has none
                 return found
@@ -6675,3 +6686,4 @@ from . import recap  # noqa: E402,F401  isort:skip
 from . import moods  # noqa: E402,F401  isort:skip
 from . import playlistrecs  # noqa: E402,F401  isort:skip
 from . import playlist_members  # noqa: E402,F401  isort:skip
+from . import favimport  # noqa: E402,F401  isort:skip

@@ -66,6 +66,7 @@ from urllib.parse import quote, urlsplit
 from flask import current_app, jsonify, make_response, request, send_file
 
 from ..db import Album, Artist, Track, TrackShare, User, now
+from ..numparse import read_int
 from . import _may_access_track, login_required, webapi
 from .playlist_share import _RequestLimiter
 
@@ -264,7 +265,7 @@ def _ttl_from_body():
     if data["ttl"] is None:
         return None, None
     try:
-        ttl = int(data["ttl"])
+        ttl = read_int(data["ttl"])
     except (TypeError, ValueError):
         return None, (jsonify({"error": "ttl must be a number of seconds"}), 400)
     if not TTL_MIN <= ttl <= TTL_MAX:
@@ -582,7 +583,7 @@ def shared_track_cover(token):
     if track is None:
         return _no_store(jsonify({"error": "not found"})), 404
     try:
-        width = int(request.args.get("w") or PAGE_COVER_WIDTH)
+        width = read_int(request.args.get("w") or PAGE_COVER_WIDTH)
     except (TypeError, ValueError):
         width = PAGE_COVER_WIDTH
     path = _cover_path(track, width)
@@ -740,8 +741,8 @@ def oembed():
     title = _track_title(track)
     artist = _artist_name(track)
     try:
-        width = max(280, min(int(request.args.get("maxwidth") or 480), 960))
-        height = max(120, min(int(request.args.get("maxheight") or 180), 320))
+        width = read_int(request.args.get("maxwidth") or 480, 280, 960)
+        height = read_int(request.args.get("maxheight") or 180, 120, 320)
     except (TypeError, ValueError):
         width, height = 480, 180
     payload = {

@@ -29,6 +29,7 @@ from ..db import Track, Album, Artist, Folder, PodcastEpisode, User, now
 from ..covers import EXTENSIONS
 from ..media_types import transcode_mimetype
 
+from ..numparse import read_int
 from . import get_entity, get_entity_id, api_routing
 from .exceptions import (
     GenericError,
@@ -80,10 +81,10 @@ def _ensure_deezer_archived(res):
     if getattr(res, "youtube_id", None) and not getattr(res, "deezer_id", None):
         _ensure_youtube_archived(res)
         return
-    if getattr(current_app, "deezer", None) is None or not getattr(res, "deezer_id", None):
+    if not getattr(res, "deezer_id", None) or os.path.isfile(res.path):
         return
-    if os.path.isfile(res.path):
-        return
+    if getattr(current_app, "deezer", None) is None:
+        raise ServerError("Deezer proxy is not enabled")
     provider = _deezer_for("stream")
     if provider is None:
         raise ServerError("You may not use Deezer on this server")
@@ -130,11 +131,11 @@ def _ensure_youtube_archived(res):
 
 def _ensure_episode_archived(episode):
     """Lazily fetch+archive a podcast episode's MP3 on first access."""
-    provider = getattr(current_app, "deezer", None)
-    if provider is None:
-        raise ServerError("Deezer proxy is not enabled")
+    # On disk first: an archived episode needs nothing from Deezer.
     if episode.path and os.path.isfile(episode.path):
         return
+    if getattr(current_app, "deezer", None) is None:
+        raise ServerError("Deezer proxy is not enabled")
     provider = _deezer_for("podcasts")
     if provider is None:
         raise ServerError("You may not use Deezer on this server")
@@ -322,7 +323,7 @@ def stream_media():
     if maxBitRate:
         # 0 is "no limit"; a negative value is taken as that too (it reached
         # ffmpeg as "-b:a -5k" and the body came back empty).
-        maxBitRate = max(0, int(maxBitRate))
+        maxBitRate = read_int(maxBitRate, 0, 1_000_000)
 
         if dst_bitrate > maxBitRate and maxBitRate != 0:
             dst_bitrate = maxBitRate
@@ -653,7 +654,9 @@ def _cover_from_collection(obj, extract=True, user=None):
             .where(Folder.cover_art.is_null(False))
             .first()
         )
-        if track_with_folder_cover is not None:
+        if track_with_folder_cover is not None and not _shared_cover(
+            track_with_folder_cover.folder, obj
+        ):
             cover_path = _cover_from_collection(track_with_folder_cover.folder)
 
         if not cover_path and extract:
@@ -664,6 +667,16 @@ def _cover_from_collection(obj, extract=True, user=None):
     if not cover_path or not os.path.isfile(cover_path):
         return None
     return cover_path
+
+
+def _shared_cover(folder, album):
+    """See ``deezer/library.folder_is_shared``; no Deezer import for a library
+    that has nothing from it."""
+    if not album.deezer_id:
+        return False
+    from ..deezer.library import folder_is_shared
+
+    return folder_is_shared(folder, album)
 
 
 def _provider_cover_roots():
@@ -743,13 +756,18 @@ def cover_art():
         cover_path = None
 
     if not cover_path:
-        provider = getattr(current_app, "deezer", None)
-        if provider is not None:
-            from ..deezer.archive import deezer_cover_path
+        from ..deezer.archive import deezer_cover_path
 
-            cover_path = _confined_file(
-                deezer_cover_path(provider, cache, eid), _provider_cover_roots()
-            )
+        # With Deezer off too: what this server stored is served from its disk.
+        cover_path = _confined_file(
+            deezer_cover_path(
+                getattr(current_app, "deezer", None),
+                cache,
+                eid,
+                (current_app.config.get("DEEZER") or {}).get("archive_dir"),
+            ),
+            _provider_cover_roots(),
+        )
 
     if not cover_path:
         raise NotFound("Cover art")
@@ -758,7 +776,7 @@ def cover_art():
     if size:
         # Clamp: an unbounded size is a memory/CPU amplifier on the resize path
         # (and every real client asks for a thumbnail, not a 100k-pixel image).
-        size = max(1, min(int(size), MAX_COVER_SIZE))
+        size = read_int(size, 1, MAX_COVER_SIZE)
     else:
         # If the cover was extracted from a track it won't have an accurate
         # extension for Flask to derive the mimetype from - derive it from the

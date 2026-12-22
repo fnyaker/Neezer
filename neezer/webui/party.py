@@ -52,7 +52,6 @@ control anything.
 from __future__ import annotations
 
 import logging
-import math
 import os
 import re
 import secrets
@@ -64,6 +63,7 @@ import uuid
 from flask import current_app, jsonify, request, send_file
 
 from ..db import PodcastEpisode, Track
+from ..numparse import read_float, read_int
 from . import _json_object
 from . import (
     _may_access_track,
@@ -244,12 +244,9 @@ def _text(v, limit=300) -> str:
 
 def _num(v, lo, hi, default=None):
     try:
-        f = float(v)
-    except (TypeError, ValueError):
+        return read_float(v, lo, hi)
+    except ValueError:
         return default
-    if not math.isfinite(f):
-        return default
-    return min(hi, max(lo, f))
 
 
 def _media_id(raw) -> "str | None":
@@ -813,7 +810,7 @@ def party_chunk(pid, mid, k):
     if fmt not in _CHUNK_MIME:
         return jsonify({"error": "unsupported format"}), 400
     try:
-        rate = int(request.args.get("sr") or 48000)
+        rate = read_int(request.args.get("sr") or 48000)
     except ValueError:
         rate = 0
     if rate not in CHUNK_RATES:

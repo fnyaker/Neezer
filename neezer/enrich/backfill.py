@@ -45,6 +45,9 @@ def run(app, job):
         try:
             open_connection(reuse=True)
             job.run()
+        except Exception as exc:
+            logger.warning("Enrichment catch-up crashed", exc_info=True)
+            job.crash(exc)
         finally:
             try:
                 close_connection()

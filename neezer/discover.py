@@ -66,6 +66,7 @@ from .db import (
     StarredArtist, StarredTrack, Track, TrackAnalysis, TrackNeighbor, UserTaste,
     now,
 )
+from .numparse import read_float
 
 #: The discovery level a person who never moved the slider gets.
 DEFAULT_LEVEL = 0.35
@@ -161,12 +162,9 @@ def save_taste(user, **fields):
 
 def clamp(value) -> float:
     try:
-        value = float(value)
-    except (TypeError, ValueError):
+        return read_float(value, 0.0, 1.0)
+    except ValueError:
         raise ValueError("the discovery level is a number from 0 to 1") from None
-    if math.isnan(value):
-        raise ValueError("the discovery level is a number from 0 to 1")
-    return min(1.0, max(0.0, value))
 
 
 def step_name(level) -> str:

@@ -134,7 +134,7 @@ class UnreadableDirectoryTestCase(_Base):
         done, ended = [], []
         scanner = Scanner(on_done=lambda: done.append(1), on_folder_end=ended.append)
         scanner.queue_folder("folder")
-        with mock.patch.object(Scanner, "scan_file", side_effect=RuntimeError("boom")):
+        with mock.patch.object(Scanner, "_Scanner__scan_file", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
                 scanner.run()
         self.assertEqual(done, [1])

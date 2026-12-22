@@ -30,6 +30,7 @@ from ..db import Playlist, PodcastChannel, Track, User
 from ..managers.user import UserActionRefused, UserManager, fold_name
 from ..utils import like_term
 
+from ..numparse import read_int
 from . import _uuid_text, login_required, same_origin_guard
 
 logger = logging.getLogger(__name__)
@@ -144,7 +145,7 @@ def _limit():
     if raw is None or raw == "":
         return DEFAULT_LIMIT, None
     try:
-        limit = int(raw)
+        limit = read_int(raw)
     except (TypeError, ValueError):
         return None, _bad("La limite doit être un entier entre 1 et 200.")
     if not 1 <= limit <= MAX_LIMIT:

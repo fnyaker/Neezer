@@ -30,6 +30,7 @@ from neezer.db import (
     StarredArtist,
     Track,
     User,
+    db,
     now,
     release_database,
 )
@@ -542,6 +543,34 @@ def region_name(card):
     from neezer.onboarding import _region
 
     return _region(card, pool_name(card))
+
+
+class LocalSearchTestCase(OnboardingTestCase):
+    def test_an_artist_beyond_the_five_hundred_most_played_is_found(self):
+        root = Folder.create(root=True, name="Music", path=self.archive)
+        with db.atomic():
+            for n in range(700):
+                artist = Artist.create(name=f"Popular {n}")
+                self._bare_track(artist, root, plays=n + 1)
+            rare = Artist.create(name="Zoë Rare")
+            self._bare_track(rare, root, plays=0)
+            hidden = Artist.create(name="Zoe Private")
+            self._bare_track(hidden, root, plays=0, owner=self.alice)
+        self.assertEqual([c.name for c in pool.local_search(self.bob, "zoe")], ["Zoë Rare"])
+        self.assertEqual(len(pool.local_search(self.alice, "zoe")), 2)
+        # The most played first, and no more than asked.
+        self.assertEqual(
+            [c.name for c in pool.local_search(self.bob, "popular", limit=2)],
+            ["Popular 699", "Popular 698"],
+        )
+
+    def _bare_track(self, artist, root, plays, owner=None):
+        album = Album.create(name="A", artist=artist)
+        Track.create(
+            disc=1, number=1, title="T", duration=1, album=album, artist=artist, bitrate=0,
+            path=os.path.join(self.archive, f"{uuid.uuid4()}.flac"), last_modification=1,
+            root_folder=root, folder=root, owner=owner, play_count=plays,
+        )
 
 
 class PoolBuildTestCase(OnboardingTestCase):

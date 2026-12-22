@@ -13,6 +13,7 @@ from peewee import fn
 
 from ..db import Folder, Artist, Album, Track, TrackArtist
 
+from ..numparse import read_int
 from . import get_entity, get_root_folder, api_routing
 from .exceptions import NotFound
 
@@ -76,7 +77,7 @@ def list_indexes():
     musicFolderId = request.values.get("musicFolderId")
     ifModifiedSince = request.values.get("ifModifiedSince")
     if ifModifiedSince:
-        ifModifiedSince = int(ifModifiedSince) / 1000
+        ifModifiedSince = read_int(ifModifiedSince) / 1000
     else:
         ifModifiedSince = None  # "" is "not given", not a number to compare
 

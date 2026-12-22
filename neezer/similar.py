@@ -447,8 +447,7 @@ def run_rebuild(app, job):
             # before `job.run()` (which clears it itself) left it up for ever:
             # an endless poll, and every press « already running ».
             logger.exception("similar rebuild failed")
-            with job._lock:
-                job._stats["error"] = job._stats.get("error") or type(exc).__name__
+            job.crash(exc)
         finally:
             with job._lock:
                 job._stats["running"] = False

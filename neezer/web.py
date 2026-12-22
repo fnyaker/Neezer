@@ -77,6 +77,10 @@ def setup_deezer(app):
 
         similar.resume_if_interrupted(app)
 
+        from .webui import favimport as _fi
+
+        _fi.resume_later(app)
+
     # The sync thread reads app.deezer on every run, so it survives a swap; it
     # just must not be started twice.
     if (
@@ -103,6 +107,11 @@ def setup_deezer(app):
             from .deezer import coverstore as _cs
 
             _cs.autostart(app)
+
+            # Two episodes an older version archived on one file.
+            from .deezer import episodefiles as _ef
+
+            _ef.start_healing(app)
 
             from . import trackcredits
 

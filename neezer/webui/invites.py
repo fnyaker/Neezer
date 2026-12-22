@@ -41,6 +41,7 @@ from ..managers.user import (
     validate_name,
 )
 from ..ratelimit import RateLimiter, WindowLimiter
+from ..numparse import read_int
 from . import _is_admin, _uuid_text, login_required, same_origin_guard
 from .remote import INVITE_POLICY, POLICY
 
@@ -518,10 +519,9 @@ def admin_invites_list():
     if state_arg and state_arg not in STATES:
         return _failure("État inconnu.", "invalid_state", 400, field="state")
     try:
-        limit = int(request.args.get("limit") or PAGE_DEFAULT)
+        limit = read_int(request.args.get("limit") or PAGE_DEFAULT, 1, PAGE_MAX)
     except (TypeError, ValueError):
         return _failure("Limite invalide.", "invalid_limit", 400, field="limit")
-    limit = max(1, min(PAGE_MAX, limit))
 
     after_created = request.args.get("after_created")
     after_id = request.args.get("after_id")

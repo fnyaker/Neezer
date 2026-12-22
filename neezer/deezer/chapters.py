@@ -837,7 +837,11 @@ def start_backfill(app):
 
     def target():
         with app.app_context():
-            job.run()
+            try:
+                job.run()
+            except Exception as exc:
+                logger.warning("Podcast chapter backfill crashed", exc_info=True)
+                job.crash(exc)
 
     threading.Thread(target=target, name="job-podcast-chapters", daemon=True).start()
     return job

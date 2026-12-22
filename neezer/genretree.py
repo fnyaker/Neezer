@@ -36,6 +36,8 @@ import threading
 import time
 import unicodedata
 
+from .numparse import read_float
+
 logger = logging.getLogger(__name__)
 
 #: Meta keys (32 characters at most, 256 of value): the tree's version, the
@@ -458,10 +460,10 @@ def _set_edge(child_id, parent_id, weight):
 
 def _clamp(weight):
     try:
-        w = float(weight)
-    except (TypeError, ValueError):
+        w = read_float(weight)
+    except ValueError:
         raise ValueError("weight must be a number")
-    if not (w == w) or w <= 0 or w > 1:
+    if w <= 0 or w > 1:
         raise ValueError("weight must be in ]0, 1]")
     return round(w, 3)
 

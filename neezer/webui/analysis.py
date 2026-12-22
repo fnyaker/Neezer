@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import os
 import threading
 import time
@@ -46,6 +45,7 @@ import uuid
 from flask import current_app, jsonify, request, send_file
 
 from ..db import Meta, Track, TrackAnalysis, now
+from ..numparse import read_float, read_int
 from . import _json_object, _may_access_track, _valid_id, admin_required, login_required, webapi
 
 logger = logging.getLogger(__name__)
@@ -369,7 +369,7 @@ def _clean_schedule(data):
     at = str(data.get("at", SCHEDULE_DEFAULT["at"]))
     h, m = _parse_at(at, default=(3, 0))
     try:
-        hours = max(1, min(23, int(data.get("hours", SCHEDULE_DEFAULT["hours"]))))
+        hours = read_int(data.get("hours", SCHEDULE_DEFAULT["hours"]), 1, 23)
     except (TypeError, ValueError):
         hours = SCHEDULE_DEFAULT["hours"]
     return {"enabled": bool(data.get("enabled", True)), "at": f"{h:02d}:{m:02d}", "hours": hours}
@@ -456,6 +456,9 @@ def resume_if_interrupted(app):
     something interrupts you, in which case wait to be asked again", and the
     operator finds out weeks later that two thirds of the library was never
     measured. It resumes under the same Throttle as everything else.
+
+    A run that was STOPPED (the button, the end of the nightly window) is not
+    one: it waits for the button or the next window, at the same cursor.
     """
     from ..deezer.analysis import ANALYSIS_CURSOR_KEY, _checkpoint_read
 
@@ -468,8 +471,8 @@ def resume_if_interrupted(app):
 
             try:
                 open_connection(reuse=True)
-                state = _checkpoint_read(ANALYSIS_CURSOR_KEY, force=False)
-                forced = _checkpoint_read(ANALYSIS_CURSOR_KEY, force=True)
+                state = _checkpoint_read(ANALYSIS_CURSOR_KEY, force=False, interrupted=True)
+                forced = _checkpoint_read(ANALYSIS_CURSOR_KEY, force=True, interrupted=True)
                 if state is None and forced is None:
                     return
                 force = state is None
@@ -502,7 +505,7 @@ def analysis_backfill_start():
     force = bool(data.get("force"))
     raw = data.get("workers")
     try:
-        workers = _workers() if raw is None else int(raw)
+        workers = _workers() if raw is None else read_int(raw, 0, ANALYSIS_WORKERS_MAX)
     except (TypeError, ValueError):
         workers = _workers()
     workers = _set_workers(workers)
@@ -583,7 +586,7 @@ def analysis_todo():
     from ..deezer import beats
 
     try:
-        limit = max(1, min(int(request.args.get("limit", TODO_PAGE)), TODO_PAGE))
+        limit = read_int(request.args.get("limit", TODO_PAGE), 1, TODO_PAGE)
     except (TypeError, ValueError):
         limit = TODO_PAGE
     force = request.args.get("force") == "1"
@@ -662,8 +665,8 @@ def _number(value, lo, hi, nullable=False):
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("a number is expected")
-    v = float(value)
-    if not math.isfinite(v) or v < lo or v > hi:
+    v = read_float(value)
+    if v < lo or v > hi:
         raise ValueError(f"{v} is outside [{lo}, {hi}]")
     return v
 

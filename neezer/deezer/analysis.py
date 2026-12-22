@@ -2584,8 +2584,12 @@ PAGE_SIZE = 200
 RESUME_MAX_AGE = 7 * 24 * 3600
 
 
-def _checkpoint_read(key, force):
-    """The id to resume after, or None to start from the beginning."""
+def _checkpoint_read(key, force, interrupted=False):
+    """The id to resume after, or None to start from the beginning.
+
+    ``interrupted``: only when something CUT that run (a restart). One that was
+    stopped, by its admin or by the end of its window, keeps its place for the
+    next run somebody asks for, and is not started again by a boot."""
     from ..db import Meta
 
     row = Meta.get_or_none(Meta.key == key)
@@ -2595,6 +2599,8 @@ def _checkpoint_read(key, force):
         state = json.loads(row.value)
         if bool(state.get("force")) != bool(force):
             return None  # a different run: "re-measure everything" is not this one
+        if interrupted and state.get("stopped"):
+            return None
         if time.time() - float(state.get("at") or 0) > RESUME_MAX_AGE:
             return None
         return uuid.UUID(state["after"])
@@ -2602,10 +2608,13 @@ def _checkpoint_read(key, force):
         return None
 
 
-def _checkpoint_write(key, after, force):
+def _checkpoint_write(key, after, force, stopped=False):
     from ..db import Meta
 
-    payload = json.dumps({"after": str(after), "force": bool(force), "at": time.time()})
+    state = {"after": str(after), "force": bool(force), "at": time.time()}
+    if stopped:
+        state["stopped"] = True
+    payload = json.dumps(state)
     row = Meta.get_or_none(Meta.key == key)
     if row is None:
         Meta.create(key=key, value=payload)
@@ -2664,6 +2673,9 @@ def _walk_library(work, workers, stats, report, key, force, limit=None):
     after = _checkpoint_read(key, force)
     if after is not None:
         logger.info("%s: resuming after track %s", key, after)
+        # Running again: from here a restart is an interruption, whatever the
+        # last run ended on.
+        _checkpoint_write(key, after, force)
     # Hours of ffmpeg and inference must never take a time slice from the thread
     # serving a stream. Called only from a job thread or the CLI, never from a
     # request thread — a renice is for the life of the thread.
@@ -2702,10 +2714,15 @@ def _walk_library(work, workers, stats, report, key, force, limit=None):
                 # cursor stays where the last COMPLETE page ended, so the next
                 # run re-walks this page (cheap — the finished tracks are
                 # current and skipped) instead of losing the rest of it.
+                if after is not None:
+                    _checkpoint_write(key, after, force, stopped=True)
                 return
-            _checkpoint_write(key, page[-1].id, force)
-            if limit is not None and stats["done"] >= limit:
-                return  # partial by request: keep the cursor so the next run resumes
+            after = page[-1].id
+            # Partial by request: keep the cursor so the next run resumes.
+            enough = limit is not None and stats["done"] >= limit
+            _checkpoint_write(key, after, force, stopped=enough)
+            if enough:
+                return
         _checkpoint_clear(key)
     finally:
         if pool is not None:

@@ -46,6 +46,7 @@ from ..db import (
 from ..managers.user import decrypt_password, encrypt_password
 from ..ratelimit import WindowLimiter
 from ..transcribe import engine, job, settings
+from ..numparse import read_float
 from . import admin_required, login_required, same_origin_guard
 from .remote import NEVER, POLICY
 
@@ -497,7 +498,10 @@ def transcribe_worker_heartbeat(eid):
     if chunk_pct is not None:
         if isinstance(chunk_pct, bool) or not isinstance(chunk_pct, (int, float)):
             raise _Rejected("chunk_pct doit être un nombre", code="chunk_pct")
-        chunk_pct = max(0.0, min(100.0, float(chunk_pct)))
+        try:
+            chunk_pct = read_float(chunk_pct, 0.0, 100.0)
+        except ValueError:
+            raise _Rejected("chunk_pct doit être un nombre", code="chunk_pct") from None
     token = _lease_token(data)
     try:
         beat = job.heartbeat(

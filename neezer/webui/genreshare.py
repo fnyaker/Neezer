@@ -35,6 +35,7 @@ from flask import Response, current_app, jsonify, request
 from peewee import fn
 
 from ..db import Album, Artist, GenreModel, GenreTag, Track, TrackTag, now
+from ..numparse import read_int
 from . import _json_object
 from . import _valid_id, admin_required, login_required, webapi
 from . import genre as studio
@@ -161,7 +162,7 @@ def parse(data):
     if not isinstance(data, dict) or data.get("format") not in (FORMAT, *LEGACY_FORMATS):
         raise ValueError("ce fichier n'est pas un modèle de genres Neezer")
     try:
-        version = int(data.get("version") or 0)
+        version = read_int(data.get("version") or 0)
     except (TypeError, ValueError):
         version = 0
     if version < 1 or version > FORMAT_VERSION:
@@ -247,12 +248,12 @@ def _head_summary(head, emb):
     if not head:
         return None
     try:
-        dim = int(head.get("dim") or 0)
+        dim = read_int(head.get("dim") or 0)
     except (TypeError, ValueError):
         dim = 0
     inputs = (head.get("metrics") or {}).get("inputs") if isinstance(head.get("metrics"), dict) else None
     try:
-        width = int(inputs.get("embed")) if isinstance(inputs, dict) else dim
+        width = read_int(inputs.get("embed")) if isinstance(inputs, dict) else dim
     except (TypeError, ValueError):
         width = dim
     out = {

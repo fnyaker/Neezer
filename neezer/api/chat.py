@@ -10,6 +10,7 @@ import time
 from flask import request
 
 from ..db import ChatMessage
+from ..numparse import read_int
 from . import api_routing
 from .exceptions import GenericError
 
@@ -25,7 +26,7 @@ MESSAGE_WINDOW = 60
 @api_routing("/getChatMessages")
 def get_chat():
     since = request.values.get("since")
-    since = int(since) / 1000 if since else None
+    since = read_int(since) / 1000 if since else None
 
     query = ChatMessage.select().order_by(ChatMessage.time)
     if since:

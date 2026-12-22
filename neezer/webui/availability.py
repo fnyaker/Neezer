@@ -969,13 +969,17 @@ def delete_tracks():
 
 def _run_delete_many(app, job_id, todo, user_id, admin):
     from ..db import close_connection, open_connection
+    from ..deezer import workload
 
+    # Up to 200 verdicts asked of Deezer: in the bulk lane, behind every tap.
+    workload.renice()
     playlists = favorites = 0
     try:
         with app.app_context():
             open_connection(reuse=True)
             for uid, row_id in todo:
                 outcome = None
+                workload.quiet_wait()
                 try:
                     track = Track.get_or_none(Track.id == row_id)
                     if track is None:

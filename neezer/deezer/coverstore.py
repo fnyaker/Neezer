@@ -422,13 +422,22 @@ def _migrate_album(album):
     )
     if track is None or not track.path or not os.path.isfile(track.path):
         return None
+    # A folder two albums share has one cover.jpg, maybe the other's: this
+    # album's own goes to the store.
+    shared = library.folder_is_shared(track.folder, album)
+    archive_dir = track.root_folder.path if shared else None
+    if shared and local_cover(archive_dir, "album", album.id):
+        return None
     quiet_wait(2.0)  # a person's play always wins over this extraction
     data = _embedded_art(track.path)
     if not data:
         return None
     # cover.jpg beside the tracks IS the store for an archived album: the
     # Subsonic side, the web side and the archive's own metadata all point at it.
-    if library.save_album_cover(track.folder, data) is None:
+    if shared:
+        if save_cover(archive_dir, "album", album.id, data) is None:
+            raise OSError("could not write the store file")
+    elif library.save_album_cover(track.folder, data) is None:
         raise OSError("could not write cover.jpg")
     _counts["flac"] = _counts.get("flac", 0) + 1
     return None
@@ -482,8 +491,9 @@ def _run(app, job, cache, archive_dir):
                     _counts["moved"], _counts["kept"], _counts["flac"],
                     _counts["failed"],
                 )
-        except Exception:
+        except Exception as exc:
             logger.warning("Cover store migration crashed", exc_info=True)
+            job.crash(exc)
         finally:
             try:
                 close_connection()

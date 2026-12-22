@@ -30,11 +30,13 @@ class StartupJobsTestCase(unittest.TestCase):
         "neezer.webui.genre.resume_if_interrupted",
         "neezer.webui.genre.relabel_if_stale",
         "neezer.similar.resume_if_interrupted",
+        "neezer.webui.favimport.resume_later",
     )
     ARCHIVE = (
         "neezer.deezer.scheduler.maybe_start",
         "neezer.deezer.diskmigrate.resume_if_interrupted",
         "neezer.deezer.coverstore.autostart",
+        "neezer.deezer.episodefiles.start_healing",
         "neezer.trackcredits.start_if_needed",
     )
 

@@ -14,6 +14,7 @@ from ..daemon import DaemonClient
 from ..daemon.exceptions import DaemonUnavailableError
 from ..db import Track
 
+from ..numparse import read_int
 from . import api_routing
 from .exceptions import GenericError, MissingParameter, Forbidden
 
@@ -53,9 +54,9 @@ def jukebox_control():
         if not index:
             raise MissingParameter("index")
         if offset:
-            args = (int(index), int(offset))
+            args = (read_int(index), read_int(offset))
         else:
-            args = (int(index), 0)
+            args = (read_int(index), 0)
     elif action == "add":
         if not id:
             raise MissingParameter("id")
@@ -65,7 +66,7 @@ def jukebox_control():
         if not index:
             raise MissingParameter("index")
         else:
-            args = (int(index),)
+            args = (read_int(index),)
     elif action == "setGain":
         if not gain:
             raise MissingParameter("gain")

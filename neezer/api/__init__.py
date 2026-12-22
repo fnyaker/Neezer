@@ -16,6 +16,7 @@ from peewee import IntegrityError
 
 from ..db import ClientPrefs, Folder
 from ..managers.user import UserManager
+from ..numparse import read_int
 from ..ratelimit import auth_limiter
 
 from .exceptions import GenericError, Unauthorized, NotFound
@@ -127,7 +128,7 @@ def get_client_prefs():
 def get_entity(cls, param="id"):
     eid = request.values[param]
     if cls == Folder:
-        eid = int(eid)
+        eid = read_int(eid)
     else:
         eid = uuid.UUID(eid)
     return cls[eid]
@@ -139,7 +140,7 @@ def get_entity_id(cls, eid):
         if isinstance(eid, uuid.UUID):
             raise GenericError("Invalid ID")
         try:
-            return int(eid)
+            return read_int(eid)
         except ValueError as e:
             raise GenericError("Invalid ID") from e
     try:
@@ -153,7 +154,7 @@ def get_root_folder(id):
         return None
 
     try:
-        fid = int(id)
+        fid = read_int(id)
     except ValueError as e:
         raise ValueError("Invalid folder ID") from e
 

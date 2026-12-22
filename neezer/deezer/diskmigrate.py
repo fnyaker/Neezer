@@ -236,8 +236,9 @@ def _run(app, job):
         try:
             open_connection(reuse=True)
             job.run()
-        except Exception:
+        except Exception as exc:
             logger.warning("Disk migration crashed", exc_info=True)
+            job.crash(exc)
         finally:
             try:
                 close_connection()

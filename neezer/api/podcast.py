@@ -21,6 +21,7 @@ from flask import current_app, request
 
 from ..db import PodcastChannel, PodcastEpisode
 
+from ..numparse import read_int
 from . import get_entity, api_routing
 from .media import _deezer_for
 from .exceptions import Forbidden, GenericError, MissingParameter, NotFound
@@ -85,7 +86,7 @@ def get_podcasts():
 def get_newest_podcasts():
     # A lower bound too: LIMIT -1 is "everything" on SQLite and an error on
     # PostgreSQL.
-    count = max(1, min(int(request.values.get("count", 20) or 20), 100))
+    count = read_int(request.values.get("count", 20) or 20, 1, 100)
     episodes = (
         PodcastEpisode.select()
         .order_by(
@@ -276,10 +277,11 @@ def download_podcast_episode():
     already read; the first *play* keeps its own synchronous stream
     (``/rest/stream``), because that one serves audio.
     """
-    _provider()
     episode = get_entity(PodcastEpisode)
+    # On disk first: an archived episode needs nothing from Deezer.
     if episode.path and os.path.isfile(episode.path):
         return request.formatter.empty
+    _provider()
     # The same grant as the first play (/rest/stream): a person the grants
     # exclude from Deezer could still make the server fetch with its account.
     provider = _deezer_for("podcasts")
