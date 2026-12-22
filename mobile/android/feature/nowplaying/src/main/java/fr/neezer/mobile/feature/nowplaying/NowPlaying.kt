@@ -568,6 +568,7 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
             Pane.Lyrics -> LyricsSheet(
                 lyrics = lyrics,
                 state = state,
+                onSeek = model::seek,
                 onClose = { NowPlayingState.closePane() },
                 onCard = {
                     // A fresh card on every opening — reset HERE, not on the close,

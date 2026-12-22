@@ -152,7 +152,11 @@ fun PlayerSurface(
                                 color = colors.dim,
                                 modifier = Modifier.padding(horizontal = NzSpacing.l),
                             )
-                            LyricsView(lyricsState, Modifier.weight(1f).padding(horizontal = NzSpacing.l))
+                            LyricsView(
+                                lyricsState,
+                                Modifier.weight(1f).padding(horizontal = NzSpacing.l),
+                                onSeek = model::seek,
+                            )
                         }
                     }
                     Box(Modifier.weight(1f)) {
@@ -769,7 +773,7 @@ private fun SeekRail(state: NowPlayingModel.State, model: NowPlayingModel) {
     }
 
     Row(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().height(NzMinTouchTarget),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
@@ -840,7 +844,7 @@ private fun SeekRail(state: NowPlayingModel.State, model: NowPlayingModel) {
                     .background(colors.tx),
             )
         }
-        Text(nzDuration(duration.toInt()), style = Sillon.type.mono, color = colors.dim)
+        TimeEnd(playedS = played * duration, durationS = duration)
     }
 }
 

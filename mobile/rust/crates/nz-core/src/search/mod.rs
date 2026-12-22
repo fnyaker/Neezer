@@ -668,6 +668,12 @@ impl Core {
         if term.chars().count() < MIN_TRANSCRIPT_TERM || link::playlist_link(term).is_some() {
             return;
         }
+        // A pasted title's link opened something; as a recent search it is only
+        // a line of URL nobody can read.
+        let pasted = crate::links::shared_url(term);
+        if crate::links::is_page_link(pasted.as_deref().unwrap_or(term)) {
+            return;
+        }
         let mut terms = self.recent_searches();
         terms.retain(|kept| !kept.eq_ignore_ascii_case(term));
         terms.insert(0, term.to_owned());
@@ -1597,6 +1603,7 @@ mod lot_tests {
             core.note_search(term);
         }
         core.note_search("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M");
+        core.note_search("Écoute ça : https://www.deezer.com/fr/track/3135556");
         assert_eq!(
             core.recent_searches(),
             ["Moderat", "Justice", "Kavinsky", "daft punk", "Air"],

@@ -67,6 +67,18 @@ test("shortcuts: the plain keys and Ctrl/Cmd+arrows still drive the player", asy
   assert.equal(playerShortcut(key("x")), null);
 });
 
+test("shortcuts: Shift+arrows jump 10 s inside the title, once per press", async () => {
+  const { playerShortcut, seekTarget } = await import("../src/lib/shortcuts.js");
+  assert.equal(playerShortcut(key("ArrowRight", { shiftKey: true })), "seekForward");
+  assert.equal(playerShortcut(key("ArrowLeft", { shiftKey: true })), "seekBack");
+  assert.equal(playerShortcut(key("ArrowRight", { shiftKey: true, repeat: true })), null);
+  assert.equal(playerShortcut(key("ArrowRight", { shiftKey: true, ctrlKey: true })), "skipNext");
+  assert.equal(playerShortcut(key("ArrowRight", { shiftKey: true, altKey: true })), null);
+  assert.equal(seekTarget("seekForward", 30, 200), 40);
+  assert.equal(seekTarget("seekBack", 4, 200), 0);
+  assert.equal(seekTarget("seekForward", 195, 200), 199.75);
+});
+
 test("shortcuts: a key a screen consumed (preventDefault) never reaches the player", async () => {
   const { playerShortcut } = await import("../src/lib/shortcuts.js");
   // The genre studio: « s » skips a candidate, Espace previews it.

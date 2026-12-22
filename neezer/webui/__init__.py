@@ -2312,6 +2312,25 @@ def search():
     # Public API (api.deezer.com): stable, typed, returns playlists + image URLs.
     # None when Deezer is off or unreachable — the local hits still go out.
     dzapi = _dz_api()
+    # A pasted link is not words: it answers with the one thing it names.
+    from . import pastedlink
+
+    try:
+        named = pastedlink.answer(query, dzapi, request.webuser)
+    except pastedlink.TooMany as exc:
+        resp = jsonify({"error": "Trop de liens ouverts. Réessayez dans un instant."})
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(exc.retry_in)
+        return resp
+    if named is not None:
+        try:
+            _attach_local_ids(Album, named.get("albums", []))
+            _attach_local_ids(Artist, named.get("artists", []))
+            _attach_local_ids(Playlist, named.get("playlists", []))
+        except Exception:  # a shortcut is never worth failing the search over
+            logger.debug("Local id lookup failed", exc_info=True)
+        flag_unavailable(named.get("tracks", []))
+        return jsonify({**empty, **named})
     if dzapi is None:
         try:
             artists, albums = _local_search_entities(query, limit)

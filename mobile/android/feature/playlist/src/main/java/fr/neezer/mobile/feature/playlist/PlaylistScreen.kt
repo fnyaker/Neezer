@@ -431,7 +431,6 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
                 onClick = actions.toggleEdit,
                 glyph = if (state.editing) NzGlyph.Check else NzGlyph.Edit,
                 kind = if (state.editing) NzButtonKind.Primary else NzButtonKind.Secondary,
-                enabled = state.manualView || state.editing,
             )
         } else if (actions.toggleFavorite != null) {
             val favorite = state.page?.meta?.isFavorite == true

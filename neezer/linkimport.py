@@ -33,6 +33,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import time
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 # A playlist longer than this is cut (and says so): matching is one search per
@@ -62,14 +63,16 @@ _URL_RE = re.compile(r"(?:https?://|spotify:)[^\s\"'<>]+", re.IGNORECASE)
 
 _DEEZER_HOSTS = {"deezer.com", "www.deezer.com"}
 _DEEZER_SHORT = {"link.deezer.com", "deezer.page.link", "dzr.page.link"}
-_DEEZER_PATH = re.compile(r"\A/(?:[a-z]{2}(?:-[a-z]{2})?/)?(playlist|album)/(\d{1,20})/?\Z", re.I)
+_DEEZER_PATH = re.compile(r"\A/(?:[a-z]{2}(?:-[a-z]{2})?/)?(playlist|album|track)/(\d{1,20})/?\Z", re.I)
+# What a link can OPEN without being a tracklist (``parse_page``).
+_DEEZER_PAGE = re.compile(r"\A/(?:[a-z]{2}(?:-[a-z]{2})?/)?(artist|show)/(\d{1,20})/?\Z", re.I)
 
 _SPOTIFY_HOSTS = {"open.spotify.com", "play.spotify.com"}
 _SPOTIFY_SHORT = {"spotify.link", "spoti.fi"}
 _SPOTIFY_PATH = re.compile(
-    r"\A/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?(?:embed/)?(playlist|album)/([A-Za-z0-9]{22})/?\Z", re.I
+    r"\A/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?(?:embed/)?(playlist|album|track)/([A-Za-z0-9]{22})/?\Z", re.I
 )
-_SPOTIFY_URI = re.compile(r"\Aspotify:(playlist|album):([A-Za-z0-9]{22})\Z", re.I)
+_SPOTIFY_URI = re.compile(r"\Aspotify:(playlist|album|track):([A-Za-z0-9]{22})\Z", re.I)
 
 _YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
 _YOUTUBE_SHORT = {"youtu.be"}
@@ -97,8 +100,9 @@ def find_url(text) -> str | None:
 def parse(text) -> dict | None:
     """``{source, kind, id, …}`` for a link this module can read, else None.
 
-    ``kind`` is "playlist" or "album", or "short" for a short link whose target
-    has to be asked first (``resolve_short``).
+    ``kind`` is "playlist", "album" or "track" (a list of one: what the services'
+    own « Partager » sends most), or "short" for a short link whose target has
+    to be asked first (``resolve_short``).
     """
     url = find_url(text)
     if not url:
@@ -155,6 +159,23 @@ def parse(text) -> dict | None:
     return None
 
 
+def parse_page(text) -> dict | None:
+    """``{source, kind, id}`` for a link that names ONE thing to show: what
+    ``parse`` reads (short links aside, which have to be followed), plus a
+    Deezer artist or show. What the search box answers with that very page."""
+    link = parse(text)
+    if link is not None:
+        return None if link["kind"] == "short" else link
+    try:
+        parts = urlsplit(find_url(text) or "")
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or (parts.hostname or "").lower() not in _DEEZER_HOSTS:
+        return None
+    m = _DEEZER_PAGE.match(parts.path or "/")
+    return {"source": "deezer", "kind": m.group(1).lower(), "id": m.group(2)} if m else None
+
+
 def _safe_path(path: str) -> str:
     """A short link's path, with nothing in it that could steer the request."""
     clean = re.sub(r"[^A-Za-z0-9/_.-]", "", path or "/")
@@ -198,7 +219,7 @@ def resolve_short(session, link: dict, hops: int = 4) -> dict:
         if got["kind"] != "short":
             return got
         url = got["url"]
-    raise LinkError("Ce lien court ne mène à aucune playlist reconnue")
+    raise LinkError("Ce lien court ne mène ni à une playlist, ni à un album, ni à un titre")
 
 
 def _short_cause(exc) -> str:
@@ -208,12 +229,14 @@ def _short_cause(exc) -> str:
 # -- reading ------------------------------------------------------------------------
 
 
-def _read(resp, limit=MAX_PAGE) -> bytes:
+def _read(resp, limit=MAX_PAGE, deadline=None) -> bytes:
     out = bytearray()
     for chunk in resp.iter_content(64 * 1024):
         out += chunk
         if len(out) > limit:
             break
+        if deadline is not None and time.monotonic() > deadline:
+            raise LinkError("La page met trop de temps à arriver")
     return bytes(out)
 
 
@@ -233,18 +256,28 @@ def _host_allowed(url: str, source: str) -> bool:
     return host in known or any(host.endswith("." + base) for base in known)
 
 
-def _get_page(session, url: str, what: str, hops: int = 4) -> str:
+def _get_page(session, url: str, what: str, hops: int = 4, seconds: float | None = None) -> str:
+    """``seconds`` bounds the WHOLE read, redirects and a trickled body included
+    (a socket timeout only bounds the gap between two bytes)."""
+    deadline = None if seconds is None else time.monotonic() + seconds
     source = (parse(url) or {}).get("source")
     current = url
     for _ in range(hops):
         if source is None or not _host_allowed(current, source):
             raise LinkError(f"{what} a redirigé vers un autre service")
+        bound = {}
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise LinkError(f"{what} met trop de temps à répondre")
+            bound["timeout"] = (left, left)
         try:
             resp = session.get(
                 current,
                 headers={"User-Agent": BROWSER_UA, "Accept-Language": "fr,en;q=0.8"},
                 allow_redirects=False,
                 stream=True,
+                **bound,
             )
         except Exception as exc:
             raise LinkError(f"{what} ne répond pas ({_short_cause(exc)})") from exc
@@ -259,7 +292,7 @@ def _get_page(session, url: str, what: str, hops: int = 4) -> str:
                 raise LinkError(f"Playlist introuvable sur {what} (supprimée ou privée ?)")
             if resp.status_code >= 400:
                 raise LinkError(f"{what} a refusé la demande (HTTP {resp.status_code})")
-            return _read(resp).decode("utf-8", "replace")
+            return _read(resp, deadline=deadline).decode("utf-8", "replace")
         finally:
             resp.close()
     raise LinkError(f"{what} redirige trop de fois")
@@ -310,6 +343,8 @@ def read_deezer(api, link: dict) -> dict:
     """Through the public API client (``deezerpy.API``): it pages, and each
     track comes back in the shape the rest of the app already reads (``raw``)."""
     kind, ident = link["kind"], link["id"]
+    if kind == "track":
+        return _read_deezer_track(api, ident)
     try:
         meta = (api.get_album(ident) if kind == "album" else api.get_playlist(ident)) or {}
     except Exception as exc:
@@ -356,14 +391,33 @@ def read_deezer(api, link: dict) -> dict:
     return _result(meta.get("title"), cover, tracks, total)
 
 
-def _deezer_cause(exc) -> str:
+def _read_deezer_track(api, ident) -> dict:
+    try:
+        raw = api.get_track(ident) or {}
+    except Exception as exc:
+        raise LinkError(_deezer_cause(exc, "Titre introuvable sur Deezer")) from exc
+    if not isinstance(raw, dict) or not raw.get("id"):
+        raise LinkError("Titre introuvable sur Deezer")
+    album = raw.get("album") or {}
+    line = entry(
+        raw.get("title") or raw.get("title_short"),
+        [(raw.get("artist") or {}).get("name")],
+        album.get("title"),
+        raw.get("duration"),
+        raw.get("isrc"),
+        raw=raw,
+    )
+    return _result(raw.get("title"), album.get("cover_xl") or album.get("cover_big"), [line])
+
+
+def _deezer_cause(exc, missing="Playlist introuvable sur Deezer (supprimée ou privée ?)") -> str:
     from deezerpy.errors import is_transport_failure
 
     if is_transport_failure(exc):
         return "Deezer est injoignable"
     text = str(exc)
     if "DataException" in type(exc).__name__ or "no data" in text.lower():
-        return "Playlist introuvable sur Deezer (supprimée ou privée ?)"
+        return missing
     return f"Deezer n'a pas répondu ({type(exc).__name__})"
 
 
@@ -374,11 +428,11 @@ _NEXT_DATA = re.compile(
 )
 
 
-def read_spotify(session, link: dict) -> dict:
+def read_spotify(session, link: dict, seconds: float | None = None) -> dict:
     """The embed player's page: it carries the whole tracklist as JSON, with no
     token and no account (the Web API needs both since 2024)."""
     url = f"https://open.spotify.com/embed/{link['kind']}/{link['id']}"
-    return parse_spotify(_get_page(session, url, "Spotify"))
+    return parse_spotify(_get_page(session, url, "Spotify", seconds=seconds))
 
 
 def parse_spotify(page: str) -> dict:
@@ -390,6 +444,11 @@ def parse_spotify(page: str) -> dict:
     except ValueError as exc:
         raise LinkError("Page Spotify illisible (JSON invalide)") from exc
     entity = _dig(data, "props", "pageProps", "state", "data", "entity")
+    if isinstance(entity, dict) and entity.get("type") == "track":
+        artists = [a.get("name") for a in entity.get("artists") or [] if isinstance(a, dict)]
+        name = entity.get("name") or entity.get("title")
+        line = entry(name, artists, None, round((entity.get("duration") or 0) / 1000), None)
+        return _result(name, _spotify_cover(entity), [line])
     if not isinstance(entity, dict):
         entity = _find_dict(data, lambda d: isinstance(d.get("trackList"), list))
     if not isinstance(entity, dict) or not isinstance(entity.get("trackList"), list):
@@ -404,7 +463,10 @@ def parse_spotify(page: str) -> dict:
         tracks.append(
             entry(t.get("title"), artists, None, round((t.get("duration") or 0) / 1000), None)
         )
-    cover = None
+    return _result(entity.get("name") or entity.get("title"), _spotify_cover(entity), tracks)
+
+
+def _spotify_cover(entity) -> str | None:
     sources = _dig(entity, "coverArt", "sources") or _dig(entity, "visualIdentity", "image") or []
     if isinstance(sources, list):
         best = max(
@@ -412,8 +474,8 @@ def parse_spotify(page: str) -> dict:
             key=lambda s: s.get("width") or s.get("maxWidth") or 0,
             default=None,
         )
-        cover = best.get("url") if best else None
-    return _result(entity.get("name") or entity.get("title"), cover, tracks)
+        return best.get("url") if best else None
+    return None
 
 
 # YouTube ---------------------------------------------------------------------------

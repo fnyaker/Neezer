@@ -221,9 +221,17 @@ async function makePage(theme, sleeve, viewport) {
     }
     return r.abort();
   });
-  await ctx.route(/^https?:\/\/[^/]+\/api\/stream\//, (r) =>
-    r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
-  );
+  // An ARCHIVED title, ranges included: a tap on a line has to land where the
+  // line is sung, and an element that cannot seek only chases it.
+  await ctx.route(/^https?:\/\/[^/]+\/api\/stream\//, (r) => {
+    const m = /^bytes=(\d+)-(\d*)/.exec(r.request().headers().range || "");
+    const headers = { "Content-Type": "audio/wav", "Accept-Ranges": "bytes" };
+    if (!m) return r.fulfill({ status: 200, body: WAV, headers });
+    const from = Number(m[1]);
+    const to = m[2] ? Number(m[2]) : WAV.length - 1;
+    headers["Content-Range"] = `bytes ${from}-${to}/${WAV.length}`;
+    return r.fulfill({ status: 206, body: WAV.subarray(from, to + 1), headers });
+  });
   await ctx.route(/^https?:\/\/[^/]+\/api\/lyrics\//, (r) =>
     r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ lyrics: { synced: SYNCED } }) })
   );
@@ -399,6 +407,56 @@ for (const [theme, sleeve] of CASES) {
   );
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   check(overflow <= 0, "phone: no sideways overflow", `${overflow}px`);
+  // A tap on a line plays from it (line 10 is at 0:32 of the 60 s fixture),
+  // and that line is the one lit, at once — not at the next timeupdate.
+  await page.locator(".lyrics-view .synced li").nth(10).locator("button.ln").click();
+  const lit = await page
+    .waitForFunction(
+      () => {
+        const li = [...document.querySelectorAll(".lyrics-view .synced li")];
+        return li.findIndex((x) => x.classList.contains("active")) === 10;
+      },
+      null,
+      { timeout: 3000 }
+    )
+    .then(() => true, () => false);
+  const active = await page.locator(".lyrics-view .synced li").evaluateAll((li) =>
+    li.findIndex((x) => x.classList.contains("active"))
+  );
+  check(lit, "phone: a tap on a line plays from it and lights it", `line ${active} lit`);
+  await page.waitForTimeout(1500);
+  const held = await page.locator(".lyrics-view .synced li").evaluateAll((li) =>
+    li.findIndex((x) => x.classList.contains("active"))
+  );
+  check(held === 10, "phone: and the audio is really there, a second and a half later", `line ${held} lit`);
+  // Reading ahead by hand is not fought: on a short screen, the next line lights
+  // without pulling the words back from under the finger.
+  await page.setViewportSize({ width: 390, height: 480 });
+  const words = page.locator(".lyrics-view .lyrics");
+  await words.hover();
+  await words.evaluate((el) => (el.scrollTop = 0));
+  await page.mouse.wheel(0, 40);
+  await page.waitForTimeout(300);
+  const before = await words.evaluate((el) => el.scrollTop);
+  const litAt = () =>
+    page.locator(".lyrics-view .synced li").evaluateAll((li) => li.findIndex((x) => x.classList.contains("active")));
+  const from = await litAt();
+  await page.waitForFunction(
+    (n) => [...document.querySelectorAll(".lyrics-view .synced li")].findIndex((x) => x.classList.contains("active")) > n,
+    from,
+    { timeout: 6000 }
+  );
+  await page.waitForTimeout(500);
+  const after = await words.evaluate((el) => el.scrollTop);
+  check(Math.abs(after - before) < 30, "phone: a line lit while reading by hand does not move the words", `${Math.round(before)} → ${Math.round(after)} px`);
+  await page.waitForFunction(
+    (top) => document.querySelector(".lyrics-view .lyrics").scrollTop > top + 60,
+    after,
+    { timeout: 12000 }
+  ).then(
+    () => check(true, "phone: and the words follow the voice again after it"),
+    () => check(false, "phone: and the words follow the voice again after it")
+  );
   if (SHOTS) {
     await page.waitForTimeout(600);
     await page.screenshot({ path: join(SHOTS, "lyrics-phone-390x844.jpg"), type: "jpeg", quality: 86 });

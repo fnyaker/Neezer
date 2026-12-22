@@ -58,9 +58,10 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         PlaylistPlayerHolder.api()?.let(::NZPlaylistPlayer) ?: NoPlaylistPlayer
     }
     val sharer: PlaylistSharer = remember(context) { AndroidSharer(context) }
+    val orders: PlaylistOrders = remember(context) { SharedPlaylistOrders(context) }
     val scope = rememberCoroutineScope()
     val model = remember(service, player, sharer, scope) {
-        service?.let { PlaylistModel(it, player, sharer, scope) }
+        service?.let { PlaylistModel(it, player, sharer, scope, orders = orders) }
     }
 
     if (model == null) {

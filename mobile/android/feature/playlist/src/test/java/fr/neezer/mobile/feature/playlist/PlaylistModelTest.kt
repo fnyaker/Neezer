@@ -50,6 +50,13 @@ class PlaylistModelTest {
         val sharer = FakeSharer()
         val toasts = mutableListOf<String>()
         var retryValue: (() -> Unit)? = null
+        val orders = object : PlaylistOrders {
+            val kept = mutableMapOf<String, Pair<PlaylistSort, Boolean>>()
+            override fun read(id: String) = kept[id] ?: super.read(id)
+            override fun save(id: String, sort: PlaylistSort, descending: Boolean) {
+                kept[id] = sort to descending
+            }
+        }
 
         val model = PlaylistModel(
             service = service,
@@ -62,6 +69,7 @@ class PlaylistModelTest {
                 retryValue = retry
             },
             writeScope = writes,
+            orders = orders,
             changedElsewhere = { 0L },
         )
 
@@ -222,7 +230,7 @@ class PlaylistModelTest {
 
     /** The drag mode only exists in the natural order: reversed, « Retirer » would cut another row. */
     @Test
-    fun the_edit_mode_is_refused_in_descending_order_and_left_when_it_flips() = runTest {
+    fun the_edit_mode_goes_back_to_the_natural_order_and_is_left_when_it_flips() = runTest {
         val harness = harness()
         val model = harness.model
         model.start("pl-1")
@@ -230,14 +238,62 @@ class PlaylistModelTest {
         model.toggleDirection()
         advanceUntilIdle()
         model.toggleEdit()
-        assertFalse(model.state.value.editing)
+        assertFalse("no handle before the rows are in their order", model.state.value.editing)
+        advanceUntilIdle()
+        assertTrue(model.state.value.editing)
+        assertTrue(model.state.value.manualView)
+        assertEquals("Titre 0", model.state.value.rows!!.source.window(0, 1).first().title)
 
         model.toggleDirection()
-        advanceUntilIdle()
-        model.toggleEdit()
-        assertTrue(model.state.value.editing)
-        model.toggleDirection()
         assertFalse(model.state.value.editing)
+    }
+
+    /** « Modifier » from a sorted view: the playlist's order to drag in, the sorted view back after. */
+    @Test
+    fun editing_a_sorted_list_gives_its_view_back() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.chooseSort(PlaylistSort.Title)
+        model.toggleDirection()
+        model.onQuery("titre 1")
+        advanceUntilIdle()
+
+        model.toggleEdit()
+        advanceUntilIdle()
+        assertTrue(model.state.value.editing)
+        assertEquals("the whole list, to drag in", 4_000, model.state.value.trackCount)
+        model.move(0, 1)
+        advanceUntilIdle()
+
+        model.toggleEdit()
+        advanceUntilIdle()
+        val state = model.state.value
+        assertFalse(state.editing)
+        assertEquals(PlaylistSort.Title to true, state.sort to state.descending)
+        assertEquals("the move was sent", 1, harness.service.orderSaves)
+        assertEquals("the choice kept is the person's, not the edit's", PlaylistSort.Title to true, harness.orders.read("pl-1"))
+    }
+
+    /** A sort is that playlist's own, and comes back with it; the search does not. */
+    @Test
+    fun each_playlist_comes_back_in_its_order() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.chooseSort(PlaylistSort.Artist)
+        model.onQuery("titre 1")
+        advanceUntilIdle()
+
+        model.start("pl-2")
+        advanceUntilIdle()
+        assertEquals(PlaylistSort.Position, model.state.value.sort)
+        model.start("pl-1")
+        advanceUntilIdle()
+        assertEquals(PlaylistSort.Artist, model.state.value.sort)
+        assertEquals("", model.state.value.query)
     }
 
     /** A failed removal puts the row back (the core's undo) and offers « Réessayer ». */

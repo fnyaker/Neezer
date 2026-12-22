@@ -395,6 +395,19 @@ class LibraryModelTest {
             favoriteSort = sort
             favoriteDescending = descending
         }
+
+        val leaves = mutableMapOf<LibraryLeaf, Pair<FavoriteSort, Boolean>>()
+        override fun leafSort(leaf: LibraryLeaf) = leaves[leaf] ?: (FavoriteSort.Position to false)
+        override fun saveLeafSort(leaf: LibraryLeaf, sort: FavoriteSort, descending: Boolean) {
+            leaves[leaf] = sort to descending
+        }
+
+        override var artistSort: ArtistSort = ArtistSort.Plays
+            private set
+
+        override fun saveArtistSort(sort: ArtistSort) {
+            artistSort = sort
+        }
     }
 
     private class Harness(
@@ -960,6 +973,23 @@ class LibraryModelTest {
         )
         assertEquals(FavoriteSort.Album, prefs.favoriteSort)
         assertTrue(prefs.favoriteDescending)
+    }
+
+    /** « Mes fichiers », « Téléchargés » et les artistes reviennent dans leur ordre ; la recherche, jamais. */
+    @Test
+    fun everyListComesBackInItsOwnOrder() {
+        val prefs = FakePrefs()
+        val first = Harness(prefs = prefs).loaded()
+        first.model.sortLeaf(LibraryLeaf.Local, FavoriteSort.Title)
+        first.model.reverseLeaf(LibraryLeaf.Local)
+        first.model.filterLeaf(LibraryLeaf.Local, "nuit")
+        first.model.sortLeaf(LibraryLeaf.Downloaded, FavoriteSort.Added)
+        first.model.sortArtists(ArtistSort.Name)
+
+        val again = Harness(prefs = prefs).state
+        assertEquals(TrackTools(sort = FavoriteSort.Title, descending = true), again.toolsOf(LibraryLeaf.Local))
+        assertEquals(TrackTools(sort = FavoriteSort.Added), again.toolsOf(LibraryLeaf.Downloaded))
+        assertEquals(ArtistSort.Name, again.artistSort)
     }
 
     /**

@@ -10,6 +10,7 @@ import os
 import shutil
 import struct
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -398,6 +399,134 @@ class WebUITestCase(unittest.TestCase):
         self.assertEqual(data["playlists"][0]["title"], "P")
         # public API returns ready-to-use image URLs
         self.assertTrue(data["albums"][0]["cover"].startswith("https://"))
+
+    def test_search_answers_a_pasted_link_with_what_it_names(self):
+        self._login()
+
+        def ask(q):
+            return self.client.get("/api/search", query_string={"q": q}).get_json()
+
+        with mock.patch.object(MockApi, "get_track", lambda s, i: api_track(int(i)), create=True), mock.patch.object(
+            MockApi, "search", side_effect=AssertionError("a link is not words")
+        ):
+            data = ask("Écoute ça : https://www.deezer.com/fr/track/7?utm_source=x")
+            self.assertEqual([t["deezer_id"] for t in data["tracks"]], ["7"])
+            self.assertEqual((data["albums"], data["artists"], data["playlists"]), ([], [], []))
+            self.assertEqual([a["deezer_id"] for a in ask("https://www.deezer.com/artist/9")["artists"]], ["9"])
+        # Gone, or Deezer not answering: nothing found, never a failed search.
+        with mock.patch.object(MockApi, "get_track", side_effect=RuntimeError("no data"), create=True):
+            rv = self.client.get("/api/search", query_string={"q": "https://www.deezer.com/track/8"})
+            self.assertEqual((rv.status_code, rv.get_json()["tracks"]), (200, []))
+
+    SPOTIFY = "https://open.spotify.com/intl-fr/track/%s?si=abc"
+
+    def _pasted(self):
+        """The pasted-link module with nothing read, and left that way."""
+        from neezer.webui import pastedlink
+
+        def clean():
+            for read in list(pastedlink._reads.values()):
+                read.result(timeout=10)
+            pastedlink._lines.clear()
+            pastedlink._limiter.clear()
+
+        clean()
+        self.addCleanup(clean)
+        return pastedlink
+
+    def _ask(self, ident, route="/api/search"):
+        return self.client.get(route, query_string={"q": self.SPOTIFY % ident})
+
+    def test_search_finds_the_title_of_a_spotify_link(self):
+        from neezer import linkimport
+
+        self._login()
+        self._pasted()
+        hit = dict(api_track(5), title="Cut To The Feeling", duration=208, artist={"id": 3, "name": "Carly Rae Jepsen"})
+        page = {"tracks": [linkimport.entry("Cut To The Feeling", ["Carly Rae Jepsen"], None, 208)]}
+        with mock.patch.object(linkimport, "read_spotify", return_value=page) as read, mock.patch.object(
+            MockApi, "search", lambda s, q, limit=25, **kw: {"data": [api_track(1), hit]}
+        ):
+            for _ in range(2):
+                data = self._ask("11dFghVXANMlKmJXsNCbNl").get_json()
+                self.assertEqual([t["deezer_id"] for t in data["tracks"]], ["5"])
+            self.assertEqual(read.call_count, 1, "the same link costs one page")
+            # The YouTube fallback searches the title's words, never the URL's.
+            with mock.patch("neezer.deezer.youtube.search", return_value=[]) as yt, mock.patch(
+                "neezer.webui.youtube.enabled", return_value=True
+            ):
+                self.assertEqual(self._ask("11dFghVXANMlKmJXsNCbNl", "/api/youtube/search").status_code, 200)
+            self.assertEqual(yt.call_args[0][0], "Carly Rae Jepsen Cut To The Feeling")
+            self.assertEqual(read.call_count, 1)
+
+    def test_a_spotify_failure_is_an_empty_answer_and_not_asked_again_at_once(self):
+        from neezer import linkimport
+
+        self._login()
+        pasted = self._pasted()
+        with mock.patch.object(
+            linkimport, "read_spotify", side_effect=linkimport.LinkError("Spotify ne répond pas")
+        ) as read:
+            for _ in range(3):
+                rv = self._ask("1" * 22)
+                self.assertEqual((rv.status_code, rv.get_json()["tracks"]), (200, []))
+            self.assertEqual(read.call_count, 1)
+            with mock.patch.object(pasted.time, "monotonic", return_value=time.monotonic() + pasted.FAILED_S + 1):
+                self._ask("1" * 22)
+            self.assertEqual(read.call_count, 2, "a failure is not a verdict")
+
+    def test_a_slow_spotify_is_waited_for_once_and_briefly(self):
+        from neezer import linkimport
+
+        self._login()
+        pasted = self._pasted()
+        release, page = threading.Event(), {"tracks": [linkimport.entry("Artist 1 song", ["Artist"], None, 200)]}
+        self.addCleanup(release.set)
+
+        def slow(session, link, seconds=None):
+            release.wait(10)
+            return page
+
+        with mock.patch.object(linkimport, "read_spotify", side_effect=slow) as read, mock.patch.object(
+            pasted, "WAIT_S", 0.05
+        ):
+            # Never released while these are answered: the search does not wait
+            # for the page, and a second one does not wait or read at all.
+            for _ in range(3):
+                self.assertEqual(self._ask("2" * 22).get_json()["tracks"], [])
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(len(pasted._reads), 1)
+            # The readers are all busy: one more link is answered, not queued.
+            for n in "345":
+                self._ask(n * 22)
+            self.assertEqual(len(pasted._reads), pasted.READERS)
+            self.assertEqual(self._ask("6" * 22).status_code, 200)
+            self.assertEqual(read.call_count, pasted.READERS)
+            # Words are searched as ever meanwhile.
+            self.assertTrue(self.client.get("/api/search?q=foo").get_json()["tracks"])
+            reads = list(pasted._reads.values())
+            release.set()
+            for r in reads:
+                r.result(timeout=10)
+        self.assertEqual(pasted._lines["2" * 22][0]["title"], "Artist 1 song", "the late page serves the next search")
+        self.assertEqual(pasted._reads, {})
+
+    def test_one_account_cannot_hammer_spotify(self):
+        from neezer import linkimport
+
+        self._login()
+        pasted = self._pasted()
+        with mock.patch.object(
+            linkimport, "read_spotify", side_effect=linkimport.LinkError("non")
+        ) as read, mock.patch("neezer.webui.youtube.enabled", return_value=True):
+            for n in range(pasted.PER_MINUTE):
+                self.assertEqual(self._ask(f"{n:022d}").status_code, 200)
+            for route in ("/api/search", "/api/youtube/search"):
+                rv = self._ask("x" * 22, route)
+                self.assertEqual(rv.status_code, 429)
+                self.assertGreater(int(rv.headers["Retry-After"]), 0)
+            self.assertEqual(read.call_count, pasted.PER_MINUTE)
+            self.assertEqual(self._ask(f"{0:022d}").status_code, 200, "what is known costs nothing")
 
     def test_artist_page(self):
         self._login()

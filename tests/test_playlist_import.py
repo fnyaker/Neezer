@@ -131,6 +131,9 @@ class ParseTestCase(unittest.TestCase):
             "https://www.deezer.com/fr/playlist/1479458365": ("deezer", "playlist", "1479458365"),
             "https://deezer.com/playlist/908622995?utm_source=x": ("deezer", "playlist", "908622995"),
             "https://www.deezer.com/en/album/302127": ("deezer", "album", "302127"),
+            "https://www.deezer.com/fr/track/3135556": ("deezer", "track", "3135556"),
+            f"https://open.spotify.com/intl-fr/track/{SPOTIFY_ID}?si=x": ("spotify", "track", SPOTIFY_ID),
+            f"spotify:track:{SPOTIFY_ID}": ("spotify", "track", SPOTIFY_ID),
             f"https://open.spotify.com/playlist/{SPOTIFY_ID}?si=abc": ("spotify", "playlist", SPOTIFY_ID),
             f"https://open.spotify.com/intl-fr/playlist/{SPOTIFY_ID}": ("spotify", "playlist", SPOTIFY_ID),
             f"https://open.spotify.com/embed/album/{SPOTIFY_ID}": ("spotify", "album", SPOTIFY_ID),
@@ -166,7 +169,8 @@ class ParseTestCase(unittest.TestCase):
             "https://example.com/playlist/123",
             "https://deezer.com.evil.example/playlist/123",
             "https://evil.example/?u=https://www.deezer.com/playlist/1",
-            "https://www.deezer.com/fr/track/1",
+            "https://www.deezer.com/fr/artist/1",
+            "https://open.spotify.com/artist/" + SPOTIFY_ID,
             "https://www.deezer.com/fr/playlist/../../admin",
             "javascript:alert(1)//open.spotify.com/playlist/" + SPOTIFY_ID,
             "ftp://open.spotify.com/playlist/" + SPOTIFY_ID,
@@ -175,6 +179,25 @@ class ParseTestCase(unittest.TestCase):
             "https://music.apple.com/fr/song/x/1",
         ):
             self.assertIsNone(linkimport.parse(text), text)
+
+    def test_a_page_is_one_thing_to_open(self):
+        for url, want in {
+            "https://www.deezer.com/fr/artist/27": ("deezer", "artist", "27"),
+            "Écoute : https://www.deezer.com/show/1235862).": ("deezer", "show", "1235862"),
+            "https://www.deezer.com/track/1?utm=x": ("deezer", "track", "1"),
+        }.items():
+            got = linkimport.parse_page(url)
+            self.assertEqual((got["source"], got["kind"], got["id"]), want, url)
+        for text in (
+            "",
+            "daft punk",
+            "https://link.deezer.com/s/30ZYvQ8bhbuX0Cq2kIgDh",  # has to be followed first
+            "https://deezer.com.evil.example/artist/27",
+            "https://www.deezer.com/artist/27/../../x",
+            "ftp://www.deezer.com/artist/27",
+            "http://[bad",
+        ):
+            self.assertIsNone(linkimport.parse_page(text), text)
 
     def test_a_short_link_path_cannot_steer_the_request(self):
         got = linkimport.parse("https://link.deezer.com/s/a%2F..%2F@evil?x=1#y")
@@ -270,6 +293,63 @@ class ReadersTestCase(unittest.TestCase):
         self.assertEqual([t["title"] for t in got["tracks"]], ["Alors on danse", "Bella"])
         self.assertEqual(got["tracks"][1]["artists"], ["Maître Gims", "Vianney"])
         self.assertEqual(got["tracks"][1]["duration"], 230)  # 230.5 s, rounded to even
+
+    def test_a_shared_title_is_a_list_of_one(self):
+        """What « Partager » on a title sends: it used to end on an error."""
+
+        class Api:
+            def get_track(self, ident):
+                return {"id": int(ident), "title": "Harder", "duration": 224, "isrc": "GBDUW0000059",
+                        "artist": {"id": 27, "name": "Daft Punk"},
+                        "album": {"id": 302127, "title": "Discovery", "cover_big": "https://img/c.jpg"}}
+
+        s = FakeSession(
+            {"https://link.deezer.com/s/abc": FakeResponse(302, "https://www.deezer.com/track/3135556?h=1")}
+        )
+        link = linkimport.resolve_short(s, linkimport.parse("https://link.deezer.com/s/abc"))
+        got = linkimport.read_deezer(Api(), link)
+        self.assertEqual((got["name"], got["total"], got["truncated"]), ("Harder", 1, False))
+        self.assertEqual(got["tracks"][0]["artists"], ["Daft Punk"])
+        self.assertEqual(got["tracks"][0]["raw"]["id"], 3135556)
+
+    def test_spotify_track_page(self):
+        # The shape the embed page of a title really has (read on 2026-12-21):
+        # no trackList, the artists as objects.
+        entity = {"type": "track", "name": "Cut To The Feeling", "title": "Cut To The Feeling",
+                  "artists": [{"name": "Carly Rae Jepsen", "uri": "spotify:artist:x"}], "duration": 207946,
+                  "visualIdentity": {"image": [{"url": "https://i.scdn.co/image/big", "maxWidth": 640}]}}
+        page = ('<script id="__NEXT_DATA__" type="application/json">'
+                + json.dumps({"props": {"pageProps": {"state": {"data": {"entity": entity}}}}}) + "</script>")
+        got = linkimport.parse_spotify(page)
+        self.assertEqual(got["cover"], "https://i.scdn.co/image/big")
+        self.assertEqual(
+            [(t["title"], t["artists"], t["duration"]) for t in got["tracks"]],
+            [("Cut To The Feeling", ["Carly Rae Jepsen"], 208)],
+        )
+
+    def test_a_trickled_page_ends_at_its_deadline(self):
+        """A socket timeout never fires on a page sent byte by byte."""
+        now = [0.0]
+
+        class Trickle(FakeResponse):
+            def iter_content(self, size):
+                while True:
+                    now[0] += 1.0
+                    yield b"x"
+
+        asked = {}
+
+        class Session(FakeSession):
+            def get(self, url, timeout=None, **kw):
+                asked["timeout"] = timeout
+                return Trickle()
+
+        link = linkimport.parse(f"https://open.spotify.com/track/{SPOTIFY_ID}")
+        with mock.patch.object(linkimport.time, "monotonic", lambda: now[0]):
+            with self.assertRaises(linkimport.LinkError):
+                linkimport.read_spotify(Session({}), link, seconds=8)
+        self.assertEqual(asked["timeout"], (8, 8))
+        self.assertLessEqual(now[0], 9)
 
     def test_spotify_page_without_data_is_an_error(self):
         with self.assertRaises(linkimport.LinkError):

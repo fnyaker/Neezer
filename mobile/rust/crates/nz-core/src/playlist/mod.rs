@@ -2595,6 +2595,53 @@ mod tests {
         assert_eq!(rows[0].title, "Titre 0", "the removed row is back first");
     }
 
+    /// The list a screen draws keeps the LAST sort it was given: clearing the
+    /// search does not undo it, only asking for the natural order does. The
+    /// native page skipped that call for « Ordre d'origine », so the rows stayed
+    /// sorted while « Modifier » sent their visible indexes: the server moved and
+    /// removed other titles than the ones under the finger.
+    #[tokio::test]
+    async fn after_a_sort_the_natural_order_is_asked_for_before_an_edit() {
+        use crate::lists::{List, SortKey};
+
+        let server = PlaylistServer::start(6);
+        let core = server.core("sort-then-edit").await;
+        let page = core.playlist(server.id()).await.expect("the page");
+        let list = List::new(Vec::clone(&page.rows));
+        let shown = |at: u32| list.window(at, 1)[0].id.clone();
+
+        list.sort(SortKey::Title, true);
+        assert_eq!(shown(0), "t5");
+        // What the page did: the search cleared, no sort asked for.
+        list.filter("");
+        assert_eq!(shown(0), "t5", "still sorted under « Ordre d'origine »");
+        assert_ne!(
+            shown(0),
+            core.playlist_rows(server.id()).expect("open")[0].id,
+            "so index 0 is another title for the server"
+        );
+
+        // What it does now.
+        list.sort(SortKey::Position, false);
+        let (dragged, removed) = (shown(0), shown(3));
+        core.playlist_move(server.id(), 0, 2).expect("the move");
+        core.playlist_save_order(server.id()).await.expect("saved");
+        assert_eq!(server.last_body()["tracks"][2], dragged.as_str());
+        assert_eq!(server.order(), ["t1", "t2", "t0", "t3", "t4", "t5"]);
+
+        core.playlist_cut(server.id(), &[3]).expect("cut");
+        core.playlist_save_cut(server.id(), &[3])
+            .await
+            .expect("saved");
+        assert_eq!(server.last_body()["indexes"][0], 3);
+        assert_eq!(removed, "t3");
+        assert_eq!(
+            server.order(),
+            ["t1", "t2", "t0", "t4", "t5"],
+            "the title under the finger is the one gone"
+        );
+    }
+
     /// Renaming is optimistic, version-guarded, and refuses what the server would
     /// refuse before spending a request (`#saveMeta`'s 400).
     #[tokio::test]

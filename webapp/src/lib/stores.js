@@ -54,6 +54,8 @@ function persisted(key, initial, personal = false) {
 // -- UI panels --------------------------------------------------------------
 
 export const nowPlayingOpen = persisted("ui.nowPlaying", false);
+// The end of every progress bar: the title's length, or what is left of it.
+export const timeLeft = persisted("ui.timeLeft", false);
 export const sidebarOpen = writable(false); // mobile drawer
 export const immersiveOpen = writable(false); // full-screen now-playing view
 // The full-screen player is COVERING the screen: true from its `introend` to

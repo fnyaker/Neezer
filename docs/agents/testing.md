@@ -384,3 +384,9 @@ browser's did. So a parity claim is a CONTRACT:
 - **A cold contract clears the browser cache first**: CDP `Network.clearBrowserCache` before
   recording (`actions/search.mjs`); otherwise every line carries `If-None-Match` from the boot
   while a fresh device has none (nz-api validators live in memory).
+
+## A fake of a core list keeps its sort, as the core does (2026-12-21)
+
+`nz_core::lists` applies the last sort again on every filter. The Kotlin `FakeRows` did not, and hid
+that « Ordre d'origine » never reached the core: the rows stayed sorted while edit mode sent their
+indexes. A fake answers as the real object does, or the reset it hides ships.

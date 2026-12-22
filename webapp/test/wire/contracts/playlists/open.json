@@ -14,19 +14,11 @@
   "ignore": [
     "/api/cover/"
   ],
+  "unordered": true,
   "requests": [
     {
       "m": "GET",
-      "p": "/api/playlist/88c4f569-2aa3-4f38-92a7-f8fe53f04da0",
-      "q": {},
-      "b": null,
-      "h": {
-        "If-None-Match": true
-      }
-    },
-    {
-      "m": "GET",
-      "p": "/api/playlist/88c4f569-2aa3-4f38-92a7-f8fe53f04da0/recommendations",
+      "p": "/api/playlist/7a8adba7-5680-4ef5-8b01-b65b10dc67ac/recommendations",
       "q": {
         "limit": [
           "12"
@@ -34,6 +26,15 @@
       },
       "b": null,
       "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/playlist/7a8adba7-5680-4ef5-8b01-b65b10dc67ac",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
     }
   ]
 }

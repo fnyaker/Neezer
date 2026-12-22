@@ -7,6 +7,7 @@
   import { onDestroy } from "svelte";
   import { SORTS, createProjector } from "../lib/tracklist.js";
   import { animate, DUR, EASE_CSS } from "../lib/motion.js";
+  import { readSort, saveSort } from "../lib/listsort.js";
 
   export let tracks = [];
   export let context = null;
@@ -14,10 +15,14 @@
   export let showAlbum = true;
   export let showCover = true;
   export let downloadable = true;
+  /** The name this list's order is remembered under ("" : not remembered). */
+  export let remember = "";
 
   let query = "";
-  let sort = "default";
-  let dir = 1; // 1 = ascending, -1 = descending
+  const kept = remember ? readSort(remember, SORTS.map((s) => s.key)) : { sort: "default", dir: 1 };
+  let sort = kept.sort;
+  let dir = kept.dir; // 1 = ascending, -1 = descending
+  $: if (remember) saveSort(remember, sort, dir);
   let dlBusy = false;
 
   // Search and sort run on the app core's index (lib/tracklist.js): built

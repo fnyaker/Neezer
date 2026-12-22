@@ -22,7 +22,7 @@
   import ExplorerStyles from "../components/ExplorerStyles.svelte";
   import { fallbackSources, mainSource, iconOf } from "../lib/sources.js";
   import { access } from "../lib/access.js";
-  import { playlistLink, importRoute } from "../lib/linkimport.js";
+  import { playlistLink, pageLink, importRoute } from "../lib/linkimport.js";
   import { entityRef } from "../lib/entity.js";
   import { compactNumber } from "../lib/format.js";
   import { topResult, mixPodcasts, rankSearchResults, wideResults } from "../lib/searchrank.js";
@@ -163,7 +163,7 @@
   let recent = readRecent();
   function noteSearch(term) {
     const t = String(term || "").trim();
-    if (t.length < 2 || playlistLink(t) || videoLink(t)) return;
+    if (t.length < 2 || playlistLink(t) || pageLink(t) || videoLink(t)) return;
     const next = [t, ...recent.filter((x) => x.toLowerCase() !== t.toLowerCase())].slice(0, RECENT_MAX);
     recent = next;
     try {

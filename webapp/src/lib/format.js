@@ -11,6 +11,13 @@ export function duration(sec) {
   return m + ":" + String(s).padStart(2, "0");
 }
 
+/** The right end of a progress bar: the length, or `-m:ss` still to go. Whole
+ *  seconds on both sides, so the two ends of the bar always add up. */
+export function timeEnd(played, total, left) {
+  if (!left || !(total > 0)) return duration(total);
+  return "-" + duration(Math.floor(total) - Math.floor(played || 0));
+}
+
 // The credited artists of a track, normalized to [{id, deezer_id, name, role}].
 //
 // `artists` is what the API sends for every track shape, but a track can reach

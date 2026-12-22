@@ -52,6 +52,7 @@
   import { duration as fmtDuration, artistLine, isLocalId } from "../lib/format.js";
   import { carAvailable, carPin } from "../lib/car.js";
   import { SORTS, createProjector } from "../lib/tracklist.js";
+  import { readSort, saveSort } from "../lib/listsort.js";
   import { reconcilePayload } from "../lib/reconcile.js";
   import { createLedger, refusalPlan } from "../lib/playlistledger.js";
   import { grooveTint, initialsOf } from "../lib/sillon.js";
@@ -88,16 +89,25 @@
   let plQuery = "";
   let plDir = 1;
   const PL_SORTS = SORTS;
+  // Each playlist comes back in the order it was last read in (lib/listsort.js).
+  // Only the person's own choice is kept, never the detour « Modifier » makes.
+  const sortKeys = SORTS.map((s) => s.key);
+  let beforeEdit = null; // the sorted view « Modifier » left, given back after
+  function sortChosen() {
+    beforeEdit = null;
+    saveSort("pl:" + id, plSort, plDir);
+  }
+  // BEFORE what reads the sort: `load` restores this playlist's own, and a `$:`
+  // that already ran in the same pass is not run again for it.
+  $: if (params.id && params.id !== id) {
+    id = params.id;
+    load(id);
+  }
   $: manualView = plSort === "default" && !plQuery.trim();
   // The same index as every other list (lib/tracklist.js).
   const projectTracks = createProjector();
   onDestroy(() => projectTracks.free());
   $: sortedTracks = projectTracks(data?.tracks || [], plSort, plDir, plQuery);
-
-  $: if (params.id && params.id !== id) {
-    id = params.id;
-    load(id);
-  }
 
   $: editable = !!data?.playlist?.editable && CAN_KEEP;
   $: canManage = !!data?.playlist?.can_manage && CAN_KEEP;
@@ -444,9 +454,11 @@
     editing = false;
     editingMeta = false;
     showAdd = false;
-    plSort = "default";
+    const kept = readSort("pl:" + plId, sortKeys);
+    plSort = kept.sort;
+    plDir = kept.dir;
     plQuery = "";
-    plDir = 1;
+    beforeEdit = null;
     recs = [];
     recsFor = null;
     recsState = "idle";
@@ -727,6 +739,18 @@
 
   function toggleEditing() {
     if (!editable) return;
+    if (!editing) {
+      // Dragging is in the playlist's own order: go there, keep the way back.
+      beforeEdit = manualView ? null : { sort: plSort, dir: plDir };
+      if (beforeEdit) {
+        plSort = "default";
+        plDir = 1;
+        plQuery = "";
+      }
+    } else if (beforeEdit) {
+      ({ sort: plSort, dir: plDir } = beforeEdit);
+      beforeEdit = null;
+    }
     editing = !editing;
     // Leaving edit mode is the moment the person is done choosing an order:
     // if a co-editor moved the list meanwhile, load it now.
@@ -1053,8 +1077,7 @@
           class:btn-primary={editing}
           class:btn-ghost={!editing}
           class:on={editing} aria-pressed={editing}
-          disabled={!manualView || !ready}
-          title={!manualView ? "Repassez en « Ordre d'origine » pour réorganiser" : ""}
+          disabled={!ready}
           on:click={toggleEditing}>
           <!-- M6/I2: the mode's glyph SWAPS (opacity + 4 px, 140 ms) in the same
                frame as the state — nothing waits for it, and the list itself is
@@ -1100,18 +1123,18 @@
         </label>
         <span class="spacer"></span>
         <span class="selwrap">
-          <select class="sortsel" bind:value={plSort} aria-label="Trier par">
+          <select class="sortsel" bind:value={plSort} on:change={sortChosen} aria-label="Trier par">
             {#each PL_SORTS as s}<option value={s.key}>{s.label}</option>{/each}
           </select>
           <Icon name="chevronDown" size={15} />
         </span>
-        <button class="btn btn-icon" class:rev={plDir === -1} on:click={() => (plDir = -plDir)} aria-label="Inverser l'ordre">
+        <button class="btn btn-icon" class:rev={plDir === -1} on:click={() => { plDir = -plDir; sortChosen(); }} aria-label="Inverser l'ordre">
           <Icon name="sort" size={17} />
         </button>
       </div>
       {#if editing}
         <!-- Reorderable edit mode (drag + up/down + remove). Only in the manual
-             order; the toggle is disabled otherwise. -->
+             order; the toggle goes back to it by itself. -->
         <PlaylistTracks
           tracks={data.tracks}
           context={{ kind: "playlist", id }}
@@ -1126,7 +1149,7 @@
         <TrackList tracks={sortedTracks} context={{ kind: "playlist", id }} numbered={true} headers />
       {/if}
     {:else}
-      <TrackBrowser tracks={data.tracks} context={{ kind: "playlist", id }} />
+      <TrackBrowser tracks={data.tracks} context={{ kind: "playlist", id }} remember={"pl:" + id} />
     {/if}
 
     {#if showRecommendations}
