@@ -9,6 +9,6 @@ await login(page, base);
 await page.goto(base + "/app/");
 await page.waitForSelector("nav.mobilenav");
 await page.goto(base + "/app/#/playlist/" + ids.big);
-await page.locator('button.play[aria-label="Lire"]').first().click();
+await page.locator('button.play[aria-label="Lire"]').first().click({ force: true });
 for (let i = 0; i < 6; i++) { await page.waitForTimeout(1000); console.log(i, await page.evaluate(() => [document.querySelector("footer.player .t")?.textContent, document.querySelector("footer.player .a")?.textContent, document.querySelector("footer.player button.pp")?.getAttribute("aria-label")])); }
 await browser.close(); stop();

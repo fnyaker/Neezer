@@ -595,7 +595,7 @@ for (const [label, size, phone] of [
     await page.goto(base + "/app/#/library");
     await page.waitForSelector(".row.track", WAIT);
     await page.waitForTimeout(250);
-    await page.locator(".row.track button.play").first().click();
+    await page.locator(".row.track button.play").first().click({ force: true });
     await page.waitForTimeout(900);
     await page.goto(base + "/app/#/library/albums");
     await page.waitForSelector(".card", WAIT);

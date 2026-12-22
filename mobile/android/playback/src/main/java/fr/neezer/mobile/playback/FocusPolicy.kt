@@ -80,3 +80,52 @@ object FocusPolicy {
     fun onBecomingNoisy(wasPlaying: Boolean): FocusAction =
         FocusAction(play = false, ducked = null, resumeOnGain = false, abandon = true)
 }
+
+/**
+ * What the focus did to the player, and what the person has done since: their
+ * own play or pause ends the focus's say. A flag that outlived it drew
+ * « suspended » over music that plays, and let the end of a call restart what
+ * the person had stopped.
+ */
+class FocusState {
+    var ducked = false
+        private set
+    private var resumeOnGain = false
+
+    /** `true` while OUR pause is the focus's doing: the request must survive it. */
+    var pausedForFocus = false
+        private set
+
+    /** Our pause has reached the snapshots: a PLAYING before that is an old one. */
+    private var pauseSeen = false
+
+    fun on(event: FocusEvent, wasPlaying: Boolean): FocusAction {
+        val action = FocusPolicy.on(event, wasPlaying, ducked, resumeOnGain)
+        ducked = action.ducked ?: ducked
+        resumeOnGain = action.resumeOnGain
+        when (event) {
+            FocusEvent.LOSS_TRANSIENT -> {
+                pausedForFocus = action.play == false
+                pauseSeen = false
+            }
+            FocusEvent.LOSS, FocusEvent.GAIN -> pausedForFocus = false
+            FocusEvent.LOSS_TRANSIENT_CAN_DUCK -> Unit
+        }
+        return action
+    }
+
+    /** Each player state. `true`: the person resumed over the loss, the focus is theirs to ask anew. */
+    fun follow(playing: Boolean): Boolean {
+        if (!pausedForFocus) return false
+        if (!playing) pauseSeen = true
+        return playing && pauseSeen
+    }
+
+    /** Nothing we did outlives the request. */
+    fun reset() {
+        ducked = false
+        resumeOnGain = false
+        pausedForFocus = false
+        pauseSeen = false
+    }
+}

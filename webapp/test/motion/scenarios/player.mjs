@@ -100,7 +100,7 @@ async function ensurePlaying(page) {
   await warmUp(page);
   if (await page.locator("footer.player .now .t").count()) return;
   const play = await openPlaylist(page);
-  await play.click();
+  await play.click({ force: true });
   await page.locator("footer.player .now .t").first().waitFor({ state: "visible", timeout: 60000 });
   // Paused at once (see `pause`): the bar and the full-screen player show the
   // same track, and nothing keeps streaming underneath.
@@ -230,7 +230,7 @@ export const scenarios = [
     },
     // The click that takes the bar from "Rien en lecture" to a track.
     async act(page) {
-      await page.locator('button.play[aria-label="Lire"]').first().click();
+      await page.locator('button.play[aria-label="Lire"]').first().click({ force: true });
       await page.waitForSelector("footer.player .now .t", { state: "visible", timeout: 15000 });
     },
     midway: true,

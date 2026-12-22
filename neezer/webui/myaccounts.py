@@ -343,7 +343,7 @@ def link_deezer(user, data):
     server_arl = getattr(getattr(current_app, "deezer", None), "arl", None)
     if server_arl and hmac.compare_digest(arl, server_arl):
         return 409, {
-            "error": "C'est le compte Deezer du serveur : demandez à son titulaire de vous le prêter (Sources).",
+            "error": "C'est le compte Deezer du serveur : demande à son titulaire de te le prêter (Sources).",
             "code": "server_account",
         }
     row = ProviderAccount.get_or_none(
@@ -351,7 +351,7 @@ def link_deezer(user, data):
     )
     if row is not None and row.mode == access.SERVER:
         return 409, {
-            "error": "Votre compte Deezer est celui du serveur : son ARL se change dans Compte Deezer.",
+            "error": "Ton compte Deezer est celui du serveur : son ARL se change dans Compte Deezer.",
             "code": "server_account_holder",
         }
     try:
@@ -359,16 +359,16 @@ def link_deezer(user, data):
     except ProviderAuth:
         return 400, {"error": "Deezer refuse cet ARL (expiré, révoqué ou mal copié).", "code": "provider_refused"}
     except ProviderUnavailable:
-        return 503, {"error": "Deezer ne répond pas : réessayez dans un moment.", "code": "provider_unreachable"}
+        return 503, {"error": "Deezer ne répond pas : réessaie dans un moment.", "code": "provider_unreachable"}
     except ProviderError as exc:
         logger.warning("linking a Deezer account failed: %s", type(exc).__name__)
         return 502, {
-            "error": "Deezer a refusé la connexion pour une autre raison : réessayez plus tard.",
+            "error": "Deezer a refusé la connexion pour une autre raison : réessaie plus tard.",
             "code": "provider_error",
         }
     if who["id"] and who["id"] == _server_deezer_user_id():
         return 409, {
-            "error": "C'est le compte Deezer du serveur : demandez à son titulaire de vous le prêter (Sources).",
+            "error": "C'est le compte Deezer du serveur : demande à son titulaire de te le prêter (Sources).",
             "code": "server_account",
         }
     blob = encrypt_password(arl)
@@ -403,7 +403,7 @@ def my_accounts_link_deezer():
     if not allowed:
         response = jsonify(
             {
-                "error": "Trop de tentatives de connexion Deezer : réessayez dans un moment.",
+                "error": "Trop de tentatives de connexion Deezer : réessaie dans un moment.",
                 "code": "rate_limited",
             }
         )
@@ -473,16 +473,16 @@ def _error_body(exc):
     """The cause of a provider failure, in words, and its kind."""
     if isinstance(exc, ProviderAuth):
         return {
-            "error": "Le compte refuse la connexion : reliez-le à nouveau.",
+            "error": "Le compte refuse la connexion : relie-le à nouveau.",
             "reason": "auth",
         }
     if isinstance(exc, ProviderUnavailable):
         return {
-            "error": "Le service ne répond pas : réessayez dans un moment.",
+            "error": "Le service ne répond pas : réessaie dans un moment.",
             "reason": "network",
         }
     return {
-        "error": "Le service a répondu par une erreur : réessayez plus tard.",
+        "error": "Le service a répondu par une erreur : réessaie plus tard.",
         "reason": "error",
     }
 

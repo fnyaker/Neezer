@@ -1,6 +1,6 @@
 <script context="module">
   import { confirmDialog } from "../lib/dialog.js";
-  import { filterField, submitField } from "../lib/fieldkeys.js";
+  import { submitField } from "../lib/fieldkeys.js";
   // The bottom of a playlist asks the server for suggestions, which are the
   // library's own answer (no provider, see neezer/webui/playlistrecs.py).
   // Keeping them in module memory means coming back to a playlist paints its
@@ -32,7 +32,7 @@
     lastPlaylist,
     openExport,
     openGenreBulk,
-    openMenu,
+    downloads,
     playlistFolders,
     playlists,
     openMoveToFolder,
@@ -58,6 +58,7 @@
   import { readSort, saveSort } from "../lib/listsort.js";
   import { reconcilePayload } from "../lib/reconcile.js";
   import { createLedger, refusalPlan } from "../lib/playlistledger.js";
+  import { setDownloads, setKey, setState } from "../lib/setdownload.js";
   import { grooveTint, initialsOf } from "../lib/sillon.js";
   import Cover from "../components/Cover.svelte";
   import TrackBrowser from "../components/TrackBrowser.svelte";
@@ -68,8 +69,9 @@
   import Skeleton from "../components/Skeleton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import Icon from "../components/Icon.svelte";
-  import PlayAllButton from "../components/PlayAllButton.svelte";
-  import { fadeIn, swap } from "../lib/motion.js";
+  import CollectionActions from "../components/CollectionActions.svelte";
+  import ListTools from "../components/ListTools.svelte";
+  import { fadeIn } from "../lib/motion.js";
 
   export let params = {};
 
@@ -240,7 +242,7 @@
         editing = false;
         editingMeta = false;
         if (announce)
-          toasts.push("Vous n'avez plus le droit de modifier cette playlist.", "error", 6000);
+          toasts.push("Tu n'as plus le droit de modifier cette playlist.", "error", 6000);
       }
       return r;
     });
@@ -256,7 +258,7 @@
     stopProbe();
     dropQueue();
     stale = null;
-    toasts.push("Cette playlist ne vous est plus accessible.", "info", 6000);
+    toasts.push("Cette playlist ne t'est plus accessible.", "info", 6000);
     push("/library");
   }
 
@@ -284,7 +286,7 @@
     rollback?.();
     restoreConfirmed();
     resyncOnce(`${id}:members`, () => pullMembers()).catch(() => {});
-    toasts.push("Vous n'avez plus le droit de modifier cette playlist.", "error", 6000);
+    toasts.push("Tu n'as plus le droit de modifier cette playlist.", "error", 6000);
     return true;
   }
 
@@ -628,15 +630,9 @@
   function playAll() {
     if (data?.tracks?.length) player.playQueue(data.tracks, 0, { kind: "playlist", id });
   }
-  let dlBusy = false;
-  async function downloadAll() {
-    if (dlBusy || !data?.tracks?.length) return;
-    dlBusy = true;
-    try {
-      await downloadTracks(data.tracks);
-    } finally {
-      dlBusy = false;
-    }
+  $: dl = setState($setDownloads[setKey("playlist", id)], data?.tracks, $downloads);
+  function downloadAll() {
+    if (dl.phase !== "busy" && data?.tracks?.length) downloadTracks(data.tracks, null, { set: setKey("playlist", id) });
   }
   function shufflePlay() {
     if (data?.tracks?.length) player.shufflePlay(data.tracks, { kind: "playlist", id });
@@ -877,7 +873,7 @@
   function onLeft(plId = id) {
     removePlaylistLocal(plId);
     invalidatePlaylists();
-    toasts.push("Vous avez quitté la playlist", "info", 2400);
+    toasts.push("Tu as quitté la playlist", "info", 2400);
     if (!onScreen(plId)) return;
     showMembers = false;
     push("/library");
@@ -1016,10 +1012,6 @@
       items.push({ label: "Quitter la playlist", icon: "logOut", action: leavePlaylist });
     return items;
   }
-  function openActions(e) {
-    const r = e.currentTarget.getBoundingClientRect();
-    openMenu({ preventDefault() {}, stopPropagation() {}, clientX: r.left, clientY: r.bottom + 4 }, menuItems);
-  }
 </script>
 
 {#if loading}
@@ -1075,52 +1067,25 @@
       </div>
     </header>
 
-    <div class="actions">
-      <PlayAllButton context={{ kind: "playlist", id }} onPlay={playAll} />
-      <button class="btn btn-ghost" on:click={shufflePlay}><Icon name="shuffle" size={16} /> Mélanger</button>
-      {#if !REMOTE}
-        <button
-          class="btn btn-ghost"
-          on:click={downloadAll}
-          disabled={dlBusy}
-          aria-label="Télécharger la playlist"
-          title="Télécharger sur l'appareil (hors-ligne)"><Icon name="download" size={16} /> Télécharger</button>
-      {/if}
-      {#if editable}
-        <button
-          class="btn btn-ghost"
-          on:click={() => (showAdd = true)}
-          disabled={!ready}
-          aria-label="Ajouter des titres"><Icon name="plus" size={16} /> Ajouter des titres</button>
-        <button
-          class="btn"
-          class:btn-primary={editing}
-          class:btn-ghost={!editing}
-          class:on={editing} aria-pressed={editing}
-          disabled={!ready}
-          on:click={toggleEditing}>
-          <!-- M6/I2: the mode's glyph SWAPS (opacity + 4 px, 140 ms) in the same
-               frame as the state — nothing waits for it, and the list itself is
-               the answer (M7/M4: no entrance on a 4 000-row edit list). -->
-          {#key editing}
-            <span class="mode-glyph" in:swap><Icon name={editing ? "check" : "edit"} size={16} /></span>
-          {/key}
-          {editing ? "Terminé" : "Modifier"}
-        </button>
-      {:else if CAN_KEEP}
-        <button class="btn btn-icon" class:on={fav} on:click={toggleFav} aria-label="Favori" aria-pressed={fav}><Icon name={fav ? "heartFilled" : "heart"} size={20} /></button>
-      {/if}
+    <div class="acts">
+      <CollectionActions
+        play={{ context: { kind: "playlist", id }, action: playAll }}
+        second={{ label: "Mélanger", icon: "shuffle", action: shufflePlay }}
+        download={REMOTE ? null : { state: dl, action: downloadAll, name: "Télécharger la playlist", title: "Télécharger sur l'appareil (hors ligne)" }}
+        heart={!editable && CAN_KEEP ? { on: fav, action: toggleFav, name: "Favori" } : null}
+        extras={editable
+          ? [
+              { label: "Ajouter des titres", name: "Ajouter des titres", icon: "plus", action: () => (showAdd = true), disabled: !ready },
+              { key: "edit", label: editing ? "Terminé" : "Modifier", icon: editing ? "check" : "edit", action: toggleEditing, disabled: !ready, active: editing },
+            ]
+          : []}
+        items={menuItems}
+        moreName="Plus d'actions : exporter, collaborateurs, renommer, supprimer"
+      />
       {#if stale}
-        <button
-          class="btn btn-ghost stale"
-          on:click={refreshStale}>
+        <button class="btn btn-ghost stale" on:click={refreshStale} in:fadeIn>
           <Icon name="refresh" size={16} />
-          {stale.by ? `Modifiée par ${stale.by} — actualiser` : "La playlist a changé — actualiser"}
-        </button>
-      {/if}
-      {#if menuItems.length}
-        <button class="btn btn-icon" on:click={openActions} aria-label="Plus d'actions : exporter, collaborateurs, renommer, supprimer">
-          <Icon name="more" size={20} />
+          <span>{stale.by ? `Modifiée par ${stale.by} : actualiser` : "La playlist a changé : actualiser"}</span>
         </button>
       {/if}
     </div>
@@ -1130,27 +1095,22 @@
            person who can change that, instead of leaving a dead screen. -->
       <p class="readnote">
         <Icon name="eye" size={15} />
-        <span>Lecture seule — demandez à {data.playlist.owner} de vous donner l'accès en modification.</span>
+        <span>Lecture seule — demande à {data.playlist.owner} de te donner l'accès en modification.</span>
       </p>
     {/if}
 
     {#if editable}
       <!-- Sort/search toolbar (like the favourites browser). -->
       <div class="toolbar">
-        <label class="field searchbox">
-          <Icon name="search" size={16} />
-          <input use:filterField={{ clear: true }} placeholder="Rechercher dans la playlist…" bind:value={plQuery} aria-label="Rechercher dans la playlist" />
-        </label>
-        <span class="spacer"></span>
-        <span class="selwrap">
-          <select class="sortsel" bind:value={plSort} on:change={sortChosen} aria-label="Trier par">
-            {#each PL_SORTS as s}<option value={s.key}>{s.label}</option>{/each}
-          </select>
-          <Icon name="chevronDown" size={15} />
-        </span>
-        <button class="btn btn-icon" class:rev={plDir === -1} on:click={() => { plDir = -plDir; sortChosen(); }} aria-label="Inverser l'ordre">
-          <Icon name="sort" size={17} />
-        </button>
+        <ListTools
+          bind:query={plQuery}
+          bind:sort={plSort}
+          bind:dir={plDir}
+          sorts={PL_SORTS}
+          placeholder="Rechercher dans la playlist…"
+          name="Rechercher dans la playlist"
+          on:order={sortChosen}
+        />
       </div>
       {#if editing}
         <!-- Reorderable edit mode (drag + up/down + remove). Only in the manual
@@ -1288,7 +1248,7 @@
     font-family: var(--font-display);
     font-weight: 800;
     text-wrap: balance;
-    font-size: clamp(34px, 6vw, 72px);
+    font-size: var(--title-entity);
     line-height: 0.95;
     letter-spacing: -0.04em;
     overflow-wrap: anywhere;
@@ -1440,84 +1400,17 @@
     gap: 8px;
     margin-top: 2px;
   }
-  .actions {
+  .acts {
     display: flex;
-    align-items: center;
-    gap: 8px;
     flex-wrap: wrap;
+    gap: 8px;
     margin: 0 0 16px;
   }
-  /* The edit mode's glyph: one box, so the swap never nudges the label. */
-  .mode-glyph {
-    display: grid;
-    place-items: center;
+  .acts > :global(.actions) {
+    max-width: 100%;
   }
-  .btn-icon.on {
-    color: var(--hrt);
-    border-color: var(--hrt);
-  }
-  .btn.on {
-    color: var(--onac);
-    background: var(--ac);
-    border-color: transparent;
-  }
-  /* Sort/search toolbar for the editable playlist view (mirrors TrackBrowser). */
   .toolbar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
     margin: 6px 0 12px;
-  }
-  .searchbox {
-    width: 260px;
-    flex: 0 1 260px;
-    min-width: 160px;
-  }
-  .searchbox input {
-    border: none;
-    background: none;
-    outline: none;
-    color: var(--tx);
-    font: inherit;
-    width: 100%;
-    min-width: 0;
-    padding: 0;
-  }
-  .searchbox:focus-within {
-    border-color: var(--ac-text);
-    color: var(--tx);
-  }
-  .toolbar .spacer {
-    flex: 1;
-  }
-  .selwrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-  .selwrap :global(svg) {
-    position: absolute;
-    right: 12px;
-    color: var(--dim);
-    pointer-events: none;
-  }
-  .sortsel {
-    height: 40px;
-    background: var(--s1);
-    color: var(--tx);
-    border: 1px solid var(--ln);
-    border-radius: 999px;
-    padding: 0 36px 0 14px;
-    font: inherit;
-    font-size: 13px;
-    outline: none;
-    cursor: pointer;
-    appearance: none;
-    -webkit-appearance: none;
-  }
-  .btn-icon.rev {
-    color: var(--ac-text);
-    border-color: var(--ac-text);
   }
   .empty-hint {
     margin-top: 18px;
@@ -1615,13 +1508,6 @@
     font-size: 14px;
   }
   @media (max-width: 640px) {
-    /* The action pills scroll on ONE line instead of stacking three rows of
-       chrome between the header and the list. */
-    .actions {
-      flex-wrap: wrap;
-      overflow: visible;
-      padding-bottom: 2px;
-    }
     /* The exact moment is a tooltip under a finger: the name is what fits on
        one line in a 230 px metadata column. */
     .edited .when {
@@ -1641,33 +1527,14 @@
     .meta {
       gap: 6px;
     }
-    h1 {
-      /* Same rule as the album's band (§9): 32–40 under a finger, not 25–27. */
-      font-size: clamp(32px, 8.5vw, 40px);
-    }
     .kind {
       line-height: 1.5;
     }
-    /* Same as the favourites' toolbar: the search on a line of its own. Beside
-       the sort it was squeezed to a 90 px box showing "Rech". */
-    .toolbar {
-      flex-wrap: wrap;
-    }
-    .searchbox {
-      flex: 1 1 100%;
-      max-width: none;
-      width: auto;
-    }
-    .selwrap {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-    .selwrap .sortsel {
+    .acts > :global(.actions) {
       width: 100%;
-      min-width: 0;
     }
-    .toolbar .spacer {
-      display: none;
+    .toolbar {
+      margin: 0 0 10px;
     }
   }
 </style>

@@ -65,6 +65,9 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
     @Volatile
     var transientFocusLoss: Boolean = false
 
+    /** A pause asked while the focus already holds the sound down: the call's end must not undo it. */
+    var onPauseOverLoss: () -> Unit = {}
+
     private val main = Handler(Looper.getMainLooper())
     private val posted = AtomicBoolean(false)
 
@@ -285,6 +288,7 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
     // --- the commands Media3 sends ---------------------------------------
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (!playWhenReady && transientFocusLoss) onPauseOverLoss()
         send(if (playWhenReady) PlayerCommand.Play else PlayerCommand.Pause)
         return Futures.immediateVoidFuture()
     }
@@ -295,6 +299,7 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
     }
 
     override fun handleStop(): ListenableFuture<*> {
+        if (transientFocusLoss) onPauseOverLoss()
         send(PlayerCommand.Pause)
         return Futures.immediateVoidFuture()
     }

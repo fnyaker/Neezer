@@ -161,6 +161,18 @@ export function installSessionPrefix() {
   window.__nsPkey = (k) => `neezer:${location.origin}/${uid ? "id:" + uid : "bench"}:${k}`;
 }
 
+/**
+ * Press an action of a page's action row (components/CollectionActions.svelte)
+ * by its LABEL: it stands in the row on a desktop, behind « … » on a phone.
+ */
+export async function pressAction(page, label) {
+  await page.locator("main .actions .btn-primary").first().waitFor({ timeout: 30000 });
+  const inRow = page.locator("main .actions button:visible", { hasText: label }).first();
+  if (await inRow.count()) return inRow.click();
+  await page.locator("main .actions .more").first().click();
+  await page.getByRole("menuitem", { name: label, exact: true }).click();
+}
+
 export function checker() {
   const state = { failed: 0, checked: 0 };
   const check = (ok, what, extra = "") => {

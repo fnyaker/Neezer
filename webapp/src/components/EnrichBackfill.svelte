@@ -92,16 +92,14 @@
       <input type="checkbox" bind:checked={force} />
       Tout recommencer
     </label>
-    {#if job && (!job.enabled || job?.coverage?.tried)}
-      <span class="muted small">
-        {#if !job.enabled}
-          Désactivé dans la configuration ([enrich] enabled).
-        {:else}
-          {foundTotal} titre{foundTotal > 1 ? "s" : ""} complété{foundTotal > 1 ? "s" : ""}{byMethod ? ` (${byMethod})` : ""},
-          {job.coverage.untried} pas encore essayé{job.coverage.untried > 1 ? "s" : ""}.
-        {/if}
-      </span>
-    {/if}
+    <span class="muted small said">
+      {#if job && !job.enabled}
+        Désactivé dans la configuration ([enrich] enabled).
+      {:else if job?.coverage?.tried}
+        {foundTotal} titre{foundTotal > 1 ? "s" : ""} complété{foundTotal > 1 ? "s" : ""}{byMethod ? ` (${byMethod})` : ""},
+        {job.coverage.untried} pas encore essayé{job.coverage.untried > 1 ? "s" : ""}.
+      {/if}
+    </span>
   {/if}
 </div>
 {#if lost && !denied}
@@ -116,6 +114,11 @@
 <JobFailures {job} label="faits" />
 
 <style>
+  /* Its line is there before the server has said what goes on it. */
+  .said {
+    flex: 1 0 100%;
+    min-height: 1.5em;
+  }
   .bar {
     display: flex;
     align-items: center;

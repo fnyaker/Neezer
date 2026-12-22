@@ -16,10 +16,10 @@ import { adoptPrefs, retune } from "./flow.js";
 const KEY = "discover.level";
 export const DEFAULT_LEVEL = 0.35;
 export const STEPS = [
-  { name: "Proche", from: 0, hint: "Des titres qui sonnent comme ce que vous écoutez" },
-  { name: "Voisin", from: 0.25, hint: "Les artistes proches de vos favoris" },
+  { name: "Proche", from: 0, hint: "Des titres qui sonnent comme ce que tu écoutes" },
+  { name: "Voisin", from: 0.25, hint: "Les artistes proches de tes favoris" },
   { name: "Exploration", from: 0.5, hint: "Des genres voisins, des artistes à deux pas" },
-  { name: "Aventure", from: 0.75, hint: "Loin de vos habitudes" },
+  { name: "Aventure", from: 0.75, hint: "Loin de tes habitudes" },
 ];
 const SETTLE_MS = 450;
 

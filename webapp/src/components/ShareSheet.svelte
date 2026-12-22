@@ -193,10 +193,10 @@
   $: linkUrl = link ? window.location.origin + link.url : "";
 
   function linkFailure(e) {
-    if (e?.status === 404) return "Ce titre ne vous est plus accessible.";
-    if (e?.status === 409) return "Ce titre n'est pas encore archivé : lancez-le une fois, puis réessayez.";
-    if (e?.status === 429) return "Trop de demandes — réessayez dans un instant.";
-    if (e?.status >= 500) return "Le serveur n'a pas pu préparer le titre. Réessayez plus tard.";
+    if (e?.status === 404) return "Ce titre ne t'est plus accessible.";
+    if (e?.status === 409) return "Ce titre n'est pas encore archivé : lance-le une fois, puis réessaie.";
+    if (e?.status === 429) return "Trop de demandes — réessaie dans un instant.";
+    if (e?.status >= 500) return "Le serveur n'a pas pu préparer le titre. Réessaie plus tard.";
     return `Lien de partage indisponible : ${failureCause(e) || "le serveur ne répond pas"}.`;
   }
 
@@ -957,7 +957,7 @@
         ready = null;
       } else if (e?.name === "NotAllowedError") {
         ready = { key: shareUrl, file };
-        toasts.push("Fichier prêt : touchez « Partager le fichier prêt » pour l'envoyer", "info");
+        toasts.push("Fichier prêt : touche « Partager le fichier prêt » pour l'envoyer", "info");
       } else {
         ready = null;
         toasts.push(`Partage impossible : ${e?.message || "refusé par l'appareil"}`, "error");
@@ -1192,7 +1192,7 @@
             </div>
           </div>
           <p class="hint muted">
-            Glissez les poignées, molette pour zoomer.
+            Glisse les poignées, molette pour zoomer.
           </p>
         {:else}
           <div class="cliprow" in:fadeIn>

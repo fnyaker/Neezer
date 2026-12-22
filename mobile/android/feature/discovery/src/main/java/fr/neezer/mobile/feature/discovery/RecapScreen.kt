@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.bridge.NzForeground
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -88,10 +90,13 @@ fun RecapScreen(
     CompositionLocalProvider(LocalContentColor provides colors.tx) {
 
     // `RecapStory.svelte#arm`: seven seconds per card, suspended while a finger
-    // holds, while the share sheet is open and on the last card.
-    LaunchedEffect(state.index, state.holding, state.sharing, data?.year) {
+    // holds, while the share sheet is open, on the last card,
+    // and while nobody sees it: back on screen, the card has its seven seconds
+    // (`pollBeat` would turn it at once).
+    val seen by NzForeground.visible.collectAsState()
+    LaunchedEffect(state.index, state.holding, state.sharing, data?.year, seen) {
         val slides = data?.slides.orEmpty()
-        if (slides.isEmpty() || state.holding || state.sharing) return@LaunchedEffect
+        if (!seen || slides.isEmpty() || state.holding || state.sharing) return@LaunchedEffect
         if (state.index >= slides.lastIndex) return@LaunchedEffect
         delay(RecapModel.AUTO_MS)
         actions.tap(true)

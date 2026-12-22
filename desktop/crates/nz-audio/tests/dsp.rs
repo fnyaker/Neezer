@@ -71,6 +71,34 @@ fn tone_then_silence(path: &Path, hz: f64, amp: f64, seconds: f64, tail: f64) {
     );
 }
 
+/// Renders until `seconds` of the voice were HEARD, and answers those frames
+/// alone: a buffer the decoder did not fill in time is not time played.
+fn render_heard(sink: &mut OfflineSink, seconds: f64) -> Vec<f32> {
+    let wanted = (seconds * 48_000.0).round() as usize * 2;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut heard = Vec::with_capacity(wanted + 960);
+    while heard.len() < wanted {
+        assert!(
+            Instant::now() < deadline,
+            "the voice stopped: {}",
+            heard.len()
+        );
+        let out = render(sink, 480);
+        let before = heard.len();
+        heard.extend(
+            out.as_chunks::<2>()
+                .0
+                .iter()
+                .filter(|frame| frame[0] != 0.0 || frame[1] != 0.0)
+                .flatten(),
+        );
+        if heard.len() == before {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    heard
+}
+
 /// Load `current`, wait for it, preload `next`, and fill both decode rings while
 /// the mixer is paused. `metas` are set BEFORE the load, which is what the app
 /// does (`gaincache` primes the gain, `Player.svelte#primeEdgesAround` the
@@ -610,8 +638,11 @@ fn the_speed_applies_to_an_episode_only_and_keeps_the_pitch() {
         );
         engine.set_speed(2.0);
         engine.play();
-        let out = pump_seconds(&mut sink, 0.5);
-        let position = engine.position();
+        // The stretch opens on a window of silence, which is not the point.
+        render_heard(&mut sink, 0.7);
+        let opened = engine.position();
+        let out = render_heard(&mut sink, 0.5);
+        let position = engine.position() - opened;
         engine.pause();
         (position, out)
     };
@@ -647,6 +678,61 @@ fn the_speed_applies_to_an_episode_only_and_keeps_the_pitch() {
         (music_position - 0.5).abs() < 0.05,
         "music always plays at 1×, got {music_position:.3}"
     );
+}
+
+/// **The position is the media that was HEARD**, whatever the decoder's pace
+/// and whenever the speed moved: a starved buffer adds nothing, and the half
+/// second already decoded at the old speed is counted at the old speed. The
+/// file says its own time (its level rises with it), so the position is held to
+/// the sound and not to the arithmetic that made it.
+#[test]
+fn the_position_is_the_media_heard_through_starvation_and_a_change_of_speed() {
+    const FLOOR: f64 = 0.05;
+    const RISE: f64 = 0.02;
+    let dir = scratch("dsp-speed-change");
+    let file = dir.join("ramp.flac");
+    expression_flac(&file, &format!("({FLOOR}+{RISE}*t)*cos(2*PI*440*t)"), 20.0);
+    let (engine, mut sink, _events) = primed_with(
+        &dir,
+        TestOpener::default().with_file("t", &file),
+        "t",
+        None,
+        &[(
+            "t",
+            TrackMeta {
+                duration_s: Some(20.0),
+                podcast: true,
+                ..TrackMeta::default()
+            },
+        )],
+    );
+    engine.play();
+    for speed in [1.0f32, 2.0, 1.0, 0.5, 3.0] {
+        // A pause fills the ring: what it holds was decoded at the old speed.
+        engine.pause();
+        pump_for(&mut sink, 0.5);
+        engine.set_speed(speed);
+        engine.play();
+        // As fast as the machine renders: the decoder is starved on purpose.
+        let out = render_heard(&mut sink, 1.5);
+        // The stretch is one window behind what it is fed (`stretch.rs`).
+        let window = 0.12 * f64::from(speed);
+        let position = engine.position();
+        let last = &out[out.len() - 4_800..];
+        let peak = last
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        let sound = (f64::from(peak) - FLOOR) / RISE;
+        println!(
+            "at {speed}x: position {position:.3} s, the sound is at {sound:.3} s, {} underrun(s)",
+            engine.underruns()
+        );
+        assert!(
+            (position - window - sound).abs() < 0.15,
+            "at {speed}x the position reads {position:.3} s over the sound of {sound:.3} s"
+        );
+    }
+    assert!(engine.underruns() > 0, "the decoder was never starved");
 }
 
 /// The normalisation is the web graph's ReplayGain: a track whose measured

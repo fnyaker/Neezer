@@ -63,4 +63,34 @@ class FocusPolicyTest {
         assertEquals(false, noisy.play)
         assertTrue(noisy.abandon)
     }
+
+    /** Resumed by hand while a call holds the focus: it plays, and says so; the call's end is not ours. */
+    @Test
+    fun the_persons_own_play_ends_the_focuss_say() {
+        val state = FocusState()
+        assertEquals(false, state.on(FocusEvent.LOSS_TRANSIENT, wasPlaying = true).play)
+        assertTrue(state.pausedForFocus)
+        // A PLAYING pushed before our pause landed is an old one.
+        assertFalse(state.follow(playing = true))
+        assertTrue(state.pausedForFocus)
+        assertFalse(state.follow(playing = false))
+        assertTrue("theirs to ask anew", state.follow(playing = true))
+        state.reset()
+        assertFalse("nothing is suspended while it plays", state.pausedForFocus)
+        // They stop it again, then the call ends.
+        state.follow(playing = false)
+        assertNull("what they stopped stays stopped", state.on(FocusEvent.GAIN, wasPlaying = false).play)
+    }
+
+    /** Untouched, a call pauses then gives the music back, through every state on the way. */
+    @Test
+    fun an_untouched_call_still_gives_the_music_back() {
+        val state = FocusState()
+        state.on(FocusEvent.LOSS_TRANSIENT, wasPlaying = true)
+        assertFalse(state.follow(playing = false))
+        assertFalse(state.follow(playing = false))
+        assertEquals(true, state.on(FocusEvent.GAIN, wasPlaying = false).play)
+        assertFalse(state.pausedForFocus)
+        assertFalse(state.follow(playing = true))
+    }
 }

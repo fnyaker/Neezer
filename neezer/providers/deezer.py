@@ -279,7 +279,7 @@ class DeezerAdapter(base.Provider):
                 "key": "arl",
                 "type": "arl-cookie",
                 "masked": True,
-                "help": "Le cookie arl de votre compte Deezer (jamais renvoyé).",
+                "help": "Le cookie arl de ton compte Deezer (jamais renvoyé).",
             }
         ]
 

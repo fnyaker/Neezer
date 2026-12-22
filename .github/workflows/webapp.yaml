@@ -251,6 +251,11 @@ jobs:
       # page, account): 39 of its 58 checks were red on the build of 2026-12-21.
       - name: Late answers (replace, radio, session, hearts, studio, worker)
         run: node test/late/run.mjs
+      # The screens held to one another: the first title above the mini player at
+      # 360x740, one-line actions, one title scale, one card, Retour in the top
+      # bar, contrasts, no layout shift in Réglages (57 red on 2026-12-22's master).
+      - name: Screens (first title, action row, titles, cards, back, contrast, shift)
+        run: node test/layout/run.mjs
       # The contextual menu on every surface (title, album, playlist, artist,
       # show, episode, history, queue), desktop and phone: its items, the
       # keyboard, the focus given back, and 0 request to open it. It was red

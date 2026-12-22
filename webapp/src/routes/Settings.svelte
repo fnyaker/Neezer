@@ -51,6 +51,7 @@
   import DislikedTracks from "../components/DislikedTracks.svelte";
   import LanSettings from "../components/LanSettings.svelte";
   import SharedLinks from "../components/SharedLinks.svelte";
+  import Hold from "../components/Hold.svelte";
 
 
   const QUALITIES = [
@@ -432,7 +433,7 @@
   async function saveArl() {
     const value = arlDraft.trim();
     if (!value) {
-      toasts.push("Collez d'abord un ARL", "error");
+      toasts.push("Colle d'abord un ARL", "error");
       return;
     }
     arlSaving = true;
@@ -488,7 +489,7 @@
   async function startBackfill(scope = "all") {
     try {
       await api.archiveBackfill(scope);
-      toasts.push("Archivage lancé — il continue même si vous fermez l'app");
+      toasts.push("Archivage lancé — il continue même si tu fermes l'app");
       pollJob();
     } catch (e) {
       toasts.push(e?.message || "Impossible de lancer l'archivage", "error");
@@ -530,7 +531,7 @@
   async function startMigrate() {
     try {
       mig = await api.archiveMigrate();
-      toasts.push("Mise à niveau lancée — elle continue même si vous fermez l'app");
+      toasts.push("Mise à niveau lancée — elle continue même si tu fermes l'app");
       pollMigrate();
     } catch (e) {
       toasts.push(e?.message || "Impossible de lancer la mise à niveau", "error");
@@ -907,7 +908,7 @@
 
   <button class="toggle" role="switch" aria-checked={$offlineOnlyDownloaded} on:click={() => offlineOnlyDownloaded.set(!$offlineOnlyDownloaded)}>
     <span class="tg-txt">
-      <span class="tg-title">Hors-ligne : ne lire que les titres téléchargés</span>
+      <span class="tg-title">Hors ligne : ne lire que les titres téléchargés</span>
     </span>
     <span class="sw" class:on={$offlineOnlyDownloaded}><span class="knob"></span></span>
   </button>
@@ -1032,6 +1033,7 @@
 {#if $user?.admin && CAN_ADMIN}
 <section class="card">
   <h2>Archive du serveur</h2>
+  <Hold name="s.archive" ready={!!serverError || (!!job && !!mig)}>
 
   {#if job?.running}
     <div class="gauge">
@@ -1085,6 +1087,7 @@
       </p>
     {/if}
   {/if}
+  </Hold>
 
   <h3>Faits complétés par MusicBrainz</h3>
   <EnrichBackfill />
@@ -1094,9 +1097,15 @@
 </section>
 {/if}
 
-{#if $user?.admin && CAN_ADMIN && rules}
+{#if $user?.admin && CAN_ADMIN && !rules && !serverError}
 <section class="card">
   <h2>Règles d'archivage</h2>
+  <Hold name="s.rules" />
+</section>
+{:else if $user?.admin && CAN_ADMIN && rules}
+<section class="card">
+  <h2>Règles d'archivage</h2>
+  <Hold name="s.rules" ready>
 
   {#if rulesMeta && !rulesMeta.archive_library}
     <p class="muted hint warn">
@@ -1106,14 +1115,9 @@
 
   <div class="rules">
     {#each rulesMeta?.events || [] as ev}
-      <label class="rule">
-        <input
-          type="checkbox"
-          checked={rules[ev]}
-          disabled={rulesSaving}
-          on:change={(e) => saveRule(ev, e.currentTarget.checked)}
-        />
-        <span>{EVENT_LABELS[ev] || ev}</span>
+      <label class="toggle">
+        <span class="tg-title">{EVENT_LABELS[ev] || ev}</span>
+        <input type="checkbox" class="switch" checked={rules[ev]} disabled={rulesSaving} on:change={(e) => saveRule(ev, e.currentTarget.checked)} />
       </label>
     {/each}
   </div>
@@ -1146,35 +1150,27 @@
 
   <h3>Chapitres des épisodes</h3>
   <div class="rules">
-    <label class="rule">
-      <input
-        type="checkbox"
-        checked={rules.chapters}
-        disabled={rulesSaving}
-        on:change={(e) => saveRule("chapters", e.currentTarget.checked)}
-      />
-      <span>
-        Lire les chapitres à l'archivage
-      </span>
+    <label class="toggle">
+      <span class="tg-title">Lire les chapitres à l'archivage</span>
+      <input type="checkbox" class="switch" checked={rules.chapters} disabled={rulesSaving} on:change={(e) => saveRule("chapters", e.currentTarget.checked)} />
     </label>
-    <label class="rule">
-      <input
-        type="checkbox"
-        checked={rules.chapter_urls}
-        disabled={rulesSaving}
-        on:change={(e) => saveRule("chapter_urls", e.currentTarget.checked)}
-      />
-      <span>
-        Suivre aussi le lien de chapitres du fichier
-      </span>
+    <label class="toggle">
+      <span class="tg-title">Suivre aussi le lien de chapitres du fichier</span>
+      <input type="checkbox" class="switch" checked={rules.chapter_urls} disabled={rulesSaving} on:change={(e) => saveRule("chapter_urls", e.currentTarget.checked)} />
     </label>
   </div>
+  </Hold>
 </section>
 {/if}
 
 {#if $user?.admin && CAN_ADMIN}
   {#key lazyTry}
-    {#await import("../components/TranscribeSettings.svelte") then { default: TranscribeSettings }}
+    {#await import("../components/TranscribeSettings.svelte")}
+<section class="card">
+  <h2>Transcription des podcasts</h2>
+  <Hold name="s.transcribe" />
+</section>
+    {:then { default: TranscribeSettings }}
       <TranscribeSettings />
     {:catch e}
       <LoadFailed error={chunkError(e)} inline on:retry={() => lazyTry++} />
@@ -1182,18 +1178,19 @@
   {/key}
 {/if}
 
-{#if $user?.admin && CAN_ADMIN && rules}
+{#if $user?.admin && CAN_ADMIN && !rules && !serverError}
+<section class="card">
+  <h2>Nettoyage automatique</h2>
+  <Hold name="s.clean" />
+</section>
+{:else if $user?.admin && CAN_ADMIN && rules}
 <section class="card danger">
   <h2>Nettoyage automatique</h2>
+  <Hold name="s.clean" ready>
 
-  <label class="rule">
-    <input
-      type="checkbox"
-      checked={rules.clean_on}
-      disabled={rulesSaving}
-      on:change={(e) => saveRule("clean_on", e.currentTarget.checked)}
-    />
-    <span>Activer le nettoyage quand le disque se remplit</span>
+  <label class="toggle">
+    <span class="tg-title">Activer le nettoyage quand le disque se remplit</span>
+    <input type="checkbox" class="switch" checked={rules.clean_on} disabled={rulesSaving} on:change={(e) => saveRule("clean_on", e.currentTarget.checked)} />
   </label>
 
   {#if rules.clean_on}
@@ -1231,34 +1228,17 @@
 
     <h3>Ce qui est protégé</h3>
     <div class="rules">
-      <label class="rule">
-        <input
-          type="checkbox"
-          checked={rules.clean_keep_fav}
-          disabled={rulesSaving}
-          on:change={(e) => saveRule("clean_keep_fav", e.currentTarget.checked)}
-        />
-        <span>Mes favoris</span>
+      <label class="toggle">
+        <span class="tg-title">Mes favoris</span>
+        <input type="checkbox" class="switch" checked={rules.clean_keep_fav} disabled={rulesSaving} on:change={(e) => saveRule("clean_keep_fav", e.currentTarget.checked)} />
       </label>
-      <label class="rule">
-        <input
-          type="checkbox"
-          checked={rules.clean_keep_playlist}
-          disabled={rulesSaving}
-          on:change={(e) => saveRule("clean_keep_playlist", e.currentTarget.checked)}
-        />
-        <span>Les titres présents dans une playlist</span>
+      <label class="toggle">
+        <span class="tg-title">Les titres présents dans une playlist</span>
+        <input type="checkbox" class="switch" checked={rules.clean_keep_playlist} disabled={rulesSaving} on:change={(e) => saveRule("clean_keep_playlist", e.currentTarget.checked)} />
       </label>
-      <label class="rule">
-        <input
-          type="checkbox"
-          checked={rules.clean_keep_podcast}
-          disabled={rulesSaving}
-          on:change={(e) => saveRule("clean_keep_podcast", e.currentTarget.checked)}
-        />
-        <span>
-          Les épisodes de podcast
-        </span>
+      <label class="toggle">
+        <span class="tg-title">Les épisodes de podcast</span>
+        <input type="checkbox" class="switch" checked={rules.clean_keep_podcast} disabled={rulesSaving} on:change={(e) => saveRule("clean_keep_podcast", e.currentTarget.checked)} />
       </label>
     </div>
 
@@ -1306,10 +1286,16 @@
       {/if}
     {/if}
   {/if}
+  </Hold>
 </section>
 {/if}
 
-{#if $user?.admin && CAN_ADMIN && store}
+{#if $user?.admin && CAN_ADMIN && !store && !serverError}
+<section class="card">
+  <h2>Stockage serveur</h2>
+  <Hold name="s.store" />
+</section>
+{:else if $user?.admin && CAN_ADMIN && store}
   <section class="card">
     <div class="dl-head">
       <h2>Stockage serveur</h2>
@@ -1318,6 +1304,7 @@
       </button>
     </div>
 
+    <Hold name="s.store" ready>
     <div class="gauge">
       <div class="bar"><span style={`transform:scaleX(${diskPct / 100})`} class:warn={diskPct > 90}></span></div>
       <div class="gauge-txt">
@@ -1347,6 +1334,7 @@
     {#if store.archive_dir}
       <p class="muted hint path">{store.archive_dir}</p>
     {/if}
+    </Hold>
   </section>
 {/if}
 
@@ -1363,12 +1351,22 @@
 {#if $user?.admin && CAN_ADMIN && !rel && relError}
   <LoadFailed error={relError} inline on:retry={loadReleases} />
 {/if}
-{#if $user?.admin && CAN_ADMIN && rel}
+{#if $user?.admin && CAN_ADMIN && !rel && !relError}
+<section class="card">
+  <h2>Nouveautés</h2>
+  <Hold name="s.rel" />
+</section>
+<section class="card">
+  <h2>Sources de découverte</h2>
+  <Hold name="s.disc" />
+</section>
+{:else if $user?.admin && CAN_ADMIN && rel}
   <section class="card">
     <h2>Nouveautés</h2>
-    <label class="rule">
-      <input type="checkbox" checked={rel.on} disabled={relSaving} on:change={(e) => saveReleases("on", e.currentTarget.checked, backTo(e.currentTarget, "checked", "on"))} />
-      <span>Vérifier les nouveautés automatiquement</span>
+  <Hold name="s.rel" ready>
+    <label class="toggle">
+      <span class="tg-title">Vérifier les nouveautés automatiquement</span>
+      <input type="checkbox" class="switch" checked={rel.on} disabled={relSaving} on:change={(e) => saveReleases("on", e.currentTarget.checked, backTo(e.currentTarget, "checked", "on"))} />
     </label>
     {#if rel.on}
       <div class="rel-grid">
@@ -1400,13 +1398,15 @@
       </span>
     </div>
     {#if rel.last_error}<p class="muted hint warn"><Icon name="alert" size={14} /> {rel.last_error}</p>{/if}
-  </section>
+  </Hold>
+</section>
 
   <section class="card">
     <h2>Sources de découverte</h2>
-    <label class="rule">
-      <input type="checkbox" checked={rel.ext !== false} disabled={relSaving} on:change={(e) => saveReleases("ext", e.currentTarget.checked, backTo(e.currentTarget, "checked", "ext"))} />
-      <span>Artistes proches selon ListenBrainz et MusicBrainz</span>
+  <Hold name="s.disc" ready>
+    <label class="toggle">
+      <span class="tg-title">Artistes proches selon ListenBrainz et MusicBrainz</span>
+      <input type="checkbox" class="switch" checked={rel.ext !== false} disabled={relSaving} on:change={(e) => saveReleases("ext", e.currentTarget.checked, backTo(e.currentTarget, "checked", "ext"))} />
     </label>
     <div class="arl-row">
       <input
@@ -1435,15 +1435,22 @@
       </p>
     {/if}
     {#if rel.ext_error}<p class="muted hint warn fail"><Icon name="alert" size={14} /> {rel.ext_error}</p>{/if}
-  </section>
+  </Hold>
+</section>
 {/if}
 
 {/if}
 
 {#if tab === "sources"}
-{#if $user?.admin && CAN_ADMIN && dz}
+{#if $user?.admin && CAN_ADMIN && !dz && !quotaLoaded && !dzError}
+<section class="card">
+  <h2>Compte Deezer (ARL)</h2>
+  <Hold name="s.dz" />
+</section>
+{:else if $user?.admin && CAN_ADMIN && dz}
   <section class="card">
     <h2>Compte Deezer (ARL)</h2>
+  <Hold name="s.dz" ready>
 
     <div class="arl-state">
       <span class="pill" class:ok={dzStatus?.ok} class:bad={dzStatus && !dzStatus.ok}>
@@ -1495,7 +1502,8 @@
         <Icon name="trash" size={16} /> Revenir à l'ARL du serveur
       </button>
     {/if}
-  </section>
+  </Hold>
+</section>
 {:else if $user?.admin && CAN_ADMIN && dzError}
   <LoadFailed error={dzError} inline on:retry={loadSettings} />
 {/if}
@@ -1503,7 +1511,16 @@
 {/if}
 
 {#if tab === "server"}
-{#if $user?.admin && CAN_ADMIN && quotaLoaded}
+{#if $user?.admin && CAN_ADMIN && !quotaLoaded && !serverError}
+<section class="card">
+  <h2>Quota d'upload (utilisateurs non-admin)</h2>
+  <Hold name="s.quota" />
+</section>
+<section class="card">
+  <h2>Liens publics</h2>
+  <Hold name="s.public" />
+</section>
+{:else if $user?.admin && CAN_ADMIN && quotaLoaded}
   <section class="card">
     <h2>Quota d'upload (utilisateurs non-admin)</h2>
     <div class="quota-row">
@@ -1542,9 +1559,9 @@
 
 <section class="card">
   <h2>Diagnostic</h2>
-  <label class="dbg-toggle">
-    <input type="checkbox" checked={$logsEnabled} on:change={(e) => logsEnabled.set(e.target.checked)} />
-    <span>Enregistrer le journal</span>
+  <label class="toggle">
+    <span class="tg-title">Enregistrer le journal</span>
+    <input type="checkbox" class="switch" checked={$logsEnabled} on:change={(e) => logsEnabled.set(e.target.checked)} />
   </label>
   {#if $logsEnabled}
     <p class="muted sub logline">
@@ -1574,6 +1591,7 @@
 <style>
   .head h1 {
     margin-bottom: 18px;
+    font-size: var(--title-page);
   }
   /* -- sub-page ---------------------------------------------------------- */
   .sub-head {
@@ -1657,7 +1675,7 @@
     }
   }
   .side-title {
-    font-size: 36px;
+    font-size: 32px;
     letter-spacing: -0.03em;
     margin: 0 0 12px;
   }
@@ -1817,6 +1835,9 @@
       gap: 8px;
       margin-bottom: 14px;
     }
+    .sub-head {
+      margin-bottom: 14px;
+    }
     .sub-head .back {
       margin-bottom: 0;
     }
@@ -1866,25 +1887,6 @@
     border-color: var(--btn);
     color: var(--btn);
   }
-  .card {
-    background: var(--s1);
-    border: 1px solid var(--ln);
-    border-radius: var(--r-card);
-    padding: 22px;
-    margin-bottom: 16px;
-  }
-  /* A card's title is interface text (16 px / 600), not the display face:
-     inside a 22 px card a 24 px masthead shouted over the setting it named. */
-  .card h2 {
-    /* The page's h2 margin (1.5em above) doubled the card's own padding over
-       the title: 36 px above it against 22 at the sides. */
-    margin: 0 0 8px;
-    font-family: var(--font-body);
-    font-size: 16px;
-    font-weight: 600;
-    letter-spacing: 0;
-    line-height: 1.3;
-  }
   .quota-row {
     display: flex;
     align-items: center;
@@ -1922,49 +1924,10 @@
     font-size: 0.85rem;
     margin: 4px 0 14px;
   }
-  /* -- archive rules & cleanup -------------------------------------------- */
-  .card h3 {
-    font-size: 0.9rem;
-    font-weight: 700;
-    margin: 20px 0 6px;
-    color: var(--text);
-  }
-  .card h3:first-of-type {
-    margin-top: 22px;
-  }
   .rules {
     display: grid;
     gap: 2px;
     margin: 4px 0;
-  }
-  .rule {
-    display: flex;
-    align-items: center;
-    gap: 11px;
-    padding: 9px 10px;
-    margin: 0 -10px;
-    border-radius: 10px;
-    cursor: pointer;
-    font-size: 0.9rem;
-    line-height: 1.35;
-  }
-  .rule:hover {
-    background: var(--bg);
-  }
-  .rule input[type="checkbox"] {
-    flex: none;
-    width: 17px;
-    height: 17px;
-    accent-color: var(--accent);
-    cursor: pointer;
-  }
-  .rule input:disabled {
-    cursor: default;
-  }
-  @media (pointer: coarse) {
-    .rule {
-      min-height: 44px;
-    }
   }
   .row {
     display: flex;
@@ -2328,20 +2291,6 @@
     color: var(--btn);
     border-color: var(--btn);
   }
-  .dbg-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    cursor: pointer;
-    font-weight: 600;
-    user-select: none;
-  }
-  .dbg-toggle input {
-    width: 18px;
-    height: 18px;
-    accent-color: var(--accent);
-    cursor: pointer;
-  }
   .logline {
     margin: 14px 0 12px;
   }
@@ -2472,70 +2421,7 @@
     color: var(--onbtn);
     border-color: transparent;
   }
-  .toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    width: 100%;
-    text-align: left;
-    padding: 4px 0 16px;
-  }
-  .tg-txt {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .tg-title {
-    font-weight: 600;
-  }
-  .tg-hint {
-    font-size: 0.78rem;
-  }
-  .sw {
-    flex: none;
-    width: 44px;
-    height: 26px;
-    border-radius: 999px;
-    background: var(--s2);
-    /* The off track sat 1.2:1 from its card: the ring is what makes the
-       switch a control before its knob is read. */
-    border: 1px solid var(--dim);
-    position: relative;
-    transition:
-      background var(--dur-instant) var(--ease-standard),
-      border-color var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on {
-    background: var(--btn);
-    border-color: var(--btn);
-  }
-  .knob {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--tx);
-    transition:
-      transform var(--dur-instant) var(--ease-standard),
-      background var(--dur-instant) var(--ease-standard);
-  }
-  /* --btn/--onbtn is the one accent pair guaranteed in every theme: Papier's
-     ink track needs its cream knob, not --onac (ink on ink). */
-  .sw.on .knob {
-    background: var(--onbtn);
-    transform: translateX(16px);
-  }
 
-  /* Reduced motion keeps the STATE and drops the displacement (M14): the knob
-     is where it belongs at once, the track's colour still fades. */
-  @media (prefers-reduced-motion: reduce) {
-    .knob {
-      transition: none;
-    }
-  }
   .dl-head {
     display: flex;
     align-items: center;

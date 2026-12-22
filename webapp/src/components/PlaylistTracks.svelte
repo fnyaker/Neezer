@@ -150,7 +150,7 @@
         <div class="meta">
           <div class="t">
             {#if offMain(track.source)}<span class="local" title={sourceTitle(track.source)}><Icon name={iconOf(track.source)} size={13} /></span>{:else if track.local}<span class="local" title={sourceTitle("local")}><Icon name="cloudOff" size={13} /></span>{/if}
-            {#if $downloads.has(trackKey(track))}<span class="dlbadge" title="Disponible hors-ligne"><Icon name="downloaded" size={13} /></span>{/if}
+            {#if $downloads.has(trackKey(track))}<span class="dlbadge" title="Disponible hors ligne"><Icon name="downloaded" size={13} /></span>{/if}
             {track.title}
             {#if track.explicit}<span class="explicit">E</span>{/if}
           </div>

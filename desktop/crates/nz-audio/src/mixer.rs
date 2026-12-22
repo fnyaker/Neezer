@@ -502,10 +502,6 @@ pub(crate) enum MixerCmd {
 struct Playing {
     voice: VoiceConsumer,
     fx: Chain,
-    /// Media frames handed to this voice since it started, speed included: the
-    /// position is `start_s + media / rate`, so a podcast at 1.5× still reports
-    /// media time.
-    media: f64,
     /// Media seconds where the audio stops (a trim), if it must stop early.
     trim_end_s: Option<f64>,
     /// Media seconds where the track's audio ends, trim or file length: the
@@ -514,7 +510,6 @@ struct Playing {
     loudness: Option<f32>,
     /// The dB last written to `fx`, `None` before the first time.
     applied_db: Option<f64>,
-    speed_ok: bool,
 }
 
 /// How far before its known end a drained voice must stop to count as CUT. The
@@ -535,8 +530,6 @@ impl Playing {
             trim_end_s: voice.end_s(),
             fade_end_s: voice.end_s().or(voice.duration_s()),
             loudness: voice.loudness(),
-            speed_ok: voice.allows_speed(),
-            media: 0.0,
             applied_db: None,
             fx: Chain::new(sample_rate.max(1) as f32, 2),
             voice,
@@ -544,7 +537,7 @@ impl Playing {
     }
 
     fn position_s(&self, sample_rate: f64) -> f64 {
-        self.voice.start_s + self.media / sample_rate
+        self.voice.start_s + self.voice.media() / sample_rate
     }
 
     fn remaining_s(&self, sample_rate: f64) -> Option<f64> {
@@ -556,16 +549,6 @@ impl Playing {
     fn trim_remaining_s(&self, sample_rate: f64) -> Option<f64> {
         self.trim_end_s
             .map(|end| (end - self.position_s(sample_rate)).max(0.0))
-    }
-
-    /// The rate this voice runs at: the podcast speed for an episode, 1× for
-    /// music (the decode thread applies the same rule).
-    fn speed(&self, settings: &Snapshot) -> f64 {
-        if self.speed_ok {
-            f64::from(settings.speed)
-        } else {
-            1.0
-        }
     }
 
     /// The normalisation gain. The level can change mid-track (Réglages →
@@ -1242,7 +1225,7 @@ impl Mixer {
             let due = self.current.as_ref().is_some_and(|current| {
                 current.voice.allows_fade()
                     && current.remaining_s(sample_rate).is_some_and(|remaining| {
-                        crossfade::due(remaining, spec.fade.seconds, current.speed(spec))
+                        crossfade::due(remaining, spec.fade.seconds, current.voice.speed())
                     })
             });
             if due && self.begin_fade(spec) {
@@ -1264,7 +1247,7 @@ impl Mixer {
         // renders a bigger buffer than the output's own scratch just loops).
         let mut limit = (end - start).min(self.spare.len() / 2);
         let speed = match self.current.as_ref() {
-            Some(current) => current.speed(spec),
+            Some(current) => current.voice.fastest(),
             None => 1.0,
         };
         if let Some(current) = self.current.as_ref()
@@ -1298,7 +1281,6 @@ impl Mixer {
             }
             let span = &mut out[start * 2..(start + rendered) * 2];
             current.fx.process(span, rendered);
-            current.media += rendered as f64 * current.speed(spec);
             if rendered > 0 {
                 self.started = true;
             }
@@ -1338,7 +1320,6 @@ impl Mixer {
                 }
             }
             outgoing.fx.process(&mut self.spare[..taken * 2], taken);
-            outgoing.media += taken as f64 * outgoing.speed(spec);
             for index in 0..taken * 2 {
                 out[start * 2 + index] += self.spare[index];
             }
@@ -1377,7 +1358,7 @@ impl Mixer {
         let Some(current) = self.current.as_ref() else {
             return;
         };
-        let whole = current.media.round().max(0.0) as u64;
+        let whole = current.voice.media().round().max(0.0) as u64;
         let delta = whole.saturating_sub(self.reported_media);
         if delta > 0 {
             self.shared.clock.advance(delta);

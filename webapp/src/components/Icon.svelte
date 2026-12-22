@@ -206,6 +206,11 @@
     <path d="M11 13h4" />
     <path d="m3 17 3 3 3-3" />
     <path d="M6 18V4" />
+  {:else if name === "arrowUpDown"}
+    <path d="m21 16-4 4-4-4" />
+    <path d="M17 20V4" />
+    <path d="m3 8 4-4 4 4" />
+    <path d="M7 4v16" />
   {:else if name === "sliders"}
     <line x1="4" y1="21" x2="4" y2="14" />
     <line x1="4" y1="10" x2="4" y2="3" />

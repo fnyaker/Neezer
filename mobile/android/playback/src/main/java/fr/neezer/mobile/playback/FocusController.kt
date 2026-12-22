@@ -29,12 +29,10 @@ class FocusController(
     private val handler = Handler(Looper.getMainLooper())
 
     private var request: AudioFocusRequest? = null
-    private var ducked = false
-    private var resumeOnGain = false
+    private val state = FocusState()
 
-    /** `true` while OUR pause is the focus's doing: the request must survive it. */
-    var pausedForFocus: Boolean = false
-        private set
+    /** The sound is down because of the focus, and nothing else since. */
+    val pausedForFocus: Boolean get() = state.pausedForFocus
 
     val held: Boolean get() = request != null
 
@@ -47,20 +45,15 @@ class FocusController(
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> FocusEvent.LOSS_TRANSIENT_CAN_DUCK
                 else -> null
             } ?: return@OnAudioFocusChangeListener
-        val action =
-            FocusPolicy.on(event, wasPlaying(), ducked, resumeOnGain)
-        ducked = action.ducked ?: ducked
-        resumeOnGain = action.resumeOnGain
-        when (event) {
-            FocusEvent.LOSS -> {
-                pausedForFocus = false
-                abandon()
-            }
-            FocusEvent.LOSS_TRANSIENT -> pausedForFocus = action.play == false
-            FocusEvent.GAIN -> pausedForFocus = false
-            FocusEvent.LOSS_TRANSIENT_CAN_DUCK -> Unit
-        }
+        val action = state.on(event, wasPlaying())
+        if (event == FocusEvent.LOSS) abandon()
         apply(action)
+    }
+
+    /** Each player state: the focus is held while it plays, and through our own pause. */
+    fun follow(playing: Boolean) {
+        if (state.follow(playing)) abandon()
+        if (playing) request() else if (!pausedForFocus) abandon()
     }
 
     /** Refusals in a row while playing; the retry stops at [RETRIES]. */
@@ -109,24 +102,16 @@ class FocusController(
         return false
     }
 
-    /** Give it back, and forget the ducking we applied on the way. */
+    /** Give it back, and forget what the focus did on the way. */
     fun abandon() {
         handler.removeCallbacks(retry)
         refusals = 0
+        val ducked = state.ducked
+        state.reset()
+        if (ducked) apply(FocusAction(play = null, ducked = false, resumeOnGain = false))
         val current = request ?: return
         request = null
-        if (ducked) {
-            ducked = false
-            apply(FocusAction(play = null, ducked = false, resumeOnGain = false))
-        }
         runCatching { audio?.abandonAudioFocusRequest(current) }
-    }
-
-    /** The duck we applied must not outlive a new request. */
-    fun reset() {
-        ducked = false
-        resumeOnGain = false
-        pausedForFocus = false
     }
 
     private companion object {

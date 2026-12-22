@@ -269,7 +269,7 @@
   }
 
   async function reset() {
-    if (!(await confirmDialog({ title: "Rétablir l'arbre par défaut ?", message: "Vos rangements sont perdus ; les genres et les étiquettes restent.", confirm: "Rétablir", danger: true }))) return;
+    if (!(await confirmDialog({ title: "Rétablir l'arbre par défaut ?", message: "Tes rangements sont perdus ; les genres et les étiquettes restent.", confirm: "Rétablir", danger: true }))) return;
     run(() => api.genreTreeReset(), "arbre par défaut rétabli");
   }
 
@@ -535,7 +535,7 @@
   .w {
     flex: none;
     font-size: 11px;
-    color: var(--text-muted, #8b8f98);
+    color: var(--dim);
     background: color-mix(in srgb, var(--border, #2a2d33) 60%, transparent);
     border-radius: 999px;
     padding: 1px 7px;

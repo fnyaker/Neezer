@@ -26,6 +26,7 @@
 //!   it to a Flow at once — and `nz-api` opens its connections on a runtime task
 //!   (`send_off_caller`), never on that thread (docs/agents/mobile.md, *Pitfalls*).
 
+pub(crate) mod account;
 pub(crate) mod covers;
 pub(crate) mod edits;
 mod error;
@@ -201,6 +202,8 @@ pub struct Core {
     /// The account whose podcast positions were pulled since it signed in
     /// (`podcastProgress.js#synced`, which `onOwnerChange` resets).
     pub(crate) positions_pulled: Mutex<Option<String>>,
+    /// The player, told of an account change before the shell (`account.rs`).
+    accounts: Mutex<Vec<std::sync::Weak<dyn account::AccountSink>>>,
     /// The turn a sleeve waits for before it asks for its bytes
     /// ([`covers::COVERS_IN_FLIGHT`]).
     cover_turns: tokio::sync::Semaphore,
@@ -286,9 +289,11 @@ impl Core {
             edits: Arc::default(),
             pending_hearts: Arc::default(),
             positions_pulled: Mutex::new(None),
+            accounts: Mutex::new(Vec::new()),
             cover_turns: tokio::sync::Semaphore::new(covers::COVERS_IN_FLIGHT),
             kept_gains: RwLock::default(),
         };
+        core.claim_kept();
 
         // The server the person configured survives a restart (rule 7): the
         // origin is what `restore()` needs before any screen exists.

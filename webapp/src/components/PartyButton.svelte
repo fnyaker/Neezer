@@ -12,8 +12,8 @@
   $: live = !!$partyHost;
   $: n = live ? $partyHost.listeners.length : 0;
   $: label = live
-    ? `Listen party en direct — ${n} ${n > 1 ? "personnes" : "personne"} à l'écoute`
-    : "Listen party";
+    ? `Soirée d'écoute en direct — ${n} ${n > 1 ? "personnes" : "personne"} à l'écoute`
+    : "Soirée d'écoute";
 </script>
 
 <button class="pb" class:live on:click|stopPropagation={openPartySheet} title={label} aria-label={label}>

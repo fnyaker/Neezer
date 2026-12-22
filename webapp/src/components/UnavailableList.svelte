@@ -195,7 +195,7 @@
   // Why the server kept a title it was asked to delete (availability.py#verify_gone).
   const KEPT_CAUSE = {
     "no provider": "le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu",
-    inconclusive: "Deezer n'a pas pu confirmer qu'ils ont disparu, réessayez plus tard",
+    inconclusive: "Deezer n'a pas pu confirmer qu'ils ont disparu, réessaie plus tard",
     "unknown track": "titre introuvable sur le serveur",
     error: "erreur du serveur pendant la suppression",
   };
@@ -247,7 +247,7 @@
     const causes = new Map();
     for (const k of kept) {
       if (KEPT_WHY[k.reason]) continue;
-      const cause = KEPT_CAUSE[k.reason] || "Deezer n'a pas pu confirmer qu'ils ont disparu, réessayez plus tard";
+      const cause = KEPT_CAUSE[k.reason] || "Deezer n'a pas pu confirmer qu'ils ont disparu, réessaie plus tard";
       causes.set(cause, (causes.get(cause) || 0) + 1);
     }
     for (const f of failed) causes.set(f.cause, (causes.get(f.cause) || 0) + 1);

@@ -9,6 +9,7 @@
   import { toasts } from "../lib/stores.js";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import Hold from "./Hold.svelte";
 
   let links = [];
   let loading = true;
@@ -36,7 +37,7 @@
 
   async function copy(l) {
     if (await copyText(url(l))) toasts.push("Lien copié");
-    else toasts.push("Copie impossible — sélectionnez le lien", "error");
+    else toasts.push("Copie impossible — sélectionne le lien", "error");
   }
 
   async function revoke(l) {
@@ -87,13 +88,9 @@
 
 <section class="card">
   <h2>Liens partagés</h2>
-
-  {#if loading}
-    <div class="state">
-      <span class="spinner" data-motion="status" aria-label="Chargement"></span>
-    </div>
-  {:else if failed}
-    <LoadFailed inline error={failed} notFound="Impossible de charger vos liens." on:retry={load} />
+  <Hold name="s.links" ready={!loading}>
+  {#if failed}
+    <LoadFailed inline error={failed} notFound="Impossible de charger tes liens." on:retry={load} />
   {:else if !links.length}
     <div class="state">
       <span class="glyph"><Icon name="link" size={18} /></span>
@@ -136,19 +133,10 @@
       {/each}
     </ul>
   {/if}
+  </Hold>
 </section>
 
 <style>
-  .card {
-    background: var(--bg-card);
-    border-radius: var(--radius);
-    padding: 20px;
-    margin-bottom: 18px;
-  }
-  .card h2 {
-    margin-top: 0;
-    font-size: 1.05rem;
-  }
   .state {
     display: flex;
     align-items: center;
@@ -168,14 +156,6 @@
     border-radius: 12px;
     background: var(--bg-hover);
     color: var(--accent);
-  }
-  .spinner {
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    border: 2px solid var(--bg-hover);
-    border-top-color: var(--accent);
-    animation: spin 0.7s linear infinite;
   }
   @keyframes spin {
     to {

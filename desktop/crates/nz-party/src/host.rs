@@ -1226,7 +1226,7 @@ fn listeners_of(party: &Party) -> Vec<Listener> {
 pub fn start_cause(error: &ApiError) -> String {
     match error {
         ApiError::Http { status: 503, .. } => {
-            "Trop de parties sont ouvertes sur ce serveur : réessayez plus tard.".to_owned()
+            "Trop de parties sont ouvertes sur ce serveur : réessaie plus tard.".to_owned()
         }
         other => format!(
             "L'écoute partagée n'a pas pu démarrer : {}",

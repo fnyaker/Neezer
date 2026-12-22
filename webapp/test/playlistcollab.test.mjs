@@ -89,14 +89,14 @@ test("a membership failure is explained in French, with the account the person t
   );
   assert.equal(
     memberError(at(404, { error: "not found" }), "bob"),
-    "Cette playlist ne vous est plus accessible."
+    "Cette playlist ne t'est plus accessible."
   );
-  assert.equal(memberError(at(400, { error: "self" })), "C'est votre propre compte.");
+  assert.equal(memberError(at(400, { error: "self" })), "C'est ton propre compte.");
   assert.equal(memberError(at(400, { error: "invalid role" })), "Rôle invalide.");
-  assert.equal(memberError(at(400, { error: "invalid username" })), "Indiquez un nom d'utilisateur.");
+  assert.equal(memberError(at(400, { error: "invalid username" })), "Indique un nom d'utilisateur.");
   assert.equal(
     memberError(at(403, { error: "forbidden" })),
-    "Vous n'avez plus le droit de gérer les collaborateurs."
+    "Tu n'as plus le droit de gérer les collaborateurs."
   );
   assert.equal(
     memberError(at(409, { error: "owner" })),
@@ -112,11 +112,11 @@ test("a membership failure is explained in French, with the account the person t
   );
   assert.equal(
     memberError(at(429, { error: "rate limited", retry_after: 42 })),
-    "Trop d'invitations d'un coup — réessayez dans 42 s."
+    "Trop d'invitations d'un coup — réessaie dans 42 s."
   );
   assert.equal(
     memberError(at(429, { error: "rate limited" })),
-    "Trop d'invitations d'un coup — réessayez dans 1 s."
+    "Trop d'invitations d'un coup — réessaie dans 1 s."
   );
   assert.equal(
     memberError({ status: 0, offline: true }),

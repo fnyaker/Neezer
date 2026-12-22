@@ -187,7 +187,7 @@ test("server refusals become French administrative sentences", () => {
   );
   assert.equal(
     guardMessage({ status: 403, body: { code: "self_delete", error: "x" } }),
-    "Vous ne pouvez pas supprimer votre propre compte.",
+    "Tu ne peux pas supprimer ton propre compte.",
   );
   assert.match(
     guardMessage({ status: 409, body: { code: "server_account_holder", error: "x" } }),
@@ -195,7 +195,7 @@ test("server refusals become French administrative sentences", () => {
   );
   assert.equal(
     guardMessage({ status: 403, body: { code: "forbidden", error: "x" } }),
-    "Votre compte n'a plus les droits d'administration.",
+    "Ton compte n'a plus les droits d'administration.",
   );
   assert.equal(
     guardMessage({ status: 409, body: { code: "invite_used", error: "x" } }),

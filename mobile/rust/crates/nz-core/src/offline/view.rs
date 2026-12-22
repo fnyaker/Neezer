@@ -47,6 +47,10 @@ pub struct QueuedSet {
     pub title: String,
     #[serde(default)]
     pub tracks: Vec<TrackLabel>,
+    /// Who asked for it: these labels are one index for the whole device.
+    /// Empty from a build that did not say.
+    #[serde(default)]
+    pub owner: String,
 }
 
 /// One download set — a playlist, an album, a show, or a single track — as the

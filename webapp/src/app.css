@@ -53,6 +53,8 @@
   --ac-text: #d2ff3c;
   --ac-mark: #d2ff3c;
   --btn: #d2ff3c;
+  /* A refusal, a failure, what cannot be undone: ink, so a dark red on Papier. */
+  --bad: #ff8a65;
   --onbtn: #0c0c0b;
   --hrt: #d2ff3c;
   --cover-ac: #ff6b4a;
@@ -89,6 +91,7 @@
   --ac-text: #14130f;
   --ac-mark: #14130f;
   --btn: #14130f;
+  --bad: #b3331a;
   --onbtn: #f3f0e8;
   --hrt: #14130f;
   /* The dark themes' coral and amber are 2.2:1 and 1.4:1 on --s2 here. */
@@ -181,6 +184,10 @@
   --radius: 10px;
   --r-card: 20px;
   --r-cover: 12px;
+  /* The title scale. A page's name is one size everywhere, a record's, an
+     artist's, a playlist's or a show's is another; nothing in between. */
+  --title-page: 44px;
+  --title-entity: clamp(34px, 6vw, 72px);
   --player-h: 88px;
   --sidebar-w: 232px;
   --np-w: 340px;
@@ -557,7 +564,7 @@ h2,
 }
 
 h1 {
-  font-size: 44px;
+  font-size: var(--title-page);
   margin: 0 0 0.25em;
 }
 
@@ -571,7 +578,7 @@ h2 {
 
 .page-title {
   font-family: var(--font-display);
-  font-size: 44px;
+  font-size: var(--title-page);
   font-weight: 700;
   letter-spacing: -0.03em;
   line-height: 1.06;
@@ -826,6 +833,142 @@ h2 {
   opacity: 1;
 }
 
+/* A native select dressed as the pill every other control is. The arrow is the
+   app's own glyph: `<span class="selwrap"><select class="sortsel">…<Icon …/>`. */
+.selwrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.selwrap > svg {
+  position: absolute;
+  right: 12px;
+  color: var(--dim);
+  pointer-events: none;
+}
+.sortsel {
+  height: 40px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 36px 0 14px;
+  border: 1px solid var(--ln);
+  border-radius: 999px;
+  background: var(--s1);
+  color: var(--tx);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.sortsel:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.sortsel option {
+  background: var(--s1);
+  color: var(--tx);
+}
+
+/* THE ONE SWITCH. A setting that is on or off is a row that toggles: its name
+   on the left, the switch on the right, 44 px high under a finger.
+     <button class="toggle" role="switch" aria-checked=…>
+       <span class="tg-txt"><span class="tg-title">…</span></span>
+       <span class="sw" class:on=…><span class="knob"></span></span>
+   or, where the markup is a native checkbox,
+     <label class="toggle"><span class="tg-title">…</span><input type="checkbox" class="switch"></label>
+   Off, the --dim ring is what makes it a control (the track alone was 1.2:1
+   from its card); on, --btn/--onbtn is the one pair every theme guarantees. */
+.toggle[role="switch"],
+label.toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 48px;
+  padding: 4px 0;
+  color: var(--tx);
+  text-align: left;
+  cursor: pointer;
+}
+.toggle:disabled,
+.toggle:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+button.toggle:active {
+  transform: none;
+}
+.tg-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tg-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.tg-hint {
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.sw,
+input.switch {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  border: 1px solid var(--dim);
+  border-radius: 999px;
+  background: var(--s2);
+  transition:
+    background-color var(--dur-instant) var(--ease-standard),
+    border-color var(--dur-instant) var(--ease-standard);
+}
+input.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: inherit;
+}
+.sw.on,
+input.switch:checked {
+  background: var(--btn);
+  border-color: var(--btn);
+}
+.knob,
+input.switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--tx);
+  transition:
+    transform var(--dur-instant) var(--ease-standard),
+    background-color var(--dur-instant) var(--ease-standard);
+}
+.sw.on .knob,
+input.switch:checked::before {
+  background: var(--onbtn);
+  transform: translateX(18px);
+}
+/* M14: the state stays, the displacement goes. */
+@media (prefers-reduced-motion: reduce) {
+  .knob,
+  input.switch::before {
+    transition: none;
+  }
+}
+
 /* surfaces — the glass ladder ----------------------------------------------
    THE ONE PLACE TRANSLUCENCY IS DEFINED. Three tiers, one implementation, and
    no component invents a value of its own (a sheet that wants a material reads
@@ -889,6 +1032,31 @@ h2 {
   border: 1px solid var(--glass-border);
   border-radius: var(--r-card);
   box-shadow: var(--glass-shadow);
+}
+
+/* Réglages: one card for every section, its title in interface text (the
+   display face at 24 px shouted over the setting it named). */
+.settings .card {
+  padding: 22px;
+  margin-bottom: 16px;
+}
+.settings .card h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-family: var(--font-body);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.3;
+}
+.settings .card h3 {
+  margin: 22px 0 6px;
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0;
 }
 
 /* Tier 1 — translucent tints, never a blurred backdrop. A component whose own
@@ -1220,9 +1388,16 @@ html[data-still="1"] :not([data-motion="status"])::after {
     --page-y: 20px;
     padding: var(--page-y) var(--page-x) 40px;
   }
-  h1,
-  .page-title {
-    font-size: 32px;
+  :root {
+    --title-page: 32px;
+    --title-entity: clamp(32px, 8.5vw, 40px);
+  }
+  /* « Bibliothèque » and its two buttons on one line at 360 px, with the
+     system's text at 130 %. */
+  @media (max-width: 380px) {
+    :root {
+      --title-page: 28px;
+    }
   }
   h2,
   .section-title {
@@ -1273,6 +1448,7 @@ html[data-still="1"] :not([data-motion="status"])::after {
 @media (pointer: coarse) {
   .btn,
   .chip,
+  .sortsel,
   .field {
     min-height: 44px;
   }

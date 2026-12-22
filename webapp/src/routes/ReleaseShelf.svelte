@@ -5,9 +5,6 @@
   // search/sort — but it is read-only: a shelf is not a playlist, so there is
   // nothing to rename, reorder, add or remove here.
   import { onDestroy, onMount } from "svelte";
-  import { push } from "svelte-spa-router";
-  import { canGoBack } from "../lib/nav.js";
-  import { filterField } from "../lib/fieldkeys.js";
   import { readSort, saveSort } from "../lib/listsort.js";
   import { player } from "../lib/stores.js";
   import { span } from "../lib/format.js";
@@ -20,7 +17,8 @@
   } from "./Releases.svelte";
   import Cover from "../components/Cover.svelte";
   import Icon from "../components/Icon.svelte";
-  import PlayAllButton from "../components/PlayAllButton.svelte";
+  import CollectionActions from "../components/CollectionActions.svelte";
+  import ListTools from "../components/ListTools.svelte";
   import TrackList from "../components/TrackList.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
@@ -84,10 +82,6 @@
     if (!feed) load();
   });
 
-  function back() {
-    if (canGoBack()) window.history.back();
-    else push("/releases");
-  }
   function playAll() {
     if (tracks.length) player.playQueue(tracks, 0, context);
   }
@@ -122,49 +116,21 @@
         {/each}
       </div>
       <div class="meta">
-        <div class="kicker">
-          <button class="back" on:click={back} aria-label="Retour aux nouveautés">
-            <Icon name="chevronLeft" size={18} />
-          </button>
-          <span class="kind"><span class="prefix">Nouveautés · </span>{facts}{#if total}<span class="total"> · {span(total)}</span>{/if}</span>
-        </div>
+        <span class="kind"><span class="prefix">Nouveautés · </span>{facts}{#if total}<span class="total"> · {span(total)}</span>{/if}</span>
         <h1>{copy.title}</h1>
       </div>
     </header>
 
-    <div class="actions">
-      <PlayAllButton {context} onPlay={playAll} disabled={!tracks.length} />
-      <button class="btn btn-ghost" on:click={shufflePlay} disabled={!tracks.length}>
-        <Icon name="shuffle" size={16} /> Mélanger
-      </button>
+    <div class="acts">
+      <CollectionActions
+        play={{ context, action: playAll, disabled: !tracks.length }}
+        second={{ label: "Mélanger", icon: "shuffle", action: shufflePlay, disabled: !tracks.length }}
+      />
     </div>
 
     {#if tracks.length}
-      <div class="toolbar">
-        <label class="field searchbox">
-          <Icon name="search" size={16} />
-          <input
-            use:filterField={{ clear: true }}
-            placeholder="Rechercher dans cette sélection…"
-            bind:value={query}
-            aria-label="Rechercher dans cette sélection"
-          />
-        </label>
-        <span class="spacer"></span>
-        <span class="selwrap">
-          <select class="sortsel" bind:value={sort} aria-label="Trier par">
-            {#each SORTS as s}<option value={s.key}>{s.label}</option>{/each}
-          </select>
-          <Icon name="chevronDown" size={15} />
-        </span>
-        <button
-          class="btn btn-icon"
-          class:rev={dir === -1}
-          on:click={() => (dir = -dir)}
-          aria-label="Inverser l'ordre"
-        >
-          <Icon name="sort" size={17} />
-        </button>
+      <div class="tools">
+        <ListTools bind:query sorts={SORTS} bind:sort bind:dir placeholder="Rechercher dans cette sélection…" name="Rechercher dans cette sélection" />
       </div>
       {#if searching && !shown.length}
         <p class="muted empty-hint">Aucun titre ne correspond à « {query} ».</p>
@@ -231,26 +197,6 @@
     min-width: 0;
     max-width: 62ch;
   }
-  .kicker {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 36px;
-  }
-  .back {
-    display: grid;
-    place-items: center;
-    width: 36px;
-    height: 36px;
-    flex: none;
-    border-radius: 50%;
-    border: 1px solid var(--ln);
-    background: var(--s1);
-    color: var(--tx);
-  }
-  .back:hover {
-    background: var(--s2);
-  }
   .kind {
     font-family: var(--font-mono);
     font-size: 12px;
@@ -263,74 +209,10 @@
     font-family: var(--font-display);
     font-weight: 800;
     text-wrap: balance;
-    font-size: clamp(34px, 6vw, 72px);
+    font-size: var(--title-entity);
     line-height: 0.95;
     letter-spacing: -0.04em;
     overflow-wrap: anywhere;
-  }
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin: 0 0 16px;
-  }
-  .toolbar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 6px 0 12px;
-  }
-  .searchbox {
-    width: 260px;
-    flex: 0 1 260px;
-    min-width: 160px;
-  }
-  .searchbox input {
-    border: none;
-    background: none;
-    outline: none;
-    color: var(--tx);
-    font: inherit;
-    width: 100%;
-    min-width: 0;
-    padding: 0;
-  }
-  .searchbox:focus-within {
-    border-color: var(--ac-text);
-    color: var(--tx);
-  }
-  .toolbar .spacer {
-    flex: 1;
-  }
-  .selwrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-  .selwrap :global(svg) {
-    position: absolute;
-    right: 12px;
-    color: var(--dim);
-    pointer-events: none;
-  }
-  .sortsel {
-    height: 40px;
-    background: var(--s1);
-    color: var(--tx);
-    border: 1px solid var(--ln);
-    border-radius: 999px;
-    padding: 0 36px 0 14px;
-    font: inherit;
-    font-size: 13px;
-    outline: none;
-    cursor: pointer;
-    appearance: none;
-    -webkit-appearance: none;
-  }
-  .btn-icon.rev {
-    color: var(--ac-text);
-    border-color: var(--ac-text);
   }
   .empty-hint {
     margin-top: 18px;
@@ -355,12 +237,11 @@
     margin-top: 6px;
   }
 
+  .acts,
+  .tools {
+    margin: 0 0 16px;
+  }
   @media (max-width: 640px) {
-    .actions {
-      flex-wrap: wrap;
-      overflow: visible;
-      padding-bottom: 2px;
-    }
     .banner {
       flex-direction: row;
       align-items: center;
@@ -373,17 +254,6 @@
     .meta {
       gap: 6px;
     }
-    .kicker {
-      min-height: 44px;
-      gap: 8px;
-    }
-    .back {
-      width: 44px;
-      height: 44px;
-    }
-    h1 {
-      font-size: clamp(32px, 8.5vw, 40px);
-    }
     .kind {
       line-height: 1.5;
     }
@@ -391,26 +261,6 @@
     .kind .total {
       /* The sleeve and the title already carry the band; on a phone those are
          the two facts that push the line to a second row. */
-      display: none;
-    }
-    /* Same as the playlist: the search on a line of its own, then the sort. */
-    .toolbar {
-      flex-wrap: wrap;
-    }
-    .searchbox {
-      flex: 1 1 100%;
-      max-width: none;
-      width: auto;
-    }
-    .selwrap {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-    .selwrap .sortsel {
-      width: 100%;
-      min-width: 0;
-    }
-    .toolbar .spacer {
       display: none;
     }
   }

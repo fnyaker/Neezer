@@ -12,6 +12,7 @@
   import { nativeDeezerLogin, nativeDeezerLoginAvailable } from "../lib/nativeDeezer.js";
   import Icon from "./Icon.svelte";
   import AccountPicker from "./AccountPicker.svelte";
+  import Hold from "./Hold.svelte";
 
   const KIND_LABEL = {
     artists: "Artistes suivis",
@@ -103,7 +104,7 @@
       invalidatePlaylists();
       loadFavorites(true);
     }
-    if (last.reason === "auth") toasts.push(`${a.name} refuse la connexion : reliez le compte à nouveau`, "error");
+    if (last.reason === "auth") toasts.push(`${a.name} refuse la connexion : relie le compte à nouveau`, "error");
     else if (last.reason === "network") toasts.push(`${a.name} ne répond pas : l'import reprendra dans l'heure`, "error");
     else if (last.error) toasts.push(`Import ${a.name} interrompu : ${last.error}`, "error");
     else toasts.push(`Import ${a.name} terminé : ${counts(last.added)}`);
@@ -144,9 +145,9 @@
 
   function statusLine(a) {
     if (a.running) return "";
-    if (a.status === "auth") return "Le compte refuse la connexion : reliez-le à nouveau.";
+    if (a.status === "auth") return "Le compte refuse la connexion : relie-le à nouveau.";
     if (a.status === "broken")
-      return `Compte illisible sur le serveur (${a.error}, détail dans le journal) : déliez-le puis reliez-le.`;
+      return `Compte illisible sur le serveur (${a.error}, détail dans le journal) : délie-le puis relie-le.`;
     const last = a.last;
     if (!last) return "Pas encore importé";
     if (last.reason === "network") return `Service injoignable ${ago(last.at)} : nouvel essai dans l'heure`;
@@ -168,7 +169,7 @@
     try {
       adopt(await api.setDefaultAccount(id));
       const a = (data?.accounts || []).find((x) => x.id === id);
-      toasts.push(a ? `${a.name} est votre plateforme par défaut : import de ses favoris` : "Aucune plateforme ne synchronise plus vos favoris");
+      toasts.push(a ? `${a.name} est ta plateforme par défaut : import de ses favoris` : "Aucune plateforme ne synchronise plus tes favoris");
       schedule();
     } catch (e) {
       data.default = before;
@@ -235,8 +236,8 @@
       const dz = (data?.accounts || []).find((x) => x.provider === "deezer");
       toasts.push(
         dz?.default
-          ? "Compte Deezer relié : import de vos artistes et titres aimés"
-          : "Compte Deezer relié. Vos favoris restent synchronisés avec votre plateforme par défaut",
+          ? "Compte Deezer relié : import de tes artistes et titres aimés"
+          : "Compte Deezer relié. Tes favoris restent synchronisés avec ta plateforme par défaut",
       );
     } catch (e) {
       toasts.push(e?.message || "Échec", "error");
@@ -265,7 +266,7 @@
     busy = true;
     try {
       await api.unlinkAccount(a.id);
-      toasts.push("Compte délié : ce qui a été importé reste dans votre bibliothèque");
+      toasts.push("Compte délié : ce qui a été importé reste dans ta bibliothèque");
       await load();
     } catch (e) {
       toasts.push(e?.message || "Échec", "error");
@@ -278,11 +279,9 @@
 
 <section class="card">
   <h2>Mes comptes</h2>
-
+  <Hold name="s.accounts" ready={!!data || !!failed}>
   {#if failed}
-    <p class="muted" role="alert">Impossible de lire vos comptes&nbsp;: {failed}. <button class="link" on:click={load}>Réessayer</button></p>
-  {:else if !data}
-    <p class="muted">Chargement…</p>
+    <p class="muted" role="alert">Impossible de lire tes comptes&nbsp;: {failed}. <button class="link" on:click={load}>Réessayer</button></p>
   {:else}
     {#if accounts.length}
       <div class="default">
@@ -340,7 +339,7 @@
           </div>
         {/if}
 
-        <span class="cap muted" id="cap-{a.id}">{a.default ? "Synchronisé chaque jour" : "Importé quand vous le demandez"}</span>
+        <span class="cap muted" id="cap-{a.id}">{a.default ? "Synchronisé chaque jour" : "Importé quand tu le demandes"}</span>
         <div class="kinds" role="group" aria-labelledby="cap-{a.id}">
           {#each a.kinds as k (k)}
             <button type="button" class="kind" class:on={a.auto[k]} role="switch" aria-checked={a.auto[k]} on:click={() => toggleAuto(a, k)}>
@@ -386,13 +385,13 @@
               bind:value={arl}
               autocomplete="off"
               spellcheck="false"
-              placeholder="ARL de votre session Deezer"
-              aria-label="ARL de votre session Deezer" />
+              placeholder="ARL de ta session Deezer"
+              aria-label="ARL de ta session Deezer" />
             <button class="pill" type="submit" disabled={busy || !arl.trim()}>{busy ? "Vérification…" : "Relier"}</button>
             <button class="ghost-btn quiet" type="button" on:click={() => ((linking = false), (arl = ""))}>Annuler</button>
           </form>
           <p class="fine muted">
-            Votre cookie arl de deezer.com.
+            Ton cookie arl de deezer.com.
           </p>
         {/if}
       </article>
@@ -401,10 +400,11 @@
     {#if !hasYoutube}
       <p class="fine muted yt">
         <Icon name="youtube" size={15} />
-        <span>Reliez YouTube dans Services de streaming.</span>
+        <span>Relie YouTube dans Services de streaming.</span>
       </p>
     {/if}
   {/if}
+  </Hold>
 </section>
 
 {#if picker}
@@ -412,23 +412,13 @@
 {/if}
 
 <style>
-  .card {
-    background: var(--bg-card);
-    border-radius: var(--radius);
-    padding: 20px;
-    margin-bottom: 18px;
-  }
-  .card h2 {
-    margin-top: 0;
-    font-size: 1.05rem;
-  }
   .fine {
     font-size: 0.78rem;
     line-height: 1.5;
     margin: 10px 0 0;
   }
   .link {
-    color: var(--accent);
+    color: var(--ac-text);
     font-weight: 600;
   }
   .acc {
@@ -456,7 +446,7 @@
     display: grid;
     place-items: center;
     background: var(--bg-hover);
-    color: var(--accent);
+    color: var(--ac-text);
   }
   .txt {
     flex: 1;
@@ -485,7 +475,7 @@
     line-height: 1.4;
   }
   .st.warn {
-    color: #ff8a65;
+    color: var(--bad);
   }
   .cap {
     font-size: 0.74rem;
@@ -593,7 +583,7 @@
     text-transform: uppercase;
     padding: 2px 8px;
     border-radius: 999px;
-    color: var(--accent);
+    color: var(--ac-text);
     background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
   .run {
@@ -676,7 +666,7 @@
     border-color: var(--text-dim);
   }
   .ghost-btn.main {
-    color: var(--accent);
+    color: var(--ac-text);
     border-color: color-mix(in srgb, var(--accent) 55%, transparent);
     background: color-mix(in srgb, var(--accent) 10%, transparent);
   }

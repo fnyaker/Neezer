@@ -781,11 +781,11 @@
     if (retry > 0) startRetryCountdown(retry);
     if (code === "queue_full") {
       return retry > 0
-        ? `La file de transcription est pleine. Réessayez dans ${retry} s.`
+        ? `La file de transcription est pleine. Réessaie dans ${retry} s.`
         : "La file de transcription est pleine.";
     }
     if (code === "rate_limited") {
-      return retry > 0 ? `Trop de demandes. Réessayez dans ${retry} s.` : "Trop de demandes.";
+      return retry > 0 ? `Trop de demandes. Réessaie dans ${retry} s.` : "Trop de demandes.";
     }
     if (reason) return reasonText(reason);
     const message = (error && error.body && error.body.error) || (error && error.message) || "";
@@ -1005,7 +1005,7 @@
       </div>
       <div class="confirm-actions">
         <button type="button" class="btn primary" on:click={relaunch} disabled={actionBusy || retryLeft > 0}>
-          {actionBusy ? "Envoi…" : retryLeft > 0 ? `Réessayez dans ${retryLeft} s` : "Relancer"}
+          {actionBusy ? "Envoi…" : retryLeft > 0 ? `Réessaie dans ${retryLeft} s` : "Relancer"}
         </button>
         <button type="button" class="btn ghost" on:click={() => (menu = null)}>Annuler</button>
       </div>
@@ -1082,10 +1082,10 @@
       <div class="state-card">
         <span class="state-ico"><Icon name="transcript" size={22} /></span>
         <h3>Transcrire cet épisode</h3>
-        <p class="small">Le serveur continue si vous fermez.</p>
+        <p class="small">Le serveur continue si tu fermes.</p>
         <button type="button" class="btn primary" on:click={startEpisode} disabled={actionBusy || retryLeft > 0}>
           <Icon name="transcript" size={16} />
-          {actionBusy ? "Envoi…" : retryLeft > 0 ? `Réessayez dans ${retryLeft} s` : "Transcrire cet épisode"}
+          {actionBusy ? "Envoi…" : retryLeft > 0 ? `Réessaie dans ${retryLeft} s` : "Transcrire cet épisode"}
         </button>
         {#if actionError}<p class="alert" role="alert">{actionError}</p>{/if}
       </div>
@@ -1094,7 +1094,7 @@
     <div class="state-card">
       <span class="state-ico"><Icon name="transcript" size={22} /></span>
       <h3>En attente de transcription…</h3>
-      <p>Le serveur continue si vous fermez.</p>
+      <p>Le serveur continue si tu fermes.</p>
       <span class="bar indeterminate" role="progressbar" aria-label="Progression de la transcription">
         <span data-motion="status"></span>
       </span>
@@ -1158,7 +1158,7 @@
         <h3>Transcription arrêtée à {percent} %.</h3>
         {#if admin}
           <button type="button" class="btn primary" on:click={resumeEpisode} disabled={actionBusy || retryLeft > 0}>
-            {actionBusy ? "Envoi…" : retryLeft > 0 ? `Réessayez dans ${retryLeft} s` : "Reprendre"}
+            {actionBusy ? "Envoi…" : retryLeft > 0 ? `Réessaie dans ${retryLeft} s` : "Reprendre"}
           </button>
         {/if}
         {#if actionError}<p class="alert" role="alert">{actionError}</p>{/if}
@@ -1169,7 +1169,7 @@
           <strong>Transcription arrêtée à {percent} %.</strong>
           {#if admin}
             <button type="button" class="btn tiny" on:click={resumeEpisode} disabled={actionBusy || retryLeft > 0}>
-              {retryLeft > 0 ? `Réessayez dans ${retryLeft} s` : "Reprendre"}
+              {retryLeft > 0 ? `Réessaie dans ${retryLeft} s` : "Reprendre"}
             </button>
           {/if}
         </div>
@@ -1182,7 +1182,7 @@
         <strong>{admin && errorMessage ? errorMessage : "La transcription s'est arrêtée avant la fin."}</strong>
         {#if admin}
           <button type="button" class="btn tiny" on:click={resumeEpisode} disabled={actionBusy || retryLeft > 0}>
-            {retryLeft > 0 ? `Réessayez dans ${retryLeft} s` : "Réessayer"}
+            {retryLeft > 0 ? `Réessaie dans ${retryLeft} s` : "Réessayer"}
           </button>
         {/if}
       </div>

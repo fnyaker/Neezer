@@ -61,14 +61,29 @@ impl VoiceStatus {
 pub(crate) struct VoiceProducer {
     ring: Producer<f32>,
     status: Arc<VoiceStatus>,
+    /// Frames pushed, and the speed the next ones are stretched at.
+    pushed: u64,
+    speed: f32,
+    speeds: Producer<(u64, f32)>,
 }
 
 impl VoiceProducer {
+    /// The frames pushed from here on are stretched at `speed`. Said IN FRONT
+    /// of them, so the mixer counts what it plays at the speed it was made at:
+    /// the ring holds half a second of the old one. A full queue of changes (64
+    /// in half a second) says it again at the next packet.
+    pub(crate) fn set_speed(&mut self, speed: f32) {
+        if speed != self.speed && self.speeds.push((self.pushed, speed)).is_ok() {
+            self.speed = speed;
+        }
+    }
+
     /// Push as many whole stereo frames as fit; returns how many samples were
     /// taken (always an even number when `samples` is even, because the ring
     /// capacity is even and the consumer pops whole frames).
     pub(crate) fn push(&mut self, samples: &[f32]) -> usize {
         let (pushed, _rest) = self.ring.push_partial_slice(samples);
+        self.pushed += (pushed.len() / 2) as u64;
         pushed.len()
     }
 
@@ -113,6 +128,11 @@ pub(crate) struct VoiceConsumer {
     /// Where in the track this voice starts, in seconds.
     pub(crate) start_s: f64,
     meta: VoiceMeta,
+    speeds: Consumer<(u64, f32)>,
+    /// Frames played, the speed they were made at, and the media they are.
+    played: u64,
+    speed: f32,
+    media: f64,
 }
 
 impl VoiceConsumer {
@@ -123,7 +143,35 @@ impl VoiceConsumer {
     pub(crate) fn frame(&mut self) -> Option<(f32, f32)> {
         let left = self.ring.pop().ok()?;
         let right = self.ring.pop().ok()?;
+        // Read AFTER the frame: a change is queued before the frames it is for.
+        // Music has none, and does not look for one at every frame.
+        while self.meta.allows_speed
+            && let Ok(&(at, speed)) = self.speeds.peek()
+            && at <= self.played
+        {
+            self.speed = speed;
+            let _ = self.speeds.pop();
+        }
+        self.played += 1;
+        self.media += f64::from(self.speed);
         Some((left, right))
+    }
+
+    /// Media frames played so far: a podcast at 1.5× still reads media time.
+    pub(crate) fn media(&self) -> f64 {
+        self.media
+    }
+
+    /// The speed the frame played last was made at (1× for music).
+    pub(crate) fn speed(&self) -> f64 {
+        f64::from(self.speed)
+    }
+
+    /// The faster of that and the change waiting in the ring: a span held to it
+    /// never runs past a trim end.
+    pub(crate) fn fastest(&self) -> f64 {
+        let next = self.speeds.peek().map_or(self.speed, |&(_, speed)| speed);
+        f64::from(self.speed.max(next))
     }
 
     pub(crate) fn is_ended(&self) -> bool {
@@ -178,10 +226,6 @@ impl VoiceConsumer {
     pub(crate) fn allows_fade(&self) -> bool {
         self.meta.allows_fade
     }
-
-    pub(crate) fn allows_speed(&self) -> bool {
-        self.meta.allows_speed
-    }
 }
 
 /// A voice's ring: `seconds` of stereo audio at `sample_rate`, never odd.
@@ -196,11 +240,15 @@ pub(crate) fn voice_ring(
     // least 1024 samples so a small `seconds` still decodes in useful chunks.
     let capacity = (frames * 2).max(1024) & !1;
     let (producer, consumer) = RingBuffer::new(capacity);
+    let (speeds_in, speeds_out) = RingBuffer::new(64);
     let status = Arc::new(VoiceStatus::default());
     (
         VoiceProducer {
             ring: producer,
             status: Arc::clone(&status),
+            pushed: 0,
+            speed: 1.0,
+            speeds: speeds_in,
         },
         VoiceConsumer {
             ring: consumer,
@@ -208,6 +256,10 @@ pub(crate) fn voice_ring(
             generation,
             start_s,
             meta: VoiceMeta::default(),
+            speeds: speeds_out,
+            played: 0,
+            speed: 1.0,
+            media: 0.0,
         },
         status,
     )

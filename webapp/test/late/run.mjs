@@ -170,7 +170,13 @@ const cases = {
     const toggle = await hold("PUT", (p) => /auto/.test(p));
     const post = await hold("POST", (p) => /auto/.test(p));
     await go("/podcast/" + a);
-    const sw = page.getByRole("switch").first();
+    // The show's switches live in its settings sheet, behind « … ».
+    const settings = async () => {
+      await page.getByRole("button", { name: "Plus d'actions", exact: true }).first().click();
+      await page.getByRole("menuitem", { name: "Réglages de l'émission" }).click();
+    };
+    const sw = page.getByRole("switch", { name: /Archiver les nouveaux/ });
+    await settings();
     await sw.click();
     check((await sw.getAttribute("aria-checked")) === "true", "show: the switch answers at once");
     await page.waitForTimeout(400);
@@ -180,6 +186,8 @@ const cases = {
     await h.answer(0, { error: "boom" }, 500);
     await page.waitForTimeout(600);
     check(await page.getByRole("heading", { name: "L'autre émission" }).count(), "show: a refusal does not bring the previous show back", await toast());
+    check(!(await sw.count()), "show: the sheet of the show left is gone");
+    await settings();
     check(!(await sw.isDisabled()), "show: this show's own switch is free");
     await ctx.close();
   },
@@ -265,7 +273,7 @@ const cases = {
       rows = [{ ...rows[0], state: "failed", error: "Deezer est injoignable" }];
       await page.getByText("Réessayer", { exact: true }).waitFor({ timeout: 20000 });
       check((await lit()) === "false", `pending ${w}: a failure puts it out`);
-      check(/« Liste de Deezer » n'a pas pu être ajoutée à vos favoris : Deezer est injoignable/.test(await toast()), `pending ${w}: with its cause`, await toast());
+      check(/« Liste de Deezer » n'a pas pu être ajoutée à tes favoris : Deezer est injoignable/.test(await toast()), `pending ${w}: with its cause`, await toast());
       await shot("heart-import-failed");
       let before = asked;
       await page.waitForTimeout(6000);
@@ -274,7 +282,7 @@ const cases = {
       await page.waitForTimeout(300);
       check((await lit()) === "true" && taps.length === 2 && taps[1].title === "Liste de Deezer", `pending ${w}: « Réessayer » puts it again`);
       rows = [];
-      await page.getByText("est dans vos favoris").waitFor({ timeout: 10000 });
+      await page.getByText("est dans tes favoris").waitFor({ timeout: 10000 });
       check((await lit()) === "true", `pending ${w}: imported, it stays lit`);
       await ctx.close();
     }

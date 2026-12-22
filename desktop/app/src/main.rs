@@ -23,6 +23,7 @@ use gpui_kit::{AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions,
 // needs them lands (docs/agents/desktop.md, D7). Dead code here is the plan's
 // own "no lot edits mod.rs after D7", not an oversight — clippy still holds
 // every other lint to `-D warnings`.
+mod account;
 mod actions;
 mod app;
 mod bench;

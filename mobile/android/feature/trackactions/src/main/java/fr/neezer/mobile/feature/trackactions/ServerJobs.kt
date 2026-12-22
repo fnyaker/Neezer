@@ -16,16 +16,22 @@ sealed interface JobEnd {
 /**
  * `lib/replace.js#followJobToEnd` over `lib/jobpoll.js`, request for request: the
  * first read one [beatMs] AFTER the write, then one per beat while the job runs,
- * [JOB_READS] answers at most. A failed read waits `beat × 2^failures`
- * ([JOB_MAX_WAIT_MS] at most) and [JOB_MISSES] in a row end the watch; a
+ * [maxReads] answers at most. A failed read waits `beat × 2^failures`
+ * ([JOB_MAX_WAIT_MS] at most) and [maxMisses] in a row end the watch; a
  * `401`/`403`/`404` ends it at once (the server forgot the job, or the session).
  */
-suspend fun followJobToEnd(beatMs: Long, read: suspend () -> MutationReport): JobEnd {
+suspend fun followJobToEnd(
+    beatMs: Long,
+    /** A bulk deletion has no bound, as the web's: it ends when its job does. */
+    maxReads: Int = JOB_READS,
+    maxMisses: Int = JOB_MISSES,
+    read: suspend () -> MutationReport,
+): JobEnd {
     var misses = 0
     var answers = 0
     var cause: Throwable? = null
     while (true) {
-        pollBeat(if (misses == 0) beatMs else minOf(JOB_MAX_WAIT_MS, beatMs * (1L shl misses)))
+        pollBeat(if (misses == 0) beatMs else minOf(JOB_MAX_WAIT_MS, beatMs * (1L shl minOf(misses, 20))))
         val report = try {
             read()
         } catch (e: CancellationException) {
@@ -34,13 +40,13 @@ suspend fun followJobToEnd(beatMs: Long, read: suspend () -> MutationReport): Jo
             // One dropped read (a tunnel) is not the end of the watch.
             cause = e
             misses += 1
-            if (misses >= JOB_MISSES || forgotten(e)) return JobEnd.Unread(e)
+            if (misses >= maxMisses || forgotten(e)) return JobEnd.Unread(e)
             continue
         }
         misses = 0
         if (!report.running) return JobEnd.Ended(report)
         answers += 1
-        if (answers >= JOB_READS) return JobEnd.Unread(cause)
+        if (answers >= maxReads) return JobEnd.Unread(cause)
     }
 }
 

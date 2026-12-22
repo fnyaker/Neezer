@@ -319,6 +319,7 @@ impl Sink<'_> {
         match stretch.as_mut() {
             Some(stage) => {
                 let speed = if *allow_speed { settings.speed() } else { 1.0 };
+                producer.set_speed(speed);
                 let mut push = |frames: &[f32]| push_all(producer, frames, status);
                 stage.push(frames, speed, &mut push)
             }

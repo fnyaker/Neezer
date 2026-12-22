@@ -89,7 +89,7 @@ def allowed(feature) -> bool:
 
 
 def _denied():
-    return _refusal(YOUTUBE_DENIED, "Vous n'avez pas accès à YouTube sur ce serveur", 403)
+    return _refusal(YOUTUBE_DENIED, "Tu n'as pas accès à YouTube sur ce serveur", 403)
 
 
 def _unreachable():
@@ -263,7 +263,7 @@ def youtube_settings():
 
 
 def _too_many(retry_in):
-    resp = jsonify({"error": "Trop de recherches. Réessayez dans un instant."})
+    resp = jsonify({"error": "Trop de recherches. Réessaie dans un instant."})
     resp.status_code = 429
     resp.headers["Retry-After"] = str(max(1, int(retry_in)))
     return resp

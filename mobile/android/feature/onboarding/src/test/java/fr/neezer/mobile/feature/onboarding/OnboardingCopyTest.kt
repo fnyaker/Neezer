@@ -121,7 +121,7 @@ class OnboardingCopyTest {
             ).text,
         )
         assertEquals(
-            "Le compte refuse la connexion : reliez-le à nouveau.",
+            "Le compte refuse la connexion : relie-le à nouveau.",
             OnboardingCopy.accountSummary(OnboardingFixtures.linkedAccount(status = "auth")).text,
         )
         assertEquals(

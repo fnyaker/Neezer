@@ -72,6 +72,8 @@ cd webapp && node test/render/run.mjs --check        # every world, held to the 
 cd webapp && node test/render/run.mjs --strip        # the players' bar strip, photographed over the blurred cover; prints the
                                                      # share of the canvas carrying alpha, its top/bottom rows, the exact colour
                                                      # and the SwiftShader cost (--eco / --light for the other grades)
+cd webapp && node test/layout/run.mjs               # the screens held to one another: first title above the mini player at 360x740, one-line actions,
+                                                     # title scale, cards, Retour, contrasts in three themes, layout shift in Réglages (~3 min)
 cd webapp && node test/ui/run.mjs                    # the lists' main-thread cost in Chromium on a 8000-track library (needs npm run build):
                                                      # open the favourites, type into them, sort, open a 4000-track playlist
 cd webapp && node test/queue/run.mjs [--phone]       # the queue's editing in headless Chromium on a 4000-track queue: drag a row (mouse, or real touch

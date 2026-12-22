@@ -191,7 +191,7 @@ fun importProgress(account: AccountData): ImportProgress? {
 fun accountStatus(account: AccountData, nowMillis: Long = System.currentTimeMillis()): String {
     if (account.runningPhase != null) return ""
     when (account.status) {
-        "auth" -> return "Le compte refuse la connexion : reliez-le à nouveau."
+        "auth" -> return "Le compte refuse la connexion : relie-le à nouveau."
         "broken" -> return "Compte illisible sur le serveur (${account.error ?: "cause inconnue"}, détail dans le journal) : déliez-le puis reliez-le."
     }
     if (account.lastAt == null) return "Pas encore importé"

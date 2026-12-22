@@ -209,7 +209,7 @@
             <span class="meta">
               <span class="t">{item.name || item.title || "Sans titre"}</span>
               <span class="s muted">
-                {#if item.in_library}<span class="here"><Icon name="check" size={12} />Dans votre bibliothèque</span>{/if}{#if item.in_library && sub(item)}{" · "}{/if}{sub(item)}
+                {#if item.in_library}<span class="here"><Icon name="check" size={12} />Dans ta bibliothèque</span>{/if}{#if item.in_library && sub(item)}{" · "}{/if}{sub(item)}
               </span>
             </span>
             <span class="box">{#if item.on}<Icon name="check" size={14} />{/if}</span>
@@ -350,7 +350,7 @@
     text-align: center;
   }
   .link {
-    color: var(--accent);
+    color: var(--ac-text);
     font-weight: 600;
   }
   .row {
@@ -397,7 +397,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    color: var(--accent);
+    color: var(--ac-text);
   }
   .box {
     width: 22px;

@@ -1030,7 +1030,7 @@ def _admin_user():
     if admin is None:
         raise ClickException(
             "Aucun compte admin : la transcription manuelle a besoin d'un "
-            "demandeur (créez-en un avec 'neezer-cli user add')."
+            "demandeur (crées-en un avec 'neezer-cli user add')."
         )
     return admin
 
@@ -1146,7 +1146,7 @@ def podcast_transcribe(config, all_, episodes, stop, status, limit):
         return
     if not all_ and not episodes:
         raise ClickException(
-            "Indiquez --episode <id>, --all, --stop ou --status."
+            "Indique --episode <id>, --all, --stop ou --status."
         )
     if episodes:
         admin = _admin_user()
@@ -1167,8 +1167,8 @@ def podcast_transcribe(config, all_, episodes, stop, status, limit):
     values = settings.load()
     if not values["enabled"]:
         raise ClickException(
-            "La transcription est désactivée : activez [transcribe] enabled et "
-            "installez whisper.cpp + un modèle (chemins dans le fichier de configuration)."
+            "La transcription est désactivée : active [transcribe] enabled et "
+            "installe whisper.cpp + un modèle (chemins dans le fichier de configuration)."
         )
     estimate = job.estimate()
     click.echo(

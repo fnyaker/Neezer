@@ -25,6 +25,7 @@
 //        player, which needs a playing track (lot T3's own scenarios drive that).
 // O25 has no click trigger at all (it is those two buttons changing state when a
 // session starts), so it has no scenario: it is covered by the sheets they open.
+import { pressAction } from "../../harness.mjs";
 
 /** The panes this file opens, for the dismiss-between-scenarios step. */
 const PANES = ".overlay, .backdrop, .chsheet, .lc-backdrop, .menu";
@@ -189,10 +190,10 @@ export const scenarios = [
     async setup(page) {
       await dismiss(page);
       await openPlaylist(page);
-      await page.waitForSelector('button[aria-label="Ajouter des titres"]', { timeout: 30000 });
+      await page.waitForSelector("main .actions .btn-primary", { timeout: 30000 });
     },
     async act(page) {
-      await page.click('button[aria-label="Ajouter des titres"]');
+      await pressAction(page, "Ajouter des titres");
     },
     async settle(page) {
       await settleOn(page, '.sheet[aria-label="Ajouter des titres"]');
@@ -208,17 +209,17 @@ export const scenarios = [
       await at(page, "#/library");
       await page.waitForSelector("footer.player", { timeout: 30000 });
       await quiet(page);
-      state.ready = (await page.locator('button[aria-label^="Listen party"]:visible').count()) > 0;
+      state.ready = (await page.locator("button[aria-label^=\"Soirée d'écoute\"]:visible").count()) > 0;
       if (!state.ready)
         unreachable("O21", "le shell téléphone cache cette rangée : le bouton est dans le lecteur plein écran");
     },
     async act(page) {
       if (!state.ready) return;
-      await page.locator('button[aria-label^="Listen party"]:visible').first().click();
+      await page.locator("button[aria-label^=\"Soirée d'écoute\"]:visible").first().click();
     },
     async settle(page) {
       if (!state.ready) return frames(page);
-      await settleOn(page, '.sheet[aria-label="Listen party"]');
+      await settleOn(page, ".sheet[aria-label=\"Soirée d'écoute\"]");
     },
   },
 

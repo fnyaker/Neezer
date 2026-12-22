@@ -1,23 +1,16 @@
 package fr.neezer.mobile.feature.setup
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.os.Handler
-import android.os.Looper
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
@@ -35,6 +28,9 @@ import fr.neezer.mobile.designsystem.Sillon
  * « Mise à jour indisponible », never the WebView app's `neezer.apk` (different
  * package, different key; the installer would refuse it after 10 MB).
  *
+ * The update is the process's ([AppUpdate]): leaving this page and coming back
+ * finds it where it is.
+ *
  * One tap = one attempt (rule 3): there is no polling, no retry by itself, and
  * every outcome is a sentence. The installer's dialog belongs to Android; the
  * card says what happened before and after it.
@@ -42,42 +38,11 @@ import fr.neezer.mobile.designsystem.Sillon
 @Composable
 fun UpdateCard(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val activity = context.findActivity()
-    var event by remember { mutableStateOf<UpdateEvent?>(null) }
-    val main = remember { Handler(Looper.getMainLooper()) }
-
-    val updater = remember(activity) {
-        activity?.let { host ->
-            Updater(
-                activity = host,
-                fetch = { destination ->
-                    NzBridge.core?.screens()?.fetchUpdate(
-                        destination,
-                        object : uniffi.nz_ffi.UpdateListener {
-                            override fun progress(percent: UInt) {
-                                main.post { event = UpdateEvent.Download(percent.toInt() / 100.0) }
-                            }
-                        },
-                    )
-                        ?: error("Le noyau de l'application n'est pas disponible")
-                },
-                onEvent = { next -> main.post { event = next } },
-            )
-        }
-    }
-    DisposableEffect(updater) {
-        onDispose { updater?.shutdown() }
-    }
-    // Back from Android's « applications inconnues » screen: the APK already
-    // downloaded and verified goes to the installer — a second download of it
-    // would be ~10 MB over the mobile link for nothing (rule 3).
-    DisposableEffect(updater, activity) {
-        val host = activity as? androidx.activity.ComponentActivity
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, lifecycleEvent ->
-            if (lifecycleEvent == androidx.lifecycle.Lifecycle.Event.ON_RESUME) updater?.resume()
-        }
-        host?.lifecycle?.addObserver(observer)
-        onDispose { host?.lifecycle?.removeObserver(observer) }
+    val updater = remember(context) { AppUpdate.get(context) }
+    val event by updater.event.collectAsState()
+    DisposableEffect(Unit) {
+        AppUpdate.watch()
+        onDispose { AppUpdate.unwatch() }
     }
 
     NzCard(modifier.fillMaxWidth()) {
@@ -85,10 +50,10 @@ fun UpdateCard(modifier: Modifier = Modifier) {
             Text("Mise à jour", style = Sillon.type.titleSmall)
             NzButton(
                 text = "Vérifier les mises à jour",
-                onClick = { updater?.start() },
+                onClick = updater::start,
                 kind = NzButtonKind.Secondary,
                 glyph = NzGlyph.Refresh,
-                enabled = updater != null && event !is UpdateEvent.Download,
+                enabled = event !is UpdateEvent.Download,
             )
             when (val current = event) {
                 is UpdateEvent.Download -> Text(
@@ -104,7 +69,7 @@ fun UpdateCard(modifier: Modifier = Modifier) {
                     style = Sillon.type.bodySmall,
                 )
                 is UpdateEvent.UpToDate -> Text(
-                    "Vous avez déjà la dernière version.",
+                    UP_TO_DATE,
                     style = Sillon.type.bodySmall,
                 )
                 is UpdateEvent.Error -> Text(
@@ -116,14 +81,4 @@ fun UpdateCard(modifier: Modifier = Modifier) {
             }
         }
     }
-}
-
-/** The hosting `Activity`, through any `ContextWrapper` Compose may hand us. */
-private fun Context.findActivity(): Activity? {
-    var cursor: Context = this
-    while (cursor is ContextWrapper) {
-        if (cursor is Activity) return cursor
-        cursor = cursor.baseContext
-    }
-    return cursor as? Activity
 }

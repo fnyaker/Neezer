@@ -580,7 +580,7 @@
       }
       return;
     }
-    const more = shown.fromChange ? " de plus depuis votre réglage" : "";
+    const more = shown.fromChange ? " de plus depuis ton réglage" : "";
     if (shown.tone !== warnedTone) {
       warnedTone = shown.tone;
       warnAnnounce = `${shown.tone === "clip" ? "Saturation" : "Risque de saturation"} : le limiteur réduit de ${fmtDb(shown.reduction)}${more}.`;
@@ -1051,7 +1051,7 @@
           <span class="warn-txt">
             <strong>{warn.tone === "clip" ? "Saturation" : "Risque de saturation"}</strong>
             <span class="muted warn-detail">
-              {#if warn.reduction >= 0.1}Le limiteur réduit de {fmtDb(warn.reduction)}{warn.fromChange ? " de plus depuis votre réglage" : ""}.{:else}Le signal dépasse
+              {#if warn.reduction >= 0.1}Le limiteur réduit de {fmtDb(warn.reduction)}{warn.fromChange ? " de plus depuis ton réglage" : ""}.{:else}Le signal dépasse
                 0 dBFS.{/if}
             </span>
           </span>
@@ -1323,21 +1323,6 @@
     font-size: 0.78rem;
     line-height: 1.45;
   }
-  .card {
-    background: var(--bg-card);
-    border-radius: var(--radius);
-    padding: 20px;
-    margin-bottom: 18px;
-  }
-  .card h2 {
-    /* The page's h2 margin (1.7em above) doubled the card's own padding over
-       the title: 46 px above it against 20 at the sides. */
-    margin-top: 0;
-    font-size: 1.05rem;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
   .sub {
     font-size: 0.85rem;
     margin: 4px 0 14px;
@@ -1509,69 +1494,7 @@
     width: 46px;
     text-align: right;
   }
-  .toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    width: 100%;
-    /* A finger's height (Material 48 dp): a one-line row was 38 px. */
-    min-height: 48px;
-    box-sizing: border-box;
-    text-align: left;
-    padding: 0 0 12px;
-  }
-  .tg-txt {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .tg-title {
-    font-weight: 600;
-  }
-  .tg-hint {
-    font-size: 0.78rem;
-  }
-  .sw {
-    flex: none;
-    width: 44px;
-    height: 26px;
-    border-radius: 999px;
-    background: var(--s2);
-    border: 1px solid var(--dim);
-    position: relative;
-    transition:
-      background var(--dur-instant) var(--ease-standard),
-      border-color var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on {
-    background: var(--btn);
-    border-color: var(--btn);
-  }
-  .knob {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--tx);
-    transition:
-      transform var(--dur-instant) var(--ease-standard),
-      background var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on .knob {
-    background: var(--onbtn);
-    transform: translateX(16px);
-  }
 
-  /* Reduced motion keeps the STATE and drops the displacement (M14): the knob
-     is where it belongs at once, the track's colour still fades. */
-  @media (prefers-reduced-motion: reduce) {
-    .knob {
-      transition: none;
-    }
-  }
   /* -- the equalizer's presets -------------------------------------------- */
   .eq-card {
     /* Semantic marks, not brand colours: the meter has to be readable on all

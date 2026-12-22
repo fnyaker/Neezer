@@ -46,6 +46,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+# The CPU clock of one thread: what a tap costs, whatever the machine does.
+# Already in `Cargo.lock`; its safe call, since this crate forbids `unsafe`.
+rustix = { version = "1", default-features = false, features = ["std", "time"] }
 # LN13's "10 min idle with the paused clock": `tokio::time::pause`/`advance` are
 # `test-util`'s, and a real ten-minute window is not a test. A dev-dependency
 # only, so `libnz_ffi.so` is byte-for-byte what it was (the lot measures it) and

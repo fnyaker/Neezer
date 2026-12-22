@@ -98,7 +98,7 @@
             class:chip-active={chosen.includes(name)}
             aria-pressed={chosen.includes(name)}
             disabled={full && !chosen.includes(name)}
-            title={full && !chosen.includes(name) ? `${STYLES_MAX} genres au maximum — retirez-en un` : name}
+            title={full && !chosen.includes(name) ? `${STYLES_MAX} genres au maximum — retires-en un` : name}
             on:click={() => toggle(name)}
           >
             {#if chosen.includes(name)}<Icon name="check" size={13} />{/if}

@@ -86,7 +86,7 @@ def _token_request(session, data: dict) -> dict:
         raise ServiceError("Spotify injoignable.") from exc
     if r.status_code == 400:
         # invalid_grant: the code was used, or the refresh token was revoked.
-        raise ServiceAuthError("Spotify a refusé l'autorisation : reconnectez le compte.")
+        raise ServiceAuthError("Spotify a refusé l'autorisation : reconnecte le compte.")
     if r.status_code >= 400:
         raise ServiceError(f"Spotify a répondu {r.status_code} à la demande de jeton.")
     try:
@@ -159,7 +159,7 @@ class Client:
 
     def _refresh(self):
         if not self.creds.get("refresh_token"):
-            raise ServiceAuthError("Spotify n'est plus autorisé : reconnectez le compte.")
+            raise ServiceAuthError("Spotify n'est plus autorisé : reconnecte le compte.")
         body = _token_request(
             self.session,
             {
@@ -195,11 +195,11 @@ class Client:
                 except ValueError:
                     wait = 1.0
                 if wait > MAX_WAIT:
-                    raise ServiceError("Spotify limite les requêtes : réessayez plus tard.")
+                    raise ServiceError("Spotify limite les requêtes : réessaie plus tard.")
                 self.sleep(max(wait, 0.5))
                 continue
             if r.status_code == 401:
-                raise ServiceAuthError("Spotify n'est plus autorisé : reconnectez le compte.")
+                raise ServiceAuthError("Spotify n'est plus autorisé : reconnecte le compte.")
             if r.status_code == 403:
                 raise ServiceError(
                     "Spotify refuse (403). En mode développement, l'application doit "
@@ -214,7 +214,7 @@ class Client:
                 return r.json()
             except ValueError as exc:
                 raise ServiceError("Réponse Spotify illisible.") from exc
-        raise ServiceError("Spotify limite les requêtes : réessayez plus tard.")
+        raise ServiceError("Spotify limite les requêtes : réessaie plus tard.")
 
     # -- the three questions --
 

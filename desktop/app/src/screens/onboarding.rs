@@ -1677,7 +1677,7 @@ impl Screen {
             }
             if failed && self.job_error.is_none() {
                 self.job_error = Some(SharedString::from(
-                    "L'import a échoué : vérifiez le lien, ou réessayez plus tard.",
+                    "L'import a échoué : vérifiez le lien, ou réessaie plus tard.",
                 ));
             }
             imports = imports.child(panel);

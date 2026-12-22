@@ -12,6 +12,7 @@
     transcribeSettings,
   } from "../lib/transcript.js";
   import Icon from "./Icon.svelte";
+  import Hold from "./Hold.svelte";
 
   const MAX_MINUTES_MAX = 1440;
   const SHORTCUTS = [30, 60, 120, 180, 240, 360];
@@ -148,10 +149,8 @@
 
 <section class="card">
   <h2>Transcription des podcasts</h2>
-
-  {#if loading}
-    <p class="state" role="status" aria-busy="true">Chargement des réglages…</p>
-  {:else if unavailable}
+  <Hold name="s.transcribe" ready={!loading}>
+  {#if unavailable}
     <p class="state">La transcription n'est pas disponible sur ce serveur.</p>
   {:else if failed}
     <p class="state" role="alert">
@@ -170,14 +169,14 @@
 
     <button
       type="button"
-      class="switch-row"
+      class="toggle"
       role="switch"
       aria-checked={!!data.enabled}
       disabled={"enabled" in pending}
       on:click={toggleEnabled}
     >
-      <span class="switch-text">
-        <span class="switch-title">Transcrire les podcasts</span>
+      <span class="tg-txt">
+        <span class="tg-title">Transcrire les podcasts</span>
       </span>
       <span class="sw" class:on={data.enabled}><span class="knob"></span></span>
     </button>
@@ -305,90 +304,10 @@
       {/if}
     </div>
   {/if}
+  </Hold>
 </section>
 
 <style>
-  .card {
-    background: var(--s1);
-    border: 1px solid var(--ln);
-    border-radius: var(--r-card);
-    padding: 22px;
-    margin-bottom: 16px;
-  }
-  .card h2 {
-    margin: 0 0 8px;
-    font-family: var(--font-body);
-    font-size: 16px;
-    font-weight: 600;
-    line-height: 1.3;
-  }
-  .switch-row {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    width: 100%;
-    min-height: 56px;
-    padding: 10px 12px;
-    margin: 0 0 8px;
-    border-radius: 12px;
-    background: var(--s2);
-    text-align: left;
-    color: var(--tx);
-  }
-  .switch-row:hover:not(:disabled) {
-    background: var(--bg-hover, var(--s2));
-  }
-  .switch-row:disabled {
-    opacity: 0.65;
-    cursor: default;
-  }
-  .switch-row:focus-visible {
-    outline: 2px solid var(--ac-text);
-    outline-offset: 2px;
-  }
-  .switch-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    flex: 1;
-    min-width: 0;
-  }
-  .switch-title {
-    font-weight: 650;
-    font-size: 0.92rem;
-  }
-  .sw {
-    flex: none;
-    width: 44px;
-    height: 26px;
-    border-radius: 999px;
-    background: var(--s1);
-    border: 1px solid var(--dim);
-    position: relative;
-    transition:
-      background var(--dur-instant) var(--ease-standard),
-      border-color var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on {
-    background: var(--btn);
-    border-color: var(--btn);
-  }
-  .knob {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: var(--tx);
-    transition:
-      transform var(--dur-instant) var(--ease-standard),
-      background var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on .knob {
-    background: var(--onbtn);
-    transform: translateX(18px);
-  }
   .ts-fields {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));

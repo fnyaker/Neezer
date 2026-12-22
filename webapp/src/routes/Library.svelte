@@ -44,6 +44,7 @@
   import { rememberScreen, recallScreen } from "../lib/nav.js";
   import { animate, fadeIn, DUR, EASE_CSS } from "../lib/motion.js";
   import { bytes as fmtBytes, counted, isLocalId } from "../lib/format.js";
+  import { isMobile, onMobileChange } from "../lib/viewport.js";
   import { groupPlaylists, idsOf, moveItem } from "../lib/playlistfolders.js";
   import Card from "../components/Card.svelte";
   import Cover from "../components/Cover.svelte";
@@ -51,7 +52,8 @@
   import TrackBrowser from "../components/TrackBrowser.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import Icon from "../components/Icon.svelte";
-  import PlayAllButton from "../components/PlayAllButton.svelte";
+  import CollectionActions from "../components/CollectionActions.svelte";
+  import ListTools from "../components/ListTools.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import UnavailableList from "../components/UnavailableList.svelte";
   import ArtistTile from "../components/ArtistTile.svelte";
@@ -323,11 +325,11 @@
   let albumsError = null;
   let arQuery = saved?.arQuery ?? "";
   const AR_SORTS = [
-    { id: "plays", label: "Les plus écoutés" },
-    { id: "name", label: "A-Z" },
-    { id: "recent", label: "Ajoutés récemment" },
+    { key: "plays", label: "Les plus écoutés" },
+    { key: "name", label: "A-Z" },
+    { key: "recent", label: "Ajoutés récemment" },
   ];
-  let arSort = readSort("artists", AR_SORTS.map((s) => s.id), "plays").sort;
+  let arSort = readSort("artists", AR_SORTS.map((s) => s.key), "plays").sort;
   $: saveSort("artists", arSort);
   let artistsAsked = false;
   let albumsAsked = false;
@@ -576,6 +578,8 @@
   const projectFavorites = createProjector();
   onDestroy(() => projectFavorites.free());
   $: shownFavorites = projectFavorites(favorites || [], fSort, fDir, fQuery);
+  let phone = isMobile();
+  onDestroy(onMobileChange((m) => (phone = m)));
   let dlBusy = false;
   async function archiveFavorites() {
     if (dlBusy) return;
@@ -783,36 +787,30 @@
     </div>
   {:else}
     <div class="bar">
-      <div class="bar-actions">
-        <PlayAllButton context={{ kind: "favorites" }} onPlay={playFavorites} label="Tout lire" />
-        <button class="btn btn-ghost" on:click={shuffleFavorites}><Icon name="shuffle" size={16} /> Mélanger</button>
-        <button
-          class="btn btn-ghost"
-          on:click={() => openExport("favorites", "me", "Favoris")}
-          title="Exporter : vers un service, en ZIP ou en liste"><Icon name="archive" size={16} /> Exporter</button>
-      </div>
+      <CollectionActions
+        play={{ context: { kind: "favorites" }, action: playFavorites, label: "Tout lire" }}
+        second={{ label: "Mélanger", icon: "shuffle", action: shuffleFavorites }}
+        download={phone ? { state: { phase: "idle" }, action: archiveFavorites, name: "Télécharger la liste", disabled: dlBusy } : null}
+        extras={[
+          {
+            label: "Exporter",
+            icon: "archive",
+            title: "Exporter : vers un service, en ZIP ou en liste",
+            action: () => openExport("favorites", "me", "Favoris"),
+          },
+        ]}
+      />
       <span class="spacer"></span>
-      <label class="field search">
-        <Icon name="search" size={16} />
-        <input use:filterField={{ clear: true }} placeholder="Rechercher dans cette liste…" bind:value={fQuery} aria-label="Filtrer dans cette liste" />
-      </label>
-      <span class="selwrap">
-        <select class="sortsel" bind:value={fSort} aria-label="Trier par">
-          {#each SORTS as s}<option value={s.key}>{s.label}</option>{/each}
-        </select>
-        <Icon name="chevronDown" size={15} />
-      </span>
-      <button
-        class="btn btn-icon"
-        class:rev={fDir === -1}
-        on:click={() => (fDir = -fDir)}
-        aria-label="Inverser l'ordre"><Icon name="sort" size={17} /></button>
-      <button
-        class="btn btn-icon"
-        on:click={archiveFavorites}
-        disabled={dlBusy}
-        aria-label="Télécharger la liste"
-        title="Télécharger (archiver) toute la liste"><Icon name="download" size={17} /></button>
+      <ListTools bind:query={fQuery} bind:sort={fSort} bind:dir={fDir} sorts={SORTS}>
+        {#if !phone}
+          <button
+            class="btn btn-icon"
+            on:click={archiveFavorites}
+            disabled={dlBusy}
+            aria-label="Télécharger la liste"
+            title="Télécharger (archiver) toute la liste"><Icon name="download" size={17} /></button>
+        {/if}
+      </ListTools>
     </div>
     {#if fQuery.trim() && !shownFavorites.length}
       <p class="muted hint">Aucun titre ne correspond à « {fQuery} ».</p>
@@ -835,18 +833,14 @@
     </div>
   {:else}
     <div class="tools">
-      <label class="field search">
-        <Icon name="search" size={16} />
-        <input use:filterField={{ clear: true }} placeholder="Rechercher un artiste…" bind:value={arQuery} aria-label="Rechercher un artiste" />
-      </label>
-      <label class="sort">
-        <span class="selwrap">
-          <select class="sortsel" bind:value={arSort} aria-label="Trier les artistes">
-            {#each AR_SORTS as o}<option value={o.id}>{o.label}</option>{/each}
-          </select>
-          <Icon name="chevronDown" size={15} />
-        </span>
-      </label>
+      <ListTools
+        bind:query={arQuery}
+        bind:sort={arSort}
+        sorts={AR_SORTS}
+        placeholder="Rechercher un artiste…"
+        name="Rechercher un artiste"
+        sortName="Trier les artistes"
+      />
       <span class="spacer"></span>
       <span class="count">{artists.length} artiste{artists.length > 1 ? "s" : ""}</span>
     </div>
@@ -1073,16 +1067,23 @@
       <svg class="rings" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
         <circle cx="32" cy="32" r="28" /><circle cx="32" cy="32" r="18" /><circle cx="32" cy="32" r="6" />
       </svg>
-      <p class="empty-title">Rien hors-ligne</p>
+      <p class="empty-title">Rien hors ligne</p>
       <button class="btn btn-primary" on:click={() => push("/search")}><Icon name="search" size={16} /> Explorer</button>
     </div>
   {:else}
     <div class="bar">
-      <PlayAllButton context={{ kind: "downloads" }} onPlay={playOffline} label="Tout lire" />
-      <button class="btn btn-ghost" on:click={shuffleOffline}><Icon name="shuffle" size={16} /> Mélanger</button>
-      <span class="count-line label-mono">{offline.length} titres · hors-ligne</span>
+      <CollectionActions
+        play={{ context: { kind: "downloads" }, action: playOffline, label: "Tout lire" }}
+        second={{ label: "Mélanger", icon: "shuffle", action: shuffleOffline }}
+      />
     </div>
-    <TrackBrowser tracks={offline} context={{ kind: "downloads" }} downloadable={false} remember="downloads" />
+    <TrackBrowser
+      tracks={offline}
+      context={{ kind: "downloads" }}
+      downloadable={false}
+      remember="downloads"
+      placeholder={`Rechercher dans ${counted(offline.length, "titre")}…`}
+    />
   {/if}
 {:else if tab === "gone"}
   {#if gone === null && !goneError}
@@ -1120,11 +1121,18 @@
     </div>
   {:else}
     <div class="bar">
-      <PlayAllButton context={{ kind: "local" }} onPlay={playLocal} label="Tout lire" />
-      <button class="btn btn-ghost" on:click={shuffleLocal}><Icon name="shuffle" size={16} /> Mélanger</button>
-      <span class="count-line label-mono">{local.length} fichiers</span>
+      <CollectionActions
+        play={{ context: { kind: "local" }, action: playLocal, label: "Tout lire" }}
+        second={{ label: "Mélanger", icon: "shuffle", action: shuffleLocal }}
+      />
     </div>
-    <TrackBrowser tracks={local} context={{ kind: "local" }} downloadable={false} remember="local" />
+    <TrackBrowser
+      tracks={local}
+      context={{ kind: "local" }}
+      downloadable={false}
+      remember="local"
+      placeholder={`Rechercher dans ${counted(local.length, "fichier")}…`}
+    />
   {/if}
 {:else if tab === "history"}
   <History />
@@ -1227,11 +1235,6 @@
     flex-wrap: wrap;
     margin: 0 0 10px;
   }
-  .bar-actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
   .bar .spacer,
   .tools .spacer {
     flex: 1;
@@ -1257,55 +1260,13 @@
   }
   /* A native select on Linux paints its own grey widget: the theme owns the
      shape and the glyph instead (appearance:none + the chevron beside it). */
-  .selwrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-  .selwrap :global(svg) {
-    position: absolute;
-    right: 12px;
-    color: var(--dim);
-    pointer-events: none;
-  }
-  .sortsel {
-    height: 40px;
-    padding: 0 36px 0 14px;
-    border-radius: 999px;
-    border: 1px solid var(--ln);
-    background: var(--s1);
-    color: var(--tx);
-    font: inherit;
-    font-size: 13px;
-    outline: none;
-    appearance: none;
-    -webkit-appearance: none;
-  }
-  .sortsel:focus-visible,
   .btn:focus-visible {
     outline: 2px solid var(--ac-text);
     outline-offset: 2px;
   }
-  .btn-icon.rev {
-    color: var(--ac-text);
-    border-color: var(--ac-text);
-  }
-  .count-line {
-    display: inline-block;
-    margin: 0 0 10px;
-    font-size: 11px;
-  }
   .tools .search {
     flex: 1 1 240px;
     width: auto;
-  }
-  .sort {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .sort .label-mono {
-    font-size: 11px;
   }
   .count {
     font-family: var(--font-mono);
@@ -1603,24 +1564,12 @@
       padding: 0;
       font-size: 11px;
     }
-    /* The three actions wrap rather than scrolling the last one out of
-       reach; the filter and the sort share the next row. */
-    .bar-actions {
-      width: 100%;
-      gap: 6px;
-      flex-wrap: wrap;
-      overflow: visible;
-      padding-bottom: 2px;
-    }
     .field.search,
     .tools .search {
       flex: 1 1 200px;
       width: auto;
       max-width: none;
       min-width: 150px;
-    }
-    .selwrap {
-      flex: 0 0 auto;
     }
   }
   @media (max-width: 640px) {
@@ -1639,33 +1588,21 @@
     .tools .spacer {
       display: none;
     }
-    /* A phone cannot stack five rows of controls above the list: the three
-       actions wrap (never a clipped "Exporter"), the filter takes the next
-       row, and the sort shares the last with its two icons. */
+    /* Two lines above the list, no more: the actions, then the field with
+       its order beside it. */
     .bar,
     .tools {
       gap: 8px;
     }
-    .bar-actions {
-      width: 100%;
-      gap: 6px;
-      flex-wrap: wrap;
-      overflow: visible;
-      padding-bottom: 2px;
+    .bar > :global(*),
+    .tools > :global(.listtools) {
+      flex: 1 1 100%;
     }
     .field.search,
     .tools .search {
       flex: 1 1 100%;
       width: auto;
       max-width: none;
-    }
-    .selwrap {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-    .selwrap .sortsel {
-      width: 100%;
-      min-width: 0;
     }
     .artist-grid {
       grid-template-columns: repeat(3, minmax(0, 1fr));

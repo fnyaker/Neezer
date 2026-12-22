@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.keptAfterFailure
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
@@ -103,7 +104,7 @@ fun ExplorerStylesSection(
     // slow link a GET is never sent behind one still in flight.
     LaunchedEffect(state.phase, state.asking, state.polls, state.picked?.name, state.level) {
         if (state.phase == ExplorerModel.Phase.Pending && !state.asking) {
-            delay(state.pollMs)
+            pollBeat(state.pollMs)
             model.poll()
         }
     }

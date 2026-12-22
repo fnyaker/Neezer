@@ -260,7 +260,7 @@ export async function checkAndroidUpdate() {
   notices.push({
     id: "android-update",
     kind: "info",
-    message: `Une nouvelle version de l'application Android (${android.version}) est disponible — vous utilisez la ${installed}.`,
+    message: `Une nouvelle version de l'application Android (${android.version}) est disponible — tu utilises la ${installed}.`,
     actionLabel: inPlace ? "Installer" : "Télécharger",
     action: inPlace
       ? () => installInPlace(android.version, android.url)
@@ -282,17 +282,17 @@ export function bridgeVersion() {
 const UPDATE_ERRORS = {
   network: "Le téléchargement de la mise à jour a échoué.",
   preparing:
-    "Le serveur prépare la mise à jour. Réessayez dans quelques instants.",
+    "Le serveur prépare la mise à jour. Réessaie dans quelques instants.",
   truncated:
-    "Le téléchargement de la mise à jour est incomplet. Réessayez : rien n'a été installé.",
+    "Le téléchargement de la mise à jour est incomplet. Réessaie : rien n'a été installé.",
   archive:
-    "Le fichier reçu est corrompu (archive illisible). Réessayez : rien n'a été installé.",
+    "Le fichier reçu est corrompu (archive illisible). Réessaie : rien n'a été installé.",
   invalid: "Le fichier reçu n'est pas une application valide.",
   package: "Le fichier reçu n'est pas cette application.",
   signature:
-    "Cette mise à jour n'est pas signée avec la même clé que l'application installée : Android refusera de l'installer par-dessus. Désinstallez l'application puis installez la nouvelle version.",
+    "Cette mise à jour n'est pas signée avec la même clé que l'application installée : Android refusera de l'installer par-dessus. Désinstalle l'application puis installe la nouvelle version.",
   permission:
-    "L'installation n'a pas été autorisée. Autorisez « Installer des applis inconnues » pour Neezer puis réessayez.",
+    "L'installation n'a pas été autorisée. Autorise « Installer des applis inconnues » pour Neezer puis réessaie.",
 };
 
 // The notice that tells where the update stands, from one Updater message
@@ -305,11 +305,11 @@ export function updateNotice(msg, version, url, retry) {
     return { ...base, dismissible: false, message: `Téléchargement de la version ${version}… ${pct} %` };
   }
   if (state === "install")
-    return { ...base, message: `Version ${version} prête : confirmez l'installation.` };
+    return { ...base, message: `Version ${version} prête : confirme l'installation.` };
   if (state === "permission")
     return {
       ...base,
-      message: "Autorisez Neezer à installer des applications, puis revenez : l'installation reprendra.",
+      message: "Autorise Neezer à installer des applications, puis reviens : l'installation reprendra.",
     };
   if (state === "uptodate") return null;
   const why = UPDATE_ERRORS[msg && msg.reason] || UPDATE_ERRORS.network;

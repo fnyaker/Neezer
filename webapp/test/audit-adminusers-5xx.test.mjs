@@ -7,8 +7,8 @@ import assert from "node:assert/strict";
 import { guardMessage } from "../src/lib/adminusers.js";
 
 test("a 5xx says its HTTP status", () => {
-  assert.equal(guardMessage({ status: 502, body: { error: "server error" } }), "Erreur du serveur (HTTP 502). Réessayez.");
-  assert.equal(guardMessage({ status: 500 }), "Erreur du serveur (HTTP 500). Réessayez.");
+  assert.equal(guardMessage({ status: 502, body: { error: "server error" } }), "Erreur du serveur (HTTP 502). Réessaie.");
+  assert.equal(guardMessage({ status: 500 }), "Erreur du serveur (HTTP 500). Réessaie.");
 });
 
 test("a coded refusal still wins over the status", () => {

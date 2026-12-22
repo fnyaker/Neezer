@@ -28,7 +28,8 @@
 //!
 //! `POST /api/podcast/progress {episode_id, position, duration, finished}` on
 //! **pause, every 15 s while playing, and at quit** (`podcastProgress.js`), with
-//! the SPA's two thresholds: below [`MIN_SAVE_S`] (8 s) a position is a mistaken
+//! the SPA's two thresholds, and **when the row changes in the middle of it**
+//! ([`Reports::podcast_left`], behind the next row like a listen): below [`MIN_SAVE_S`] (8 s) a position is a mistaken
 //! tap and is ignored; within [`DONE_TAIL_S`] (15 s) of the end the episode is
 //! `finished`, so a completed episode never offers to resume from the credits.
 //!
@@ -84,10 +85,26 @@ const FLUSH_BATCH: usize = 25;
 /// anyway (an end of queue, a pause right after the skip, a row that fails).
 pub const LISTEN_DEFER: Duration = Duration::from_secs(3);
 
-/// The listens, sent in order on the player's runtime, never on its worker.
+/// What the outbox sends once the row the person chose has sounded.
+enum Report {
+    /// With the account that heard it: one person's listen is never another's,
+    /// and the request waits long enough for a sign-in to fall in between.
+    Listen(nz_model::ListenPayload, Option<String>),
+    /// The position of an episode just left. `pending_progress` holds the same
+    /// `text` under `owner` until the server has it.
+    Position {
+        owner: String,
+        id: String,
+        body: PendingBody,
+        text: String,
+    },
+}
+
+/// The listens, and the position of an episode left for another row, sent in
+/// order on the player's runtime, never on its worker.
 pub struct ListenOutbox {
-    /// Each listen with the `sounded` count it was queued at.
-    queue: tokio::sync::mpsc::UnboundedSender<(nz_model::ListenPayload, u64)>,
+    /// Each report with the `sounded` count it was queued at.
+    queue: tokio::sync::mpsc::UnboundedSender<(Report, u64)>,
     /// Bumped when a row starts (`EngineEvent::Started`) and by a drain: a
     /// listen goes once it moved past the count it was queued at — a count,
     /// not a `Notify`, whose stored permit (the row left behind's OWN start)
@@ -105,8 +122,7 @@ impl ListenOutbox {
         runtime: &tokio::runtime::Handle,
         gone: tokio::sync::watch::Receiver<bool>,
     ) -> Arc<ListenOutbox> {
-        let (queue, mut queued) =
-            tokio::sync::mpsc::unbounded_channel::<(nz_model::ListenPayload, u64)>();
+        let (queue, mut queued) = tokio::sync::mpsc::unbounded_channel::<(Report, u64)>();
         let (sounded, _) = tokio::sync::watch::channel(0u64);
         let pending = Arc::new((Mutex::new(0usize), Condvar::new()));
         {
@@ -114,7 +130,7 @@ impl ListenOutbox {
             let pending = Arc::clone(&pending);
             let mut gone = gone;
             runtime.spawn(async move {
-                while let Some((payload, at)) = queued.recv().await {
+                while let Some((report, at)) = queued.recv().await {
                     if !*gone.borrow() {
                         tokio::select! {
                             biased;
@@ -123,10 +139,55 @@ impl ListenOutbox {
                             _ = gone.wait_for(|stop| *stop) => {}
                         }
                     }
-                    match core.api() {
-                        Err(_) => tracing::debug!(id = %payload.id, "offline: no listen sent"),
-                        Ok(_) if *gone.borrow() => {}
-                        Ok(api) => {
+                    match (core.api(), report) {
+                        (Err(_), _) => tracing::debug!("offline: no report sent"),
+                        (Ok(_), _) if *gone.borrow() => {}
+                        (
+                            Ok(api),
+                            Report::Position {
+                                owner,
+                                id,
+                                body,
+                                text,
+                            },
+                        ) => {
+                            // The row is gone or newer once the episode was
+                            // played again: this would move it back. Not sent
+                            // (another person signed in, the link), it stays
+                            // with the ones the tick flushes.
+                            let pending = core.cache().pending_progress();
+                            let kept = || {
+                                pending
+                                    .pending(&owner)
+                                    .is_ok_and(|rows| rows.contains(&(id.clone(), text.clone())))
+                            };
+                            let mine = core.me().is_some_and(|me| me.user.id.to_string() == owner);
+                            let answer = if mine && kept() {
+                                tokio::select! {
+                                    biased;
+                                    _ = gone.wait_for(|stop| *stop) => None,
+                                    answer = api.save_podcast_progress(
+                                        &id, body.position, body.duration, body.finished,
+                                    ) => Some(answer),
+                                }
+                            } else {
+                                None
+                            };
+                            let settled = match answer {
+                                Some(Ok(())) => true,
+                                Some(Err(error)) => refused_for_good(&error),
+                                None => false,
+                            };
+                            if settled && kept() {
+                                let _ = pending.sent(&owner, &id);
+                            }
+                        }
+                        (Ok(_), Report::Listen(payload, Some(account)))
+                            if core.account().as_ref() != Some(&account) =>
+                        {
+                            tracing::debug!(id = %payload.id, "another account now: listen dropped");
+                        }
+                        (Ok(api), Report::Listen(payload, _)) => {
                             let answer = tokio::select! {
                                 biased;
                                 _ = gone.wait_for(|stop| *stop) => None,
@@ -158,11 +219,15 @@ impl ListenOutbox {
     }
 
     /// Queues one listen. Returns at once.
-    pub fn send(&self, payload: nz_model::ListenPayload) {
+    pub fn send(&self, payload: nz_model::ListenPayload, account: Option<String>) {
+        self.enqueue(Report::Listen(payload, account));
+    }
+
+    fn enqueue(&self, report: Report) {
         let (count, _) = &*self.pending;
         *count.lock().unwrap_or_else(|err| err.into_inner()) += 1;
         let at = *self.sounded.borrow();
-        if self.queue.send((payload, at)).is_err() {
+        if self.queue.send((report, at)).is_err() {
             let (count, changed) = &*self.pending;
             let mut count = count.lock().unwrap_or_else(|err| err.into_inner());
             *count = count.saturating_sub(1);
@@ -228,6 +293,10 @@ pub struct Reports {
 /// `podcastProgress.js#pushToServer`, whose failure leaves the next save 3 s
 /// away instead of a whole `SYNC_MIN_MS`.
 pub const PROGRESS_RETRY: Duration = Duration::from_secs(3);
+
+/// How long the tick's flush leaves an episode's last position to the outbox:
+/// its wait for the next row, then the request.
+const LEFT_GRACE: Duration = Duration::from_secs(10);
 
 /// The pause after the n-th failed flush in a row: 2, 4, 8 … capped at 60 s.
 fn flush_backoff(failures: u32) -> Duration {
@@ -302,12 +371,12 @@ impl Reports {
 
     /// `POST /api/listen`, with the seconds the row was actually heard: queued
     /// on the [`ListenOutbox`], never awaited here.
-    pub fn listen(&mut self, payload: &nz_model::ListenPayload) {
+    pub fn listen(&mut self, payload: &nz_model::ListenPayload, account: Option<String>) {
         if self.core.api().is_err() {
             tracing::debug!(id = %payload.id, "offline: no listen sent");
             return;
         }
-        self.listens.send(payload.clone());
+        self.listens.send(payload.clone(), account);
     }
 
     /// One episode's position: the local mirror first (it is the instant one),
@@ -317,6 +386,39 @@ impl Reports {
             return;
         };
         self.push(id, &entry);
+    }
+
+    /// The person left this episode for another row (« Suivant », a tap), or it
+    /// stopped on an error. Kept on the device at once; the server hears of it
+    /// BEHIND the row chosen ([`ListenOutbox`]), so the skip waits for nothing.
+    /// A pause already said the same position: then nothing is sent again.
+    pub fn podcast_left(&mut self, id: &str, t: f64, d: f64, now_ms: u64) {
+        let before = self.map().get(id).cloned();
+        let Some(entry) = self.remember_and_store(id, t, d, now_ms) else {
+            return;
+        };
+        if before.is_some_and(|old| old.done == entry.done && (old.t - entry.t).abs() < 1.0) {
+            return;
+        }
+        let Some(owner) = self.owner() else {
+            return;
+        };
+        let body = PendingBody::of(&entry);
+        self.remember_pending(Some(owner.clone()), id, &body);
+        let Ok(text) = serde_json::to_string(&body) else {
+            return;
+        };
+        // The tick's flush leaves it to the outbox, unless that fails.
+        let flush = std::time::Instant::now() + LEFT_GRACE;
+        if self.flush_after.is_none_or(|at| at < flush) {
+            self.flush_after = Some(flush);
+        }
+        self.listens.enqueue(Report::Position {
+            owner,
+            id: id.to_owned(),
+            body,
+            text,
+        });
     }
 
     /// One episode finished by itself: `finished: true`, kept so the show page
@@ -462,13 +564,7 @@ impl Reports {
 
     fn push(&mut self, id: &str, entry: &EpisodeProgress) {
         let owner = self.owner();
-        let position = entry.t.round().max(0.0) as u32;
-        let duration = entry.d.round().max(0.0) as u32;
-        let body = PendingBody {
-            position,
-            duration,
-            finished: entry.done,
-        };
+        let body = PendingBody::of(entry);
         // The session's cookie is the signed-in person's: another listener's
         // position waits for them, with the ones that found no link.
         let theirs = owner == self.signed_in();
@@ -479,7 +575,7 @@ impl Reports {
         let answer = block_on(
             &self.runtime,
             &mut self.gone,
-            api.save_podcast_progress(id, position, duration, entry.done),
+            api.save_podcast_progress(id, body.position, body.duration, body.finished),
         );
         match answer {
             Some(Ok(())) => {
@@ -606,6 +702,16 @@ struct PendingBody {
     duration: u32,
     #[serde(default)]
     finished: bool,
+}
+
+impl PendingBody {
+    fn of(entry: &EpisodeProgress) -> PendingBody {
+        PendingBody {
+            position: entry.t.round().max(0.0) as u32,
+            duration: entry.d.round().max(0.0) as u32,
+            finished: entry.done,
+        }
+    }
 }
 
 #[cfg(test)]

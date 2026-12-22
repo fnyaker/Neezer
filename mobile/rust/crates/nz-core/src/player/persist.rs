@@ -136,8 +136,13 @@ impl<'a> Store<'a> {
     ///
     /// `autoplay` is forced to FALSE: a restored session waits for a click
     /// (`Player.svelte`'s `preload="none"` and the note's own rule).
+    /// Whose queue it is, is the caller's question (`Core::saved_queue`).
     pub fn load_queue(&self) -> Option<Snapshot> {
-        let stored: QueueSnapshot<Entry> = self.cache.queue().load().ok().flatten()?;
+        self.read_queue(self.cache.queue().load().ok().flatten()?)
+    }
+
+    /// [`Store::load_queue`], from a document already read.
+    pub fn read_queue(&self, stored: QueueSnapshot<Entry>) -> Option<Snapshot> {
         if stored.entries.is_empty() {
             return None;
         }
@@ -163,12 +168,6 @@ impl<'a> Store<'a> {
             // trap, already fixed in `nz-player`).
             orig: None,
         })
-    }
-
-    /// Forgets the queue (the person cleared it, or the last row ended and the
-    /// list is over).
-    pub fn clear_queue(&self) {
-        let _ = self.cache.queue().clear();
     }
 
     pub fn save_audio(&self, settings: &AudioSettings) {
@@ -327,7 +326,7 @@ mod tests {
         let machine = state_with_queue(5);
         let store = Store::new(core.cache());
         store.save_queue(&machine);
-        store.clear_queue();
+        core.cache().queue().clear().expect("cleared");
         assert!(store.load_queue().is_none());
     }
 

@@ -122,6 +122,9 @@ struct Shared {
     live: AtomicBool,
     /// Analysis frames produced since the process started.
     ticks: AtomicU64,
+    /// Looks at the pacer, frames due or not: what the tests count time in.
+    #[cfg(test)]
+    passes: AtomicU64,
     /// Frames published (one per analysis frame while a view is visible).
     frames: AtomicU64,
     /// Frames the tap dropped because this reader was behind, accumulated over
@@ -194,6 +197,8 @@ impl Viz {
                 published: Mutex::new(None),
                 live: AtomicBool::new(false),
                 ticks: AtomicU64::new(0),
+                #[cfg(test)]
+                passes: AtomicU64::new(0),
                 frames: AtomicU64::new(0),
                 dropped: AtomicU64::new(0),
                 subscribes: AtomicU64::new(0),
@@ -423,6 +428,11 @@ impl Viz {
         self.shared.ticks.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(crate) fn passes(&self) -> u64 {
+        self.shared.passes.load(Ordering::Acquire)
+    }
+
     /// Frames published.
     pub fn frames(&self) -> u64 {
         self.shared.frames.load(Ordering::Acquire)
@@ -619,6 +629,8 @@ fn run(shared: Arc<Shared>) {
         }
         let target = usize::try_from(tap.latency_frames()).unwrap_or(usize::MAX);
         let got = pacer.take(now, target, &mut due);
+        #[cfg(test)]
+        shared.passes.fetch_add(1, Ordering::AcqRel);
         if got == 0 {
             wait(&shared, STARVED_POLL);
             continue;

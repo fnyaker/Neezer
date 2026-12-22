@@ -10,11 +10,19 @@
   import PersonCredits from "../components/PersonCredits.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
+  import CollectionActions from "../components/CollectionActions.svelte";
   import Icon from "../components/Icon.svelte";
+  import { isMobile, onMobileChange } from "../lib/viewport.js";
+  import { onDestroy } from "svelte";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
   import { fadeIn } from "../lib/motion.js";
 
   export let params = {};
+
+  // The row of actions stands under the name on a desktop; on a phone the
+  // column beside the portrait is 200 px wide, so it takes the page's width.
+  let phone = isMobile();
+  onDestroy(onMobileChange((m) => (phone = m)));
 
   let id = null;
   let data = null;
@@ -176,6 +184,25 @@
     : "";
 </script>
 
+{#snippet acts()}
+  <CollectionActions
+    play={{ context: null, action: playTop }}
+    second={{ label: "Radio", icon: "radio", action: startRadio }}
+    heart={CAN_KEEP ? { on: fav, action: toggleFav, name: "Suivre", title: fav ? "Ne plus suivre" : "Suivre" } : null}
+    extras={[
+      // Every track of this artist the library holds, reviewed first.
+      $isAdmin && CAN_KEEP && {
+        label: "Donner un genre",
+        icon: "tag",
+        compact: true,
+        name: "Donner un genre à l'artiste",
+        title: "Donner un genre à tous ses titres de la bibliothèque",
+        action: () => openGenreBulk({ kind: "artist", artist: id, title: data.artist.name, cover: data.artist.picture }),
+      },
+    ]}
+  />
+{/snippet}
+
 {#if loading}
   <Skeleton kind="header" />
   <Skeleton kind="list" />
@@ -190,29 +217,10 @@
       <div class="meta">
         <span class="kind">{facts}</span>
         <h1>{data.artist.name}</h1>
-        <div class="actions">
-          <button class="btn btn-primary" on:click={playTop}><Icon name="play" size={15} /> Lire</button>
-          <button class="btn btn-ghost" on:click={startRadio}><Icon name="radio" size={16} /> Radio</button>
-          {#if CAN_KEEP}
-            <button
-              class="btn btn-icon"
-              class:on={fav}
-              on:click={toggleFav}
-              aria-label="Suivre"
-              aria-pressed={fav}
-              title={fav ? "Ne plus suivre" : "Suivre"}><Icon name={fav ? "heartFilled" : "heart"} size={20} /></button>
-          {/if}
-          {#if $isAdmin && CAN_KEEP}
-            <!-- Every track of this artist the library holds, reviewed first. -->
-            <button
-              class="btn btn-icon"
-              on:click={() => openGenreBulk({ kind: "artist", artist: id, title: data.artist.name, cover: data.artist.picture })}
-              aria-label="Donner un genre à l'artiste"
-              title="Donner un genre à tous ses titres de la bibliothèque"><Icon name="tag" size={20} /></button>
-          {/if}
-        </div>
+        {#if !phone}{@render acts()}{/if}
       </div>
     </header>
+    {#if phone}<div class="acts">{@render acts()}</div>{/if}
 
     <div class="tabs" role="tablist" aria-label="Sections de l'artiste">
       <button
@@ -314,6 +322,12 @@
 {/if}
 
 <style>
+  .section-title {
+    margin: 32px 0 14px;
+  }
+  .section-title:first-child {
+    margin-top: 0;
+  }
   /* The band bleeds the page's own margins away (--page-y / --page-x), exactly
      as the old gradient header did, so the colour reaches both edges. */
   .banner {
@@ -350,21 +364,13 @@
     font-family: var(--font-display);
     font-weight: 800;
     text-wrap: balance;
-    font-size: clamp(40px, 7.5vw, 88px);
+    font-size: var(--title-entity);
     line-height: 0.95;
     letter-spacing: -0.04em;
     overflow-wrap: anywhere;
   }
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin-top: 2px;
-  }
-  .btn-icon.on {
-    color: var(--hrt);
-    border-color: var(--hrt);
+  .acts {
+    margin: -4px 0 16px;
   }
   .tabs {
     display: flex;
@@ -414,11 +420,6 @@
     }
   }
   @media (max-width: 640px) {
-    .actions {
-      flex-wrap: wrap;
-      overflow: visible;
-      padding-bottom: 2px;
-    }
     /* §9: a short band, like the album's and the playlist's — a 104 px disc
        and the name beside it, not a portrait stacked above three lines of
        chrome. The name is 32–40 at a finger, the actions scroll on one row. */
@@ -434,9 +435,6 @@
     }
     .meta {
       gap: 6px;
-    }
-    h1 {
-      font-size: clamp(32px, 8.5vw, 40px);
     }
     .kind {
       line-height: 1.5;

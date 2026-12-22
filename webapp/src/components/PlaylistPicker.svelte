@@ -308,7 +308,7 @@
           {:else if !shown.length}
             <p class="state">
               {#if q.trim()}Aucune playlist ne correspond à « {q.trim()} ».
-              {:else if all?.length}Aucune playlist que vous pouvez modifier.
+              {:else if all?.length}Aucune playlist que tu peux modifier.
               {:else}Aucune playlist pour l'instant.{/if}
             </p>
           {:else}

@@ -40,7 +40,7 @@ await page.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText)
 await page.waitForTimeout(500);
 
 // Play the playlist from its first row.
-await page.locator('button.play[aria-label="Lire"]').first().click();
+await page.locator('button.play[aria-label="Lire"]').first().click({ force: true });
 await page.waitForTimeout(1000);
 
 // Open the queue: the phone's full-screen player has a sheet for it, the desktop

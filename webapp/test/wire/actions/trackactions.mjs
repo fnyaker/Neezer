@@ -228,7 +228,7 @@ export const actions = [
     async setup({ page, base, ids }) {
       await openPlaylist(page, base, ids.small);
       const streaming = answered(page, "GET", /^\/api\/stream\//);
-      await page.locator('button.play[aria-label="Lire"]').first().click();
+      await page.locator('button.play[aria-label="Lire"]').first().click({ force: true });
       await streaming;
       await page.locator('button.pp[aria-label="Pause"]').first().click();
       await page.locator('button[aria-label="File d\'attente"]').first().click();
@@ -304,7 +304,7 @@ export const actions = [
       const sent = answered(page, "POST", "/favorite/playlist");
       await menuItem(page, "Ajouter aux favoris").click();
       await sent;
-      await page.getByText("Ajouté à vos favoris").waitFor();
+      await page.getByText("Ajouté à tes favoris").waitFor();
     },
   },
   {

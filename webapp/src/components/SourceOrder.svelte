@@ -10,6 +10,7 @@
   import { iconOf, loadSources, saveSources } from "../lib/sources.js";
   import { toasts } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
+  import Hold from "./Hold.svelte";
 
   let data = null;
   let failed = "";
@@ -113,11 +114,9 @@
 
 <section class="card">
   <h2>Ordre des sources</h2>
-
+  <Hold name="s.order" ready={!!data || !!failed}>
   {#if failed}
     <p class="muted" role="alert">Impossible de lire les sources&nbsp;: {failed}. <button class="link" on:click={load}>Réessayer</button></p>
-  {:else if !data}
-    <p class="muted">Chargement…</p>
   {:else if !list.length}
     <p class="muted">Aucune source installée.</p>
   {:else}
@@ -178,26 +177,17 @@
       <p class="fine muted">Réglé par l'administrateur.</p>
     {/if}
   {/if}
+  </Hold>
 </section>
 
 <style>
-  .card {
-    background: var(--bg-card);
-    border-radius: var(--radius);
-    padding: 20px;
-    margin-bottom: 18px;
-  }
-  .card h2 {
-    margin-top: 0;
-    font-size: 1.05rem;
-  }
   .fine {
     font-size: 0.78rem;
     line-height: 1.5;
     margin: 10px 0 0;
   }
   .link {
-    color: var(--accent);
+    color: var(--ac-text);
     font-weight: 600;
   }
   .lead {
@@ -251,9 +241,11 @@
     border-top: none;
     padding-top: 2px;
   }
-  .src.off .glyph,
-  .src.off .nm {
+  .src.off .glyph {
     opacity: 0.55;
+  }
+  .src.off .nm {
+    color: var(--dim);
   }
   .pos {
     font-size: 0.68rem;
@@ -268,7 +260,7 @@
     white-space: nowrap;
   }
   .pos.accent {
-    color: var(--accent);
+    color: var(--ac-text);
     border-color: color-mix(in srgb, var(--accent) 45%, transparent);
     background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
@@ -279,7 +271,7 @@
     display: grid;
     place-items: center;
     background: var(--bg-hover);
-    color: var(--accent);
+    color: var(--ac-text);
   }
   .txt {
     min-width: 0;
@@ -303,7 +295,7 @@
     padding: 2px 6px;
   }
   .q.ll {
-    color: var(--accent);
+    color: var(--ac-text);
     background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
   .st {
@@ -311,7 +303,7 @@
     line-height: 1.4;
   }
   .st.warn {
-    color: #ff8a65;
+    color: var(--bad);
   }
   .ctl {
     display: inline-flex;
@@ -333,50 +325,7 @@
   .arrow:disabled {
     opacity: 0.3;
   }
-  .sw {
-    flex: none;
-    margin-left: 6px;
-    width: 44px;
-    height: 26px;
-    border-radius: 999px;
-    background: var(--s2);
-    border: 1px solid var(--dim);
-    position: relative;
-    transition:
-      background var(--dur-instant) var(--ease-standard),
-      border-color var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on {
-    background: var(--btn);
-    border-color: var(--btn);
-  }
-  .sw:disabled {
-    opacity: 0.45;
-  }
-  .knob {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--tx);
-    transition:
-      transform var(--dur-instant) var(--ease-standard),
-      background var(--dur-instant) var(--ease-standard);
-  }
-  .sw.on .knob {
-    background: var(--onbtn);
-    transform: translateX(16px);
-  }
 
-  /* Reduced motion keeps the STATE and drops the displacement (M14): the knob
-     is where it belongs at once, the track's colour still fades. */
-  @media (prefers-reduced-motion: reduce) {
-    .knob {
-      transition: none;
-    }
-  }
   .ghost-btn {
     display: inline-flex;
     align-items: center;

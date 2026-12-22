@@ -31,6 +31,7 @@
 // member, and tools/perf_api.py seeds no shared playlist. Its transition is the
 // same `veil` + `sheet` pair the O7–O12 rows assert here, and the plan's own
 // row names no other motion for it.
+import { pressAction } from "../../harness.mjs";
 
 const TRACK_MENU_BUTTON = '.row.track button.more[aria-label="Plus d\'options"]';
 const MENU = '.menu[role="menu"]';
@@ -212,7 +213,7 @@ async function albumPage(page) {
   const card = page.locator(".card").first();
   await card.scrollIntoViewIfNeeded().catch(() => {});
   await card.click();
-  await page.waitForSelector('.actions button[aria-label="Exporter"]', { timeout: 20000 });
+  await page.waitForSelector("main .actions .btn-primary", { timeout: 20000 });
   await settleImages(page);
   await page.waitForTimeout(200);
   await quiet(page);
@@ -439,7 +440,7 @@ export const scenarios = [
     name: "album-export",
     setup: albumPage,
     act: async (page) => {
-      await page.locator('.actions button[aria-label="Exporter"]').first().click();
+      await pressAction(page, "Exporter");
     },
     overlay: ".overlay",
   }),
@@ -464,7 +465,9 @@ export const scenarios = [
     name: "album-genre-bulk",
     setup: albumPage,
     act: async (page) => {
-      await page.locator('.actions button[aria-label="Donner un genre à l\'album"]').first().click();
+      const inRow = page.locator('.actions button[aria-label="Donner un genre à l\'album"]').first();
+      if (await inRow.count()) await inRow.click();
+      else await pressAction(page, "Donner un genre"); // a phone: behind « … »
     },
     overlay: ".overlay",
   }),

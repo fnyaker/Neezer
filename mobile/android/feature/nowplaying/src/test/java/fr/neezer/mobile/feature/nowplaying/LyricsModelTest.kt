@@ -119,6 +119,23 @@ class LyricsModelTest {
         assertEquals("Paris s'éveille", model.state.value.activeText)
     }
 
+    /** The title changes while its words are on their way: they are not the next one's. */
+    @Test
+    fun the_previous_titles_late_words_never_land_under_the_next() = runTest {
+        val service = FakeService(cachedLyrics = null)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.lyricGates["9001"] = gate
+        val model = model(service, this)
+        model.onTrack("9001", "Fauve", "Un", playable = true)
+        advanceUntilIdle()
+        model.onTrack("9002", "Fauve", "Deux", playable = false)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("Deux", model.state.value.title)
+        assertNull(model.state.value.lyrics)
+        assertTrue(model.state.value.lines.isEmpty())
+    }
+
     /** A track change empties the panel; the next ask waits for the audio. */
     @Test
     fun a_track_change_empties_the_words() = runTest {

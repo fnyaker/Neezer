@@ -78,8 +78,8 @@
   // -- the public link --
 
   const linkFailure = (e) => {
-    if (e?.status === 404) return "Cette playlist ne vous est plus accessible.";
-    if (e?.status === 403) return "Vous ne pouvez pas gérer le lien public de cette playlist.";
+    if (e?.status === 404) return "Cette playlist ne t'est plus accessible.";
+    if (e?.status === 403) return "Tu ne peux pas gérer le lien public de cette playlist.";
     return e?.message || "Lien public indisponible";
   };
 
@@ -120,7 +120,7 @@
 
   async function copyLink() {
     if (await copyText(linkUrl())) toasts.push("Lien copié");
-    else toasts.push("Copie impossible — sélectionnez le lien", "error");
+    else toasts.push("Copie impossible — sélectionne le lien", "error");
   }
 
   async function revokeLink() {
@@ -251,7 +251,7 @@
             running: false,
             error:
               e.status === 404
-                ? "Le suivi de cet export est perdu : le serveur a redémarré pendant l'export. Relancez-le."
+                ? "Le suivi de cet export est perdu : le serveur a redémarré pendant l'export. Relance-le."
                 : `Le suivi de cet export a été refusé : ${failureCause(e)}.`,
           };
           return false;
@@ -296,7 +296,7 @@
     target?.kind === "album"
       ? "cet album"
       : target?.kind === "favorites"
-        ? "vos favoris"
+        ? "tes favoris"
         : target?.kind === "podcast"
           ? "ce podcast"
           : "cette playlist";

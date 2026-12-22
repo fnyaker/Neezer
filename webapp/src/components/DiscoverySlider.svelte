@@ -80,7 +80,7 @@
   input[type="range"]::-webkit-slider-runnable-track {
     height: 6px;
     border-radius: 999px;
-    background: linear-gradient(90deg, var(--btn) 0, var(--btn) var(--p), var(--bg-hover) var(--p));
+    background: linear-gradient(90deg, var(--ac-mark) 0, var(--ac-mark) var(--p), var(--bg-hover) var(--p));
   }
   input[type="range"]::-moz-range-track {
     height: 6px;
@@ -90,7 +90,7 @@
   input[type="range"]::-moz-range-progress {
     height: 6px;
     border-radius: 999px;
-    background: var(--btn);
+    background: var(--ac-mark);
   }
   input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
@@ -98,7 +98,7 @@
     height: 22px;
     margin-top: -8px;
     border-radius: 50%;
-    background: var(--onbtn);
+    background: var(--ac-mark);
     border: 0;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
   }
@@ -106,7 +106,7 @@
     width: 22px;
     height: 22px;
     border-radius: 50%;
-    background: var(--onbtn);
+    background: var(--ac-mark);
     border: 0;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
   }

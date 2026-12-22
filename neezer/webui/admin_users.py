@@ -60,7 +60,7 @@ _REFUSALS = {
     "server_account_holder": (
         409,
         "Ce compte porte le compte Deezer du serveur. "
-        "Changez-en le titulaire avant de le supprimer.",
+        "Changes-en le titulaire avant de le supprimer.",
     ),
 }
 
@@ -267,7 +267,7 @@ def admin_user_patch(uid):
     admin = data.get("admin")
     disabled = data.get("disabled")
     if "admin" not in data and "disabled" not in data:
-        return _bad("Indiquez « admin » ou « disabled ».")
+        return _bad("Indique « admin » ou « disabled ».")
     for field, value in (("admin", admin), ("disabled", disabled)):
         if field in data and not isinstance(value, bool):
             return _bad(f"« {field} » doit être un booléen.")

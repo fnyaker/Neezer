@@ -26,20 +26,20 @@ const CLOCK = new Intl.DateTimeFormat("fr-FR", {
 
 const REFUSALS = {
   last_admin: "Impossible : c'est le dernier administrateur actif.",
-  self_delete: "Vous ne pouvez pas supprimer votre propre compte.",
-  self_disable: "Vous ne pouvez pas désactiver votre propre compte.",
+  self_delete: "Tu ne peux pas supprimer ton propre compte.",
+  self_disable: "Tu ne peux pas désactiver ton propre compte.",
   server_account_holder:
-    "Ce compte porte le compte Deezer du serveur. Changez-en le titulaire dans Réglages → Compte Deezer avant de le supprimer.",
-  forbidden: "Votre compte n'a plus les droits d'administration.",
+    "Ce compte porte le compte Deezer du serveur. Changes-en le titulaire dans Réglages → Compte Deezer avant de le supprimer.",
+  forbidden: "Ton compte n'a plus les droits d'administration.",
   not_found: "Ce compte n'existe plus.",
   invite_not_found: "Cette invitation n'existe plus.",
   invite_used: "Cette invitation a déjà servi.",
   invite_invalid: "Cette invitation n'est plus valide.",
-  rate_limited: "Trop de tentatives. Réessayez dans quelques minutes.",
+  rate_limited: "Trop de tentatives. Réessaie dans quelques minutes.",
   invalid_note: "La note doit faire 64 caractères au plus.",
   invalid_expires_in: "La durée doit être comprise entre 1 heure et 30 jours.",
   too_large: "La demande est trop volumineuse.",
-  server_error: "Erreur du serveur. Réessayez.",
+  server_error: "Erreur du serveur. Réessaie.",
 };
 
 export function foldText(value) {
@@ -164,9 +164,7 @@ export function lastSeenLabel(row, now = Date.now()) {
   return row.last_login ? relativeTime(row.last_login, now) : "—";
 }
 
-export function countLabel(count, singular, plural = `${singular}s`) {
-  return `${count} ${count > 1 ? plural : singular}`;
-}
+export { counted as countLabel } from "./format.js";
 
 export function inviteUrl(token, locationLike = null) {
   const at =
@@ -210,16 +208,16 @@ export function filterRows(rows, filter = "all", term = "") {
 export function guardMessage(err) {
   const code = err?.body?.code || err?.code;
   if (code === "rate_limited" && err?.body?.reason === "invite_cap") {
-    return "Trop d'invitations en attente. Révoquez-en ou attendez leur expiration.";
+    return "Trop d'invitations en attente. Révoques-en ou attends leur expiration.";
   }
   if (code && REFUSALS[code]) return REFUSALS[code];
   if (err?.status === 0 || err?.offline) return "Le serveur ne répond pas (réseau).";
-  if (err?.status === 401) return "Session expirée : reconnectez-vous.";
+  if (err?.status === 401) return "Session expirée : reconnecte-toi.";
   if (err?.status === 403) return REFUSALS.forbidden;
   if (err?.status === 404) return "Cet élément n'existe plus.";
   if (err?.status === 409) return "Cette action est impossible dans l'état actuel.";
   if (err?.status === 429) return REFUSALS.rate_limited;
-  if (err?.status >= 500) return `Erreur du serveur (HTTP ${err.status}). Réessayez.`;
+  if (err?.status >= 500) return `Erreur du serveur (HTTP ${err.status}). Réessaie.`;
   const text = err?.body?.error;
   return typeof text === "string" && text ? text : "Cette action a échoué.";
 }

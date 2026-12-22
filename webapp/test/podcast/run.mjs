@@ -145,6 +145,13 @@ async function openShow(page) {
   await page.waitForTimeout(500);
 }
 
+/** What the show does by itself is behind « … » (admin). */
+async function openShowSettings(page) {
+  await page.locator(".actions").getByRole("button", { name: "Plus d'actions" }).click();
+  await page.getByRole("menuitem", { name: "Réglages de l'émission" }).click();
+  await page.waitForSelector(".tr-switch", { timeout: 15000 });
+}
+
 async function openPlayer(page, phone) {
   await page.locator("footer.player .now").click();
   await page.waitForSelector(phone ? ".m" : ".d", { timeout: 15000 });
@@ -202,16 +209,21 @@ console.log("\n-- 1440x900: the show opens without chapters, then the panel asks
   await page.locator(".tr-results-head .tr-link").click();
   await page.waitForTimeout(300);
 
-  check((await page.locator(".tr-progress").count()) === 1, "1440: the admin card shows the running transcript");
+  check(
+    /Transcription 42 %/.test(await page.locator(".show-state").innerText()),
+    `1440: one line says what the show is doing (read « ${(await page.locator(".show-state").innerText()).trim()} »)`
+  );
+  check((await page.locator(".tr-switch").count()) === 0, "1440: the settings do not stand in the page");
+  await openShowSettings(page);
+  check((await page.locator(".tr-progress").count()) === 1, "1440: the sheet shows the running transcript");
   check(
     (await page.locator(".tr-progress").innerText()).includes("42"),
     `1440: the running progress reads 42 % (${(await page.locator(".tr-progress").innerText()).replace(/\s+/g, " ").trim()})`
   );
   check(
-    (await page.locator(".tr-head .tr-count").innerText()).trim() === "1 sur 8",
-    `1440: the card counts 1 ready over 8 archived (measured ${(await page.locator(".tr-head .tr-count").innerText()).trim()})`
+    (await page.locator(".tr-switch .tg-hint").innerText()).trim() === "1 sur 8 épisodes archivés",
+    `1440: the sheet counts 1 ready over 8 archived (measured ${(await page.locator(".tr-switch .tg-hint").innerText()).trim()})`
   );
-  await page.waitForSelector(".tr-switch", { timeout: 15000 });
   const beforeMark = st.showPost;
   await page.locator(".tr-switch").click();
   await page.waitForFunction(
@@ -221,6 +233,8 @@ console.log("\n-- 1440x900: the show opens without chapters, then the panel asks
   );
   check(st.showPost - beforeMark === 1, `1440: marking the show sends 1 POST (measured ${st.showPost - beforeMark})`);
   note("1440: marking toast", (await page.locator(".toast").last().innerText().catch(() => "")).replace(/\s+/g, " ").trim());
+  await page.keyboard.press("Escape");
+  await page.locator(".tr-switch").waitFor({ state: "detached", timeout: 15000 });
 
   await page.locator(".episodes li .pl").first().click();
   await page.waitForSelector("footer.player .now", { timeout: 15000 });
@@ -524,9 +538,9 @@ console.log("\n-- 1440x900: the transcript export sheet asks once and downloads 
   const page = await ctx.newPage();
   const st = track(page, seed.show);
   await openShow(page);
-  await page.waitForSelector(".tr-switch", { timeout: 15000 });
-  const button = page.locator("section.tr-card .tr-btn", { hasText: "Exporter les transcriptions" });
-  check((await button.count()) === 1, "export: the transcript card offers the export button");
+  await openShowSettings(page);
+  const button = page.locator(".export.tr-btn", { hasText: "Exporter les transcriptions" });
+  check((await button.count()) === 1, "export: the show's settings offer the export button");
   await button.click();
   const dialog = page.locator('[role="dialog"][aria-label="Exporter les transcriptions"]');
   await dialog.waitFor({ timeout: 15000 });
@@ -602,7 +616,8 @@ console.log("\n-- 390x844: the export sheet fits a phone");
   await loginVia(ctx);
   const page = await ctx.newPage();
   await openShow(page);
-  await page.locator("section.tr-card .tr-btn", { hasText: "Exporter les transcriptions" }).click();
+  await openShowSettings(page);
+  await page.locator(".export.tr-btn", { hasText: "Exporter les transcriptions" }).click();
   const dialog = page.locator('[role="dialog"][aria-label="Exporter les transcriptions"]');
   await dialog.locator(".choices .fmt").first().waitFor({ timeout: 15000 });
   const ov = await overflow(page);

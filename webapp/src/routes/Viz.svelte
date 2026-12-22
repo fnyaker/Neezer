@@ -183,12 +183,12 @@
   {:else if !live}
     <div class="notice">
       <h1>En attente du lecteur</h1>
-      <p>Lancez la lecture dans un autre onglet.</p>
+      <p>Lance la lecture dans un autre onglet.</p>
     </div>
   {:else if !playing}
     <div class="notice quiet">
       <h1>{loaded ? "En pause" : "Rien en lecture"}</h1>
-      <p>{loaded ? "L'animation reprend dès que la lecture repart." : "Lancez un titre depuis le lecteur."}</p>
+      <p>{loaded ? "L'animation reprend dès que la lecture repart." : "Lance un titre depuis le lecteur."}</p>
     </div>
   {/if}
 

@@ -73,7 +73,11 @@
     letter-spacing: 0.06em;
   }
   h1 {
-    font-size: clamp(1.8rem, 5vw, 3rem);
+    margin: 0;
+    font-weight: 800;
+    font-size: var(--title-entity);
+    line-height: 0.95;
+    letter-spacing: -0.04em;
     overflow-wrap: anywhere;
   }
   @media (max-width: 640px) {

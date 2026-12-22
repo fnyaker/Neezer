@@ -264,7 +264,7 @@
           {#if cj.failed}· <span class="bad">{cj.failed} en échec</span>{/if}
         </p>
         {#if cj.paused}
-          <p class="pause"><Icon name="moon" size={14} /> En pause : vous écoutez de la musique.</p>
+          <p class="pause"><Icon name="moon" size={14} /> En pause : tu écoutes de la musique.</p>
         {:else if cj.current.length}<p class="st-dim line">{cj.current.join(", ")}</p>{/if}
         {#if cj.error}<div class="st-note bad"><Icon name="alert" size={16} /><span>{cj.error}</span></div>{/if}
       </div>

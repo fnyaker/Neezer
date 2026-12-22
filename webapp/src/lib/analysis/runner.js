@@ -156,7 +156,7 @@ export function createRunner(deps) {
       }
     } catch (e) {
       if (e?.name === "AbortError") state.stopped = true;
-      else if (e instanceof VersionError) state.error = `Ce navigateur ne mesure pas comme le serveur (${e.message}) : rechargez la page.`;
+      else if (e instanceof VersionError) state.error = `Ce navigateur ne mesure pas comme le serveur (${e.message}) : recharge la page.`;
       else if (e instanceof CannotMeasure) state.error = `Mesure impossible sur ce navigateur, arrêt après ${SAME_MEASURE_FAILURES} échecs identiques : ${e.message}`;
       else state.error = String(e?.message || e);
     } finally {

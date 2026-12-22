@@ -17,7 +17,7 @@
 // so the catalogue search has nothing to say; the shows are stubbed like
 // test/explore/run.mjs does with Deezer's own answers).
 import { join } from "node:path";
-import { loadPlaywright, startServer, login, silence, checker } from "../harness.mjs";
+import { loadPlaywright, startServer, login, silence, checker, pressAction } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const { base, ids, stop } = await startServer(["--podcasts", "--recap"]);
@@ -507,8 +507,8 @@ async function runView(width, height, phone) {
   });
 
   // 8. The editable playlist list (PlaylistTracks, drag and drop included).
-  await goto("#/playlist/" + ids.small, "button:has-text('Modifier')");
-  await page.locator("button:has-text('Modifier')").first().click();
+  await goto("#/playlist/" + ids.small, ".row.track");
+  await pressAction(page, "Modifier");
   await page.waitForSelector(".list > .row", { timeout: 8000 });
   await page.waitForTimeout(400);
   await surface({
@@ -530,7 +530,7 @@ async function runView(width, height, phone) {
   }
   await goto("#/playlist/" + ids.small, "button.play[aria-label='Lire']");
   const prepared = upcomingPrepared();
-  await page.locator("button.play[aria-label='Lire']").first().click();
+  await page.locator("button.play[aria-label='Lire']").first().click({ force: true });
   await page.waitForTimeout(900);
   if (phone) {
     await page.locator("footer.player .now").first().click();

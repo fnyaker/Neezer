@@ -1391,3 +1391,18 @@ start again from the careful default.
   a LIST lasts (« 1 h 05 », « 286 h »); a track keeps `duration`. Native: `nzCount`, `nzSpan` (`Words.kt`).
 - The tab's title says what plays (`lib/pagetitle.js`, « Neezer » on a pause); the wheel over the volume is 5 % a
   notch (`lib/wheelvolume.js`); « Sans dossier » is a heading only beside a folder.
+
+## One action row, one card, one title scale (2026-12-22)
+
+- **The row above a list is `CollectionActions.svelte`, its search and sort `ListTools.svelte`**
+  (album, playlist, artist, show, library, a releases shelf). On a phone the row is ONE line: play,
+  the second verb, download, heart, « … »; anything new goes in `extras` (a desktop's row, a phone's
+  « … ») or `items` (« … » everywhere), never a second line. At 360x740 a playlist's first title went
+  from y 573 to 359 (mini player: 604), a show's first episode from 1429 to under 500.
+- **A set's download is a state, not a toast** (`lib/setdownload.js`): n/total, then « Téléchargé ».
+- **Sizes come from tokens**: `--title-page`, `--title-entity`; Réglages' cards and switches from
+  `app.css` (`.settings .card`, `.toggle[role=switch]`), never a component's own.
+- **A block of Réglages that waits for an answer stands in `Hold.svelte`** (its last height on this
+  device, a first height in `lib/holdheight.js`): layout shift 0.375 → 0 on a phone's Compte.
+- **The app says « tu »**; « vous » only to somebody who was sent a link (`test/words.test.mjs`).
+- `test/layout/run.mjs` holds all of it: 57 checks red before, none after.

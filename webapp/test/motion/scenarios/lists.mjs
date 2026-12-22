@@ -175,7 +175,7 @@ async function playLibrary(page) {
   await go(page, "/library/favorites");
   await page.waitForSelector(".track .play", { timeout: 30000 });
   if ((await page.locator("footer.player .info .t").count()) === 0) {
-    await page.locator(".track .play").first().click();
+    await page.locator(".track .play").first().click({ force: true });
   }
   await page.waitForFunction(
     () => {

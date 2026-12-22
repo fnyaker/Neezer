@@ -125,6 +125,10 @@ class NzMediaService : MediaLibraryService() {
         val player = NzPlayer(playerApi)
         player.onSnapshot = ::follow
         nzPlayer = player
+        player.onPauseOverLoss = {
+            focus?.abandon()
+            player.transientFocusLoss = false
+        }
         api = playerApi
 
         val built =
@@ -260,11 +264,10 @@ class NzMediaService : MediaLibraryService() {
             if (output == null) api?.let(::startOutput) else output?.let(::ensurePull)
             // The flag is what proves a system kill (it never calls onDestroy).
             battery?.notePlaying()
-            focus?.request()
         } else {
             if (snapshot.state != PlayState.BUFFERING) battery?.noteCleanPause()
-            if (focus?.pausedForFocus != true) focus?.abandon()
         }
+        focus?.follow(playing)
         locks?.apply(snapshot.state, snapshot.streaming)
         nzPlayer?.transientFocusLoss = focus?.pausedForFocus == true
     }

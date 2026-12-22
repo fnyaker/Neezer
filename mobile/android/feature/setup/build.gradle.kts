@@ -28,6 +28,11 @@ android {
         buildConfig = false
     }
 
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
 }
 
 kotlin {
@@ -54,8 +59,9 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     // The FileProvider the manifest names is androidx.core's (androidx.core.content.FileProvider).
     implementation(libs.androidx.core.ktx)
-    // The migration no longer parses JSON on the Kotlin side (the old app's
-    // preferences and sidecars are another package's private files now): the
-    // tests are plain Kotlin, no platform stub.
     testImplementation(libs.junit)
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+    // `DeezerLoginActivity`'s renderer death: a real activity, a shadow WebView.
+    testImplementation("org.robolectric:robolectric:4.18")
+    testImplementation("androidx.test:core:1.7.0")
 }

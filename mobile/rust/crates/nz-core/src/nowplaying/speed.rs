@@ -28,6 +28,8 @@ pub const KV_KEY: &str = "podcast.speeds";
 /// and read from the other. Read over [`KV_KEY`] (a speed chosen here since the
 /// migration wins) until the next choice folds the two into one row.
 const OLD_KEY: &str = "nowplaying.podcast_speeds";
+/// The rows every account shared, the older app's last (it wins).
+pub(crate) const SHARED: [&str; 2] = [KV_KEY, OLD_KEY];
 
 /// The rates the menu offers — `speed.js#SPEEDS`, smallest first.
 pub const SPEEDS: [f32; 8] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
@@ -76,22 +78,66 @@ pub(super) fn set_speed(core: &Core, show: &str, rate: f32) -> Result<(), CoreEr
     } else {
         speeds.insert(show.to_owned(), rate);
     }
+    write(core, &key(core), &speeds).map_err(|error| CoreError::Internal {
+        detail: format!("{KV_KEY} : {error}"),
+    })
+}
+
+/// One map per account (the web scopes its `podcast.speeds` the same way); the
+/// key every account shared, for nobody.
+fn key(core: &Core) -> String {
+    core.me()
+        .map_or_else(|| KV_KEY.to_owned(), |me| of(me.user.id.as_str()))
+}
+
+fn of(id: &str) -> String {
+    format!("{KV_KEY}.{id}")
+}
+
+/// `speeds` in the row `key`, then the shared rows it was read from go: only
+/// once its rates are in the new one.
+fn write(core: &Core, key: &str, speeds: &BTreeMap<String, f32>) -> Result<(), nz_cache::Error> {
     let kv = core.cache().kv();
-    kv.set(KV_KEY, &speeds)
-        // Only once its rates are in the new row.
-        .and_then(|()| kv.delete(OLD_KEY).map(|_| ()))
-        .map_err(|error| CoreError::Internal {
-            detail: format!("{KV_KEY} : {error}"),
-        })
+    kv.set(key, speeds)?;
+    for shared in SHARED {
+        if shared != key {
+            kv.delete(shared)?;
+        }
+    }
+    Ok(())
+}
+
+/// The speeds an install kept for whoever used it are `id`'s.
+pub(crate) fn adopt(core: &Core, id: &str) {
+    let speeds = read(core, SHARED);
+    if !speeds.is_empty()
+        && let Err(error) = write(core, &of(id), &speeds)
+    {
+        tracing::warn!(%error, "the podcast speeds were not handed over");
+    }
+}
+
+fn read(core: &Core, keys: [&str; 2]) -> BTreeMap<String, f32> {
+    let kv = core.cache().kv();
+    let mut speeds = BTreeMap::new();
+    for key in keys {
+        speeds.extend(kv.get::<BTreeMap<String, f32>>(key).unwrap_or_default());
+    }
+    speeds
 }
 
 /// The whole map, as the device has it (an unreadable entry reads as empty, rule
-/// 7: a value written by an older build is not a crash).
+/// 7: a value written by an older build is not a crash). A shared row still
+/// here is this person's: another one's is purged when they sign in.
 fn map(core: &Core) -> BTreeMap<String, f32> {
-    let kv = core.cache().kv();
-    let read = |key| kv.get::<BTreeMap<String, f32>>(key).unwrap_or_default();
-    let mut speeds = read(KV_KEY);
-    speeds.extend(read(OLD_KEY));
+    let mut speeds = read(core, SHARED);
+    speeds.extend(
+        core.cache()
+            .kv()
+            .get::<BTreeMap<String, f32>>(&key(core))
+            .filter(|_| core.me().is_some())
+            .unwrap_or_default(),
+    );
     speeds
 }
 

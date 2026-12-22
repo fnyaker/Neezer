@@ -251,6 +251,8 @@ class LibraryModel(
         val deadConfirming: Boolean = false,
         /** A deletion running: (done, total), else `null`. */
         val deadProgress: Pair<Int, Int>? = null,
+        /** Its last read did not come back: it is being asked again. */
+        val deadStalled: Boolean = false,
         /**
          * Each dead row's safest stand-ins, by key (`UnavailableList.svelte`'s
          * `sugg`), for the rows a wide screen showed. Kept for the model's life:
@@ -1321,33 +1323,13 @@ class LibraryModel(
         val ids = start.deadSelected.toList()
         _state.update { it.copy(deadConfirming = false, deadProgress = 0 to ids.size) }
         scope.launch {
-            val deleted = mutableListOf<String>()
-            val kept = mutableListOf<uniffi.nz_ffi.KeptTitle>()
-            var failed = 0
-            for (base in ids.indices step DELETE_CHUNK) {
-                val part = ids.subList(base, minOf(base + DELETE_CHUNK, ids.size))
-                try {
-                    val started = withContext(io) { service.deleteTracks(part) }
-                    val end = started.job?.let { job -> pollDeletion(job, base, ids.size) } ?: started
-                    if (end.running || !end.ok) {
-                        failed += part.size - end.deleted.size
-                        deleted += end.deleted
-                    } else {
-                        deleted += end.deleted
-                        kept += end.kept
-                        failed += end.missing.size
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    failed += part.size
-                }
-                _state.update { it.copy(deadProgress = minOf(ids.size, base + part.size) to ids.size) }
-            }
-            _state.update { it.copy(deadProgress = null, deadSelected = emptySet()) }
-            deletionToasts(deleted.size, kept, failed).forEach(toast)
-            if (deleted.isNotEmpty()) {
-                loadUnavailable(force = true)
+            val end = deleteInChunks(ids)
+            _state.update { it.copy(deadProgress = null, deadStalled = false, deadSelected = emptySet()) }
+            deletionToasts(end.deleted.size, end.kept, end.failed).forEach(toast)
+            // The truth, now that the server is done: an end that could not be
+            // read may have deleted, and a verdict it cleared leaves the list.
+            loadUnavailable(force = true)
+            if (end.deleted.isNotEmpty()) {
                 // The favourites may have held them (`loadFavorites(true)`).
                 favoritesJob?.cancel()
                 _state.update { it.copy(favorites = ScreenState.Loading) }
@@ -1464,18 +1446,86 @@ class LibraryModel(
         }
     }
 
-    /** The job's last report, the done count folded into the bar as it goes. */
-    private suspend fun pollDeletion(job: String, base: Int, total: Int): uniffi.nz_ffi.MutationReport {
-        var last: uniffi.nz_ffi.MutationReport? = null
-        repeat(DELETE_POLLS) {
-            kotlinx.coroutines.delay(deletePollMs)
-            val report = withContext(io) { service.deleteStatus(job) }
-            last = report
-            _state.update { it.copy(deadProgress = minOf(total, base + report.done.toInt()) to total) }
-            if (!report.running) return report
-        }
-        return last ?: throw IllegalStateException("la suppression ne répond plus")
+    /** What became of every title asked: each is in one of the three. */
+    private class Deletion {
+        val deleted = mutableListOf<String>()
+        val kept = mutableListOf<uniffi.nz_ffi.KeptTitle>()
+
+        /** One cause per title still here. */
+        val failed = mutableListOf<String>()
     }
+
+    /**
+     * `lib/replace.js#deleteInChunks`: one job at a time, followed to its real
+     * end — a lost status read is asked again, never taken for its end, and a
+     * server busy with other deletions is waited for once. The web reads its
+     * `409`'s job; the core does not carry it here, so that chunk says it.
+     */
+    private suspend fun deleteInChunks(ids: List<String>): Deletion {
+        val out = Deletion()
+        for (base in ids.indices step DELETE_CHUNK) {
+            val part = ids.subList(base, minOf(base + DELETE_CHUNK, ids.size))
+            val want = part.toMutableSet()
+            fun giveUp(cause: String) {
+                repeat(want.size) { out.failed += cause }
+                want.clear()
+            }
+            fun settle(report: uniffi.nz_ffi.MutationReport) {
+                report.deleted.forEach { if (want.remove(it)) out.deleted += it }
+                report.kept.forEach { if (want.remove(it.id)) out.kept += it }
+                report.missing.forEach { if (want.remove(it)) out.failed += "introuvable sur le serveur" }
+                if (!report.ok) giveUp("erreur du serveur" + (report.error?.let { " : $it" } ?: ""))
+            }
+            try {
+                val started = startDeletion(part)
+                val job = started.job
+                if (job == null) {
+                    settle(started)
+                    giveUp("erreur du serveur")
+                } else {
+                    when (val end = followDeletion(job, base, ids.size)) {
+                        is JobEnd.Ended -> {
+                            settle(end.report)
+                            giveUp(deletionCause(null, causeText))
+                        }
+                        is JobEnd.Unread -> giveUp(deletionCause(end.cause, causeText))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                giveUp(deletionCause(e, causeText))
+            }
+            _state.update { it.copy(deadProgress = minOf(ids.size, base + part.size) to ids.size, deadStalled = false) }
+        }
+        return out
+    }
+
+    private suspend fun startDeletion(part: List<String>): uniffi.nz_ffi.MutationReport = try {
+        withContext(io) { service.deleteTracks(part) }
+    } catch (e: NzException) {
+        val busy = e as? NzException.NotReady
+        if (busy == null && (e as? NzException.Server)?.status?.toInt() != 429) throw e
+        kotlinx.coroutines.delay((busy?.retryAfterS?.toLong()?.takeIf { it > 0 } ?: 10L) * 1000L)
+        withContext(io) { service.deleteTracks(part) }
+    }
+
+    /** The job's last word, the done count folded into the bar as it goes. */
+    private suspend fun followDeletion(job: String, base: Int, total: Int): JobEnd =
+        followJobToEnd(deletePollMs, maxReads = Int.MAX_VALUE, maxMisses = Int.MAX_VALUE) {
+            val report = try {
+                withContext(io) { service.deleteStatus(job) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(deadStalled = true) }
+                throw e
+            }
+            _state.update {
+                it.copy(deadProgress = minOf(total, base + report.done.toInt()) to total, deadStalled = false)
+            }
+            report
+        }
 
     private fun loadDislikes(force: Boolean = false) {
         if (!force && (dislikesJob?.isActive == true || _state.value.dislikeRows != null)) return
@@ -1603,9 +1653,6 @@ class LibraryModel(
 
         /** The server's cap per `POST /api/tracks/delete`. */
         const val DELETE_CHUNK = 200
-
-        /** 700 ms × 860 ≈ 10 min for one batch, then it reads as unconfirmed. */
-        const val DELETE_POLLS = 860
 
         /** `UnavailableList.svelte#MAX_IN_FLIGHT`: two rows asked at a time. */
         const val SUGGESTIONS_IN_FLIGHT = 2
@@ -1751,10 +1798,10 @@ internal fun rootFolderOption(state: LibraryModel.State): FolderOptionView =
 
 /**
  * What a deletion says (`UnavailableList.svelte#deleteSelected`'s three
- * toasts): what went, what the server kept and why, and what it could not
- * confirm — with the cause.
+ * toasts): what went, what the server kept and why, and every other title that
+ * is still here, grouped by its own cause.
  */
-internal fun deletionToasts(deleted: Int, kept: List<uniffi.nz_ffi.KeptTitle>, failed: Int): List<String> {
+internal fun deletionToasts(deleted: Int, kept: List<uniffi.nz_ffi.KeptTitle>, failed: List<String>): List<String> {
     val out = mutableListOf<String>()
     if (deleted > 0) {
         val s = if (deleted > 1) "s" else ""
@@ -1769,15 +1816,34 @@ internal fun deletionToasts(deleted: Int, kept: List<uniffi.nz_ffi.KeptTitle>, f
             "${playable.size} titres conservés : ils sont en fait lisibles"
         }
     }
-    val unsure = kept.size - playable.size + failed
-    if (unsure > 0) {
-        val s = if (unsure > 1) "s" else ""
-        val off = kept.any { it.reason == "no provider" }
-        out += "$unsure titre$s non supprimé$s : " + if (off) {
-            "le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu"
-        } else {
-            "Deezer n'a pas pu confirmer qu'ils ont disparu, réessayez plus tard"
-        }
+    val causes = kept.filter { it.reason !in why }.map { keptCause(it.reason) } + failed
+    for ((cause, n) in causes.groupingBy { it }.eachCount()) {
+        val s = if (n > 1) "s" else ""
+        out += "$n titre$s non supprimé$s : $cause"
     }
     return out
+}
+
+/** `UnavailableList.svelte#KEPT_CAUSE`. */
+private fun keptCause(reason: String): String = when (reason) {
+    "no provider" -> "le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu"
+    "unknown track" -> "titre introuvable sur le serveur"
+    "error" -> "erreur du serveur pendant la suppression"
+    else -> "Deezer n'a pas pu confirmer qu'ils ont disparu, réessaie plus tard"
+}
+
+/** `lib/replace.js#deletionCause`: why a request of the deletion failed. */
+internal fun deletionCause(cause: Throwable?, causeText: (Throwable) -> String): String {
+    val status = (cause as? NzException.Server)?.status?.toInt()
+    return when {
+        cause == null || cause is NzException.Offline || cause is NzException.Timeout ->
+            "le serveur ne répond pas (réseau)"
+        cause is NzException.Session || status == 401 -> "session expirée : reconnectez-vous"
+        status == 403 -> "accès refusé"
+        status == 404 -> "le serveur a perdu la suppression en cours (redémarrage ?)"
+        cause is NzException.Conflict || status == 409 -> "une autre suppression est déjà en cours"
+        cause is NzException.NotReady || status == 429 -> "le serveur est occupé par d'autres suppressions"
+        status != null && status >= 500 -> "erreur du serveur (HTTP $status)"
+        else -> causeText(cause)
+    }
 }

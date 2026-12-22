@@ -150,6 +150,8 @@ class LyricsModel(
             return
         }
         if (key != _state.value.key) {
+            // The previous title's words, still on their way, are not this one's.
+            loading?.cancel()
             _state.value = State(key = null, artist = artist, title = title)
             if (playable) open(key, artist, title) else Unit
         } else if (playable && _state.value.screen is ScreenState.Loading && loading?.isActive != true) {

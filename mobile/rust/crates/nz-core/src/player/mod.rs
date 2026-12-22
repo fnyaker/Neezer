@@ -64,6 +64,7 @@ mod warm;
 #[cfg(test)]
 mod tests;
 
+use crate::core::account::{AccountSink, Left};
 pub use fault::{FAULT_SKIPS_MAX, Faults};
 pub use flow::{Fill, Filler};
 pub use listen::{EpisodeProgress, ListenOutbox, Reports};
@@ -782,6 +783,9 @@ struct Machine {
     /// What the person chose on a shared page (`public.rs`): the level,
     /// volume and mute a shared row plays with, never the library's.
     choices: public::PublicChoices,
+    /// The account the queue belongs to (`core/account.rs`). `None`, nobody's:
+    /// nothing is saved.
+    account: Option<String>,
 }
 
 /// [`Player::playhead`].
@@ -816,6 +820,7 @@ impl Machine {
             presses_waiting: 0,
             retrying: false,
             choices: public::PublicChoices::default(),
+            account: None,
         }
     }
 
@@ -962,7 +967,6 @@ impl Machine {
                 if entries.is_empty() {
                     return Action::Effects(Vec::new());
                 }
-                self.push_progress(now);
                 self.list += 1;
                 self.effects(nz_player::Command::shuffle_play(entries, context), now)
             }
@@ -988,7 +992,6 @@ impl Machine {
                 if entries.is_empty() {
                     return Action::Effects(Vec::new());
                 }
-                self.push_progress(now);
                 self.list += 1;
                 self.effects(
                     nz_player::Command::play_queue(entries, start as usize, context),
@@ -1058,13 +1061,6 @@ impl Machine {
             self.bump();
         }
         Action::Effects(effects)
-    }
-
-    /// The listen ledger is closed by the next command anyway; a pause is also
-    /// where an episode's position must be written (`podcastProgress.js`: a
-    /// pause is often the last thing before the app is frozen).
-    fn push_progress(&mut self, now: u64) {
-        let _ = now;
     }
 }
 
@@ -1137,6 +1133,11 @@ enum Job {
         finished: bool,
         duration_s: f64,
     },
+    /// The account's queue left the memory: what it heard last, and the episode
+    /// it was in.
+    Left(Vec<Effect>, u64, Option<Box<(Entry, f64)>>),
+    /// The account what is heard belongs to, from here on.
+    Account(Option<String>),
     Shutdown,
 }
 
@@ -1152,6 +1153,8 @@ fn opening(effects: &[Effect]) -> Option<(u32, f64)> {
 struct Work {
     jobs: Receiver<Job>,
     reports: Reports,
+    /// Whose the jobs being read are: the core may already name the next person.
+    account: Option<String>,
     /// The tracks whose gains and bounds are known, so a repeat play asks
     /// nothing.
     meta: HashMap<String, TrackMeta>,
@@ -1187,6 +1190,9 @@ struct Work {
     /// to: the title of a start past [`flow::FLOW_QUEUED`], or the second of a
     /// refill. Never queued until a refill fails or answers nothing.
     flow_reserve: Option<(String, Entry)>,
+    /// The episode whose voice started last: where it is left is written when
+    /// the row changes ([`Player::episode_left`]).
+    episode: Option<Entry>,
     /// The top-up on its way: the choice and the list ([`Machine::list`]) it
     /// was asked for. One at a time for those.
     refill: Option<(u64, u64)>,
@@ -1234,6 +1240,124 @@ struct Work {
     /// (`Player.svelte`'s `prefetchedId`), and when the ask is due.
     archive_for: Option<String>,
     archive_at: Option<(u64, String)>,
+}
+
+impl AccountSink for Player {
+    fn account_left(&self, how: Left) {
+        let now = self.now_ms();
+        let (effects, episode) = {
+            // A save being written ends first; the next one finds nobody.
+            let _saving = self
+                .persisting
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let playhead = self.playhead();
+            let mut machine = self.lock();
+            let public = machine
+                .state
+                .context()
+                .is_some_and(|context| context.kind == public::KIND);
+            let mine = machine.account.take().is_some();
+            // A shared page is nobody's: it plays on for who was not signed in,
+            // and under a sign-in.
+            if machine.state.is_empty() || (public && (!mine || how == Left::Replaced)) {
+                return;
+            }
+            if let Some(Playhead { at, .. }) = &playhead {
+                machine.state.set_position(*at);
+            }
+            if mine && !public && how == Left::Expired {
+                Store::new(self.core.cache()).write_queue(Store::record(&machine.state));
+            }
+            let effects = machine.state.flush_listen(now);
+            // The device's own choices (the volume, the shuffle) stay.
+            let empty = nz_player::Snapshot {
+                queue: Vec::new(),
+                index: -1,
+                position: 0.0,
+                context: None,
+                orig: None,
+                ..machine.state.snapshot()
+            };
+            machine.state = PlayerState::restore(empty).0;
+            machine.faults = Faults::new();
+            machine.sleep = None;
+            machine.rearm = None;
+            machine.held = false;
+            machine.error = None;
+            machine.fault = None;
+            machine.retrying = false;
+            machine.pending_load = None;
+            machine.pending_start = 0.0;
+            machine.list += 1;
+            machine.queue_version += 1;
+            machine.bump();
+            // Neither a row being opened nor an answer awaited lands any more.
+            bump(&self.load_gen);
+            bump(&self.choice);
+            // The engine's clock stays at the last voice's.
+            self.target.store(0f64.to_bits(), Ordering::SeqCst);
+            self.duration.store(0f64.to_bits(), Ordering::SeqCst);
+            self.buffered.store(0, Ordering::SeqCst);
+            let episode = playhead
+                .filter(|playhead| playhead.heard && playhead.entry.is_podcast())
+                .map(|playhead| Box::new((playhead.entry, playhead.at)));
+            (effects, episode)
+        };
+        self.engine.cancel_load();
+        // The pause first: a voice cut behind it would keep its last 60 ms for
+        // the next person's first press.
+        self.apply_transport(false);
+        self.drop_voices(false);
+        let _ = self.jobs.send(Job::Left(effects, now, episode));
+        let _ = self.jobs.send(Job::Account(None));
+        self.apply_volume();
+        self.emit_change();
+    }
+
+    fn account_is(&self, account: &str) {
+        let now = self.now_ms();
+        let (effects, generation) = {
+            let _saving = self
+                .persisting
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let mut machine = self.lock();
+            if machine.account.as_deref() == Some(account) {
+                return;
+            }
+            machine.account = Some(account.to_owned());
+            let _ = self.jobs.send(Job::Account(Some(account.to_owned())));
+            // Something plays already (a shared page): it is not replaced.
+            let saved = machine
+                .state
+                .is_empty()
+                .then(|| self.core.saved_queue())
+                .flatten()
+                .and_then(|saved| Store::new(self.core.cache()).read_queue(saved));
+            let Some(saved) = saved else {
+                return;
+            };
+            let (state, effects) = PlayerState::restore(saved);
+            machine.state = state;
+            machine.queue_version += 1;
+            machine.bump();
+            let mut generation = 0;
+            if let Some((duration, start_s)) = opening(&effects) {
+                generation = bump(&self.load_gen);
+                machine.presses_waiting += 1;
+                self.target
+                    .store(start_s.max(0.0).to_bits(), Ordering::SeqCst);
+                self.duration
+                    .store(f64::from(duration).to_bits(), Ordering::SeqCst);
+            }
+            (effects, generation)
+        };
+        let _ = self
+            .jobs
+            .send(Job::Act(Action::Effects(effects), now, generation));
+        self.emit_change();
+    }
 }
 
 impl Player {
@@ -1314,7 +1438,9 @@ impl Player {
             audio = audio.clamped();
             store.save_audio(&audio);
         }
-        let (mut state, restore_effects) = match store.load_queue() {
+        let account = core.account();
+        let saved = core.saved_queue();
+        let (mut state, restore_effects) = match saved.and_then(|saved| store.read_queue(saved)) {
             Some(snapshot) => PlayerState::restore(snapshot),
             // No queue: the shuffle, the repeat and the volume are still this
             // person's (the SPA keeps them apart from the queue).
@@ -1328,6 +1454,7 @@ impl Player {
         );
         let queue_version = 1;
         let mut machine = Machine::new(state, audio);
+        machine.account = account.clone();
         machine.choices = public::PublicChoices::load(&core.cache().kv());
         let (jobs, jobs_rx) = std::sync::mpsc::channel();
         let warm_jobs = Mutex::new(jobs.clone());
@@ -1405,6 +1532,7 @@ impl Player {
             let work = Work {
                 jobs: jobs_rx,
                 reports,
+                account,
                 meta: HashMap::new(),
                 loudness: HashMap::new(),
                 edges: HashMap::new(),
@@ -1415,6 +1543,7 @@ impl Player {
                 preload_due: None,
                 last_manual_open: None,
                 flow_reserve: None,
+                episode: None,
                 refill: None,
                 retry_at: None,
                 cut_at: None,
@@ -1440,6 +1569,13 @@ impl Player {
                 .map_err(|error| PlayerError::Start(error.to_string()))?
         };
         *player.worker.lock().unwrap_or_else(|err| err.into_inner()) = Some(worker);
+
+        let watch: std::sync::Weak<dyn AccountSink> = Arc::downgrade(&player) as _;
+        core.watch_account(watch);
+        // The core may have named the person while this was being built.
+        if let Some(account) = core.account() {
+            player.account_is(&account);
+        }
 
         // The engine's events, on their own thread: the bus blocks, and the
         // worker must never block on a channel only a close would drain.
@@ -1715,7 +1851,7 @@ impl Player {
 
     /// The whole picture, cheap to copy.
     pub fn snapshot(&self) -> Snapshot {
-        let (mut snapshot, keys) = self.snapshot_locked();
+        let (mut snapshot, keys) = self.snapshot_locked(&self.lock());
         // The heart, read AFTER the machine's lock is released: the starred set
         // is a hash lookup (the device's copy is read from disk once), and no
         // command waits on it.
@@ -1726,9 +1862,28 @@ impl Player {
         snapshot
     }
 
-    fn snapshot_locked(&self) -> (Snapshot, Vec<String>) {
+    /// The picture and the position of the row it names, read as ONE: what a
+    /// party publishes four times a second. In two calls a press fell between
+    /// them, and one title travelled with another's position. `None`: it plays,
+    /// and its voice has just handed over to the next row's, which the machine
+    /// is about to read. The heart is not read (`liked` is false).
+    pub fn snapshot_at(&self) -> (Snapshot, Option<f64>) {
         let machine = self.lock();
-        let quality = self.quality_locked(&machine);
+        let (snapshot, _) = self.snapshot_locked(&machine);
+        let at = match self.target.load(Ordering::SeqCst) {
+            NO_TARGET => machine
+                .state
+                .current()
+                .and_then(|entry| entry.reference())
+                .and_then(|row| self.engine.position_of(row))
+                .or_else(|| (snapshot.state != PlayState::Playing).then(|| self.engine.position())),
+            asked => Some(f64::from_bits(asked)),
+        };
+        (snapshot, at)
+    }
+
+    fn snapshot_locked(&self, machine: &Machine) -> (Snapshot, Vec<String>) {
+        let quality = self.quality_locked(machine);
         let now = self.now_ms();
         let keys = machine
             .state
@@ -2261,6 +2416,7 @@ impl Player {
                 self.opener.gone(),
                 Arc::clone(&self.listens),
             ),
+            account: self.lock().account.clone(),
             meta: HashMap::new(),
             loudness: HashMap::new(),
             edges: HashMap::new(),
@@ -2271,6 +2427,7 @@ impl Player {
             preload_due: None,
             last_manual_open: None,
             flow_reserve: None,
+            episode: None,
             refill: None,
             retry_at: None,
             cut_at: None,
@@ -2443,6 +2600,31 @@ impl Player {
                 self.audio_changed(work);
             }
             Job::Screen(on) => self.set_read_ahead(on),
+            Job::Left(effects, now, episode) => {
+                if let Some((entry, at)) = episode.map(|left| *left)
+                    && let Some(reference) = entry.reference()
+                {
+                    work.reports.follow(reference, false);
+                    work.reports.for_listener(|reports| {
+                        reports.podcast_left(reference, at, f64::from(entry.duration), now);
+                    });
+                }
+                work.episode = None;
+                self.perform(effects, now, Some(work));
+                work.refill = None;
+                work.flow_reserve = None;
+                work.retry_at = None;
+                work.retrying = None;
+                work.cut_at = None;
+                work.preload_due = None;
+                work.archive_at = None;
+                work.persisted = None;
+                work.heard.clear();
+                work.sounded.clear();
+                work.radio = RadioSession::default();
+                self.offer_work(work);
+            }
+            Job::Account(account) => work.account = account,
             Job::Sleep => {
                 if self.sleeps_at_track_end() {
                     self.drop_next_voice();
@@ -2549,6 +2731,12 @@ impl Player {
                     context,
                     shuffle,
                 } => {
+                    // Before the next row's load: the clock is still its own.
+                    if let Some(work) = work.as_deref_mut()
+                        && work.episode.as_ref().is_some_and(|entry| entry.key() == id)
+                    {
+                        self.episode_left(now, work);
+                    }
                     // A 0 s listen is a person's skip ONLY if the row sounded:
                     // a row that failed, or that a burst of « Suivant » flew
                     // over before it loaded, was never heard and reports
@@ -2591,6 +2779,9 @@ impl Player {
                         .context
                         .as_ref()
                         .is_some_and(|context| context.kind == "flow")
+                        && work.as_deref().is_none_or(|work| {
+                            work.account.is_none() || work.account == self.core.account()
+                        })
                     {
                         self.core.note_flow_heard(&id, listened_s);
                     }
@@ -2610,7 +2801,7 @@ impl Player {
                         if len > flow::HEARD_MAX {
                             work.heard.drain(..len - flow::HEARD_MAX);
                         }
-                        work.reports.listen(&payload);
+                        work.reports.listen(&payload, work.account.clone());
                     }
                 }
                 Effect::Load {
@@ -4401,6 +4592,7 @@ impl Player {
         self.first_audible_ns
             .store(now.saturating_mul(1_000_000), Ordering::SeqCst);
         self.playing.store(true, Ordering::SeqCst);
+        work.episode = entry.clone().filter(Entry::is_podcast);
         // The row is heard: a listen waiting for the link may go.
         self.listens.sounded();
         // « Écoutés récemment »: the row whose voice began (`home/recent.rs`).
@@ -4476,6 +4668,8 @@ impl Player {
             tracing::debug!(id = %id, "a failure for a row that is no longer playing");
             return;
         }
+        // Before any retry: what it asks takes the voice's position away.
+        self.episode_left(now, work);
         if public::mid_of(&id).is_some() {
             self.public_stall(&id, cause.as_ref(), now, work);
             return;
@@ -4553,7 +4747,12 @@ impl Player {
         self.forget_pending(&id);
         let action = {
             let mut machine = self.lock();
-            machine.faults.failed(Some(&resolver), has_next, repeat_one)
+            match machine.faults.failed(Some(&resolver), has_next, repeat_one) {
+                // Nobody asked for sound (a queue restored with no link): the
+                // place the person left is kept, not walked to the last row.
+                fault::Action::Skip if !machine.state.playing() => fault::Action::Stall,
+                action => action,
+            }
         };
         let text = Faults::cause_text(Some(&resolver));
         if action != fault::Action::Skip {
@@ -4921,6 +5120,24 @@ impl Player {
         });
     }
 
+    /// The episode is left in the middle, or stopped on an error: where it was,
+    /// and nothing when its own voice has no position (it ended).
+    fn episode_left(&self, now: u64, work: &mut Work) {
+        let Some(entry) = &work.episode else {
+            return;
+        };
+        let Some(reference) = entry.reference() else {
+            return;
+        };
+        let Some(at) = self.engine.position_of(reference) else {
+            return;
+        };
+        work.reports.follow(reference, false);
+        work.reports.for_listener(|reports| {
+            reports.podcast_left(reference, at, f64::from(entry.duration), now);
+        });
+    }
+
     /// An episode played to its end, whatever its listed length
     /// (`Player.svelte#onEnded` → `markEpisodeFinished`).
     fn episode_over(&self, entry: Option<&Entry>, now: u64, work: &mut Work) {
@@ -4961,6 +5178,9 @@ impl Player {
         work.persist_at = self.now_ms();
         let record = {
             let mut machine = self.lock();
+            if machine.account.is_none() {
+                return;
+            }
             // A shared page's queue is never written: its rows mean nothing
             // without the link, and the link stays in memory. The person's
             // own queue — the last one written — is what a restart brings back.

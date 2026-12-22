@@ -84,7 +84,7 @@
       await tick();
     } catch (e) {
       const cause = failureCause(e);
-      toasts.push(cause ? `Impossible de démarrer la party : ${cause}` : "Impossible de démarrer la party", "error");
+      toasts.push(cause ? `Impossible de démarrer la soirée : ${cause}` : "Impossible de démarrer la soirée", "error");
     } finally {
       busy = false;
     }
@@ -108,12 +108,12 @@
 
   async function copy() {
     if (await copyText(host.link)) toasts.push("Lien copié");
-    else toasts.push("Copie impossible — sélectionnez le lien", "error");
+    else toasts.push("Copie impossible — sélectionne le lien", "error");
   }
 
   async function share() {
     const data = {
-      title: "Listen party",
+      title: "Soirée d'écoute",
       text: "Viens écouter avec moi — même musique, même instant.",
       url: host.link,
     };
@@ -157,7 +157,7 @@
       bind:this={sheetEl}
       role="dialog"
       aria-modal="true"
-      aria-label="Listen party"
+      aria-label="Soirée d'écoute"
       tabindex="-1"
       on:click|stopPropagation
       use:modalFocus
@@ -166,7 +166,7 @@
         <div class="title">
           <span class="badge" class:live={!!host}><Icon name="party" size={20} /></span>
           <div class="txt">
-            <h2>Listen party</h2>
+            <h2>Soirée d'écoute</h2>
             {#if host}
               <span class="live-line"><span class="dot"></span>En direct · {count === 0 ? "personne à l'écoute" : count === 1 ? "1 personne à l'écoute" : `${count} personnes à l'écoute`}</span>
             {/if}
@@ -187,7 +187,7 @@
         {/if}
         <footer>
           <button class="primary" on:click={start} disabled={busy}>
-            {#if busy}<span class="spin" data-motion="status"></span> Démarrage…{:else}<Icon name="party" size={17} /> Démarrer la party{/if}
+            {#if busy}<span class="spin" data-motion="status"></span> Démarrage…{:else}<Icon name="party" size={17} /> Démarrer la soirée{/if}
           </button>
         </footer>
       {:else}
@@ -195,7 +195,7 @@
           <p class="note"><Icon name="info" size={16} /> Animée depuis un autre onglet.</p>
         {/if}
         {#if host.lost}
-          <p class="note warn"><Icon name="alert" size={16} /> Lien changé — partagez le nouveau.</p>
+          <p class="note warn"><Icon name="alert" size={16} /> Lien changé — partage le nouveau.</p>
         {/if}
 
         <div class="invite">
@@ -212,7 +212,7 @@
             {/if}
           </div>
           <div class="linkcol">
-            <span class="lbl muted">Lien de la party</span>
+            <span class="lbl muted">Lien de la soirée</span>
             <button class="link" on:click={copy} title="Copier le lien">
               <span class="url">{host.link.replace(/^https?:\/\//, "")}</span>
               <Icon name="copy" size={16} />
@@ -252,7 +252,7 @@
         <footer class="endrow">
           <button class="danger" class:armed={confirmEnd} on:click={end} disabled={busy}>
             <Icon name="logOut" size={16} />
-            {confirmEnd ? "Confirmer : tout le monde est déconnecté" : "Terminer la party"}
+            {confirmEnd ? "Confirmer : tout le monde est déconnecté" : "Terminer la soirée"}
           </button>
         </footer>
       {/if}
