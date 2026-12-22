@@ -19,7 +19,7 @@ const WAV = silence(200);
 async function open(size, theme = "encre") {
   const phone = size[0] <= 640;
   const ctx = await browser.newContext({ viewport: { width: size[0], height: size[1] }, isMobile: phone, hasTouch: phone });
-  await ctx.route(/dzcdn\.net|api\.deezer\.com/, (r) => r.abort());
+  await ctx.route((u) => /(^|\.)(dzcdn\.net|deezer\.com)$/.test(u.hostname), (r) => r.abort());
   await ctx.route(/\/api\/stream\//, (r) =>
     r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
   );
