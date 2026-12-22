@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.library
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -233,5 +234,28 @@ class LibraryImportsTest {
         assertEquals(listOf("Échec de la synchronisation : aucun compte de synchronisation"), toasts)
         assertFalse(imports.state.value.syncing)
         assertNull(imports.state.value.lastChange)
+    }
+
+    /** The sync is followed on screen only: away, no request; back, one read at once and its end said. */
+    @Test
+    fun aSyncIsNotPolledInTheBackground() = runTest {
+        val toasts = mutableListOf<String>()
+        val port = FakePort()
+        val imports = imports(toasts)
+        imports.syncDeezer(port)
+        runCurrent()
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("away (old: read, and its toast lost)", 0, port.statuses)
+            assertEquals(listOf("Synchronisation Deezer lancée…"), toasts)
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals(1, port.statuses)
+            assertEquals("Bibliothèque à jour", toasts.last())
+        } finally {
+            NzForeground.report(true)
+        }
     }
 }

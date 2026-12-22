@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.onboarding
 
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.pollBeat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -316,7 +317,7 @@ class OnboardingModel(
     private fun pollRelated(parent: String, attempt: Int) {
         relatedJobs[parent]?.cancel()
         relatedJobs[parent] = track(scope.launch {
-            delay(if (attempt == 0) RELATED_FIRST_MS else RELATED_NEXT_MS)
+            pollBeat(if (attempt == 0) RELATED_FIRST_MS else RELATED_NEXT_MS)
             try {
                 val answer = service.related(parent, seen())
                 when (answer.state) {
@@ -603,7 +604,7 @@ class OnboardingModel(
         buildJob = track(scope.launch {
             var tries = 0
             while (tries < BUILD_TRIES) {
-                delay(BUILD_POLL_MS)
+                pollBeat(BUILD_POLL_MS)
                 tries += 1
                 val state = try {
                     service.state()
@@ -859,7 +860,7 @@ class OnboardingModel(
             while (polls < IMPORT_POLL_MAX) {
                 val job = _state.value.importJob ?: return@launch
                 if (!job.running()) return@launch
-                delay(IMPORT_POLL_MS)
+                pollBeat(IMPORT_POLL_MS)
                 polls += 1
                 val next = try {
                     service.importStatus(job.id)
@@ -872,7 +873,7 @@ class OnboardingModel(
                         }
                         return@launch
                     }
-                    delay(IMPORT_POLL_BACKOFF_MS)
+                    pollBeat(IMPORT_POLL_BACKOFF_MS)
                     continue
                 }
                 _state.update { it.copy(importJob = next, importCapped = false) }
@@ -896,7 +897,7 @@ class OnboardingModel(
         accountPollJob = track(scope.launch {
             var polls = 0
             while (polls < ACCOUNT_POLL_MAX) {
-                delay(ACCOUNT_POLL_MS)
+                pollBeat(ACCOUNT_POLL_MS)
                 polls += 1
                 val options = runCatching { service.options() }.getOrNull() ?: continue
                 _state.update { it.copy(options = options) }

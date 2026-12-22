@@ -493,7 +493,12 @@ class FakeGenresService(
         disabledHead = true
     }
 
-    override fun measure(): GenreMeasure = measureState
+    var measureReads = 0
+
+    override fun measure(): GenreMeasure {
+        measureReads += 1
+        return measureState
+    }
 
     override suspend fun measureStart() {
         calls += "measure"

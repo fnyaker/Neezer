@@ -283,6 +283,16 @@ impl From<ApiError> for Failed {
     }
 }
 
+/// Decodes one body into the value its caller waits for (`Api::get_into`).
+type Read<'a> = dyn FnMut(&str) -> Result<(), serde_json::Error> + Send + 'a;
+
+/// The server's own answer, read (`false`: it is not the offline copy).
+fn read_answer(path: &str, body: &[u8], read: &mut Read<'_>) -> Result<bool, ApiError> {
+    read(&String::from_utf8_lossy(body))
+        .map(|()| false)
+        .map_err(|err| ApiError::Decode(format!("{path}: {err}")))
+}
+
 /// What a request carries through its tries besides its own bytes. By default
 /// it is sent once: a mutation, or a poll a screen repeats itself
 /// (`Api::send` with a `GET`).
@@ -729,16 +739,19 @@ impl Api {
         self.owner()
     }
 
-    fn cached_value<T: DeserializeOwned>(&self, owner: &str, path: &str) -> Option<T> {
-        let body = self.cache.get(owner, path)?;
-        match nz_model::decode::from_str::<T>(&body) {
-            Ok(value) => Some(value),
+    /// Whether this device holds a copy of `path` that `read` still decodes.
+    fn read_copy(&self, owner: &str, path: &str, read: &mut Read<'_>) -> bool {
+        let Some(body) = self.cache.get(owner, path) else {
+            return false;
+        };
+        match read(&body) {
+            Ok(()) => true,
             Err(err) => {
                 // Rule 7: an older copy of a payload this build reads
                 // differently is dropped, not served, and never panics.
                 tracing::debug!(path = %loggable(path), error = %err, "a cached answer no longer decodes; dropped");
                 self.cache.delete(owner, path);
-                None
+                false
             }
         }
     }
@@ -781,37 +794,47 @@ impl Api {
     ///   request finishes and refreshes it;
     /// - server restarting (502–504 after every try): the copy (RFC 5861,
     ///   `stale-if-error`).
-    pub async fn get<T: DeserializeOwned>(
+    pub async fn get<T: DeserializeOwned + Send>(
         &self,
         lane: Lane,
         path: &str,
     ) -> Result<Fresh<T>, ApiError> {
+        let mut value = None;
+        let from_cache = self
+            .get_into(lane, path, &mut |body| {
+                value = Some(nz_model::decode::from_str::<T>(body)?);
+                Ok(())
+            })
+            .await?;
+        match value {
+            Some(value) => Ok(Fresh { value, from_cache }),
+            None => Err(ApiError::Decode(format!("{path}: no answer read"))),
+        }
+    }
+
+    /// [`Api::get`] without its type: `read` decodes the body and keeps the
+    /// value, the answer says whether it came from the offline copy. Compiled
+    /// ONCE: inside `get<T>` the compiler repeated all of this for every type a
+    /// screen reads (`mobile/tools/size-guard.sh`).
+    async fn get_into(
+        &self,
+        lane: Lane,
+        path: &str,
+        read: &mut Read<'_>,
+    ) -> Result<bool, ApiError> {
         let was_online = self.is_online();
-        let decode = |body: Vec<u8>| {
-            nz_model::decode::from_str::<T>(&String::from_utf8_lossy(&body))
-                .map(|value| Fresh {
-                    value,
-                    from_cache: false,
-                })
-                .map_err(|err| ApiError::Decode(format!("{path}: {err}")))
-        };
         let Some(owner) = self.cache_owner(path) else {
             let asked = Asked {
                 tries: MAX_GET_ATTEMPTS,
                 was_online,
                 ..Asked::default()
             };
-            return decode(self.revalidating(Want::Json, lane, path, asked).await?);
+            let body = self.revalidating(Want::Json, lane, path, asked).await?;
+            return read_answer(path, &body, read);
         };
-        let copy = || {
-            self.cached_value(&owner, path).map(|value| Fresh {
-                value,
-                from_cache: true,
-            })
-        };
-        if !was_online && let Some(copy) = copy() {
+        if !was_online && self.read_copy(&owner, path, read) {
             self.refresh(lane, path, &owner);
-            return Ok(copy);
+            return Ok(true);
         }
 
         // Owned by the future, so it can outlive this call; dropped with it when
@@ -824,22 +847,23 @@ impl Api {
         let fetched = if lane == Lane::User {
             match tokio::time::timeout(GET_PATIENCE, &mut going).await {
                 Ok(fetched) => fetched,
-                Err(_) => match copy() {
-                    Some(copy) => {
-                        tokio::spawn(going);
-                        return Ok(copy);
-                    }
-                    None => going.await,
-                },
+                Err(_) if self.read_copy(&owner, path, read) => {
+                    tokio::spawn(going);
+                    return Ok(true);
+                }
+                Err(_) => going.await,
             }
         } else {
             going.await
         };
         match fetched {
-            Ok(body) => decode(body),
+            Ok(body) => read_answer(path, &body, read),
             // `Invalid` is a redirect this client refuses to follow: a portal's.
-            Err(err) if is_transient(&err) || matches!(err, ApiError::Invalid(_)) => {
-                copy().ok_or(err)
+            Err(err)
+                if (is_transient(&err) || matches!(err, ApiError::Invalid(_)))
+                    && self.read_copy(&owner, path, read) =>
+            {
+                Ok(true)
             }
             Err(err) => Err(err),
         }

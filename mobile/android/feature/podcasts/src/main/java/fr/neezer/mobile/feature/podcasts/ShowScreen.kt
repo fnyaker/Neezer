@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.feature.playlist.ExportTarget
 import fr.neezer.mobile.feature.playlist.rememberStandaloneExport
 import fr.neezer.mobile.feature.trackactions.TrackActions
@@ -73,7 +74,6 @@ import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberListWindow
 import fr.neezer.mobile.designsystem.rememberPaneEnter
 import fr.neezer.mobile.feature.offline.DownloadButton
-import kotlinx.coroutines.delay
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.EpisodeData
 import uniffi.nz_ffi.PlayerSnapshot
@@ -974,6 +974,11 @@ private fun TranscriptSearchField(
                 style = Sillon.type.bodySmall,
                 color = colors.dim,
             )
+            state.searchRetryLeft > 0 -> Text(
+                text = PodcastsCopy.searchRateLimited(state.searchRetryLeft),
+                style = Sillon.type.bodySmall,
+                color = colors.dim,
+            )
             state.searchFailure != null -> Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -983,7 +988,7 @@ private fun TranscriptSearchField(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "La recherche a échoué.",
+                    text = if (state.searchOffline) PodcastsCopy.SEARCH_OFFLINE else "La recherche a échoué.",
                     style = Sillon.type.bodySmall,
                     color = colors.dim,
                     modifier = Modifier.weight(1f),
@@ -1112,7 +1117,7 @@ internal fun rememberPlayerState(
         if (!active) return@produceState
         while (true) {
             value = player.snapshot()
-            delay(500)
+            pollBeat(500)
         }
     }
 
@@ -1123,7 +1128,7 @@ internal fun rememberPosition(player: PodcastsPlayer, active: Boolean): androidx
         if (!active) return@produceState
         while (true) {
             value = player.position()?.positionS ?: value
-            delay(250)
+            pollBeat(250)
         }
     }
 

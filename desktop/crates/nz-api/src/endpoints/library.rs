@@ -130,7 +130,7 @@ impl Api {
 
     /// A `GET` of one screen's data on the Prefetch lane, for the library lists
     /// a navigation is about to show.
-    pub async fn prefetch_library<T: serde::de::DeserializeOwned>(
+    pub async fn prefetch_library<T: serde::de::DeserializeOwned + Send>(
         &self,
         path: &str,
     ) -> Result<T, ApiError> {

@@ -11171,6 +11171,7 @@ refused page, extra `GET /api/podcasts` after unsubscribe); the progress test sa
 - **A new `ListWindow` starts empty**: over a list that shrinks, call `NzPrimeWindow` before the `LazyColumn`, or one frame of `pending-<i>` keys blinks the whole page instead of moving the rows up. JVM tests run effects BEFORE the layout, so assert what `window()` had read in a host `SideEffect`, never frames alone.
 - **A refused start of a transcription crosses as the server's code alone** (`wire.rs#start_refusal`): the ordinary conversion drops a `409`'s code; the server puts `Retry-After` on a 429 only, its 503 `queue_full` has just `retry_in`.
 - **Close a preview's stream before its `MediaPlayer`, and never `release()` on the main thread** (a decoder blocked in `readAt` holds it up to 20 s); in a listener, scroll under `collectLatest`: a finger cancels the scroll, which ends a plain `collect`.
+- **A loop that only feeds the screen waits with `pollBeat(ms)`, never `delay(ms)`** (`:bridge`, fed by the one `ForegroundWatcher`): no request in the background, one read at once on return, bounded tries not spent (measured: ten minutes away cost 150 reads for the remote sheet, 60 for a transcript, now 0). `delay` stays for playback, parties, remote sessions, debounces, and work the phone itself drives. A test drives it with `NzForeground.report(false)` and puts `true` back in a `finally`.
 
 ## Compose gives the magnifier key no default (2026-12-22)
 

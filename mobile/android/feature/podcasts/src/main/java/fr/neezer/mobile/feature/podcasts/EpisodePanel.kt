@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.NzButton
@@ -1030,7 +1031,7 @@ class TranscriptModel(
         watchJob = scope.launch {
             while (true) {
                 if (!active(_state.value.status)) break
-                delay(TRANSCRIPT_POLL_MS)
+                pollBeat(TRANSCRIPT_POLL_MS)
                 pollStatus()
             }
         }

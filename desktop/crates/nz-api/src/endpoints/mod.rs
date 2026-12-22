@@ -102,7 +102,7 @@ where
 
 impl Api {
     /// A GET on a specific lane, its value only.
-    pub(crate) async fn fetch<T: DeserializeOwned>(
+    pub(crate) async fn fetch<T: DeserializeOwned + Send>(
         &self,
         lane: Lane,
         path: &str,
@@ -111,7 +111,10 @@ impl Api {
     }
 
     /// A GET of one screen's data (`Lane::User`).
-    pub(crate) async fn get_value<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+    pub(crate) async fn get_value<T: DeserializeOwned + Send>(
+        &self,
+        path: &str,
+    ) -> Result<T, ApiError> {
         self.fetch(Lane::User, path).await
     }
 

@@ -3,13 +3,13 @@ package fr.neezer.mobile.feature.remote
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzLoan
 import fr.neezer.mobile.bridge.NzWrites
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -165,7 +165,7 @@ class RemoteModel(
         refreshJob?.cancel()
         refreshJob = scope.launch {
             while (true) {
-                delay(REFRESH_MS)
+                pollBeat(REFRESH_MS)
                 load(quiet = true)
             }
         }

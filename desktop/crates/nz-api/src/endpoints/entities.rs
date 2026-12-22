@@ -351,7 +351,7 @@ impl Api {
 
     /// A GET on the Prefetch lane: data for the screen that comes next. Same
     /// routes, same cache, off the link while somebody waits.
-    pub async fn prefetch_get<T: serde::de::DeserializeOwned>(
+    pub async fn prefetch_get<T: serde::de::DeserializeOwned + Send>(
         &self,
         path: &str,
     ) -> Result<T, ApiError> {

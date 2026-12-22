@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
@@ -53,7 +54,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AccountData
@@ -169,7 +169,7 @@ class AccountPickerModel(
                 )
                 if (got.refreshing && tries < MAX_POLLS && polling.add(kind)) {
                     scope.launch {
-                        delay(POLL_MS)
+                        pollBeat(POLL_MS)
                         polling.remove(kind)
                         fetch(kind, false, tries + 1)
                     }

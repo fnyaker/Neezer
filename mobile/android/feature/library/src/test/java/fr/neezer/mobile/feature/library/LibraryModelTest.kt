@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.library
 
+import fr.neezer.mobile.bridge.NzForeground
 import fr.neezer.mobile.bridge.ScreenState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -296,6 +297,13 @@ class LibraryModelTest {
         val replaced = mutableListOf<Pair<String, String>>()
         val replaceStatuses = mutableListOf<String>()
 
+        /** What a status read throws (a restarted server answers 404), and how many times. */
+        var failReplaceStatus: Throwable? = null
+        var replaceStatusFailures = Int.MAX_VALUE
+
+        /** How many status reads still say « running ». */
+        var replaceRunningReads = 0
+
         override suspend fun bestReplacements(key: String, n: Int): List<uniffi.nz_ffi.ReplaceCandidate> {
             bestAsked += key to n
             bestInFlight++
@@ -316,6 +324,8 @@ class LibraryModelTest {
 
         override suspend fun replaceStatus(job: String): uniffi.nz_ffi.MutationReport {
             replaceStatuses += job
+            failReplaceStatus?.let { if (replaceStatusFailures-- > 0) throw it }
+            if (replaceRunningReads-- > 0) return report(job = job, running = true)
             return report(job = job, running = false, ok = true).copy(playlists = 2u, favorites = 1u)
         }
 
@@ -660,6 +670,77 @@ class LibraryModelTest {
         toasts.clear()
         model.pickSuggestion(dead[1], candidate(title = "Autre chose", album = ""))
         assertEquals("« Autre chose » remplace « ${dead[1].title} »", toasts.first())
+    }
+
+    /** The job's follow-up waits for the screen: its bounded reads are not spent in the background. */
+    @Test
+    fun aReplacementIsNotPolledInTheBackground() = kotlinx.coroutines.test.runTest {
+        val dispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)
+        val dead = LibraryFixtures.rows(2).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        service.replaceRunningReads = 1
+        val toasts = mutableListOf<String>()
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(dispatcher),
+            io = dispatcher,
+            toast = { toasts += it },
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        model.pickSuggestion(dead[0], candidate(title = dead[0].title, album = "Le matin"))
+        testScheduler.runCurrent()
+        assertEquals(1, service.replaceStatuses.size)
+        try {
+            NzForeground.report(false)
+            testScheduler.advanceTimeBy(10 * 60_000L)
+            assertEquals("away (old: read, and its toast lost)", 1, service.replaceStatuses.size)
+            NzForeground.report(true)
+            testScheduler.runCurrent()
+            assertEquals("one read at once", 2, service.replaceStatuses.size)
+            assertEquals("Mis à jour dans 2 playlists et favoris", toasts.last())
+        } finally {
+            NzForeground.report(true)
+        }
+    }
+
+    private fun replacing(service: FakeLibrary, toasts: MutableList<String>, dead: TrackRow) {
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = { toasts += it },
+            replacePollMs = 0,
+            causeText = { (it as? NzException.Server)?.detail ?: "Hors ligne" },
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        model.pickSuggestion(dead, candidate(title = dead.title, album = "Le matin"))
+    }
+
+    /** `followJobToEnd`: a job the server forgot is asked once, and said; a lost read is only retried. */
+    @Test
+    fun aForgottenReplacementStopsAtOnceAndSaysSo() {
+        val dead = LibraryFixtures.rows(2).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        service.failReplaceStatus = NzException.Server(404u, "unknown job")
+        val toasts = mutableListOf<String>()
+        replacing(service, toasts, dead[0])
+        assertEquals("old: 40 reads", 1, service.replaceStatuses.size)
+        assertEquals(
+            "Le résultat n'a pas pu être lu : unknown job",
+            toasts.last(),
+        )
+
+        val blip = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        blip.failReplaceStatus = NzException.Offline()
+        blip.replaceStatusFailures = 2
+        toasts.clear()
+        replacing(blip, toasts, dead[0])
+        assertEquals("a tunnel is not a verdict", 3, blip.replaceStatuses.size)
+        assertEquals("Mis à jour dans 2 playlists et favoris", toasts.last())
     }
 
     /** With the provider off, the server cannot verify: the toast says so. */

@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.playlist
 
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.feature.trackactions.LastChoices
 import fr.neezer.mobile.feature.trackactions.NoLastChoices
@@ -9,7 +10,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -313,7 +313,7 @@ class ExportController(
                 }
                 // One poll every 800 ms (the SPA's beat); a missed poll is not the
                 // export's failure — the next one catches up, farther apart each time.
-                delay(pollDelay(failures))
+                pollBeat(pollDelay(failures))
             }
         }
     }

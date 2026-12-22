@@ -1,9 +1,10 @@
 package fr.neezer.mobile.feature.admin
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -669,5 +670,25 @@ class AdminModelTest {
         advanceUntilIdle()
         assertEquals("Léa", model.state.term)
         assertEquals(listOf("u-9"), model.state.rows.users().map { it.id })
+    }
+
+    /** A job's card polls only while it is seen: nothing in the background, one read on return. */
+    @Test
+    fun a_job_is_not_polled_in_the_background() = runTest {
+        val service = FakeAdminService()
+        val model = model(service, mutableListOf())
+        model.open(AdminModel.SECTION_SERVER)
+        model.startAnalysis(force = false, workers = 0u)
+        service.calls.clear()
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(10 * 60_000L)
+            assertEquals("away (old: it polled)", 0, service.calls.count { it == "analysis" })
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("one read at once", 1, service.calls.count { it == "analysis" })
+        } finally {
+            NzForeground.report(true)
+        }
     }
 }

@@ -2,6 +2,7 @@ package fr.neezer.mobile.bridge
 
 import android.app.Application
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import uniffi.nz_ffi.NzCore
@@ -23,6 +24,7 @@ internal object ForegroundWatcher {
         if (observer != null) return
         val watcher = object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
+                NzForeground.report(true)
                 core.setForeground(true)
                 // The SPA's `refreshPlaylistsIfStale` on focus: a list shared
                 // while the app was away appears (one GET at most a minute).
@@ -30,10 +32,13 @@ internal object ForegroundWatcher {
             }
 
             override fun onStop(owner: LifecycleOwner) {
+                NzForeground.report(false)
                 core.setForeground(false)
             }
         }
         observer = watcher
+        // A process born for a service or a receiver is not on screen yet.
+        NzForeground.report(ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         ProcessLifecycleOwner.get().lifecycle.addObserver(watcher)
     }
 
@@ -41,6 +46,7 @@ internal object ForegroundWatcher {
         val watcher = observer ?: return
         runCatching { ProcessLifecycleOwner.get().lifecycle.removeObserver(watcher) }
         observer = null
+        NzForeground.report(true)
     }
 
     val started: Boolean

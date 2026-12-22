@@ -1,10 +1,12 @@
 package fr.neezer.mobile.feature.genres
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -1224,5 +1226,65 @@ class GenresModelTest {
         model.reloadCandidates()
         advanceUntilIdle()
         assertTrue("a failure is not « toujours rien »: $toasts", GenresCopy.STILL_NOTHING !in toasts)
+    }
+
+    /** Les suivis de travaux n'interrogent rien en arrière-plan, puis lisent une fois au retour. */
+    @Test
+    fun lesTravauxNeSontPasSondesEnArrierePlan() = runTest {
+        val service = FakeGenresService()
+        service.extractorStartsRunning = true
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        service.calls.clear()
+        val watched = listOf("GET /genre/relabel", "GET /genre/embed", "GET /genre/extractor/test")
+        try {
+            NzForeground.report(false)
+            model.relabelNow()
+            model.startEmbed()
+            model.testExtractor()
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("absent dix minutes", emptyList<String>(), service.calls.filter { it in watched })
+            service.relabelJob = service.relabelJob.copy(running = false)
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("une lecture chacun, aussitôt", watched.sorted(), service.calls.filter { it in watched }.sorted())
+        } finally {
+            service.relabelJob = service.relabelJob.copy(running = false)
+            NzForeground.report(true)
+        }
+        advanceUntilIdle()
+    }
+
+    /** L'import des étiquettes attend le retour à l'écran ; la mesure locale n'est jamais sondée. */
+    @Test
+    fun lImportDesEtiquettesEtLaMesureNeSontPasSondesEnArrierePlan() = runTest {
+        val service = FakeGenresService()
+        val files = FakeGenreFiles(names = mutableMapOf("content://f" to "modele.nsgenre.json"))
+        val model = filesModel(service, this, mutableListOf())
+        model.pickShare(files, "content://f")
+        advanceUntilIdle()
+        try {
+            NzForeground.report(false)
+            model.importShare(files)
+            model.startMeasure()
+            runCurrent()
+            val shares = { service.calls.count { it == "GET /genre/share/import" } }
+            assertTrue(model.state.shareJob!!.running)
+            val started = service.measureReads
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("absent dix minutes", 0, shares())
+            assertEquals("la mesure n'est pas relue", started, service.measureReads)
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("une lecture, aussitôt", 1, shares())
+            assertEquals("le noyau pousse la mesure : aucune sonde", started, service.measureReads)
+        } finally {
+            service.measureStop()
+            NzForeground.report(true)
+        }
+        advanceUntilIdle()
     }
 }

@@ -1,7 +1,9 @@
 package fr.neezer.mobile.feature.trackactions
 
+import fr.neezer.mobile.bridge.NzForeground
 import fr.neezer.mobile.bridge.NzLikes
 import fr.neezer.mobile.bridge.NzNavigator
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -13,12 +15,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
-import kotlin.coroutines.CoroutineContext
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -1143,7 +1144,7 @@ class TrackActionsModelTest {
         deadHarness.model.openReplace()
         deadHarness.model.commitReplace(TrackActionsFixtures.candidate())
         assertEquals(
-            "Le travail continue sur le serveur ; son résultat n'a pas pu être lu : réseau coupé",
+            "Le résultat n'a pas pu être lu : réseau coupé",
             deadHarness.toasts.last().text,
         )
     }
@@ -1488,6 +1489,30 @@ class TrackActionsModelTest {
         test.testScheduler.advanceTimeBy(60_000)
         test.testScheduler.runCurrent()
         assertEquals("nothing once it ended", 3, service.statuses.size)
+    }
+
+    /** Away, the watch asks nothing and loses no verdict: one read on return says it. */
+    @Test
+    fun a_job_is_not_polled_in_the_background() {
+        val test = TestScope()
+        val service = FakeService()
+        service.jobsLeft = 3
+        val model = timed(test, service)
+        model.openReplace()
+        test.testScheduler.runCurrent()
+        model.commitReplace(TrackActionsFixtures.candidate())
+        test.testScheduler.runCurrent()
+        try {
+            NzForeground.report(false)
+            test.testScheduler.advanceTimeBy(10 * 60_000L)
+            test.testScheduler.runCurrent()
+            assertEquals("away (old: 3)", 0, service.statuses.size)
+            NzForeground.report(true)
+            test.testScheduler.runCurrent()
+            assertEquals("one read at once", 1, service.statuses.size)
+        } finally {
+            NzForeground.report(true)
+        }
     }
 
     /** `lib/jobpoll.js`: a failed read waits `every × 2^failures` (15 s at most),

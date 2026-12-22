@@ -6,6 +6,7 @@ import fr.neezer.mobile.bridge.NzWrites
 
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
@@ -1392,16 +1393,25 @@ class LibraryModel(
         }
     }
 
-    /** `lib/replace.js#watchJob`: [REPLACE_POLLS] reads at most, then its end said. */
+    /**
+     * `lib/replace.js#watchJob`: [REPLACE_POLLS] reads at most, then its end said. A
+     * job the server no longer knows (`404`: it restarted), or a session that ended,
+     * is asked nothing more (`followJobToEnd`), and the person is told, as the
+     * track menu's own watch does.
+     */
     private suspend fun watchReplacement(job: String) {
         repeat(REPLACE_POLLS) { attempt ->
-            if (attempt > 0) kotlinx.coroutines.delay(replacePollMs)
+            if (attempt > 0) pollBeat(replacePollMs)
             val report = try {
                 withContext(io) { service.replaceStatus(job) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                return@repeat
+            } catch (e: Exception) {
+                val lost = e is NzException.Session ||
+                    (e is NzException.Server && e.status.toInt() in setOf(401, 403, 404))
+                if (!lost) return@repeat
+                toast("Le résultat n'a pas pu être lu : ${causeText(e)}")
+                return
             }
             if (report.running) return@repeat
             if (report.ok) {

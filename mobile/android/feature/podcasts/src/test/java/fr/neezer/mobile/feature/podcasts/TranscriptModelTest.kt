@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.podcasts
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -303,6 +304,30 @@ class TranscriptModelTest {
         val tail = transcriptPage("ep-0", 200, 200).segments
         assertEquals("a seek back", 10.0, pageTurnAt(tail, 200, 240, 10.0)!!, 0.0)
         assertNull("the first page has nothing before it", pageTurnAt(page, 0, 240, -10.0))
+    }
+
+    /** Row 33 (`TranscriptPanel.svelte:434`): the panel's poll skips the background. */
+    @Test
+    fun `the panel polls nothing in the background and reads at once on return`() = runTest {
+        val service = FakePodcastService()
+        // No text started: the poll's own read, not the page load it would trigger.
+        service.transcripts["ep-0"] = transcriptPage("ep-0", 0, 200)
+            .copy(status = "running", segments = emptyList(), total = 0u, doneMs = 0uL)
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "running")
+        runCurrent()
+        service.calls.clear()
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("ten minutes away (old: 60)", 0, service.count("transcript:"))
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("one read at once", 1, service.count("transcript:"))
+        } finally {
+            NzForeground.report(true)
+        }
     }
 }
 

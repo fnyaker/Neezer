@@ -1,16 +1,17 @@
 package fr.neezer.mobile.feature.remote
 
 import androidx.activity.ComponentActivity
-import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
+import fr.neezer.mobile.bridge.NzForeground
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
@@ -116,5 +117,31 @@ class RemoteVolumeTest {
         rule.onNode(hasContentDescription("Volume du lecteur", substring = true)).performTouchInput { swipeRight() }
         rule.waitForIdle()
         assertTrue(service.sent.toString(), service.sent.any { it is RemoteCommand.Volume })
+    }
+
+    /** The control screen's 250 ms read is for the eye: none in the background, one at once on return. */
+    @Test
+    fun theControlScreenReadsNothingInTheBackground() {
+        val model = model()
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                RemoteControl(model, onLeave = {})
+            }
+        }
+        rule.mainClock.advanceTimeBy(1_000)
+        assertTrue("it reads while seen: ${service.nowReads}", service.nowReads >= 3)
+        try {
+            NzForeground.report(false)
+            rule.mainClock.advanceTimeByFrame()
+            val before = service.nowReads
+            rule.mainClock.advanceTimeBy(60_000)
+            assertEquals("a minute away (old: 240 more)", before, service.nowReads)
+            NzForeground.report(true)
+            rule.mainClock.advanceTimeBy(100)
+            assertEquals("one read at once", before + 1, service.nowReads)
+        } finally {
+            NzForeground.report(true)
+        }
     }
 }

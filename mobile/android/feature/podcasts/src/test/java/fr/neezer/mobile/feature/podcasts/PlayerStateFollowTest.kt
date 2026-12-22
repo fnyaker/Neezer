@@ -5,6 +5,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import fr.neezer.mobile.bridge.NzForeground
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,5 +55,29 @@ class PlayerStateFollowTest {
         player.snapshotAnswer = snapshot(PlayState.PLAYING)
         rule.mainClock.advanceTimeBy(600)
         rule.onNodeWithText("lecture").assertExists()
+    }
+
+    /** In the background the page stops reading the player, and catches up at once on return. */
+    @Test
+    fun thePageReadsNoPlayerInTheBackground() {
+        val player = FakePodcastsPlayer()
+        player.snapshotAnswer = snapshot(PlayState.PAUSED)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val s by rememberPlayerState(player, active = true)
+            Text(if (s?.state == PlayState.PLAYING) "lecture" else "pause")
+        }
+        rule.mainClock.advanceTimeByFrame()
+        try {
+            NzForeground.report(false)
+            player.snapshotAnswer = snapshot(PlayState.PLAYING)
+            rule.mainClock.advanceTimeBy(60_000)
+            rule.onNodeWithText("pause").assertExists()
+            NzForeground.report(true)
+            rule.mainClock.advanceTimeBy(100)
+            rule.onNodeWithText("lecture").assertExists()
+        } finally {
+            NzForeground.report(true)
+        }
     }
 }

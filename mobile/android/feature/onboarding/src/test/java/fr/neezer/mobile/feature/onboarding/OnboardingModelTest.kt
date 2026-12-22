@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.onboarding
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -611,5 +612,107 @@ class OnboardingModelTest {
         advanceTimeBy(5_000)
         runCurrent()
         assertTrue(service.calls.none { it.startsWith("related") })
+    }
+
+    /**
+     * `OnboardingAccount.svelte:335` and `Onboarding.svelte:545` skip a hidden tab:
+     * no request, no try spent, and one read at once on return.
+     */
+    @Test
+    fun an_import_is_not_polled_in_the_background() = runTest {
+        val service = FakeOnboardingService()
+        service.startedValue = uniffi.nz_ffi.StartedImport(
+            job = OnboardingFixtures.job(state = ImportState.READING),
+            options = OnboardingFixtures.options(),
+        )
+        service.jobStatus = OnboardingFixtures.finishedJob()
+        val model = model(service)
+        model.start()
+        runCurrent()
+        model.gotoAccountForStart()
+        model.startImport("https://open.spotify.com/playlist/x")
+        runCurrent()
+        val reads = { service.calls.count { it.startsWith("importStatus") } }
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(60 * 60_000L)
+            runCurrent()
+            assertEquals("an hour away (old: it polled)", 0, reads())
+            assertEquals(ImportState.READING, model.state.value.importJob!!.state)
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("one read at once", 1, reads())
+            assertEquals(ImportState.DONE, model.state.value.importJob!!.state)
+        } finally {
+            NzForeground.report(true)
+        }
+    }
+
+    @Test
+    fun an_accounts_import_and_the_neighbours_are_not_polled_in_the_background() = runTest {
+        val service = FakeOnboardingService()
+        service.likeValue = OnboardingFixtures.relatedPending()
+        service.linkValue = OnboardingFixtures.options(
+            deezer = OnboardingFixtures.provider(
+                available = true,
+                canLink = false,
+                linked = true,
+                account = OnboardingFixtures.linkedAccount(
+                    running = AccountRun(phase = "import", done = 0u, total = 42u),
+                ),
+            ),
+        )
+        val model = model(service)
+        model.start()
+        runCurrent()
+        model.toggle(model.state.value.tiles.first())
+        runCurrent()
+        model.gotoAccountForStart()
+        model.link("deezer", "un-arl")
+        runCurrent()
+        service.calls.clear()
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(60 * 60_000L)
+            runCurrent()
+            assertEquals("an hour away (old: both polled)", emptyList<String>(), service.calls)
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("one read each, at once", listOf("options", "related:100"), service.calls.sorted())
+        } finally {
+            NzForeground.report(true)
+        }
+    }
+
+    /** `Onboarding.svelte:312,328`: the feed's build is not polled away, and its 15 tries are not spent. */
+    @Test
+    fun the_feeds_build_is_not_polled_in_the_background() = runTest {
+        val service = FakeOnboardingService()
+        service.loadValue = OnboardingFixtures.data(
+            page = OnboardingFixtures.page(items = emptyList(), building = true),
+        )
+        service.cachedValue = null
+        service.stateValue = service.stateValue.copy(
+            feed = service.stateValue.feed.copy(state = "building", building = true),
+        )
+        val model = model(service)
+        model.start()
+        runCurrent()
+        val reads = { service.calls.count { it == "state" } }
+        assertEquals(0, reads())
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(60 * 60_000L)
+            runCurrent()
+            assertEquals("an hour away (old: 15, then given up)", 0, reads())
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("one read at once", 1, reads())
+            advanceTimeBy(OnboardingModel.BUILD_POLL_MS)
+            runCurrent()
+            assertEquals("and the rhythm goes on", 2, reads())
+        } finally {
+            NzForeground.report(true)
+        }
     }
 }

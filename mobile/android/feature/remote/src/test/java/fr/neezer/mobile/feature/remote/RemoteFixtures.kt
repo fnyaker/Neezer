@@ -58,7 +58,12 @@ class FakeRemoteService(
 
     override fun status(): RemoteStatus = status
 
-    override fun now(): RemoteNow = now
+    var nowReads = 0
+
+    override fun now(): RemoteNow {
+        nowReads += 1
+        return now
+    }
 
     override fun position(): Double = now.positionS
 

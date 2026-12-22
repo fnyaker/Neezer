@@ -4,6 +4,7 @@ import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzLikes
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.bridge.NzWrites
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1123,7 +1124,7 @@ class TrackActionsModel(
             var lastCause: Throwable? = null
             var wait = watchBeatMs
             while (true) {
-                kotlinx.coroutines.delay(wait)
+                pollBeat(wait)
                 val report = try {
                     withContext(io) { status(job) }.also { misses = 0 }
                 } catch (e: CancellationException) {
@@ -1174,7 +1175,7 @@ class TrackActionsModel(
             (cause is NzException.Server && cause.status.toInt() in setOf(401, 403, 404))
 
     private fun unreadable(cause: Throwable?): String =
-        "Le travail continue sur le serveur ; son résultat n'a pas pu être lu" +
+        "Le résultat n'a pas pu être lu" +
             (cause?.let { " : ${causeText(it)}" } ?: "")
 
     private companion object {

@@ -1,8 +1,9 @@
 package fr.neezer.mobile.feature.settings
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -867,6 +868,30 @@ class SettingsModelTest {
         assertTrue(model.state.services.data!!.services.first { it.id == "youtube" }.linked)
         assertTrue(model.state.accounts.data!!.accounts.any { it.provider == "youtube" })
         assertEquals(listOf("YouTube Music relié"), toasts)
+    }
+
+    /** The picker's bounded reads are not spent in the background. */
+    @Test
+    fun thePickerReadsNothingInTheBackground() = runTest {
+        val service = FakeSettingsService()
+        val model = model(service, mutableListOf())
+        model.openPicker(SettingsFixtures.account())
+        val picker = model.state.picker!!
+        service.refreshingReads = 100
+        picker.start()
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(AccountPickerModel.POLL_MS * 30)
+            assertEquals("away (old: 21)", 1, service.calls.count { it == "accountItems:artists" })
+            NzForeground.report(true)
+            advanceTimeBy(1)
+            assertEquals("one read at once", 2, service.calls.count { it == "accountItems:artists" })
+            advanceTimeBy(AccountPickerModel.POLL_MS * 30)
+            assertEquals(1 + AccountPickerModel.MAX_POLLS, service.calls.count { it == "accountItems:artists" })
+        } finally {
+            NzForeground.report(true)
+            picker.close()
+        }
     }
 
     /**

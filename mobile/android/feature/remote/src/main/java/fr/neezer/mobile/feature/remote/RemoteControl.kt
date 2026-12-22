@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
@@ -48,7 +49,6 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.QueueEditorActions
 import fr.neezer.mobile.designsystem.QueueEditorList
 import fr.neezer.mobile.designsystem.Sillon
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import uniffi.nz_ffi.RemoteCommand
 import uniffi.nz_ffi.RemotePhase
@@ -89,7 +89,7 @@ fun RemoteControl(
     LaunchedEffect(model) {
         while (true) {
             model.refreshControl()
-            delay(RemoteModel.CONTROL_MS)
+            pollBeat(RemoteModel.CONTROL_MS)
         }
     }
     RemoteControlContent(model = model, state = state, onLeave = onLeave, modifier = modifier)

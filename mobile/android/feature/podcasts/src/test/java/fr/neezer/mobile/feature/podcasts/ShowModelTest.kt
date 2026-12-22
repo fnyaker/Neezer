@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.podcasts
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -853,6 +854,156 @@ class ShowModelTest {
         assertEquals("La file de transcription est pleine.", model.state.value.message)
         assertEquals(2, service.count("startTranscript:"))
         assertEquals(emptyList<Int>(), waits)
+    }
+
+    /** Rows 8, 18: a hidden tab reads nothing (`Show.svelte:527`); back on screen, one read at once. */
+    @Test
+    fun `the archive poll sends nothing in the background and one read on return`() = runTest {
+        val service = FakePodcastService()
+        service.shows = listOf(show("show-1", "Les Histoires", episodes = 200))
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = "offset:50"))
+        val model = ShowModel(service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope)
+        model.load("show-1")
+        runCurrent()
+        model.toggleAuto()
+        runCurrent()
+        assertTrue(model.state.value.archiving)
+        service.calls.clear()
+        service.statusAnswer = service.shows.first().copy(autoArchive = true, archivedCount = 12u)
+        advanceTimeBy(4_000)
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("ten minutes away (old: 6, then the stall limit)", 0, service.count("showStatus"))
+            assertTrue("away is not a stall", model.state.value.archiving)
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("one read at once", 1, service.count("showStatus"))
+            advanceTimeBy(6_001)
+            runCurrent()
+            assertEquals("then the usual beat", 2, service.count("showStatus"))
+        } finally {
+            NzForeground.report(true)
+        }
+    }
+
+    @Test
+    fun `the transcription re-read sends nothing in the background and one read on return`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
+        service.activeAnswer = 1
+        val model = ShowModel(service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope)
+        model.load("show-1")
+        runCurrent()
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("ten minutes away (old: 40)", 0, service.count("showStatus"))
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("one read at once", 1, service.count("showStatus"))
+            // The job ended while the page was read: nothing more, away or back.
+            service.activeAnswer = 0
+            advanceTimeBy(ShowModel.SHOW_POLL_MS + 1)
+            runCurrent()
+            val ended = service.count("showStatus")
+            NzForeground.report(false)
+            NzForeground.report(true)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("nothing runs, nothing is read", ended, service.count("showStatus"))
+        } finally {
+            NzForeground.report(true)
+        }
+    }
+
+    /**
+     * Row 14 (`Show.svelte#startSearchRetry`): after a `429` the seconds count
+     * down and no search leaves, typed or forced, until they are over.
+     */
+    @Test
+    fun `a rate-limited search counts down and sends nothing until it ends`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
+        val model = ShowModel(
+            service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope,
+            causeText = { "refusé" },
+        )
+        model.load("show-1")
+        runCurrent()
+        service.failSearch = uniffi.nz_ffi.NzException.NotReady(5u)
+        model.setSearchQuery("maison")
+        advanceTimeBy(301)
+        runCurrent()
+        assertEquals(1, service.count("showSearch"))
+        assertEquals(5, model.state.value.searchRetryLeft)
+        assertEquals("Trop de recherches. Réessayez dans 5 s.", PodcastsCopy.searchRateLimited(5))
+
+        service.failSearch = null
+        model.setSearchQuery("maisons")
+        assertFalse("nothing is being searched", model.state.value.searchBusy)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(4, model.state.value.searchRetryLeft)
+        model.retrySearch()
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals(1, model.state.value.searchRetryLeft)
+        assertEquals("old: 3", 1, service.count("showSearch"))
+
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(0, model.state.value.searchRetryLeft)
+        assertNotNull("« Réessayer » is offered once it can work", model.state.value.searchFailure)
+        model.retrySearch()
+        runCurrent()
+        assertEquals(2, service.count("showSearch"))
+        assertEquals(1, service.count("showSearch:show-1:maisons"))
+        assertNull(model.state.value.searchFailure)
+
+        // Emptying the box forgets the countdown (`resetSearchState`).
+        service.failSearch = uniffi.nz_ffi.NzException.NotReady(60u)
+        model.setSearchQuery("jardin")
+        advanceTimeBy(301)
+        runCurrent()
+        assertEquals(60, model.state.value.searchRetryLeft)
+        model.clearSearch()
+        assertEquals(0, model.state.value.searchRetryLeft)
+        service.failSearch = null
+        model.setSearchQuery("jardin")
+        advanceTimeBy(301)
+        runCurrent()
+        assertEquals(4, service.count("showSearch"))
+        assertEquals("the old countdown is dead", 0, model.state.value.searchRetryLeft)
+    }
+
+    /** `searchError.offline`: nobody answered, or the server refused — two sentences, two states. */
+    @Test
+    fun `an unreachable server and a refusal are two different search failures`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
+        val model = ShowModel(
+            service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope,
+            debounceMs = 0, causeText = { "cause" },
+        )
+        model.load("show-1")
+        runCurrent()
+        val failures = listOf(
+            uniffi.nz_ffi.NzException.Offline() to true,
+            uniffi.nz_ffi.NzException.Server(500u, "panne") to false,
+            uniffi.nz_ffi.NzException.Timeout() to true,
+            uniffi.nz_ffi.NzException.Server(403u, "refus") to false,
+        )
+        for ((failure, offline) in failures) {
+            service.failSearch = failure
+            model.setSearchQuery("maison")
+            runCurrent()
+            assertNotNull(model.state.value.searchFailure)
+            assertEquals("$failure", offline, model.state.value.searchOffline)
+            assertFalse("a failure is not « aucun passage »: the episodes are back", model.state.value.isSearching)
+        }
     }
 }
 

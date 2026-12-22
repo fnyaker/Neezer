@@ -1,8 +1,10 @@
 package fr.neezer.mobile.feature.remote
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -463,6 +465,28 @@ class RemoteModelTest {
         runCurrent()
         assertEquals(1, done)
         assertEquals(1, service.calls.count { it == "leave" })
+    }
+
+    /** The open sheet's 4 s read of the links is for the eye: nothing in the background. */
+    @Test
+    fun the_sheet_reads_no_links_in_the_background() = runTest(dispatcher) {
+        val service = FakeRemoteService(links = mutableListOf(FakeRemoteService.link(id = "kept")))
+        val (model, _) = model(service)
+        model.open()
+        runCurrent()
+        service.calls.clear()
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("ten minutes away (old: 150)", 0, service.calls.count { it == "links" })
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("one read at once", 1, service.calls.count { it == "links" })
+        } finally {
+            NzForeground.report(true)
+            model.close()
+        }
     }
 }
 

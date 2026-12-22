@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
@@ -305,7 +306,7 @@ class GenresModel(
         }
         probeTries += 1
         probeJob = scope.launch {
-            delay(PROBE_MS)
+            pollBeat(PROBE_MS)
             loadStudio()
         }
     }
@@ -997,7 +998,7 @@ class GenresModel(
                 var job = withContext(io) { first() }
                 showRelabel(job)
                 while (job.running) {
-                    delay(pollMs)
+                    pollBeat(pollMs)
                     job = withContext(io) { service.relabel() }
                     showRelabel(job)
                 }
@@ -1025,7 +1026,7 @@ class GenresModel(
                 var job = withContext(io) { first() }
                 state = state.copy(embed = job)
                 while (job.running) {
-                    delay(pollMs)
+                    pollBeat(pollMs)
                     job = withContext(io) { service.embed() }
                     state = state.copy(embed = job)
                 }
@@ -1065,7 +1066,7 @@ class GenresModel(
         var failures = 0
         state = state.copy(extractorTest = test)
         while (test.running) {
-            delay(wait)
+            pollBeat(wait)
             try {
                 test = withContext(io) { service.extractorTest() }
                 failures = 0
@@ -1499,7 +1500,7 @@ class GenresModel(
         if (state.shareJob?.running != true) return
         sharePoll = scope.launch {
             while (state.shareJob?.running == true) {
-                delay(sharePollMs)
+                pollBeat(sharePollMs)
                 try {
                     val job = withContext(io) { service.shareStatus() }
                     state = state.copy(shareJob = job)

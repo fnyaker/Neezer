@@ -4,13 +4,13 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -170,7 +170,7 @@ class LibraryImports(
                 toast("Synchronisation Deezer lancée…")
                 var failed = 0
                 while (true) {
-                    delay(syncPollMs)
+                    pollBeat(syncPollMs)
                     val status = withContext(io) { runCatching { port.deezerSyncRunning() } }
                     val cause = status.exceptionOrNull()
                     if (cause is kotlinx.coroutines.CancellationException) throw cause
