@@ -18,22 +18,27 @@
 # why 45 MB is a per-ABI download, not the universal APK's three ABIs in one
 # file.
 #
-# Reference runs. 2026-11-24 (the run that cut the library by 18,2 %), then
+# Reference runs. 2026-11-24 (the run that cut the library by 18,2 %: 16 322 520 B
+# on arm64-v8a, 21 473 481 B for its APK), then
 # 2026-12-14 (`master` af4fc27): three weeks of features (lots up to #523)
 # had added 5,1 % to the library and armeabi-v7a crossed by 10 424 B, none of
 # it a regression (the last 22,5 KB were #522's null-tolerant decoder, cut to
 # 13 KB the same day; docs/agents/mobile.md "La garde"). The measure moved,
 # the rule did not: measured + ~5 %.
+# 2026-12-22 (run 50974511185): eight days of parity (offline covers and gains,
+# the whole genre tree, the SPA's rule for a slow link) had left `master` 4 416 B
+# under armeabi-v7a's ceiling. Before the measure moved, 197 KB of code repeated
+# per type went (« A generic `async fn` holds only its decoding », mobile.md).
 #
-# Artifact                        2026-11-24    2026-12-14    ceiling B
+# Artifact                        2026-12-14    2026-12-22    ceiling B
 # ------------------------------  ----------    ----------    ---------
-# libnz_ffi.so arm64-v8a          16 322 520    17 121 752    17 980 000
-# libnz_ffi.so armeabi-v7a        11 473 160    12 060 424    12 670 000
-# libnz_ffi.so x86_64             20 739 864    21 753 376    22 850 000
-# app-arm64-v8a-release.apk       21 473 481    22 307 903    23 430 000
-# app-armeabi-v7a-release.apk     16 574 985    17 197 447    18 060 000
-# app-x86_64-release.apk          25 841 660    26 890 375    28 240 000
-# app-universal-release.apk       54 580 998    57 022 350    59 880 000
+# libnz_ffi.so arm64-v8a          17 121 752    18 141 976    19 050 000
+# libnz_ffi.so armeabi-v7a        12 060 424    12 777 968    13 420 000
+# libnz_ffi.so x86_64             21 753 376    22 979 552    24 130 000
+# app-arm64-v8a-release.apk       22 307 903    23 491 960    24 670 000
+# app-armeabi-v7a-release.apk     17 197 447    18 078 827    18 980 000
+# app-x86_64-release.apk          26 890 375    28 280 392    29 690 000
+# app-universal-release.apk       57 022 350    60 132 688    63 140 000
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,13 +65,13 @@ done
 
 ceiling_of() {
     case "$1" in
-        libnz_ffi.so:arm64-v8a) printf '%s\n' 17980000 ;;
-        libnz_ffi.so:armeabi-v7a) printf '%s\n' 12670000 ;;
-        libnz_ffi.so:x86_64) printf '%s\n' 22850000 ;;
-        app-arm64-v8a-release.apk) printf '%s\n' 23430000 ;;
-        app-armeabi-v7a-release.apk) printf '%s\n' 18060000 ;;
-        app-x86_64-release.apk) printf '%s\n' 28240000 ;;
-        app-universal-release.apk) printf '%s\n' 59880000 ;;
+        libnz_ffi.so:arm64-v8a) printf '%s\n' 19050000 ;;
+        libnz_ffi.so:armeabi-v7a) printf '%s\n' 13420000 ;;
+        libnz_ffi.so:x86_64) printf '%s\n' 24130000 ;;
+        app-arm64-v8a-release.apk) printf '%s\n' 24670000 ;;
+        app-armeabi-v7a-release.apk) printf '%s\n' 18980000 ;;
+        app-x86_64-release.apk) printf '%s\n' 29690000 ;;
+        app-universal-release.apk) printf '%s\n' 63140000 ;;
         *) printf '' ;;
     esac
 }
