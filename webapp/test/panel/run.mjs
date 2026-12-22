@@ -58,7 +58,7 @@ page.on("pageerror", (e) => console.log("pageerror:", e.message));
 await login(page, base);
 await page.reload();
 await page.goto(base + "/app/#/playlist/" + ids.big);
-await page.waitForFunction(() => document.body.innerText.includes("4000 titres"), null, { timeout: 60000 });
+await page.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText), null, { timeout: 60000 });
 await page.locator('button.play[aria-label="Lire"]').first().click();
 await page.waitForTimeout(1000);
 

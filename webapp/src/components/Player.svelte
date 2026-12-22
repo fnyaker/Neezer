@@ -29,6 +29,7 @@
   import { api } from "../lib/api.js";
   import { tick as flowTick, noteHeard as flowHeard, nextNow as flowNextNow, prefetchAhead as flowPrefetchAhead } from "../lib/flow.js";
   import { online } from "../lib/net.js";
+  import { createTopup } from "../lib/topup.js";
   import { logInfo } from "../lib/log.js";
   import { isDownloaded, getObjectURL, touch } from "../lib/offline.js";
   import { nativeHas } from "../lib/nativeoffline.js";
@@ -3748,15 +3749,20 @@
       return;
     }
     if (s.autoplay && cur) {
+      const queueId = player.queueId();
+      const seq = s.seq;
       try {
         const more = (await nextBatch(s)).filter((t) => trackKey(t) !== trackKey(cur));
         if (more.length) {
-          appendAndMove(cur, s.index, more);
+          appendAndMove(queueId, cur, s.index, more);
           return;
         }
       } catch {
         /* ignore */
       }
+      // Something else was started while the answer travelled: an empty or a
+      // failed one must not stop it.
+      if (player.queueId() !== queueId || get(player).seq !== seq) return;
     }
     flushListen(null); // playback stops here — report the final track
     player.halt();
@@ -3775,7 +3781,8 @@
   // person (or another refill) may have moved on while it travelled. Appended
   // blindly with autoExtend, a second answer moved the queue on AGAIN — one
   // tap on « Suivant » skipped two titles in the Flow (measured T1 → T3).
-  function appendAndMove(cur, index, more) {
+  function appendAndMove(queueId, cur, index, more) {
+    if (player.queueId() !== queueId) return; // another queue, or this one was cleared
     const now = get(player);
     if (now.index !== index || trackKey(now.queue[now.index]) !== trackKey(cur)) return;
     if (now.index < now.queue.length - 1) {
@@ -3790,6 +3797,7 @@
     endContinuationBusy = true;
     try {
       const s = get(player);
+      const queueId = player.queueId();
       const cur = s.queue[s.index];
       const flow = !!(s.context && s.context.kind === "flow");
       if (s.autoplay && cur) {
@@ -3809,10 +3817,12 @@
           timeout,
         ]);
         if (!timedOut && more && more.length) {
-          appendAndMove(cur, s.index, more);
+          appendAndMove(queueId, cur, s.index, more);
           return;
         }
       }
+      // What plays now is another queue: nothing about this one is worth saying.
+      if (player.queueId() !== queueId) return;
       if (flow) {
         toasts.push("Le Flow ne répond pas", "error", 6000, {
           label: "Réessayer",
@@ -3889,57 +3899,14 @@
     );
   }
 
-  // Keep the queue topped up so Flow / radio play endlessly without a gap.
-  //
-  // The trigger below runs on EVERY player-store notification (~4×/s during
-  // playback), so this function's job is to ask the server as rarely as
-  // possible. Two guards do that, and both are load-bearing:
-  //
-  //  - `exhausted`: a source that returned only tracks already in the queue
-  //    will return them again. Re-asking is a guaranteed no-op, so the same
-  //    (source, queue length) is never asked twice. Without it, a radio whose
-  //    tracks were all queued already turned into a permanent request storm —
-  //    a /api/radio/track call every ~250ms for hours, pegging the main thread
-  //    until the whole UI stopped responding to taps.
-  //  - `MIN_EXTEND_GAP`: a floor between attempts whatever the reason. The
-  //    top-up fires with three tracks (many minutes of audio) still to play,
-  //    so nothing here is time-critical — and it means no future change to the
-  //    conditions above can turn this back into a hot loop.
-  let extending = false;
-  let exhausted = null; // "<source>|<queue length>" already asked, nothing new
-  let lastExtendAt = 0;
-  const MIN_EXTEND_GAP = 5000;
-  async function ensureUpcoming() {
-    if (!get(online)) return; // radio/flow need the network — skip while offline
-    const s = get(player);
-    if (!s.autoplay || s.index < 0) return;
-    if (s.index < s.queue.length - 3) return; // still buffered
-    if (extending) return;
-    const currentTrack = s.queue[s.index];
-    if ((currentTrack && currentTrack.podcast) || (s.context && s.context.kind === "podcast")) return;
-    // The Flow chooses its next title itself, late (lib/flow.js#tick).
-    if (s.context && s.context.kind === "flow") return;
-    const seed = radioSeed(s);
-    if (!seed) return;
-    const key = `${seed.kind + ":" + seed.id}|${s.queue.length}`;
-    if (key === exhausted) return;
-    if (Date.now() - lastExtendAt < MIN_EXTEND_GAP) return;
-    lastExtendAt = Date.now();
-    extending = true;
-    try {
-      const more = await nextBatch(s);
-      // extend() reports what it actually appended: nothing means this source
-      // has no more to give at this queue length, so stop asking it.
-      if (!player.extend(more)) {
-        exhausted = key;
-        logInfo("queue", `top-up found nothing new (${key}) — not asking again`);
-      }
-    } catch {
-      /* ignore */
-    } finally {
-      extending = false;
-    }
-  }
+  // Keep the queue topped up so a radio plays endlessly (lib/topup.js).
+  const ensureUpcoming = createTopup({
+    player,
+    online,
+    seedOf: radioSeed,
+    ask: nextBatch,
+    onExhausted: (key) => logInfo("queue", `top-up found nothing new (${key}) — not asking again`),
+  });
 
   // Re-check the buffer each time the playing track changes.
   $: if ($current) ensureUpcoming();

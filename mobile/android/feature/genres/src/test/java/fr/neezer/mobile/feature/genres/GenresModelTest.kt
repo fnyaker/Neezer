@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1286,5 +1287,45 @@ class GenresModelTest {
             NzForeground.report(true)
         }
         advanceUntilIdle()
+    }
+
+    /** F15: a page asked before a tag never offers the tagged title again. */
+    @Test
+    fun a_page_in_flight_never_offers_a_title_tagged_meanwhile() = runTest {
+        val service = FakeGenresService()
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.gateCandidates = gate
+        model.loadCandidates()
+        advanceUntilIdle()
+        val tagged = model.state.current!!.reference
+        model.label(model.state.picks.first())
+        advanceUntilIdle()
+        val left = model.state.candidates.data!!.rows.map { it.reference }
+        assertFalse(tagged in left)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(left, model.state.candidates.data!!.rows.map { it.reference })
+    }
+
+    /** G7: a tag's write goes on once the sheet's scope is gone. */
+    @Test
+    fun a_tag_outlives_the_sheet() = runTest {
+        val service = FakeGenresService()
+        val io = UnconfinedTestDispatcher(testScheduler)
+        val sheet = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Job() + io)
+        val model = GenresModel(service, sheet, io = io, toast = {}, writes = this)
+        model.open()
+        advanceUntilIdle()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.gateLabel = gate
+        model.label(model.state.picks.first())
+        advanceUntilIdle()
+        sheet.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, service.labels.size)
     }
 }

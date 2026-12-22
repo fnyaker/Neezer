@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.AccountOptions
 import uniffi.nz_ffi.ArtistCard
 import uniffi.nz_ffi.DiversityBounds
@@ -867,7 +868,8 @@ class OnboardingModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (describe(e).contains("expiré")) {
+                    // The core's own verdict (the server forgot the job), not a lost request.
+                    if (e is NzException.Invalid) {
                         _state.update {
                             it.copy(importJob = job.copy(state = ImportState.ERROR, error = describe(e)))
                         }
@@ -938,7 +940,8 @@ class OnboardingModel(
                     it.copy(
                         finishing = false,
                         accountNotice = describe(e),
-                        actionError = if (describe(e).contains("artiste")) {
+                        // The route's one `409` (`artists_not_done`).
+                        actionError = if (e is NzException.Conflict) {
                             ActionError("Choisissez au moins un artiste avant de terminer.", retry = { gotoArtists() })
                         } else {
                             null

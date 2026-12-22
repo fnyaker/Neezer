@@ -7,7 +7,7 @@ import { get, writable } from "svelte/store";
 import { CAN_KEEP } from "./remote/mode.js";
 import { api, failureCause } from "./api.js";
 import { whereToStart } from "./podcastProgress.js";
-import { onOwnerChange } from "./account.js";
+import { onOwnerChange, scopedKey } from "./account.js";
 import {
   favorites,
   disliked,
@@ -25,13 +25,15 @@ import {
 import { downloadTrack, downloadOnce, deferDelay, DEFER_ATTEMPTS, removeTrack, isDownloaded } from "./offline.js";
 import { primeGains } from "./gaincache.js";
 import { trackEntityRef } from "./entity.js";
+import { counted, formatCount } from "./format.js";
 import { reconcileList } from "./reconcile.js";
 import { cacheAge } from "./apicache.js";
 import { online } from "./net.js";
 import { whenClear } from "./netyield.js";
-import { containerIds, idsOf, orderContainer, orderFolders } from "./playlistfolders.js";
+import { containerIds, idsOf, insertAt, orderContainer, orderFolders } from "./playlistfolders.js";
 import { createTrackMenus } from "./trackmenu.js";
 import { laneWrite } from "./writelane.js";
+import { createPendingHearts } from "./pendinghearts.js";
 
 // The contextual menus' spec lives in lib/trackmenu.js (one place, every
 // surface); these two re-exports keep the existing importers — routes that
@@ -496,8 +498,11 @@ export async function deleteFolder(id) {
     });
     return true;
   } catch (e) {
-    playlistFolders.set(folders);
-    playlists.set(list);
+    playlistFolders.update((now) => {
+      const rows = (now || []).filter((f) => String(f.id) !== fid);
+      return orderFolders([...rows, folder], placeBack(idsOf(rows), fid, idsOf(folders)));
+    });
+    putBack(placed, null, list, folders);
     if (wasOpen) openFolderLocally(fid);
     toasts.push(e?.offline ? OFFLINE_FOLDERS : "Impossible de supprimer le dossier", "error");
     return false;
@@ -543,6 +548,40 @@ export function reorderContainer(folderId, ids) {
   scheduleOrder(fid || "root", () => api.reorderPlaylistContainer(fid, ids));
 }
 
+// `id` among `ids`, after the neighbour it used to follow in `was`.
+function placeBack(ids, id, was) {
+  const rest = ids.filter((x) => x !== id);
+  let at = 0;
+  for (let i = was.indexOf(id) - 1; i >= 0; i--) {
+    const j = rest.indexOf(was[i]);
+    if (j >= 0) {
+      at = j + 1;
+      break;
+    }
+  }
+  return insertAt(rest, id, at);
+}
+
+// A refused move, undone for ITS playlists only: each of `rows` (as they were
+// in the list `was`) returns to its folder and its place there, unless it has
+// been moved again since (it is no longer in `from`, where that move drew it).
+function putBack(rows, from, was, wasFolders) {
+  const folders = get(playlistFolders) || [];
+  playlists.update((now) => {
+    let list = now || [];
+    for (const row of rows) {
+      const id = String(row.id);
+      const held = list.find((p) => String(p.id) === id);
+      if (!held || folderIdOf(held.folder_id) !== from) continue;
+      const home = folderIdOf(row.folder_id);
+      const ids = placeBack(containerIds(list, folders, home), id, containerIds(was, wasFolders, home));
+      list = list.map((p) => (p === held ? { ...p, folder_id: row.folder_id, position: row.position } : p));
+      list = orderContainer(list, folders, home, ids);
+    }
+    return list;
+  });
+}
+
 export async function movePlaylistTo(playlistId, folderId) {
   const pid = folderIdOf(playlistId);
   const target = folderIdOf(folderId);
@@ -566,7 +605,9 @@ export async function movePlaylistTo(playlistId, folderId) {
     await api.reorderPlaylistContainer(target, nextIds);
     return true;
   } catch (e) {
-    playlists.set(list);
+    // Only THIS playlist goes back: a whole list put back would also undo what
+    // was moved, created or renamed while the refusal travelled.
+    putBack([item], target, list, folders);
     toasts.push(e?.offline ? OFFLINE_FOLDERS : "Impossible de déplacer la playlist", "error");
     return false;
   }
@@ -857,19 +898,117 @@ function updateFavTracksCache(track, on) {
   }
 }
 
-export async function toggleEntityFavorite(kind, id, on, meta = {}) {
+// The heart of an album, an artist, a playlist: ONE rule for every screen.
+// `paint(on)` draws it, at once and again if the server refuses, and the caller
+// checks there that the page still shows this entity: the answer may land on
+// another one. The writes leave in the order of the taps (writelane.js), and a
+// refusal goes back to what the server is KNOWN to hold, not to the opposite of
+// the last tap (two taps refused in a row).
+const entityHearts = new Map(); // "album:id" -> { on, server, pending, at }
+
+// A playlist the server is still importing: its heart stays lit, and its end is
+// told here, whatever page is open. `watchEntityHeart` is how a page hears it.
+const heartWatchers = new Set();
+export function watchEntityHeart(fn) {
+  heartWatchers.add(fn);
+  return () => heartWatchers.delete(fn);
+}
+const HEARTS_KEY = "hearts.pending";
+const pendingHearts = createPendingHearts({
+  ask: async () => {
+    await whenClear();
+    return api.pendingFavorites();
+  },
+  load() {
+    try {
+      return JSON.parse(localStorage.getItem(scopedKey(HEARTS_KEY)) || "{}") || {};
+    } catch {
+      return {};
+    }
+  },
+  save(hearts) {
+    const key = scopedKey(HEARTS_KEY);
+    if (!key) return;
+    try {
+      if (Object.keys(hearts).length) localStorage.setItem(key, JSON.stringify(hearts));
+      else localStorage.removeItem(key);
+    } catch {
+      /* no storage: the server still finishes it, only its end is not said */
+    }
+  },
+  allowed: () => CAN_KEEP && !!scopedKey(HEARTS_KEY) && get(online) && globalThis.document?.visibilityState !== "hidden",
+  busy: (id) => !!entityHearts.get(`playlist:${id}`)?.pending,
+  ended(id, { title, error }) {
+    const name = title ? `« ${title} »` : "La playlist";
+    if (error === null) {
+      invalidatePlaylists();
+      toasts.push(`${name} est dans vos favoris`);
+      return;
+    }
+    const heart = entityHearts.get(`playlist:${id}`);
+    if (heart) Object.assign(heart, { on: false, server: false, at: Date.now() });
+    for (const fn of heartWatchers) fn("playlist", id, false);
+    toasts.push(`${name} n'a pas pu être ajoutée à vos favoris${error ? ` : ${error}` : ""}.`, "error", 8000, {
+      label: "Réessayer",
+      run: () =>
+        toggleEntityFavorite("playlist", id, true, title ? { title } : {}, (on) => {
+          for (const fn of heartWatchers) fn("playlist", id, on);
+        }),
+    });
+  },
+});
+if (typeof document !== "undefined")
+  document.addEventListener("visibilitychange", () =>
+    document.visibilityState === "hidden" ? pendingHearts.pause() : pendingHearts.resume()
+  );
+online.subscribe((up) => (up ? pendingHearts.resume() : pendingHearts.pause()));
+
+export async function toggleEntityFavorite(kind, id, on, meta = {}, paint = () => {}) {
   if (!CAN_KEEP) {
     toasts.push("Ce lien est en lecture seule", "info");
     return false;
   }
+  const key = `${kind}:${id}`;
+  const heart = entityHearts.get(key) || { on: !on, server: !on, pending: 0, at: 0 };
+  // Nothing in flight: the page shows the server's word, the opposite of a tap.
+  if (!heart.pending) heart.server = !on;
+  heart.on = on;
+  heart.pending += 1;
+  entityHearts.set(key, heart);
+  paint(on);
   try {
-    await api.favoriteEntity(kind, id, on, meta);
-    toasts.push(on ? "Ajouté à vos favoris" : "Retiré de vos favoris");
+    let importing = false;
+    const done = await laneWrite(`fav:${key}`, async () => {
+      const answer = await api.favoriteEntity(kind, id, on, meta);
+      heart.server = on;
+      importing = kind === "playlist" && on && !!answer?.pending;
+      if (importing && /^[0-9]+$/.test(String(id))) pendingHearts.add(id, meta.title); // named by its Deezer id
+      else if (kind === "playlist") pendingHearts.remove(id);
+    });
+    if (done.latest)
+      toasts.push(importing ? "Ajout à vos favoris en cours…" : on ? "Ajouté à vos favoris" : "Retiré de vos favoris");
     return true;
-  } catch {
-    toasts.push("Échec de la mise à jour", "error");
+  } catch (err) {
+    if (err?.superseded) return false; // a newer tap owns the heart
+    heart.on = heart.server;
+    paint(heart.server);
+    const cause = failureCause(err);
+    toasts.push(`Le favori n'a pas pu être mis à jour${cause ? ` : ${cause}` : ""}.`, "error");
     return false;
+  } finally {
+    heart.pending -= 1;
+    heart.at = Date.now();
+    if (!heart.pending && heart.on !== on) entityHearts.delete(key); // refused: the server's answers say it
   }
+}
+
+// The heart a page draws from an answer it asked for at `asked`: a tap still on
+// its way, or written after the question left, knows better than the answer; and
+// the copy kept on this device (`stale`) is always older than a tap.
+export function entityHeart(kind, id, server, { asked = 0, stale = false } = {}) {
+  const heart = entityHearts.get(`${kind}:${id}`);
+  if (heart && (heart.pending || stale || heart.at >= asked)) return heart.on;
+  return !!server || (kind === "playlist" && pendingHearts.has(id));
 }
 
 // Subscribe to a podcast from a search result (its Deezer show id): imports the
@@ -1101,7 +1240,7 @@ export async function downloadTracks(tracks, quality = null, opts = {}) {
     toasts.push("Déjà disponible hors-ligne");
     return;
   }
-  toasts.push(`Téléchargement de ${list.length} titre(s)…`);
+  toasts.push(`Téléchargement de ${counted(list.length, "titre")}…`);
   let ok = 0;
   const queue = list.map((track) => ({ track, attempts: 0, due: 0, primed: false }));
   while (queue.length) {
@@ -1130,7 +1269,7 @@ export async function downloadTracks(tracks, quality = null, opts = {}) {
     }
   }
   toasts.push(
-    ok === list.length ? `${ok} titre(s) téléchargé(s)` : `${ok}/${list.length} téléchargé(s)`,
+    ok === list.length ? counted(ok, "titre téléchargé", "titres téléchargés") : `${formatCount(ok)}/${counted(list.length, "téléchargé")}`,
     ok ? "info" : "error"
   );
 }
@@ -1266,6 +1405,9 @@ onOwnerChange(() => {
   disliked.set(new Set());
   heartTouched.clear();
   dislikeTouched.clear();
+  entityHearts.clear();
+  pendingHearts.forget();
+  pendingHearts.resume(); // what the next account left waiting, if anything
   favTracksInFlight = null;
   favTracksAt = 0;
   favTracks.set(null);

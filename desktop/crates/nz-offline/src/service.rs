@@ -466,14 +466,18 @@ impl Offline {
         self.shared.publish(change);
     }
 
-    /// The Bulk cap the meter currently derives from the playing stream, in
-    /// bytes per second. A test reads the MECHANISM here instead of inferring it
-    /// from a timing, which a loaded machine makes noisy.
+    /// The playing stream's rate as the meter has it, in bytes per second: what
+    /// a test compares the gates' own cap to.
     #[cfg(test)]
-    pub fn bulk_cap_for_test(&self) -> Option<u64> {
-        let meter = Shared::lock(&self.shared.meter);
-        (meter.rate > 0.0)
-            .then(|| nz_api::bulk_cap_from_stream(Some(meter.rate as u64)).unwrap_or(0))
+    pub(crate) fn stream_rate_for_test(&self) -> u64 {
+        Shared::lock(&self.shared.meter).rate as u64
+    }
+
+    /// Make the last byte of the stream `ago` old, so a test sees a cap released
+    /// without sleeping through its four seconds.
+    #[cfg(test)]
+    pub(crate) fn age_stream_for_test(&self, ago: Duration) {
+        Shared::lock(&self.shared.meter).fed_at = Instant::now().checked_sub(ago);
     }
 
     /// Choose a playlist, an album, a show or a single track for offline.
@@ -690,7 +694,7 @@ impl Offline {
         if bytes == 0 {
             return;
         }
-        let cap = {
+        let rate = {
             let mut meter = Shared::lock(&self.shared.meter);
             let now = Instant::now();
             meter.bytes += bytes;
@@ -721,9 +725,10 @@ impl Offline {
         };
         let api = Shared::lock(&self.shared.api).clone();
         if let Some(api) = api
-            && cap > 0.0
+            && rate > 0.0
         {
-            api.set_bulk_cap_from_stream(nz_api::bulk_cap_from_stream(Some(cap as u64)));
+            // The RATE, not a share of it: the client takes the 25 % itself.
+            api.set_bulk_cap_from_stream(Some(rate as u64));
         }
     }
 }
@@ -775,8 +780,8 @@ pub fn local_path(track: &str) -> Option<PathBuf> {
 }
 
 /// Tell the worker how fast the playing stream is reading, so `Lane::Bulk` can
-/// be paced at 25 % of it (rule 1). Called by the player's own stream reader;
-/// a no-op when the service was never started.
+/// be paced at 25 % of it (rule 1). Called once per byte read, by the player's
+/// own stream reader; a no-op when the service was never started.
 pub fn note_stream_bytes(bytes: u64) {
     if let Some(service) = Offline::get() {
         service.note_stream(bytes);
@@ -855,6 +860,9 @@ fn run(shared: Arc<Shared>) {
             return;
         }
         drain(&shared);
+        // Before every early `continue` below: a paused or offline queue must not
+        // keep a finished stream's cap on the other Bulk work (a LAN serve).
+        release_stale_cap(&shared);
 
         let (Some(store), Some(api), Some(downloader)) = (
             shared.cache.clone(),
@@ -901,8 +909,6 @@ fn run(shared: Arc<Shared>) {
             shared.wait(IDLE_POLL);
             continue;
         }
-
-        release_stale_cap(&shared);
 
         match next_job(&shared, &store, &owner) {
             Ok(Next::Job(job)) => {
@@ -1695,6 +1701,8 @@ impl Progress for PublishedProgress<'_> {
     }
 
     fn written(&mut self, bytes: u64) {
+        // A title at the cap lasts minutes: the stream may have ended meanwhile.
+        release_stale_cap(self.shared);
         self.shared.publish(|snapshot| {
             if let Some(running) = snapshot.running.as_mut() {
                 running.bytes = bytes;

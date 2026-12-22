@@ -77,6 +77,8 @@ class AccountPickerModel(
     parent: CoroutineScope,
     private val io: CoroutineDispatcher,
     private val toast: (String) -> Unit,
+    /** A tick and its request outlive the sheet: closing it must not take them back. */
+    private val writes: CoroutineScope = parent,
 ) {
     /** One kind's listing and its states (rule 3). */
     data class Listing(
@@ -194,7 +196,7 @@ class AccountPickerModel(
             if (item.reference in refs) item.copy(on = on, inLibrary = if (on) item.inLibrary else false) else item
         }
         state = state.copy(pending = state.pending + refs)
-        scope.launch {
+        writes.launch {
             try {
                 val imported = withContext(io) { service.setAccountItems(account.id, kind, refs.toList(), on) }
                 if (on && imported) edit(kind) { if (it.reference in refs) it.copy(inLibrary = true) else it }

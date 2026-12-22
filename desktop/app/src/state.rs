@@ -673,7 +673,6 @@ impl AppState {
         if self.trim && !self.edges.has(&reference) {
             self.ask_edges(reference, Lane::User);
         }
-        self.update_bulk_cap();
     }
 
     fn preload(&mut self, next: Option<Entry>) {
@@ -1498,14 +1497,6 @@ impl AppState {
         }
         if changed {
             cx.notify();
-        }
-    }
-
-    /// The playing stream's measured throughput caps Bulk work (rule 1);
-    /// until a throughput meter exists, the cap is removed rather than guessed.
-    fn update_bulk_cap(&self) {
-        if let Some(api) = &self.api {
-            api.set_bulk_cap_from_stream(None);
         }
     }
 

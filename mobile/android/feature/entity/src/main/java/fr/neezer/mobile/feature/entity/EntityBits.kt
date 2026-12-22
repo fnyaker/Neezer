@@ -51,6 +51,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.SwipeRow
+import fr.neezer.mobile.designsystem.nzBleed
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import uniffi.nz_ffi.AlbumCardData
@@ -377,7 +378,9 @@ internal fun EntityTrackRow(
     // press (TalkBack reads it as the row's action) and the grid gap is 8 dp,
     // so a 360 dp row keeps room for the names.
     val ownActions = onAdd != null
-    SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
+    // Without a number the sleeve stands under the section's own title.
+    val place = if (number == null) modifier.nzBleed(NzSpacing.s) else modifier
+    SwipeRow(onQueue = onSwipeQueue, modifier = place) { rowModifier ->
         Row(
             modifier = rowModifier
                 .heightIn(min = 56.dp)

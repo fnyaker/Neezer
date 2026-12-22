@@ -6,6 +6,8 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.designsystem.NzListRows
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.designsystem.nzCount
+import fr.neezer.mobile.designsystem.nzNumber
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -285,7 +287,7 @@ class DownloadsModel(
                 failed == 0 && total == 1 && done == 1 ->
                     toast("« ${set.title.ifEmpty { set.context }} » disponible hors-ligne", null, null)
 
-                failed == 0 && done >= total -> toast("$done titre(s) téléchargé(s)", null, null)
+                failed == 0 && done >= total -> toast(nzCount(done, "titre téléchargé", "titres téléchargés"), null, null)
 
                 failed > 0 -> {
                     val why = if (failed == 1) {
@@ -293,7 +295,7 @@ class DownloadsModel(
                     } else {
                         ", $failed échecs"
                     }
-                    toast("$done/$total téléchargé(s)$why", "Réessayer") { retry(set.context) }
+                    toast("${nzNumber(done)}/${nzCount(total, "téléchargé")}$why", "Réessayer") { retry(set.context) }
                 }
             }
         }

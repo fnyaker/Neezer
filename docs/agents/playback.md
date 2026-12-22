@@ -638,3 +638,11 @@ mechanisms: [mobile.md](mobile.md) (*Lecture : l'ordre de la chaîne…*).
 
 With `Accept-Ranges: none` the player can only chase the position, and « a tap on a lyric line
 plays from it » fails for a reason that is not the app's (`webapp/test/lyrics/run.mjs`).
+
+## A refill belongs to the queue it was asked for (2026-12-22)
+
+- `lib/topup.js` (the radio's refill) compares `player.queueId()` before and after the `await`: it moves when a
+  queue is installed or cleared, not when it is edited, stepped through or refilled (`starting()`'s counter does
+  move on a skip, so it is not the queue's identity). Without it a radio's answer landing after « Lire » on a
+  playlist was appended to it (61 titles for 60), and « Vider la file » filled up again. The in-flight flag and
+  the 5 s floor are per queue; the `exhausted` guard stays (it is what ended a request every 250 ms).

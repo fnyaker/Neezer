@@ -8,6 +8,7 @@
 // recover even when no `online` event ever fires.
 
 import { writable, get } from "svelte/store";
+import { signOutPending } from "./account.js";
 
 export const online = writable(
   typeof navigator === "undefined" ? true : navigator.onLine
@@ -52,7 +53,10 @@ export function reportOffline() {
 // the server is reachable (we're just logged out), so it counts as online.
 async function probeOnce() {
   try {
-    const r = await fetch("/api/me", { credentials: "include", cache: "no-store" });
+    // Every signed answer renews the cookie: with a sign-out still to be told,
+    // the probe goes without it (a 401 is an answer too).
+    const credentials = signOutPending() ? "omit" : "include";
+    const r = await fetch("/api/me", { credentials, cache: "no-store" });
     return r.ok || r.status === 401;
   } catch {
     return false;

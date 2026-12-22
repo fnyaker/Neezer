@@ -25,7 +25,19 @@ import uniffi.nz_ffi.RemotePhase
 import uniffi.nz_ffi.RemoteStatus
 
 /** Where a claim stands (`routes/RemoteClaim.svelte`). */
-enum class ClaimPhase { Idle, Claiming, Connected, Invalid, Offline }
+enum class ClaimPhase { Idle, Claiming, Connected, Invalid, Offline, Busy }
+
+/**
+ * What a refused claim says about the LINK (`RemoteClaim.svelte#claimPhase`): only
+ * the server's `404`, or a text that is no link at all, is a verdict. A server
+ * out of reach, one that failed or one that asks to wait says nothing about it.
+ */
+internal fun claimPhase(e: Throwable): ClaimPhase = when {
+    e is NzException.Invalid -> ClaimPhase.Invalid
+    e is NzException.Server && e.status.toInt() == 404 -> ClaimPhase.Invalid
+    e is NzException.NotReady || e is NzException.Server && e.status.toInt() == 429 -> ClaimPhase.Busy
+    else -> ClaimPhase.Offline
+}
 
 /** A failure the sheet draws with « Réessayer ». */
 data class RemoteFailure(val cause: String, val retry: () -> Unit)
@@ -94,7 +106,6 @@ class RemoteModel(
         val status: RemoteStatusFi? = null,
         /** The claim screen, and WHY it could not connect (rule 3: a cause). */
         val claim: ClaimPhase = ClaimPhase.Idle,
-        val claimCause: String? = null,
         /** The grant a claim produced, painted while the banner catches up. */
         val grant: RemoteGrantFi? = null,
         /** The loan ended; `restored` names the account the server gave back. */
@@ -260,7 +271,7 @@ class RemoteModel(
 
     /** « Couper » on one link: the session it opened ends on its next request. */
     fun cut(id: String) {
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.revokeLink(id) }
                 _state.update {
@@ -269,7 +280,7 @@ class RemoteModel(
                         invite = it.invite?.takeIf { row -> row.id != id },
                     )
                 }
-                toast("Lien coupé") { cut(id) }
+                toast("Lien coupé", null)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -288,16 +299,20 @@ class RemoteModel(
             _state.update { it.copy(armedCut = true) }
             return
         }
-        scope.launch {
+        cutEverything()
+    }
+
+    private fun cutEverything() {
+        writes.launch {
             try {
                 withContext(io) { service.revokeAll() }
                 _state.update { it.copy(links = emptyList(), invite = null, armedCut = false) }
-                toast("Contrôle à distance coupé") { cutAll() }
+                toast("Contrôle à distance coupé", null)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(armedCut = false) }
-                toast("Impossible de tout couper : ${NzErrors.text(e)}") { cutAll() }
+                toast("Impossible de tout couper : ${NzErrors.text(e)}") { cutEverything() }
             }
         }
     }
@@ -309,7 +324,7 @@ class RemoteModel(
      * feuille garde `cutAll()`, qui est son propre rituel.
      */
     fun cutAllNow() {
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.revokeAll() }
                 _state.update { it.copy(links = emptyList(), invite = null, armedCut = false) }
@@ -364,7 +379,7 @@ class RemoteModel(
                     runCatching { service.status() }.getOrNull()?.grant?.toFi()
                 }
                 if (grant != null) {
-                    _state.update { it.copy(claim = ClaimPhase.Connected, grant = grant, claimCause = null) }
+                    _state.update { it.copy(claim = ClaimPhase.Connected, grant = grant) }
                     startLoan()
                 } else {
                     _state.update { it.copy(claim = ClaimPhase.Invalid) }
@@ -376,21 +391,13 @@ class RemoteModel(
         scope.launch {
             try {
                 val grant = withContext(io) { service.claim(trimmed) }
-                _state.update { it.copy(claim = ClaimPhase.Connected, grant = grant.toFi(), claimCause = null) }
+                _state.update { it.copy(claim = ClaimPhase.Connected, grant = grant.toFi()) }
                 startLoan()
                 withContext(io) { subscribe() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val cause = NzErrors.text(e)
-                val offline = cause.contains("réseau", ignoreCase = true) ||
-                    cause.contains("hors ligne", ignoreCase = true)
-                _state.update {
-                    it.copy(
-                        claim = if (offline) ClaimPhase.Offline else ClaimPhase.Invalid,
-                        claimCause = cause,
-                    )
-                }
+                _state.update { it.copy(claim = claimPhase(e)) }
             }
         }
     }
@@ -435,7 +442,7 @@ class RemoteModel(
      * « Réessayer ».
      */
     private fun edit(command: RemoteCommand, done: String? = null) {
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.send(command) }
                 done?.let { toast(it, null) }

@@ -416,26 +416,27 @@ test("lists: a list is indexed once, and a keystroke costs a fraction of what it
     n += project(list, "title", -1, "").length;
     return n;
   };
-  const time = (fn) => {
-    let best = Infinity;
-    for (let k = 0; k < 5; k++) {
-      const t0 = process.hrtime.bigint();
-      fn();
-      best = Math.min(best, Number(process.hrtime.bigint() - t0) / 1e6);
-    }
-    return best;
+  const once = (fn) => {
+    const t0 = process.hrtime.bigint();
+    fn();
+    return Number(process.hrtime.bigint() - t0) / 1e6;
   };
-  // The fallback is the old lists' code, verbatim.
   let jsN = 0;
-  const js = time(() => {
-    jsN = session((l, s, d, q) => (!q.trim() && s === "default" ? (d === -1 ? l.slice().reverse() : l) : fallback(l, s, d, q.trim())));
-  });
   let rsN = 0;
-  const rs = time(() => {
-    const p = createProjector(); // a fresh index each time: the build is paid for
-    rsN = session(p);
-    p.free();
-  });
+  let js = Infinity;
+  let rs = Infinity;
+  // Turn about, so a busy machine slows both sides and not the second alone.
+  for (let k = 0; k < 7; k++) {
+    js = Math.min(js, once(() => {
+      // The fallback is the old lists' code, verbatim.
+      jsN = session((l, s, d, q) => (!q.trim() && s === "default" ? (d === -1 ? l.slice().reverse() : l) : fallback(l, s, d, q.trim())));
+    }));
+    rs = Math.min(rs, once(() => {
+      const p = createProjector(); // a fresh index each time: the build is paid for
+      rsN = session(p);
+      p.free();
+    }));
+  }
   console.log(`# 4000 tracks, ${typed.length} keystrokes + 5 sorts: old lists ${js.toFixed(1)} ms, index ${rs.toFixed(1)} ms (build included)`);
   assert.ok(rsN > 0 && jsN > 0);
   assert.ok(rs < js / 2, `the index (${rs.toFixed(1)} ms) is not clearly faster than the old lists (${js.toFixed(1)} ms)`);

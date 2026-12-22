@@ -13,6 +13,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.RemoteCommand
 import uniffi.nz_ffi.RemotePhase
 
@@ -144,7 +145,7 @@ class RemoteModelTest {
         runCurrent()
         assertTrue(model.state.value.links.isEmpty())
         assertTrue(service.calls.contains("revokeLink:a"))
-        assertTrue(toasts.any { it.first == "Lien coupé" })
+        assertTrue("a success has nothing to retry", toasts.contains("Lien coupé" to false))
         model.close()
     }
 
@@ -152,7 +153,7 @@ class RemoteModelTest {
     @Test
     fun cutting_everything_asks_once_first() = runTest(dispatcher) {
         val service = FakeRemoteService(links = mutableListOf(FakeRemoteService.link(id = "a")))
-        val (model, _) = model(service)
+        val (model, toasts) = model(service)
         model.open()
         runCurrent()
         model.cutAll()
@@ -166,6 +167,7 @@ class RemoteModelTest {
         assertTrue(service.calls.contains("revokeAll"))
         assertTrue(model.state.value.links.isEmpty())
         assertFalse(model.state.value.armedCut)
+        assertTrue("a success has nothing to retry", toasts.contains("Contrôle à distance coupé" to false))
         model.close()
     }
 
@@ -187,27 +189,37 @@ class RemoteModelTest {
         assertEquals("Alpha", model.state.value.control?.track?.title)
     }
 
-    /** An expired link is not a crash: the card says so, without a retry. */
+    /**
+     * Only the server's `404` (or a text that is no link) is a verdict about the
+     * link; every other failure keeps « Réessayer », and the retry connects.
+     */
     @Test
-    fun an_invalid_link_says_it_is_no_longer_valid() = runTest(dispatcher) {
-        val service = FakeRemoteService()
-        service.failClaim = "Ce lien de télécommande n'est pas valide"
-        val (model, _) = model(service)
-        model.claim("mauvais")
-        runCurrent()
-        assertEquals(ClaimPhase.Invalid, model.state.value.claim)
-        assertEquals(0, service.started)
-    }
-
-    /** Offline on a claim offers « Réessayer » (the SPA's own two causes). */
-    @Test
-    fun an_offline_claim_offers_a_retry() = runTest(dispatcher) {
-        val service = FakeRemoteService()
-        service.failClaim = "le serveur ne répond pas (réseau)"
-        val (model, _) = model(service)
-        model.claim("abcd1234efgh5678.abcdefghijklmnopqrstuvwx")
-        runCurrent()
-        assertEquals(ClaimPhase.Offline, model.state.value.claim)
+    fun only_a_404_says_the_link_is_dead() = runTest(dispatcher) {
+        val cases = listOf(
+            NzException.Server(404u, "this link is no longer valid") to ClaimPhase.Invalid,
+            NzException.Invalid("Ce lien de télécommande n'est pas valide") to ClaimPhase.Invalid,
+            NzException.Offline() to ClaimPhase.Offline,
+            NzException.Timeout() to ClaimPhase.Offline,
+            NzException.Server(502u, "") to ClaimPhase.Offline,
+            NzException.Certificate("aa", true) to ClaimPhase.Offline,
+            NzException.Session() to ClaimPhase.Offline,
+            NzException.NotReady(20u) to ClaimPhase.Busy,
+            NzException.Server(429u, "too many attempts") to ClaimPhase.Busy,
+        )
+        for ((cause, phase) in cases) {
+            val service = FakeRemoteService()
+            service.grant = FakeRemoteService.grant("full")
+            service.failClaim = cause
+            val (model, _) = model(service)
+            model.claim("abcd1234efgh5678.abcdefghijklmnopqrstuvwx")
+            runCurrent()
+            assertEquals("$cause", phase, model.state.value.claim)
+            assertEquals(0, service.started)
+            service.failClaim = null
+            model.claim("abcd1234efgh5678.abcdefghijklmnopqrstuvwx")
+            runCurrent()
+            assertEquals(ClaimPhase.Connected, model.state.value.claim)
+        }
     }
 
     /** An empty token means "this session IS the loan" (the button after a restart). */

@@ -1510,3 +1510,31 @@ fn the_explorer_card_reads_once_and_writes_its_three_keys() {
     );
     assert!(saved.archive, "the answer is the new state");
 }
+
+/// F15: a title tagged while the page flies is not offered again, neither on
+/// screen nor by the device's copy.
+#[test]
+fn a_page_in_flight_never_offers_a_title_tagged_meanwhile() {
+    let bench = Bench::start("candidates-in-flight");
+    let first = bench
+        .runtime
+        .block_on(bench.studio.candidates("plays", None))
+        .expect("the page");
+    let tagged = first.rows[0].reference.clone();
+    let page = bench.runtime.block_on(async {
+        let mut held = crate::core::gate::hold(&bench.server.base(), "GET /api/genre/candidates");
+        let label = async {
+            held.arrived().await;
+            let answer = bench.studio.label(&tagged, Some(4)).await;
+            held.release();
+            answer
+        };
+        let (page, label) = tokio::join!(bench.studio.candidates("plays", None), label);
+        label.expect("tagged");
+        page.expect("the page")
+    });
+    assert_eq!(page.rows.len(), first.rows.len() - 1);
+    assert!(page.rows.iter().all(|row| row.reference != tagged));
+    let kept = bench.studio.cached_candidates("plays").expect("the copy");
+    assert!(kept.rows.iter().all(|row| row.reference != tagged));
+}

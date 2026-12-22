@@ -1,0 +1,455 @@
+#!/usr/bin/env node
+// A late answer belongs to what it was asked for (lib/topup.js, ReplaceSheet,
+// Show, the hearts, Podcasts, the genre studio, the onboarding, the measuring
+// Worker). Every request under test is HELD here and answered once the person
+// has moved on, which is what a phone on a slow link does by itself.
+//   DIST=/path/to/dist node test/late/run.mjs [--only name] ; SHOTS=<dir>
+import { join } from "node:path";
+import { loadPlaywright, startServer, login, checker, silence, pathOn, deezerHost } from "../harness.mjs";
+
+const { chromium } = await loadPlaywright();
+const { base, ids, stop } = await startServer(
+  "--tracks 400 --playlists 3 --favorites 20 --big-playlist 60 --podcasts".split(" ")
+);
+const { check, state } = checker();
+const browser = await chromium.launch({ args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required"] });
+const only = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1] : null;
+const WAV = silence(300);
+const J = (body, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+const DESKTOP = { width: 1280, height: 900 };
+const PHONE = { width: 412, height: 915 };
+
+async function open(vp = DESKTOP) {
+  const phone = vp === PHONE;
+  const ctx = await browser.newContext({ viewport: vp, isMobile: phone, hasTouch: phone, serviceWorkers: "block" });
+  await ctx.route(deezerHost, (r) => r.abort());
+  await ctx.route(pathOn("/api/stream/"), (r) => r.fulfill({ status: 200, contentType: "audio/wav", body: WAV }));
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => check(false, "no page error", e.message));
+  await login(page, base);
+  await page.reload();
+  await page.waitForSelector("nav, .sidebar", { state: "attached", timeout: 30000 });
+  const go = (hash) => page.evaluate((h) => (location.hash = h), hash);
+  // Requests matching are kept; `answer(i, body, status)` lets the i-th go.
+  const hold = async (method, test) => {
+    const held = [];
+    await page.route(
+      (u) => u.pathname.startsWith("/api/") && test(u.pathname),
+      (r) => (method.split("|").includes(r.request().method()) ? void held.push(r) : r.fallback())
+    );
+    return {
+      held,
+      arrived: async (n = 1) => {
+        for (let i = 0; i < 200 && held.length < n; i++) await page.waitForTimeout(50);
+        return held.length >= n;
+      },
+      answer: (i, body = {}, status = 200) => held[i].fulfill(J(body, status)),
+    };
+  };
+  const shot = (name) =>
+    process.env.SHOTS ? page.screenshot({ path: join(process.env.SHOTS, `${name}-${phone ? "phone" : "desktop"}.png`) }) : null;
+  const toast = async () => (await page.locator(".toast").allTextContents()).join(" | ");
+  return { ctx, page, go, hold, shot, toast };
+}
+
+const song = (id) => ({ id, title: "Titre " + id, artist: "A", album: "B", duration: 200, scores: [] });
+
+const cases = {
+  async replace() {
+    const { ctx, page, go, hold, toast } = await open();
+    const open1 = async (i) => {
+      await page.locator(".row").nth(i).click({ button: "right" });
+      await page.getByText("Remplacer le titre…").click();
+      await page.waitForSelector(".hidden-input", { state: "attached" });
+    };
+    await go("/playlist/" + ids.big);
+    await page.waitForSelector(".row");
+    const upload = await hold("POST", (p) => p === "/api/upload");
+    const swap = await hold("POST", (p) => /replace/.test(p));
+    await open1(0);
+    const rows = (await page.evaluate((id) => fetch("/api/playlist/" + id).then((r) => r.json()), ids.big)).tracks;
+    const [first, second] = [rows[0].title, rows[1].title];
+    await page.locator(".hidden-input").setInputFiles({ name: "x.wav", mimeType: "audio/wav", buffer: silence(1) });
+    await upload.arrived();
+    await page.locator("button.close[aria-label=Fermer]").first().click();
+    await page.waitForTimeout(500);
+    await open1(1);
+    await upload.answer(0, { count: 1, imported: [{ id: "11111111-1111-1111-1111-111111111111", title: "Mon fichier" }] });
+    check(await swap.arrived(), "replace: the swap goes on once its sheet is closed");
+    const sent = swap.held[0] ? swap.held[0].request().url() + " " + (swap.held[0].request().postData() || "") : "";
+    check(sent.includes(rows[0].id) && !sent.includes(rows[1].id), "replace: the uploaded file replaces the track it was chosen for", `${first} / ${second}`);
+    if (swap.held[0]) await swap.answer(0, { error: "boom" }, 500);
+    await page.waitForTimeout(500);
+    check((await toast()).includes(first), "replace: the end is said with that track's name", await toast());
+    check(await page.locator(".hidden-input").count(), "replace: the other track's sheet stays open");
+    await ctx.close();
+  },
+
+  async radio() {
+    const { ctx, page, go, hold } = await open();
+    await go("/playlist/" + ids.big);
+    await page.waitForSelector(".row");
+    const refill = await hold("GET|POST", (p) => p.startsWith("/api/radio/"));
+    const rows = (await page.evaluate((id) => fetch("/api/playlist/" + id).then((r) => r.json()), ids.big)).tracks;
+    await page.locator(".row").nth(0).click({ button: "right" });
+    await page.getByText("Lancer la radio").click();
+    await refill.arrived();
+    // The radio starts on two titles, so its refill leaves at once.
+    await refill.answer(0, { tracks: [rows[10]] });
+    check(await refill.arrived(2), "radio: it asks for what comes next");
+    // Another queue: the last title of the playlist, so nothing hides a refill.
+    await page.locator(".row").nth(3).locator(".titles").click();
+    await page.waitForTimeout(800);
+    const alien = { ...rows[50], id: "22222222-2222-2222-2222-222222222222", title: "Intrus de la radio" };
+    for (let i = 1; i < refill.held.length; i++) await refill.answer(i, { tracks: [alien] }).catch(() => {});
+    await page.waitForTimeout(1200);
+    const at = await page.evaluate(() => {
+      const kept = Object.keys(localStorage).find((k) => k.endsWith("player.session"));
+      const s = JSON.parse(localStorage[kept]);
+      return { n: s.queue.length, now: s.queue[s.index]?.id, alien: s.queue.some((t) => /Intrus/.test(t.title)) };
+    });
+    check(at.now === rows[3].id && at.n > 3 && !at.alien, "radio: a refill for a queue left behind is not appended to the new one", JSON.stringify(at));
+    await ctx.close();
+  },
+
+  async session() {
+    const { ctx, page, go } = await open();
+    await go("/playlist/" + ids.big);
+    await page.waitForSelector(".row");
+    await page.locator(".row").nth(3).locator(".titles").click();
+    await page.waitForTimeout(1500);
+    const kept = () =>
+      page.evaluate(() => {
+        const k = Object.keys(localStorage).find((x) => x.endsWith("player.session"));
+        const q = k ? JSON.parse(localStorage[k]) : null;
+        return q ? q.queue.length + "@" + q.index : null;
+      });
+    const before = await kept();
+    const signIn = async () => {
+      await page.locator("input[autocomplete=username]").fill("bench");
+      await page.locator("input[type=password]").fill("Bench1");
+      await page.locator("button[type=submit]").click();
+      await page.waitForSelector(".sidebar", { state: "attached", timeout: 15000 });
+      await page.waitForTimeout(1000);
+    };
+    // The server forgets the session: the next request is a 401.
+    // (Nothing in flight meanwhile: an answer would hand the cookie back.)
+    const dead = (r) => r.abort();
+    await page.route(pathOn("/api/"), dead);
+    await page.waitForTimeout(800);
+    await ctx.clearCookies();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.reload();
+    await page.waitForSelector("input[type=password]", { timeout: 15000 });
+    check(!(await page.locator(".np, .player .title, .miniplayer").count()), "session: nothing of the account on the sign-in screen");
+    await signIn();
+    check((await kept()) === before && before === "60@3", "session: an expiry gives the queue back to the same account", `${before} -> ${await kept()}`);
+    // « Déconnexion » without a network.
+    await page.route(pathOn("/api/"), dead);
+    await page.locator("button[aria-label='Se déconnecter']").first().click();
+    await page.waitForSelector("input[type=password]", { timeout: 15000 });
+    check((await kept()) === null, "session: « Déconnexion » clears the queue, offline too");
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.reload();
+    await page.waitForTimeout(3000);
+    check(await page.locator("input[type=password]").count(), "session: an offline « Déconnexion » holds at the next launch");
+    await signIn();
+    check(await page.locator(".sidebar").count(), "session: signing in again works");
+    await ctx.close();
+  },
+
+  async show() {
+    const { ctx, page, go, hold, toast } = await open();
+    const a = ids.podcast.show;
+    const real = await page.evaluate((id) => fetch("/api/podcast/" + id).then((r) => r.json()), a);
+    const b = "33333333-3333-3333-3333-333333333333";
+    await page.route(
+      (u) => u.pathname === "/api/podcast/" + b,
+      (r) => r.fulfill(J({ ...real, id: b, title: "L'autre émission", auto_archive: false }))
+    );
+    const toggle = await hold("PUT", (p) => /auto/.test(p));
+    const post = await hold("POST", (p) => /auto/.test(p));
+    await go("/podcast/" + a);
+    const sw = page.getByRole("switch").first();
+    await sw.click();
+    check((await sw.getAttribute("aria-checked")) === "true", "show: the switch answers at once");
+    await page.waitForTimeout(400);
+    await go("/podcast/" + b);
+    await page.getByRole("heading", { name: "L'autre émission" }).waitFor();
+    const h = toggle.held.length ? toggle : post;
+    await h.answer(0, { error: "boom" }, 500);
+    await page.waitForTimeout(600);
+    check(await page.getByRole("heading", { name: "L'autre émission" }).count(), "show: a refusal does not bring the previous show back", await toast());
+    check(!(await sw.isDisabled()), "show: this show's own switch is free");
+    await ctx.close();
+  },
+
+  async hearts() {
+    for (const kind of ["album", "artist", "playlist"]) {
+      const { ctx, page, go, hold, toast, shot } = await open(kind === "album" ? PHONE : DESKTOP);
+      const pair = {
+        album: [ids.album, String(+ids.album + 1)],
+        artist: [ids.artist, String(+ids.artist + 1)],
+        playlist: [ids.big, ids.small],
+      }[kind];
+      const fav = await hold("POST", (p) => /favorite/.test(p));
+      await page.route((u) => /favorite/.test(u.pathname), (r) => (r.request().method() === "DELETE" ? void fav.held.push(r) : r.fallback()));
+      if (kind === "playlist")
+        // Somebody else's: one's own has no heart.
+        await page.route(
+          (u) => /^\/api\/playlist\/[^/]+$/.test(u.pathname),
+          async (r) => {
+            const got = await r.fetch();
+            const j = await got.json();
+            await r.fulfill(J({ ...j, playlist: { ...j.playlist, editable: false, mine: false, owned: false, role: "viewer" } }));
+          }
+        );
+      await go(`/${kind}/${pair[0]}`);
+      const heart = page.locator("button.btn-icon[aria-label='Favori'], button.btn-icon[aria-label='Suivre']").first();
+      await heart.waitFor();
+      await page.waitForTimeout(800);
+      const was = await heart.getAttribute("aria-pressed");
+      await heart.click();
+      await page.waitForTimeout(150);
+      const not = was === "true" ? "false" : "true";
+      check((await heart.getAttribute("aria-pressed")) === not, `hearts: ${kind} answers before the network`);
+      await go(`/${kind}/${pair[1]}`);
+      await page.waitForTimeout(1200);
+      const other = await heart.getAttribute("aria-pressed");
+      await fav.arrived();
+      await fav.answer(0, {});
+      await page.waitForTimeout(500);
+      check((await heart.getAttribute("aria-pressed")) === other, `hearts: ${kind}, the answer leaves the next page alone`);
+      await heart.click();
+      await fav.arrived(2);
+      await fav.answer(1, { error: "boom" }, 500);
+      await page.waitForTimeout(400);
+      check((await heart.getAttribute("aria-pressed")) === other, `hearts: ${kind}, a refusal undoes the tap`);
+      check(/n'a pas pu être mis à jour : /.test(await toast()), `hearts: ${kind}, the cause is said`, await toast());
+      await shot("heart-refused-" + kind);
+      await ctx.close();
+    }
+  },
+
+  // A playlist the server imports first (neezer/webui/favimport.py).
+  async pending() {
+    for (const vp of [DESKTOP, PHONE]) {
+      const w = vp.width;
+      const { ctx, page, go, shot, toast } = await open(vp);
+      const real = await page.evaluate((id) => fetch("/api/playlist/" + id).then((r) => r.json()), ids.small);
+      const theirs = { ...real, playlist: { ...real.playlist, id: "4242", title: "Liste de Deezer", editable: false, role: "viewer", is_favorite: false } };
+      await page.route((u) => u.pathname === "/api/playlist/4242", (r) => r.fulfill(J(theirs)));
+      const taps = [];
+      await page.route((u) => u.pathname === "/api/favorite/playlist", (r) => {
+        taps.push(r.request().postDataJSON());
+        return r.fulfill(J(taps.at(-1).on ? { ok: true, favorite: true, pending: true } : { ok: true, favorite: false }));
+      });
+      let asked = 0;
+      let rows = [{ deezer_id: "4242", title: "Liste de Deezer", state: "waiting", error: null }];
+      await page.route((u) => u.pathname === "/api/favorites/pending", (r) => (asked++, r.fulfill(J({ pending: rows }))));
+      await page.waitForTimeout(4000);
+      check(asked === 0, `pending ${w}: nothing is asked without a pending heart`);
+      await go("/playlist/4242");
+      const heart = page.locator("button.btn-icon[aria-label='Favori']").first();
+      const lit = () => heart.getAttribute("aria-pressed");
+      await heart.click();
+      await page.waitForTimeout(400);
+      check((await lit()) === "true", `pending ${w}: lit at once`);
+      await shot("heart-importing");
+      await page.reload();
+      await heart.waitFor();
+      await page.waitForTimeout(1000);
+      check((await lit()) === "true", `pending ${w}: still lit after a reload, the server saying no`);
+      await page.waitForTimeout(3500);
+      check(asked >= 1 && asked <= 3, `pending ${w}: asked because the device remembers it`, String(asked));
+      rows = [{ ...rows[0], state: "failed", error: "Deezer est injoignable" }];
+      await page.getByText("Réessayer", { exact: true }).waitFor({ timeout: 20000 });
+      check((await lit()) === "false", `pending ${w}: a failure puts it out`);
+      check(/« Liste de Deezer » n'a pas pu être ajoutée à vos favoris : Deezer est injoignable/.test(await toast()), `pending ${w}: with its cause`, await toast());
+      await shot("heart-import-failed");
+      let before = asked;
+      await page.waitForTimeout(6000);
+      check(asked === before, `pending ${w}: then nothing more is asked`);
+      await page.getByText("Réessayer", { exact: true }).click();
+      await page.waitForTimeout(300);
+      check((await lit()) === "true" && taps.length === 2 && taps[1].title === "Liste de Deezer", `pending ${w}: « Réessayer » puts it again`);
+      rows = [];
+      await page.getByText("est dans vos favoris").waitFor({ timeout: 10000 });
+      check((await lit()) === "true", `pending ${w}: imported, it stays lit`);
+      await ctx.close();
+    }
+  },
+
+  async podcasts() {
+    for (const vp of [DESKTOP, PHONE]) {
+      const { ctx, page, go, hold, shot, toast } = await open(vp);
+      const w = vp.width;
+      const sub = await hold("POST", (p) => p.startsWith("/api/podcast"));
+      await go("/podcasts");
+      const field = page.getByPlaceholder("Nom du podcast ou lien Deezer…");
+      await field.fill("https://www.deezer.com/fr/show/42");
+      await field.press("Enter");
+      await field.press("Enter");
+      await sub.arrived();
+      await page.waitForTimeout(500);
+      check(sub.held.length === 1, `podcasts ${w}: one subscription for two presses`, String(sub.held.length));
+      check(await page.locator("form[aria-busy=true] [role=status]").count(), `podcasts ${w}: it says it is at work`);
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      check(over <= 1, `podcasts ${w}: no overflow`);
+      await shot("podcast-adding");
+      await go("/search");
+      await page.waitForTimeout(500);
+      await sub.answer(0, { id: ids.podcast.show, title: "X" });
+      await page.waitForTimeout(700);
+      check((await page.evaluate(() => location.hash)).startsWith("#/search"), `podcasts ${w}: the answer does not pull the person away`);
+      await go("/podcasts");
+      await field.fill("https://www.deezer.com/fr/show/43");
+      await field.press("Enter");
+      await sub.arrived(2);
+      await sub.answer(1, { error: "boom" }, 500);
+      await page.waitForTimeout(500);
+      check(/n'a pas pu être ajouté : /.test(await toast()), `podcasts ${w}: the cause of a refusal`, await toast());
+      check(!(await page.locator("form[aria-busy=true]").count()) && (await field.inputValue()).includes("43"), `podcasts ${w}: the link is kept to try again`);
+      await ctx.close();
+    }
+  },
+
+  async studio() {
+    const { ctx, page, go, hold } = await open();
+    const list = await hold("GET", (p) => p === "/api/genre/candidates");
+    await go("/genres");
+    await list.arrived();
+    await page.getByRole("tab", { name: "Là où le modèle hésite" }).click();
+    await page.waitForTimeout(400);
+    check(list.held.length === 2 && list.held[1].request().url().includes("sort=active"), "studio: another order chosen during a load is asked", String(list.held.length));
+    if (list.held[1]) await list.answer(1, { candidates: ["n1", "n2", "n3"].map(song) });
+    await page.waitForTimeout(300);
+    await list.answer(0, { candidates: [song("vieux")] });
+    await page.waitForTimeout(500);
+    const cand = () => page.locator(".candidate").first().textContent();
+    check((await cand()).includes("Titre n1"), "studio: the older list does not land on the order shown", (await cand()).trim().slice(0, 40));
+    await ctx.close();
+  },
+
+  async label() {
+    const { ctx, page, go, hold, toast, shot } = await open();
+    const lab = await hold("POST", (p) => p === "/api/genre/label");
+    await page.route((u) => u.pathname === "/api/genre/candidates", (r) => r.fulfill(J({ candidates: ["n1", "n2", "n3"].map(song) })));
+    await go("/genres");
+    const cand = () => page.locator(".candidate").first().textContent();
+    await page.locator("button.tab", { hasText: "Étiquetage" }).click();
+    await page.locator(".candidate").first().waitFor();
+    await page.locator(".candidate").first().hover();
+    // A refused label.
+    await page.keyboard.press("1");
+    await lab.arrived();
+    check((await cand()).includes("Titre n2"), "studio: a label moves on at once");
+    await lab.answer(0, { error: "boom" }, 500);
+    await page.waitForTimeout(700);
+    check((await cand()).includes("Titre n2"), "studio: a refusal moves nothing under the finger");
+    check((await toast()).includes("Titre n1"), "studio: the refusal names the title", await toast());
+    await shot("studio-refused");
+    await page.keyboard.press("s");
+    await page.waitForTimeout(300);
+    check((await cand()).includes("Titre n1"), "studio: the refused title is met again");
+    // « Annuler » while the label travels.
+    await page.keyboard.press("1");
+    await lab.arrived(2);
+    await page.keyboard.press("z");
+    await page.waitForTimeout(500);
+    check(lab.held.length === 2, "studio: « Annuler » waits for the label it undoes", String(lab.held.length));
+    await lab.answer(1, {});
+    check(await lab.arrived(3), "studio: and leaves after it");
+    check(lab.held[2]?.request().postDataJSON().tag === null, "studio: it clears the label");
+    await ctx.close();
+  },
+
+  async training() {
+    const { ctx, page, go, hold } = await open();
+    const rows = Array.from({ length: 900 }, (_, i) => ({ id: "t" + i, title: "T" + i, artist: "A" + i, tag: { id: i % 2, name: i % 2 ? "Rock" : "Jazz" } }));
+    const st = await page.evaluate(() => fetch("/api/genre/status").then((r) => r.json()));
+    await page.route((u) => u.pathname === "/api/genre/status", (r) => r.fulfill(J({ ...st, labelled: 900, tags: [{ id: 0, name: "Jazz" }, { id: 1, name: "Rock" }], counts: { Rock: 450, Jazz: 450 } })));
+    await page.route((u) => u.pathname === "/api/genre/labelled", (r) => r.fulfill(J({ labelled: rows })));
+    const vec = await hold("POST", (p) => p === "/api/genre/embeddings");
+    await go("/genres");
+    await page.locator("button.tab", { hasText: "Modèle" }).click();
+    await page.getByRole("button", { name: "Entraîner", exact: true }).click();
+    check(await vec.arrived(), "training: it reads the vectors");
+    await go("/library");
+    await page.waitForTimeout(500);
+    await vec.answer(0, { embeddings: {}, extras: {} });
+    await page.waitForTimeout(1500);
+    check(vec.held.length === 1, "training: leaving the studio stops the downloads", `${vec.held.length} batch(es) asked`);
+    await ctx.close();
+  },
+
+  async worker() {
+    const { ctx, page, go } = await open();
+    let scripts = 0;
+    await page.route((u) => /\/assets\/worker-.*\.js$/.test(u.pathname), (r) => (scripts++, r.abort()));
+    const url = base + "/api/stream/x";
+    const tracks = Array.from({ length: 6 }, (_, i) => ({ id: "m" + i, title: "Mesure " + i, url, rate: 48000, channels: 1, need: { measure: true, embed: false } }));
+    const plan = await page.evaluate(() => fetch("/api/analysis/plan").then((r) => r.json()));
+    await page.route((u) => u.pathname === "/api/analysis/plan", (r) => r.fulfill(J({ ...plan, todo: 6, unmeasured: 6, stale_measure: 0, where: "client" })));
+    await page.route((u) => u.pathname === "/api/analysis/todo", (r) => r.fulfill(J({ version: 1, spectral_seconds: 30, tempo_seconds: 30, tracks, next: null })));
+    await go("/genres");
+    await page.locator("button.tab", { hasText: "Bibliothèque" }).click();
+    await page.locator("button.st-btn.primary").first().click();
+    let ended = false;
+    for (let i = 0; i < 60 && !ended; i++) {
+      await page.waitForTimeout(250);
+      ended = (await page.getByText("Mesure impossible sur ce navigateur").count()) > 0;
+    }
+    check(ended, "worker: a measuring thread that cannot load ends the job with its cause", `${scripts} script load(s)`);
+    if (!ended) {
+      await page.getByRole("button", { name: /Arrêter/ }).click();
+      await page.waitForTimeout(1500);
+      check(!(await page.getByRole("button", { name: /Arrêter/ }).count()), "worker: « Arrêter » stops it");
+    }
+    await ctx.close();
+  },
+
+  async onboarding() {
+    const { ctx, page, go } = await open();
+    const running = { running: true, state: "running", linked: true };
+    const options = { imports: [], deezer: { available: true, can_link: true, account: running }, youtube: { available: false, reason: "absent" } };
+    const me = await page.evaluate(() => fetch("/api/me").then((r) => r.json()));
+    await page.route((u) => u.pathname === "/api/me", (r) => r.fulfill(J({ ...me, user: { ...me.user, onboarding: "account" } })));
+    await page.route((u) => u.pathname === "/api/onboarding", (r) => r.fulfill(J({ step: "account", liked: 5 })));
+    const held = [];
+    let asked = 0;
+    let holding = false;
+    await page.route(
+      (u) => u.pathname === "/api/onboarding/account/options",
+      (r) => (asked++, holding ? void held.push(r) : r.fulfill(J(options)))
+    );
+    await go("/onboarding/accounts");
+    await page.reload();
+    await page.waitForSelector(".account");
+    for (let i = 0; i < 100 && asked < 2; i++) await page.waitForTimeout(100);
+    check(asked >= 2, "onboarding: a running import is followed");
+    holding = true;
+    for (let i = 0; i < 100 && !held.length; i++) await page.waitForTimeout(50);
+    await go("/onboarding/artists");
+    await page.waitForSelector(".account", { state: "detached" });
+    holding = false;
+    await held[0].fulfill(J(options));
+    const before = asked;
+    await page.waitForTimeout(5000);
+    check(asked === before, "onboarding: the import's poll ends with the step", `${asked - before} request(s) in 5 s afterwards`);
+    await ctx.close();
+  },
+};
+
+for (const [name, run] of Object.entries(cases)) {
+  if (only && only !== name) continue;
+  try {
+    await run();
+  } catch (e) {
+    check(false, `${name}: ran to its end`, String(e?.message || e).slice(0, 400));
+  }
+}
+await browser.close();
+await stop();
+console.log(`${state.checked - state.failed}/${state.checked} ok`);
+process.exit(state.failed ? 1 : 0);

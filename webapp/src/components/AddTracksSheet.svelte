@@ -65,7 +65,6 @@
   async function add(track) {
     const id = trackKey(track);
     if (added.has(id)) return;
-    const before = added;
     added = new Set(added).add(id);
     let ok = true;
     try {
@@ -74,7 +73,11 @@
       ok = false;
     }
     if (ok) toasts.push("Ajouté à la playlist", "info", 2400);
-    else added = before;
+    else {
+      // Only this row: another one may have been added while it was refused.
+      added = new Set(added);
+      added.delete(id);
+    }
   }
 
   function isIn(track) {

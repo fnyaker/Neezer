@@ -20,12 +20,12 @@
     offlineOnlyDownloaded,
     toasts,
   } from "../lib/stores.js";
-  import { api, failureCause } from "../lib/api.js";
+  import { api, signOut, failureCause } from "../lib/api.js";
   import { lanFeature } from "../lib/lan.js";
   import { fadeIn, rise } from "../lib/motion.js";
   import { listDownloads, removeTrack, clearAll } from "../lib/offline.js";
   import { clearPlayCache, enforce } from "../lib/playcache.js";
-  import { bytes as fmtBytes, duration as fmtDuration, artistLine } from "../lib/format.js";
+  import { bytes as fmtBytes, counted, duration as fmtDuration, artistLine } from "../lib/format.js";
   import { logsEnabled, logCount, clearLog, downloadLog, copyLog } from "../lib/log.js";
   import { clearDeezerNotice } from "../lib/deezerhealth.js";
   import {
@@ -508,9 +508,9 @@
         if (!alive) return;
       }
       if (job && job.total) {
-        const bits = [`${job.archived} archivé(s)`];
-        if (job.unavailable) bits.push(`${job.unavailable} indisponible(s)`);
-        if (job.failed) bits.push(`${job.failed} échec(s)`);
+        const bits = [counted(job.archived, "archivé")];
+        if (job.unavailable) bits.push(counted(job.unavailable, "indisponible"));
+        if (job.failed) bits.push(counted(job.failed, "échec"));
         toasts.push("Archivage terminé : " + bits.join(", "));
       }
       loadStorage();
@@ -551,8 +551,8 @@
       }
       toasts.push(
         mig.failed
-          ? `Mise à niveau terminée : ${mig.done} fichier(s), ${mig.failed} échec(s)`
-          : `Mise à niveau terminée : ${mig.done} fichier(s) vérifié(s)`
+          ? `Mise à niveau terminée : ${counted(mig.done, "fichier")}, ${counted(mig.failed, "échec")}`
+          : `Mise à niveau terminée : ${counted(mig.done, "fichier vérifié", "fichiers vérifiés")}`
       );
     } catch {
       /* the job keeps running server-side regardless */
@@ -641,7 +641,7 @@
       const r = await api.runCleanup();
       toasts.push(
         r.deleted
-          ? `${r.deleted} fichier(s) supprimé(s), ${fmtBytes(r.freed || 0)} libérés`
+          ? `${counted(r.deleted, "fichier supprimé", "fichiers supprimés")}, ${fmtBytes(r.freed || 0)} libérés`
           : "Rien à libérer : le disque est au-dessus du seuil"
       );
       await Promise.all([loadCleanup(), loadStorage()]);
@@ -745,14 +745,7 @@
 
   // The sidebar (desktop) is the usual logout entry point, but it's hidden on
   // phones — so Settings carries the only mobile-reachable Déconnexion.
-  async function logout() {
-    try {
-      await api.logout();
-    } catch {
-      /* ignore — clear the local session regardless */
-    }
-    user.set(null);
-  }
+  const logout = () => signOut();
 </script>
 
 {#snippet dlRow(m)}
@@ -1046,7 +1039,7 @@
       <div class="gauge-txt">
         <span>Archivage en cours… {job.done} / {job.total}</span>
         <span class="muted">
-          {job.archived} archivé(s){job.unavailable ? ` · ${job.unavailable} indisponible(s)` : ""}
+          {counted(job.archived, "archivé")}{job.unavailable ? ` · ${counted(job.unavailable, "indisponible")}` : ""}
         </span>
       </div>
     </div>
@@ -1062,9 +1055,9 @@
     </div>
     {#if job && job.total}
       <p class="muted hint">
-        Dernier passage&nbsp;: {job.archived} archivé(s){job.unavailable
-          ? `, ${job.unavailable} indisponible(s)`
-          : ""}{job.failed ? `, ${job.failed} échec(s)` : ""}.
+        Dernier passage&nbsp;: {counted(job.archived, "archivé")}{job.unavailable
+          ? `, ${counted(job.unavailable, "indisponible")}`
+          : ""}{job.failed ? `, ${counted(job.failed, "échec")}` : ""}.
       </p>
     {/if}
   {/if}
@@ -1074,9 +1067,9 @@
     <div class="gauge">
       <div class="bar"><span class="indeterminate" data-motion="status"></span></div>
       <div class="gauge-txt">
-        <span>Mise à niveau en cours… {mig.done} fichier(s)</span>
+        <span>Mise à niveau en cours… {counted(mig.done, "fichier")}</span>
         <span class="muted">
-          {mig.counts?.tags || 0} étiquette(s) · {mig.counts?.bpm || 0} tempo(s) appris
+          {counted(mig.counts?.tags || 0, "étiquette")} · {counted(mig.counts?.bpm || 0, "tempo appris", "tempos appris")}
         </span>
       </div>
     </div>
@@ -1088,7 +1081,7 @@
     </div>
     {#if mig && (mig.done || mig.failed)}
       <p class="muted hint">
-        Dernier passage&nbsp;: {mig.done} fichier(s){mig.failed ? `, ${mig.failed} échec(s)` : ""}.
+        Dernier passage&nbsp;: {counted(mig.done, "fichier")}{mig.failed ? `, ${counted(mig.failed, "échec")}` : ""}.
       </p>
     {/if}
   {/if}
@@ -1293,11 +1286,11 @@
       <p class="muted hint">
         {#if cleanup.needed_bytes}
           Il manque <strong>{fmtBytes(cleanup.needed_bytes)}</strong> pour
-          revenir au seuil&nbsp;; {cleanup.tracks.length} titre(s) partiraient,
+          revenir au seuil&nbsp;; {counted(cleanup.tracks.length, "titre partirait", "titres partiraient")},
           soit {fmtBytes(cleanup.would_free)}.
         {:else}
           Le disque est au-dessus du seuil&nbsp;: rien ne sera supprimé.
-          {cleanup.eligible} titre(s) seraient éligibles si nécessaire.
+          {counted(cleanup.eligible, "titre serait éligible", "titres seraient éligibles")} si nécessaire.
         {/if}
       </p>
       {#if cleanup.tracks.length}
@@ -1822,6 +1815,7 @@
        title set at 44) pulled the circle 9 px above the 32 px title. */
     .sub-head {
       gap: 8px;
+      margin-bottom: 14px;
     }
     .sub-head .back {
       margin-bottom: 0;

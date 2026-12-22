@@ -1,7 +1,7 @@
 import { writable, derived, get } from "svelte/store";
 import { logInfo, flushLog } from "./log.js";
 import { REMOTE } from "./remote/mode.js";
-import { scopedKey, activeOwner, onOwnerChange } from "./account.js";
+import { scopedKey, activeOwner, onOwnerChange, onAccountSuspend } from "./account.js";
 import { trackKey, migrateKey } from "./trackkey.js";
 
 // -- auth -------------------------------------------------------------------
@@ -1163,6 +1163,10 @@ function createPlayer() {
   // plays, `asked` is the request of the start still waited for, and `held` is
   // whether the last thing said about playing was « pause ».
   let choice = 0;
+  // WHICH queue this is: moves when another one is installed or this one is
+  // cleared, never when it is edited or moved through. What a refill compares
+  // before it appends (lib/topup.js).
+  let queueRun = 0;
   let asked = null;
   let held = false;
   function chose() {
@@ -1176,6 +1180,8 @@ function createPlayer() {
     subscribe,
     set,
     update,
+
+    queueId: () => queueRun,
 
     // Asked BEFORE the first `await` of a start. `signal` drops its request
     // once something else is chosen; `current()` says whether its answer (or
@@ -1204,6 +1210,7 @@ function createPlayer() {
 
     resetForAccount() {
       chose();
+      queueRun++;
       const sess = !REMOTE && activeOwner() ? readSession() : null;
       const queue = Array.isArray(sess?.queue) ? sess.queue : [];
       savedOffset = 0;
@@ -1254,6 +1261,7 @@ function createPlayer() {
       if (index < 0) index = 0;
       let _orig = null;
       chose();
+      queueRun++;
       update((s) => {
         if (s.shuffle) {
           const cur = queue[index];
@@ -1279,6 +1287,7 @@ function createPlayer() {
       const q = filterQueue(clean(tracks));
       if (!q.length) return;
       chose();
+      queueRun++;
       savedShuffle.set(true);
       update((s) => ({
         ...s,
@@ -1457,6 +1466,7 @@ function createPlayer() {
     clearUpcoming() {
       let before = null;
       let after = null;
+      queueRun++;
       update((s) => {
         const queue = s.index < 0 ? [] : s.queue.slice(0, s.index + 1);
         before = s;
@@ -1662,6 +1672,9 @@ function hydrateAccount(store, key, initial) {
   }
   store.set(value);
 }
+// The session expired: the queue and the position are written as they are now,
+// for the same account's next sign-in (lib/account.js).
+onAccountSuspend(() => player.flushSession());
 onOwnerChange(() => {
   player.resetForAccount();
   hydrateAccount(recent, "recent.tracks", []);

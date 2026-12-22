@@ -39,6 +39,8 @@
   } from "../lib/stores.js";
   import {
     toggleEntityFavorite,
+    entityHeart,
+    watchEntityHeart,
     entityMeta,
     invalidatePlaylists,
     upsertPlaylistLocal,
@@ -50,7 +52,7 @@
     resyncOnce,
     probeDecision,
   } from "../lib/actions.js";
-  import { duration as fmtDuration, artistLine, isLocalId } from "../lib/format.js";
+  import { counted, duration as fmtDuration, artistLine, isLocalId, span } from "../lib/format.js";
   import { carAvailable, carPin } from "../lib/car.js";
   import { SORTS, createProjector } from "../lib/tracklist.js";
   import { readSort, saveSort } from "../lib/listsort.js";
@@ -189,22 +191,24 @@
     data = data;
   }
 
-  function applyPayload(r) {
+  function applyPayload(r, asked) {
     if (!r?.playlist) return;
     data = reconcilePayload(data, r);
     ledger.reset(data.tracks);
-    fav = !!r.playlist.is_favorite;
+    fav = entityHeart("playlist", id, r.playlist.is_favorite, { asked });
     stale = null;
   }
 
   let freshInFlight = null;
+  let freshFor = null; // a read of the playlist left behind is not this one's
   function pullFresh() {
     const plId = id;
-    if (freshInFlight) return freshInFlight;
+    if (freshInFlight && freshFor === plId) return freshInFlight;
+    const asked = Date.now();
     const p = api
       .playlist(plId)
       .then((r) => {
-        if (plId === id) applyPayload(r);
+        if (plId === id) applyPayload(r, asked);
         return r;
       })
       .catch((e) => {
@@ -215,6 +219,7 @@
         if (freshInFlight === p) freshInFlight = null;
       });
     freshInFlight = p;
+    freshFor = plId;
     return p;
   }
 
@@ -471,11 +476,12 @@
       // rather than replacing it: unchanged rows keep their component and their
       // decoded cover, so the second paint adds and removes exactly what
       // changed and nothing moves under the reader.
+      const asked = Date.now();
       await api.swr("/playlist/" + plId, (r, isStale) => {
         if (mine !== loadSeq) return;
         data = reconcilePayload(data, r);
         ledger.reset(data?.tracks);
-        fav = !!r.playlist?.is_favorite;
+        fav = entityHeart("playlist", plId, r.playlist?.is_favorite, { asked, stale: isStale });
         loading = false;
         // The first edit waits for the fresh copy, never the cached one.
         if (!isStale) settleReady();
@@ -636,9 +642,16 @@
     if (data?.tracks?.length) player.shufflePlay(data.tracks, { kind: "playlist", id });
   }
 
-  async function toggleFav() {
-    const next = !fav;
-    if (await toggleEntityFavorite("playlist", id, next, entityMeta("playlist", data?.playlist || {}))) fav = next;
+  onDestroy(
+    watchEntityHeart((kind, ref, on) => {
+      if (kind === "playlist" && ref === String(id)) fav = on;
+    })
+  );
+  function toggleFav() {
+    const mine = id;
+    return toggleEntityFavorite("playlist", id, !fav, entityMeta("playlist", data?.playlist || {}), (on) => {
+      if (id === mine) fav = on;
+    });
   }
 
   // -- editing -------------------------------------------------------------
@@ -811,10 +824,15 @@
     });
   }
 
+  let mounted = true;
+  onDestroy(() => (mounted = false));
+  const onScreen = (plId) => mounted && id === plId;
+
   async function deletePlaylist() {
     if (!data?.playlist) return;
-    if (!(await confirmDialog({ title: `Supprimer la playlist « ${data.playlist.title} » ?`, confirm: "Supprimer", danger: true }))) return;
+    // The playlist the question names, whatever page is shown once answered.
     const plId = id;
+    if (!(await confirmDialog({ title: `Supprimer la playlist « ${data.playlist.title} » ?`, confirm: "Supprimer", danger: true }))) return;
     try {
       await api.deletePlaylist(plId);
       removePlaylistLocal(plId); // gone from the sidebar/library before we leave
@@ -822,12 +840,12 @@
       // Drop the "add to last playlist" shortcut if it pointed here.
       if ($lastPlaylist?.id === plId) lastPlaylist.set(null);
       toasts.push("Playlist supprimée");
-      push("/library");
+      if (onScreen(plId)) push("/library");
     } catch (e) {
       if (e?.status === 404) {
         removePlaylistLocal(plId);
         invalidatePlaylists();
-        push("/library");
+        if (onScreen(plId)) push("/library");
         return;
       }
       failed(e, plId, "Échec de la suppression");
@@ -836,16 +854,16 @@
 
   async function leavePlaylist() {
     if (!data?.playlist) return;
-    if (!(await confirmDialog({ title: `Quitter la playlist « ${data.playlist.title} » ?`, confirm: "Quitter", danger: true }))) return;
     const plId = id;
+    if (!(await confirmDialog({ title: `Quitter la playlist « ${data.playlist.title} » ?`, confirm: "Quitter", danger: true }))) return;
     try {
       await api.leavePlaylist(plId);
-      onLeft();
+      onLeft(plId);
     } catch (e) {
       if (e?.status === 404) {
         removePlaylistLocal(plId);
         invalidatePlaylists();
-        push("/library");
+        if (onScreen(plId)) push("/library");
         return;
       }
       if (e?.status === 409) {
@@ -856,16 +874,17 @@
     }
   }
 
-  function onLeft() {
-    showMembers = false;
-    removePlaylistLocal(id);
+  function onLeft(plId = id) {
+    removePlaylistLocal(plId);
     invalidatePlaylists();
     toasts.push("Vous avez quitté la playlist", "info", 2400);
+    if (!onScreen(plId)) return;
+    showMembers = false;
     push("/library");
   }
 
   function onMembersChanged(r) {
-    if (!data?.playlist || !r) return;
+    if (!data?.playlist || !r || r.playlist !== id) return;
     if (r.members) data.playlist.members = r.members;
     if (r.members_version != null) data.playlist.members_version = r.members_version;
     // The sheet's own 403 path refreshes what the page may do, so a demotion
@@ -898,9 +917,9 @@
     ? [
         "Playlist",
         data.playlist.owner,
-        `${data.tracks.length} titre${data.tracks.length > 1 ? "s" : ""}`,
+        counted(data.tracks.length, "titre"),
         memberCount > 1 ? `${memberCount} collaborateurs` : null,
-        fmtDuration(total),
+        span(total),
         !editable && (role === "viewer" || role === "public") ? "Lecture seule" : null,
       ]
         .filter(Boolean)
@@ -1228,7 +1247,7 @@
       me={$user?.name || ""}
       onclose={() => (showMembers = false)}
       onchange={onMembersChanged}
-      ongone={() => markGone(id)}
+      ongone={markGone}
       onleave={onLeft}
     />
   {/if}

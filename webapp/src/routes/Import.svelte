@@ -11,7 +11,7 @@
   import { player, toasts } from "../lib/stores.js";
   import { invalidatePlaylists, upsertPlaylistLocal } from "../lib/actions.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
-  import { duration as fmtDuration } from "../lib/format.js";
+  import { counted, duration as fmtDuration, span } from "../lib/format.js";
   import { CAN_KEEP } from "../lib/remote/mode.js";
   import { playlistLink } from "../lib/linkimport.js";
   import Cover from "../components/Cover.svelte";
@@ -272,7 +272,7 @@
         </span>
         <h1>{job.name}</h1>
         <span class="muted">
-          {tracks.length} titre{tracks.length > 1 ? "s" : ""} sur {items.length} · {fmtDuration(total)}
+          {counted(tracks.length, "titre")} sur {items.length} · {span(total)}
         </span>
         {#if job.counts}
           <span class="chips">
@@ -416,7 +416,7 @@
     align-items: center;
     gap: 8px;
     margin: 14px 4px 0;
-    color: var(--danger, #ff6b6b);
+    color: var(--danger);
   }
   .err.stalled {
     flex-wrap: wrap;

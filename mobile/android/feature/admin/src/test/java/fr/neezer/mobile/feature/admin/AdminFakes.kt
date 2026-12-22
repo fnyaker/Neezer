@@ -383,9 +383,13 @@ class FakeAdminService(
         return answer
     }
 
+    /** Holds the detail of one account, by id. */
+    val userGates = mutableMapOf<String, CompletableDeferred<Unit>>()
+
     override suspend fun user(id: String): AdminUserDetail {
         record("user")
-        return AdminFixtures.userDetail()
+        userGates[id]?.await()
+        return AdminFixtures.userDetail(page.users.first { it.id == id })
     }
 
     override suspend fun setRole(id: String, on: Boolean): AdminUserRow {

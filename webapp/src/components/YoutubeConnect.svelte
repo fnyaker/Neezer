@@ -97,7 +97,7 @@
     margin-top: 2px;
   }
   .err {
-    color: #ff6b6b;
+    color: var(--danger);
     font-size: 0.85rem;
     margin: 0;
   }

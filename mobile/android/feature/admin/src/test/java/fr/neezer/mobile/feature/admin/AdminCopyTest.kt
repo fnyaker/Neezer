@@ -111,7 +111,7 @@ class AdminCopyTest {
         assertTrue(text.startsWith("Neezer — analyse : 2 en échec"))
         assertTrue(text.contains("1x ffmpeg a disparu"))
         assertTrue(text.contains("a.flac — ffmpeg a disparu"))
-        assertTrue(text.contains("… et 1 autre(s)"))
+        assertTrue(text.lines().any { it.endsWith("… et 1 autre") })
     }
 
     @Test

@@ -88,28 +88,33 @@
   }
 
   // Adopt the authoritative answer, and every mounted copy of it.
-  function adopt(r) {
-    if (!r) return;
+  // `of`: the playlist the answer was asked for. The page may show another one
+  // by now, and its members are not these.
+  function adopt(r, of) {
+    if (!r || of !== id) return;
     if (Array.isArray(r.members)) list = r.members;
     if (r.members_version != null) version = r.members_version;
     // The parent hands the same array back: do not rebuild for nothing.
     seen = list;
-    onchange?.({ members: list, members_version: version });
+    onchange?.({ playlist: of, members: list, members_version: version });
   }
 
-  function handle(err, who = "") {
+  function handle(err, of, who = "") {
+    if (of !== id) return;
     error = memberError(err, who);
     if (conflictOf(err)) {
-      resyncOnce(`${id}:members`, async () => adopt(await api.playlistMembers(id))).catch(() => {});
+      resyncOnce(`${of}:members`, async () => adopt(await api.playlistMembers(of), of)).catch(() => {});
       return;
     }
     if (err?.status === 403) {
       // One small GET refreshes the page's capabilities too.
       revoked = true;
-      resyncOnce(`${id}:members`, async () => {
-        const r = await api.playlistMembers(id);
-        adopt(r);
+      resyncOnce(`${of}:members`, async () => {
+        const r = await api.playlistMembers(of);
+        if (of !== id) return;
+        adopt(r, of);
         onchange?.({
+          playlist: of,
           members: list,
           members_version: version,
           role: r.role,
@@ -120,7 +125,7 @@
       }).catch(() => {});
       return;
     }
-    if (err?.status === 404 && !(err.body && err.body.error === "unknown user")) ongone?.();
+    if (err?.status === 404 && !(err.body && err.body.error === "unknown user")) ongone?.(of);
   }
 
   async function invite() {
@@ -132,13 +137,14 @@
     if (busy || !managed || !$online) return;
     busy = "invite";
     error = "";
+    const mine = id;
     try {
-      adopt(await api.invitePlaylistMember(id, name, newRole, version));
+      adopt(await api.invitePlaylistMember(mine, name, newRole, version), mine);
       username = "";
       newRole = "editor";
       tick().then(() => sheet?.querySelector(".invite input")?.focus?.({ preventScroll: true }));
     } catch (e) {
-      handle(e, name);
+      handle(e, mine, name);
     } finally {
       busy = "";
     }
@@ -151,13 +157,14 @@
     error = "";
     member.role = next;
     list = list;
+    const mine = id;
     try {
-      adopt(await api.setPlaylistMemberRole(id, member.id, next, version));
+      adopt(await api.setPlaylistMemberRole(mine, member.id, next, version), mine);
     } catch (e) {
       const row = list.find((m) => String(m.id) === String(member.id));
       if (row) row.role = previous;
       list = list;
-      handle(e);
+      handle(e, mine);
     } finally {
       busy = "";
     }
@@ -169,11 +176,12 @@
     busy = "member:" + member.id;
     error = "";
     list = list.filter((m) => m !== member);
+    const mine = id;
     try {
-      adopt(await api.removePlaylistMember(id, member.id, version));
+      adopt(await api.removePlaylistMember(mine, member.id, version), mine);
     } catch (e) {
       list = previous;
-      handle(e);
+      handle(e, mine);
     } finally {
       busy = "";
     }
@@ -183,12 +191,13 @@
     if (!canLeave || busy) return;
     busy = "leave";
     error = "";
+    const mine = id;
     try {
-      await api.leavePlaylist(id);
-      onleave?.();
+      await api.leavePlaylist(mine);
+      onleave?.(mine);
     } catch (e) {
       if (e?.status === 409) error = "Le propriétaire ne peut pas quitter sa playlist.";
-      else if (e?.status === 404) ongone?.();
+      else if (e?.status === 404) ongone?.(mine);
       else error = memberError(e);
     } finally {
       busy = "";

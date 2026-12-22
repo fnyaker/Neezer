@@ -255,13 +255,8 @@
     else next.delete(id);
     saved = next;
   }
-  let hearts = Promise.resolve(); // the writes leave in the order of the taps
   function favoriteGroup(g) {
-    const on = !saved.has(g.id);
-    paintHeart(g.id, on);
-    hearts = hearts.then(async () => {
-      if (!(await toggleEntityFavorite("album", g.id, on, entityMeta("album", albumOf(g))))) paintHeart(g.id, !on);
-    });
+    toggleEntityFavorite("album", g.id, !saved.has(g.id), entityMeta("album", albumOf(g)), (on) => paintHeart(g.id, on));
   }
 
   function card(r) {

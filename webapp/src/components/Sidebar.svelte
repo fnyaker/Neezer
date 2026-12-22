@@ -23,7 +23,7 @@
     openMenu,
   } from "../lib/stores.js";
   import { online } from "../lib/net.js";
-  import { api, failureCause } from "../lib/api.js";
+  import { signOut, failureCause } from "../lib/api.js";
   import { userPlaylists, playlistsError, runDeezerSync, deleteFolder, flushPlaylistFolderOrders, isSharedPlaylist } from "../lib/actions.js";
   import { isLocalId } from "../lib/format.js";
   import { grooveTint } from "../lib/sillon.js";
@@ -157,12 +157,7 @@
       const { leaveRemote } = await import("../lib/remote/controller.js");
       return leaveRemote();
     }
-    try {
-      await api.logout();
-    } catch {
-      /* ignore */
-    }
-    user.set(null);
+    signOut();
   }
 
   // Manual "refresh from Deezer" (shared action), then refresh the list.

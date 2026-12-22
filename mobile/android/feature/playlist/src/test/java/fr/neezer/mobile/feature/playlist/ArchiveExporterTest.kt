@@ -243,6 +243,8 @@ class ArchiveExporterTest {
             assertEquals(emptyList<String>(), scratchLeft())
             assertFalse(h.destination.file("content://docs/Favoris.zip").exists())
             assertNull(h.exporter.state.value)
+            // G10: nobody tapped « Réessayer » while its toast was there.
+            assertEquals(listOf("content://docs/Favoris.zip"), h.destination.discarded)
 
             // « Réessayer » runs the same export into the same document.
             h.retry!!.invoke()
@@ -310,5 +312,24 @@ class ArchiveExporterTest {
 
     private companion object {
         const val CHUNK = 1024 * 1024
+    }
+
+    /** G10: a retry tapped in time keeps the document and writes it again. */
+    @Test
+    fun aRetryInTimeKeepsTheDocument() = runTest {
+        val h = Harness(this, chunks = 3, failAfter = 2)
+        try {
+            h.exporter.start(h.core, ExportTarget.Favorites, "opus320", "content://docs/Favoris.zip")
+            advanceTimeBy(2_000)
+            assertNotNull("« Réessayer »", h.retry)
+            h.retry!!.invoke()
+            advanceTimeBy(1_000)
+            assertEquals(2, h.core.calls.size)
+            assertEquals(emptyList<String>(), h.destination.discarded)
+            advanceUntilIdle()
+            assertEquals("the second failure left alone goes", 1, h.destination.discarded.size)
+        } finally {
+            h.close()
+        }
     }
 }

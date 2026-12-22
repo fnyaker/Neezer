@@ -1301,13 +1301,14 @@ class ShowModel(
         val state = _state.value
         if (state.unsubscribing || state.id.isEmpty()) return
         _state.update { it.copy(unsubscribing = true, message = null, version = it.version + 1) }
-        scope.launch {
+        writes.launch {
             try {
                 core { unsubscribe(state.id) }
                 _state.update {
                     it.copy(unsubscribing = false, confirmUnsubscribe = false, version = it.version + 1)
                 }
-                onDone()
+                // It leads out of the page: not once the person has left it by themselves.
+                if (scope.isActive) onDone()
             } catch (error: Throwable) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 _state.update {

@@ -1,5 +1,7 @@
 package fr.neezer.mobile.feature.genres
 
+import fr.neezer.mobile.designsystem.nzCount
+
 /**
  * La copie française du studio (lot MB18) — un seul fichier, pour qu'aucune
  * phrase ne soit écrite deux fois et qu'une relecture de la langue se fasse ici.
@@ -165,7 +167,7 @@ internal object GenresCopy {
     fun artists(count: Int) = countLabel(count, "artiste", "artistes")
     fun labelledTracks(count: Int) = countLabel(count, "titre étiqueté", "titres étiquetés")
     fun measured(done: Int, total: Int, failed: Int) =
-        "$done / $total mesurés" + if (failed > 0) " · $failed échec(s)" else ""
+        "$done / $total mesurés" + if (failed > 0) " · ${nzCount(failed, "échec")}" else ""
 
     fun relabelRunning(scanned: Int, total: Int) = "$scanned / $total titres"
     fun relabelDone(scanned: Int, changed: Int) = "$scanned titres vus, $changed verdicts changés"

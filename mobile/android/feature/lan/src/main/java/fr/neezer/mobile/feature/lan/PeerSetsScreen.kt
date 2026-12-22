@@ -35,6 +35,7 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzCount
 import uniffi.nz_ffi.PeerSetFfi
 
 /**
@@ -114,7 +115,7 @@ fun PeerSetsSection(
                 glyph = NzGlyph.Download,
                 enabled = state.canDownload,
                 modifier = Modifier.semantics {
-                    contentDescription = "Télécharger ${state.selected.size} liste(s) depuis vos appareils"
+                    contentDescription = "Télécharger ${nzCount(state.selected.size, "liste")} depuis vos appareils"
                 },
             )
         }
@@ -169,7 +170,7 @@ private fun PeerSetsListBody(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
             Text(
-                text = "${state.selected.size} liste(s) choisie(s)",
+                text = nzCount(state.selected.size, "liste choisie", "listes choisies"),
                 style = Sillon.type.bodySmall,
                 color = Sillon.colors.dim,
                 modifier = Modifier.weight(1f),

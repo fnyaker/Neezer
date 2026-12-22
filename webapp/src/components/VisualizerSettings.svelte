@@ -830,7 +830,7 @@
     gap: 5px;
   }
   .seg-btn.hot:not(.sel) :global(svg) {
-    color: #ffb547;
+    color: var(--warn);
   }
   .seg-btn.hot.sel {
     background: linear-gradient(135deg, #ff8a3d, #ff4d6d);

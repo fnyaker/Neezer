@@ -27,7 +27,10 @@
 //!   (`send_off_caller`), never on that thread (docs/agents/mobile.md, *Pitfalls*).
 
 pub(crate) mod covers;
+pub(crate) mod edits;
 mod error;
+#[cfg(test)]
+pub(crate) mod gate;
 mod meter;
 mod platform;
 mod reach;
@@ -192,6 +195,8 @@ pub struct Core {
     /// its `playlists` store: one memo, one shared request, a debounced refresh
     /// after a write, a focus refresh and the offline warm (`library/life.rs`).
     playlist_list: Arc<crate::library::ListLife>,
+    /// The person's actions on the kept bodies, for the reads beside them.
+    edits: edits::Edits,
     /// The account whose podcast positions were pulled since it signed in
     /// (`podcastProgress.js#synced`, which `onOwnerChange` resets).
     pub(crate) positions_pulled: Mutex<Option<String>>,
@@ -277,6 +282,7 @@ impl Core {
             write_lanes: Default::default(),
             liked: RwLock::new(Liked::default()),
             playlist_list: Arc::default(),
+            edits: edits::Edits::default(),
             positions_pulled: Mutex::new(None),
             cover_turns: tokio::sync::Semaphore::new(covers::COVERS_IN_FLIGHT),
             kept_gains: RwLock::default(),
@@ -375,6 +381,11 @@ impl Core {
     /// The playlist list's lifecycle (`library/life.rs`).
     pub(crate) fn playlist_list(&self) -> &Arc<crate::library::ListLife> {
         &self.playlist_list
+    }
+
+    /// The person's actions on the kept bodies ([`edits`]).
+    pub(crate) fn edits(&self) -> &edits::Edits {
+        &self.edits
     }
 
     /// The open lists, so a lot can patch every visible row in one frame.

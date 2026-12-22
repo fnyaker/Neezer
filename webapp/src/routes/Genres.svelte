@@ -15,7 +15,8 @@
   import { trackKey, trackRef } from "../lib/trackkey.js";
   import { onMount, onDestroy } from "svelte";
   import { pop, push } from "svelte-spa-router";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { laneWrite } from "../lib/writelane.js";
   import { user, toasts, player, downloadQuality } from "../lib/stores.js";
   import { decodeEmbedding, encodeHead } from "../lib/genre/wire.js";
   import { genreOf } from "../lib/audio/style.js";
@@ -232,19 +233,28 @@
     }
   }
 
+  // The LAST list asked for wins: another order chosen, or the review opened,
+  // while one is on its way drops that answer. The same list asked twice (a
+  // held « Passer » on the last title) is one request.
+  let listRun = 0;
+  let asking = null;
   async function loadCandidates() {
-    if (tagging) return;
+    if (tagging && asking === candidateSort) return;
+    const mine = ++listRun;
+    asking = candidateSort;
     tagging = true;
     try {
       const res = await api.genreCandidates(40, candidateSort === "active" ? "active" : null, lastAction?.tag?.name || null);
-      candidates = res.candidates || [];
+      if (mine !== listRun || !alive) return;
+      // Titles labelled while the question travelled are answered already.
+      candidates = (res.candidates || []).filter((c) => !writing.has(c.id));
       cursor = 0;
       noMore = candidates.length === 0;
       candidatesLoaded = true;
     } catch (e) {
-      toasts.push(e?.message || "chargement impossible", "error");
+      if (mine === listRun && alive) toasts.push(e?.message || "chargement impossible", "error");
     } finally {
-      tagging = false;
+      if (mine === listRun) tagging = false;
     }
   }
 
@@ -269,6 +279,12 @@
   }
 
   // -- tagging actions --------------------------------------------------------
+  // The writes of one title leave in the order of the taps (lib/writelane.js):
+  // an « Annuler » pressed while its label travels lands after it.
+  const writing = new Set(); // ids whose label is on its way
+  const writeLabel = (track, tagId) =>
+    laneWrite(`genre:${track.id}`, () => api.genreLabel(trackRef(track), tagId));
+
   async function label(tag) {
     const track = current;
     if (!track || !tag) return;
@@ -283,12 +299,27 @@
     if (cursor >= candidates.length) cursor = Math.max(0, candidates.length - 1);
     bumpCount(tag.name, 1, !prev);
     if (prev) bumpCount(prev.name, -1, false);
-    lastAction = { track, tag, prev, at };
+    const action = { track, tag, prev, at };
+    lastAction = action;
+    const inReview = reviewing;
+    writing.add(track.id);
     try {
-      if (!prev || prev.id !== tag.id) await api.genreLabel(trackRef(track), tag.id);
+      if (!prev || prev.id !== tag.id) await writeLabel(track, tag.id);
+      writing.delete(track.id);
     } catch (e) {
-      toasts.push(e?.message || "étiquetage impossible", "error");
-      lastAction = null;
+      writing.delete(track.id);
+      if (e?.superseded) return; // « Annuler » has it back already
+      toasts.push(`« ${track.title} » n'a pas pu être étiqueté : ${failureCause(e) || "réessayez"}`, "error");
+      if (lastAction === action) lastAction = null;
+      // Back in the queue it came from, right after the title on screen: it is
+      // met again without moving anything under the finger.
+      const back = (list, on) => {
+        if (list.some((c) => c.id === track.id)) return list;
+        const to = list.length ? on + 1 : 0;
+        return [...list.slice(0, to), track, ...list.slice(to)];
+      };
+      if (inReview === reviewing) candidates = back(candidates, cursor);
+      else if (savedCandidates) savedCandidates.list = back(savedCandidates.list, savedCandidates.cursor);
       await refresh();
     }
     if (candidates.length === 0) {
@@ -315,10 +346,11 @@
     bumpCount(a.tag.name, -1, !a.prev);
     if (a.prev) bumpCount(a.prev.name, 1, false);
     try {
-      await api.genreLabel(trackRef(a.track), a.prev ? a.prev.id : null);
-      toasts.push(`Annulé : « ${a.track.title} »`);
+      const done = await writeLabel(a.track, a.prev ? a.prev.id : null);
+      if (done.latest) toasts.push(`Annulé : « ${a.track.title} »`);
     } catch (e) {
-      toasts.push(e?.message || "annulation impossible", "error");
+      if (e?.superseded) return;
+      toasts.push(`« ${a.track.title} » garde son étiquette : ${failureCause(e) || "annulation refusée"}`, "error");
       await refresh();
     }
   }
@@ -450,6 +482,7 @@
   // -- training ---------------------------------------------------------------
   async function buildMatrix() {
     const res = await api.genreLabelled();
+    stillHere();
     const keep = (res.labelled || []).filter((r) => r.tag);
     if (new Set(keep.map((r) => r.tag.name)).size < 2)
       throw new Error("il faut au moins deux genres étiquetés");
@@ -466,6 +499,7 @@
       progressStage = "vecteurs";
       progress = (0.2 * i) / Math.max(1, ids.length);
       const part = await api.genreEmbeddings(ids.slice(i, i + BATCH));
+      stillHere();
       for (const [k, v] of Object.entries(part.embeddings || {}))
         vectors.set(k, decodeEmbedding(v));
       for (const [k, v] of Object.entries(part.extras || {})) extras.set(k, v);
@@ -476,7 +510,7 @@
     if (useSelfTrain) {
       try {
         const poolIds = (await api.genrePool(POOL_MAX)).ids || [];
-        for (let i = 0; i < poolIds.length; i += BATCH) {
+        for (let i = 0; alive && i < poolIds.length; i += BATCH) {
           progressStage = "titres non étiquetés";
           progress = 0.2 * (i / Math.max(1, poolIds.length));
           const part = await api.genreEmbeddings(poolIds.slice(i, i + BATCH));
@@ -488,6 +522,7 @@
       } catch {
         // Best effort: without a pool the head is the one the labels make.
       }
+      stillHere();
     }
     const withVec = keep.filter((r) => vectors.has(trackRef(r)));
     if (!withVec.length)
@@ -566,6 +601,16 @@
     return { X, y, groups, n, d: dim, labels: data.labels };
   }
 
+  // A run stops with the page: nobody is left to read the head, and both the
+  // vectors' downloads and the trainer's thread would compete with what plays.
+  const stillHere = () => {
+    if (!alive) throw new Error("cancelled");
+  };
+  const fit = (...args) => {
+    stillHere();
+    return train(...args);
+  };
+
   async function runTraining() {
     if (training) return;
     training = true;
@@ -583,7 +628,7 @@
       // loud half of the track first (a width), then tempo and construction on
       // top of the width that won; the requested mode then trains once.
       const quickHead = (scaler, width, from, to, opts = base) =>
-        train(pack(data, scaler, width), "linear", (st, pct) => (progress = from + (to - from) * (pct || 0)), opts);
+        fit(pack(data, scaler, width), "linear", (st, pct) => (progress = from + (to - from) * (pct || 0)), opts);
       let width = data.d;
       let quick = null;
       let loud = null;
@@ -642,7 +687,7 @@
         // bigger model that merely memorises.
         if (data.n >= AUTO_DEEP_PER_CLASS * C && quick.metrics.balanced < AUTO_DEEP_UNLESS) {
           progressStage = "réseau";
-          const deepHead = await train(
+          const deepHead = await fit(
             pack(data, scaler, width),
             "deep",
             (stage, pct) => (progress = 0.5 + 0.5 * (pct || 0)),
@@ -660,7 +705,7 @@
       } else if (mode !== "linear") {
         trainedMode = "deep";
         trainedOpts = { ...(TRAIN_OPTS[mode] || {}), ...base };
-        trained = await train(
+        trained = await fit(
           pack(data, scaler, width),
           "deep",
           (stage, pct) => {
@@ -679,7 +724,7 @@
         progressStage = "titres non étiquetés";
         const without = trained.metrics.balanced;
         try {
-          const self = await train(
+          const self = await fit(
             pack(data, scaler, width, true),
             trainedMode,
             (stage, p) => (progress = 0.5 + 0.5 * (p || 0)),
@@ -690,6 +735,7 @@
           trained.metrics.pseudo = { ...ps, without };
         } catch {
           // The head trained on the labels stands.
+          stillHere();
         }
       }
       if (construction) trained.metrics.construction = construction;
@@ -738,7 +784,11 @@
   function startReview() {
     if (!head?.suspects?.length) return;
     stopPreview();
-    if (!reviewing) savedCandidates = { list: candidates, cursor };
+    // A list still on its way must not land on the review; it is asked again
+    // when the review ends.
+    if (!reviewing) savedCandidates = tagging ? null : { list: candidates, cursor };
+    listRun += 1;
+    tagging = false;
     candidates = head.suspects.slice();
     cursor = 0;
     noMore = false;
@@ -1092,7 +1142,7 @@
 <div class="page">
   <header class="head">
     <button class="icon-btn" on:click={() => pop()} aria-label="Retour">
-      <Icon name="prev" size={20} />
+      <Icon name="chevronLeft" size={20} />
     </button>
     <div class="titles">
       <h1>Studio de genres</h1>
@@ -1817,16 +1867,10 @@
     max-width: 920px;
     margin: 0 auto;
     padding: 0 16px 120px;
-    /* The studio's surfaces speak the old token names; declare them here so
-       they follow the theme instead of falling back to the dark originals
-       (Papier painted ink text on a #1b1d21 card). */
-    --surface: var(--s1);
-    --surface-2: var(--s2);
-    --border: var(--ln);
   }
   .head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 12px;
     padding: 20px 0 8px;
   }
@@ -1845,7 +1889,7 @@
     padding: 24px 0;
   }
   .bad {
-    color: #f87171;
+    color: var(--danger);
   }
 
   .banner {
@@ -2816,7 +2860,7 @@
     flex: none;
   }
   .icon-btn.danger:hover {
-    color: #f87171;
+    color: var(--danger);
   }
   .primary,
   .ghost {
@@ -2848,12 +2892,16 @@
     color: inherit;
   }
   .ghost.danger:hover {
-    color: #f87171;
+    color: var(--danger);
   }
 
   @media (max-width: 620px) {
     /* Tagging is a rhythm, and on a phone the card has to be ON SCREEN when the
        tab opens — not one scroll below a header explaining what the page is. */
+    /* The shell's own gutter is enough: a second one took 32 px of the tree. */
+    .page {
+      padding-inline: 0;
+    }
     .head {
       padding: 14px 0 4px;
     }

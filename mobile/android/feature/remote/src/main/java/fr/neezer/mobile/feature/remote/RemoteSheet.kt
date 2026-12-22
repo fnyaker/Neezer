@@ -459,7 +459,7 @@ private fun DurationSegments(
 /**
  * `.level`: a card on the card surface with its glyph in a 34 dp tile. Chosen,
  * it keeps its surface — an accent border, a faint accent wash and the filled
- * tick in its corner — instead of turning into a solid accent slab.
+ * tick at its end — instead of turning into a solid accent slab.
  */
 @Composable
 private fun LevelCard(
@@ -498,8 +498,8 @@ private fun LevelCard(
         }
         Box(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(12.dp)
+                .align(Alignment.CenterEnd)
+                .padding(end = 14.dp)
                 .size(18.dp)
                 .background(if (selected) colors.ac else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center,

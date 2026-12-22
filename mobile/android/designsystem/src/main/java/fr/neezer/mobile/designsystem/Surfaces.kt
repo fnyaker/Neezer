@@ -37,9 +37,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 
 /**
  * A blurred copy of what sits BEHIND a pane, where the platform can afford it.
@@ -311,3 +313,14 @@ val LocalNzPageGround = androidx.compose.runtime.staticCompositionLocalOf<androi
 /** [LocalNzPageGround], or the theme's flat ground outside the shell. */
 @Composable
 fun nzPageGround(): androidx.compose.ui.graphics.Color = LocalNzPageGround.current ?: Sillon.colors.bg
+
+/**
+ * Widens a row by [x] on each side of its slot without moving its neighbours: the
+ * content keeps the section's own margin while the press and its ground reach
+ * past it (`TrackList.svelte`'s `.flush`, `margin-inline: -8px`).
+ */
+fun Modifier.nzBleed(x: Dp): Modifier = layout { measurable, constraints ->
+    val extra = x.roundToPx()
+    val placeable = measurable.measure(constraints.offset(horizontal = extra * 2))
+    layout((placeable.width - extra * 2).coerceAtLeast(0), placeable.height) { placeable.place(-extra, 0) }
+}

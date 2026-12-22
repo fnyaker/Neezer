@@ -466,6 +466,11 @@ taking it from a peer while the server could send better would be a regression).
   `Bulk` serving waits on the responder's own `Gates` (it never slows the responder's own playback);
   reads in 64 KiB chunks on the `nz-lan` runtime thread, reniced +5 (desktop `nice`, Android
   `setpriority`), the hashing worker +10.
+  Each `Fetch` runs in a task of its own, owned by the connection's serve loop, and a tap's bytes go
+  out before a download's (QUIC stream priority): served one after another, a 4 MiB download the peer
+  read slowly held the tapped track for as long as it lasted. A Bulk share is paid ONCE per byte read.
+  A `Bulk` serve reads nothing within 100 ms of a `Play` serve's read (`PLAY_QUIET`): it waits out the tap's
+  burst and fits in the gaps of a player that is ahead.
 - The `nz-lan` runtime is its own tokio runtime (1 worker, thread `nz-lan`), owned by `Lan` and
   JOINED at shutdown; engine threads that `block_on` it are joined first (the app's shutdown order:
   engine, then offline worker, then `Lan`, then `nz-net`).

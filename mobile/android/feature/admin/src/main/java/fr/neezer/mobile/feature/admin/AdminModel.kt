@@ -7,6 +7,7 @@ import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.designsystem.nzCount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -68,6 +69,8 @@ class AdminModel(
     private val clock: () -> Long = { System.currentTimeMillis() },
     /** `AdminUsers.svelte`'s 300 ms: a thumb typing a name is one search. */
     private val searchDelayMs: Long = 300,
+    /** Where a write runs: it must end even if the screen is gone (the app passes `NzWrites.scope`). */
+    private val writes: CoroutineScope = scope,
 ) {
     /** One card's four states (rule 3): the copy, the fresh answer, the cause. */
     data class Section<T>(
@@ -541,6 +544,8 @@ class AdminModel(
         state = state.copy(openUser = user.id, actionError = null, userDetail = Section(loading = true))
         scope.launch {
             val answer = withContext(io) { runCatching { service.user(user.id) } }
+            // Another account was opened meanwhile (or the sheet closed).
+            if (state.openUser != user.id) return@launch
             answer.fold(
                 onSuccess = { detail -> state = state.copy(userDetail = Section(detail)) },
                 onFailure = { error ->
@@ -581,7 +586,7 @@ class AdminModel(
         val before = state.rows
         replaceRow(user.id, preview(user))
         state = state.copy(busy = true, actionError = null)
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { write() } }
             answer.fold(
                 onSuccess = { fresh -> replaceRow(user.id, fresh) },
@@ -614,7 +619,7 @@ class AdminModel(
     fun confirmDelete(user: AdminUserRow, typed: String) {
         if (state.busy || typed.trim() != user.name) return
         state = state.copy(busy = true, actionError = null)
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.deleteUser(user.id, user.name) } }
             answer.fold(
                 onSuccess = { result ->
@@ -650,7 +655,7 @@ class AdminModel(
         val before = state.rows
         dropInvite(invite.id)
         state = state.copy(busy = true, actionError = null)
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.revokeInvite(invite.id) } }
             answer.fold(
                 onSuccess = {
@@ -660,16 +665,15 @@ class AdminModel(
                 onFailure = { error ->
                     // `invite_used`/`invite_not_found`: the row is not revocable
                     // any more, so it must not come back.
-                    val code = AdminCopy.guardMessage(error)
                     state = state.copy(
                         busy = false,
                         sheet = null,
-                        rows = if (code.contains("déjà servi") || code.contains("n'existe plus")) {
+                        rows = if (AdminCopy.gone(error)) {
                             state.rows
                         } else {
                             before
                         },
-                        actionError = code,
+                        actionError = AdminCopy.guardMessage(error),
                     )
                 },
             )
@@ -704,7 +708,7 @@ class AdminModel(
     fun createInvite(note: String, expiresIn: UInt, source: AdminInviteRow? = null) {
         if (state.busy) return
         state = state.copy(busy = true, actionError = null)
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) {
                 runCatching {
                     if (source != null) service.renewInvite(source.id)
@@ -845,7 +849,7 @@ class AdminModel(
         }
         if (state.busy) return
         state = state.copy(busy = true, actionError = null)
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.saveQuota(value) } }
             answer.fold(
                 onSuccess = { card ->
@@ -866,7 +870,7 @@ class AdminModel(
     fun flushCache() {
         if (state.busy) return
         state = state.copy(busy = true, actionError = null)
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.flushCache() } }
             answer.fold(
                 onSuccess = { freed ->
@@ -900,7 +904,7 @@ class AdminModel(
         val before = state.rules
         val preview = before.data?.let { rules -> previewRule(rules, field, value) }
         if (preview != null) state = state.copy(rules = Section(preview))
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.saveRule(field, value) } }
             answer.fold(
                 onSuccess = { rules -> state = state.copy(rules = Section(rules)) },
@@ -931,14 +935,14 @@ class AdminModel(
     fun runCleanup() {
         if (state.busy) return
         state = state.copy(busy = true, actionError = null)
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.runCleanup() } }
             answer.fold(
                 onSuccess = { run ->
                     state = state.copy(busy = false)
                     toast(
                         if (run.deleted > 0u) {
-                            "${run.deleted} fichier(s) supprimé(s), ${AdminCopy.bytes(run.freed)} libérés"
+                            "${nzCount(run.deleted, "fichier supprimé", "fichiers supprimés")}, ${AdminCopy.bytes(run.freed)} libérés"
                         } else {
                             "Rien à libérer : le disque est au-dessus du seuil"
                         },
@@ -957,7 +961,7 @@ class AdminModel(
 
     /** *Tout archiver maintenant* and its three narrower scopes. */
     fun startArchive(archiveScope: String) {
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.startArchive(archiveScope) } }
             answer.fold(
                 onSuccess = { status ->
@@ -972,7 +976,7 @@ class AdminModel(
 
     /** *Mettre à niveau les fichiers* — safe to re-run. */
     fun startMigrate() {
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.startMigrate(false) } }
             answer.fold(
                 onSuccess = { status ->
@@ -988,7 +992,7 @@ class AdminModel(
     // --- the analysis --------------------------------------------------------
 
     fun startAnalysis(force: Boolean, workers: UInt) {
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.startAnalysis(force, workers) } }
             answer.fold(
                 onSuccess = { job ->
@@ -1002,7 +1006,7 @@ class AdminModel(
 
     /** *Arrêter* — the job stops after the track in hand and resumes next time. */
     fun stopAnalysis() {
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.stopAnalysis() } }
             answer.fold(
                 onSuccess = { job -> state = state.copy(analysis = Section(job)) },
@@ -1013,7 +1017,7 @@ class AdminModel(
 
     /** The nightly window: `HH:MM` on the SERVER's clock. */
     fun saveSchedule(enabled: Boolean, at: String, hours: UInt) {
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.saveSchedule(enabled, at, hours) } }
             answer.fold(
                 onSuccess = { plan -> state = state.copy(plan = Section(plan)) },
@@ -1029,7 +1033,7 @@ class AdminModel(
     fun saveAnalysisPlace(place: String) {
         val before = state.plan
         state.plan.data?.let { plan -> state = state.copy(plan = Section(plan.copy(place = place))) }
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.saveAnalysisPlace(place) } }
             answer.fold(
                 onSuccess = { plan -> state = state.copy(plan = Section(plan)) },
@@ -1051,7 +1055,7 @@ class AdminModel(
     // --- the backfills -------------------------------------------------------
 
     fun startEnrich(force: Boolean) {
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.startEnrich(force) } }
             answer.fold(
                 onSuccess = { status -> state = state.copy(enrich = Section(status)); poll(JOB_ENRICH) },
@@ -1061,7 +1065,7 @@ class AdminModel(
     }
 
     fun startCredits(force: Boolean) {
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.startCredits(force) } }
             answer.fold(
                 onSuccess = { status -> state = state.copy(credits = Section(status)); poll(JOB_CREDITS) },
@@ -1071,7 +1075,7 @@ class AdminModel(
     }
 
     fun startSimilar(force: Boolean) {
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.startSimilar(force) } }
             answer.fold(
                 onSuccess = { status -> state = state.copy(similar = Section(status)); poll(JOB_SIMILAR) },
@@ -1085,7 +1089,7 @@ class AdminModel(
     fun setAutomatch(on: Boolean) {
         val before = state.automatch
         state.automatch.data?.let { state = state.copy(automatch = Section(it.copy(enabled = on))) }
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.setAutomatch(on) } }
             answer.fold(
                 onSuccess = { status -> state = state.copy(automatch = Section(status)) },
@@ -1097,7 +1101,7 @@ class AdminModel(
     }
 
     fun runAutomatch() {
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.runAutomatch() } }
             answer.fold(
                 onSuccess = { status -> state = state.copy(automatch = Section(status)); poll(JOB_AUTOMATCH) },
@@ -1112,7 +1116,7 @@ class AdminModel(
     }
 
     fun cancelAutomatch() {
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.cancelAutomatch() } }
             answer.fold(
                 onSuccess = { status -> state = state.copy(automatch = Section(status)) },
@@ -1134,7 +1138,7 @@ class AdminModel(
     /** ONE transcription setting per decision; a refusal puts the old value back. */
     fun saveTranscribe(field: String, value: String) {
         val before = state.transcribe
-        scope.launch {
+        writes.launch {
             val answer = withContext(io) { runCatching { service.saveTranscribe(field, value) } }
             answer.fold(
                 onSuccess = { settings -> state = state.copy(transcribe = Section(settings)) },
@@ -1251,9 +1255,9 @@ class AdminModel(
         when (kind) {
             JOB_ARCHIVE -> state.archive.data?.let { status ->
                 if (status.total > 0u) {
-                    val bits = mutableListOf("${status.archived} archivé(s)")
-                    if (status.unavailable > 0u) bits.add("${status.unavailable} indisponible(s)")
-                    if (status.failed > 0u) bits.add("${status.failed} échec(s)")
+                    val bits = mutableListOf(nzCount(status.archived, "archivé"))
+                    if (status.unavailable > 0u) bits.add(nzCount(status.unavailable, "indisponible"))
+                    if (status.failed > 0u) bits.add(nzCount(status.failed, "échec"))
                     toast("Archivage terminé : " + bits.joinToString(", "))
                 }
                 refreshStorage()
@@ -1261,9 +1265,9 @@ class AdminModel(
             JOB_MIGRATE -> state.migrate.data?.let { status ->
                 toast(
                     if (status.failed > 0u) {
-                        "Mise à niveau terminée : ${status.done} fichier(s), ${status.failed} échec(s)"
+                        "Mise à niveau terminée : ${nzCount(status.done, "fichier")}, ${nzCount(status.failed, "échec")}"
                     } else {
-                        "Mise à niveau terminée : ${status.done} fichier(s) vérifié(s)"
+                        "Mise à niveau terminée : ${nzCount(status.done, "fichier vérifié", "fichiers vérifiés")}"
                     },
                 )
             }
@@ -1273,12 +1277,12 @@ class AdminModel(
             }
             JOB_ENRICH -> state.enrich.data?.let { status ->
                 toast(
-                    if (status.failures.failed > 0u) "${status.failures.failed} titre(s) en échec" else "Faits à jour",
+                    if (status.failures.failed > 0u) "${nzCount(status.failures.failed, "titre")} en échec" else "Faits à jour",
                 )
             }
             JOB_CREDITS -> state.credits.data?.let { status ->
                 toast(
-                    if (status.failed > 0u) "${status.failed} titre(s) en échec" else "Crédits à jour",
+                    if (status.failed > 0u) "${nzCount(status.failed, "titre")} en échec" else "Crédits à jour",
                 )
             }
             JOB_SIMILAR -> toast("Voisins sonores à jour")
@@ -1287,7 +1291,7 @@ class AdminModel(
                 toast(
                     when {
                         status.lastStopped != null -> "Remplacement automatique interrompu : Deezer est injoignable"
-                        replaced > 0u -> "$replaced titre(s) remplacé(s) automatiquement"
+                        replaced > 0u -> "${nzCount(replaced, "titre remplacé", "titres remplacés")} automatiquement"
                         else -> "Aucun titre n'a atteint 99 % : rien n'a été remplacé"
                     },
                 )

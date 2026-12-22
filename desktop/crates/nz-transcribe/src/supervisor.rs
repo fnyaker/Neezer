@@ -203,6 +203,11 @@ impl Halt {
         self.pause.load(Ordering::Acquire) || self.server_pause.load(Ordering::Acquire)
     }
 
+    /// Whether the app itself paused this machine, whatever the server says.
+    pub fn app_paused(&self) -> bool {
+        self.pause.load(Ordering::Acquire)
+    }
+
     /// Whether the server cancelled this episode (as opposed to a stop).
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
@@ -218,11 +223,13 @@ impl Halt {
         self.revoked.load(Ordering::Acquire)
     }
 
-    /// Forget the per-job reasons, keeping the worker-wide ones.
+    /// Forget the per-job reasons, keeping the worker-wide ones: a stop, a
+    /// revoked token, and the app's pause. That one is about the MACHINE (its
+    /// battery, the music playing) and is only sent when it changes: forgotten
+    /// here, the next job ran on battery until the reason moved.
     pub fn reset(&self) {
         self.cancel.store(false, Ordering::Release);
         self.lost.store(false, Ordering::Release);
-        self.pause.store(false, Ordering::Release);
         self.server_pause.store(false, Ordering::Release);
     }
 }
@@ -821,7 +828,14 @@ impl Supervisor {
             let Some(client) = self.client.clone() else {
                 return Outcome::Fatal;
             };
-            match client.claim().await {
+            // A machine the app has paused takes nothing: it would hold the lease of
+            // an episode another worker could transcribe.
+            let claimed = if self.halt.app_paused() {
+                Ok(None)
+            } else {
+                client.claim().await
+            };
+            match claimed {
                 Ok(Some(claim)) => {
                     self.idle_announced = false;
                     if self.run_claim(claim).await == Outcome::Fatal {
@@ -2147,7 +2161,15 @@ mod tests {
         halt.server_pause(true);
         halt.pause(false);
         assert!(halt.paused(), "the server's pause stands on its own");
+        // The server's pause was about ITS job: the next one starts without it.
         halt.reset();
+        assert!(!halt.paused());
+        // The app's is about the machine: it outlives the job, and only the app
+        // lifts it.
+        halt.pause(true);
+        halt.reset();
+        assert!(halt.paused(), "a new job forgot that the app is paused");
+        halt.pause(false);
         assert!(!halt.paused());
     }
 

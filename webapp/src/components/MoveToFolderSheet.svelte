@@ -71,9 +71,10 @@
       closeMoveToFolder();
       return;
     }
+    const t = target;
     busy = true;
     try {
-      if (await movePlaylistTo(target.playlist.id, wanted)) closeMoveToFolder();
+      if ((await movePlaylistTo(t.playlist.id, wanted)) && target === t) closeMoveToFolder();
     } finally {
       busy = false;
     }
@@ -81,11 +82,11 @@
 
   function createAndMove() {
     if (!target) return;
-    const playlist = target.playlist;
+    const t = target;
     openFolderSheet({
       mode: "create",
       after: async (folder) => {
-        if (await movePlaylistTo(playlist.id, folder.id)) closeMoveToFolder();
+        if ((await movePlaylistTo(t.playlist.id, folder.id)) && target === t) closeMoveToFolder();
       },
     });
   }

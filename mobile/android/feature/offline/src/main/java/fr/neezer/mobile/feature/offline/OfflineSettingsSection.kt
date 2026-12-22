@@ -62,6 +62,7 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.QualityBadge
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzSliderStop
 import fr.neezer.mobile.designsystem.NzPrimeWindow
 import fr.neezer.mobile.designsystem.rememberListWindow
@@ -215,7 +216,7 @@ private fun SetRowView(model: DownloadsModel, set: SetProgress) {
             .fillMaxWidth()
             .semantics {
                 contentDescription = if (set.failed > 0u) {
-                    "${set.title}, $done sur $total, ${set.failed} échec(s)"
+                    "${set.title}, $done sur $total, ${nzCount(set.failed, "échec")}"
                 } else {
                     "${set.title}, $done ${titles(done)} sur $total"
                 }
@@ -231,7 +232,7 @@ private fun SetRowView(model: DownloadsModel, set: SetProgress) {
         )
         Text(
             text = if (set.failed > 0u) {
-                "$done / $total · ${set.failed} échec(s)"
+                "$done / $total · ${nzCount(set.failed, "échec")}"
             } else {
                 "$done / $total"
             },
@@ -276,7 +277,7 @@ private fun SetRowView(model: DownloadsModel, set: SetProgress) {
         }
         if (set.failures.size > 4) {
             Text(
-                text = "… et ${set.failures.size - 4} autre(s) échec(s)",
+                text = "… et ${nzCount(set.failures.size - 4, "autre échec", "autres échecs")}",
                 style = Sillon.type.bodySmall,
                 color = colors.dim,
             )

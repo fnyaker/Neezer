@@ -10,6 +10,7 @@ const PERSONAL = [
   "recent.tracks",
   "playlist.lastUsed",
   "podcast.progress",
+  "hearts.pending",
 ];
 
 const SHARED_PERSONAL = [
@@ -107,9 +108,99 @@ export function ownerPrefix(owner) {
   return PREFIX + owner + ":";
 }
 
-const bootOwner = accountOwner(savedUser());
+// WHOSE DATA RESTS HERE. A session that ends by itself (a 401: it expired) is
+// not the person leaving: their queue, position, recents and podcast positions
+// stay under their own keys, unread by anybody, and `auth.last` names them. The
+// same account signing in finds them; any other one has them purged BEFORE it
+// becomes the owner. `auth.left` is the opposite: the person pressed
+// « Déconnexion » ({ owner, told }): purged at once, and `told` stays false
+// until the server confirmed it (lib/api.js#settleSignOut), so a sign-out made
+// offline is never undone by the cookie still in the browser.
+const LAST = "auth.last";
+const LEFT = "auth.left";
+
+let unsaved = null; // `auth.left` where the browser keeps nothing: this page's word
+
+function readKey(key) {
+  try {
+    return area("localStorage")?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeKey(key, value) {
+  try {
+    const ls = area("localStorage");
+    if (!ls) return false;
+    if (value === null) ls.removeItem(key);
+    else ls.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function writeLeft(left) {
+  unsaved = writeKey(LEFT, left && JSON.stringify(left)) ? null : left;
+}
+
+function readLeft() {
+  try {
+    const left = JSON.parse(readKey(LEFT) || "null");
+    return left && typeof left === "object" ? left : unsaved;
+  } catch {
+    return unsaved;
+  }
+}
+
+// The person is leaving: said BEFORE the server is told and before the shell
+// lets go of the account, so a 401 landing meanwhile is not read as an expiry.
+export function leaveAccount({ told = false } = {}) {
+  writeLeft({ owner, told });
+}
+export function signOutPending() {
+  const left = readLeft();
+  return !!left && !left.told;
+}
+export function signOutTold() {
+  const left = readLeft();
+  if (left) writeLeft({ ...left, told: true });
+}
+// The server still names somebody although this device signed out: the sign-out
+// is to be told again. False when there was none.
+export function signOutUndone() {
+  const left = readLeft();
+  if (left) writeLeft({ ...left, told: false });
+  return !!left;
+}
+// A new session was opened: the sign-out before it is history.
+export function signedIn() {
+  writeLeft(null);
+}
+
+let bootOwner = accountOwner(savedUser());
+let bootPurge = null; // an account whose data the page found and dropped at boot
+if (!REMOTE) {
+  const last = readKey(LAST);
+  const left = readLeft();
+  if (left && left.owner && (left.owner === bootOwner || (!bootOwner && left.owner === last))) {
+    bootPurge = left.owner;
+    bootOwner = null;
+    removeSaved();
+    writeKey(LAST, null);
+  } else if (bootOwner && last && last !== bootOwner) bootPurge = last;
+  if (bootPurge) purgeLocal(bootPurge);
+  if (bootOwner) writeKey(LAST, bootOwner);
+}
 let owner = bootOwner;
 const listeners = new Set();
+const suspendListeners = new Set();
+
+// The account whose cached pages are still to be purged (lib/apicache.js).
+export function purgedAtBoot() {
+  return bootPurge;
+}
 
 export function savedOwner() {
   return bootOwner;
@@ -121,6 +212,13 @@ export function activeOwner() {
 
 export function scopedKey(key) {
   return owner && !REMOTE ? ownerPrefix(owner) + key : null;
+}
+
+// Called while the account is still the owner, when its session expired: the
+// last moment to write down what it will find again.
+export function onAccountSuspend(fn) {
+  suspendListeners.add(fn);
+  return () => suspendListeners.delete(fn);
 }
 
 export function onOwnerChange(fn) {
@@ -206,22 +304,31 @@ function adopts(prev, user) {
 
 export function switchAccount(user) {
   const prev = owner;
+  const resting = prev || readKey(LAST); // whose data this device holds
   let next = accountOwner(user);
-  if (next !== prev && adopts(prev, user) && writePin(user.id, prev)) next = prev;
+  if (next !== resting && adopts(resting, user) && writePin(user.id, resting)) next = resting;
   if (next === prev) {
     if (user) writeSaved(user);
-    return { prev, next, action: null };
+    return { prev, next, action: null, purged: null };
   }
+  const left = readLeft();
+  const expired = !next && !(left && left.owner === prev);
+  if (expired) for (const fn of suspendListeners) fn();
   owner = next;
   if (user) writeSaved(user);
   else removeSaved();
-  if (prev) purgeLocal(prev);
-  if (next) adoptLegacy();
+  const purged = resting && resting !== next && !expired ? resting : null;
+  if (purged) purgeLocal(purged);
+  if (!expired) writeKey(LAST, next);
+  if (next) {
+    if (left && left.told) signedIn();
+    adoptLegacy();
+  }
   const pending = flag(SWITCH) === "1";
   let action = null;
   if (prev && next) action = "reload";
   else if (prev && !next) action = "defer";
-  else if (!prev && next && pending) action = "reload";
+  else if (!prev && next && (pending || purged)) action = "reload";
   if (action === "defer") setFlag(SWITCH, true);
   if (action === "reload") setFlag(SWITCH, false);
   for (const fn of listeners) {
@@ -229,7 +336,7 @@ export function switchAccount(user) {
       fn(next, prev);
     } catch {}
   }
-  return { prev, next, action };
+  return { prev, next, action, purged };
 }
 
 adoptLegacy();

@@ -7,6 +7,7 @@
 // can turn this off in Settings to queue everything regardless.
 
 import { get } from "svelte/store";
+import { counted } from "./format.js";
 import { online } from "./net.js";
 import { isDownloaded } from "./offline.js";
 import { isCached } from "./playcache.js";
@@ -34,7 +35,7 @@ export function initQueueFilter() {
       return [];
     }
     if (avail.length < tracks.length) {
-      toasts.push(`Hors-ligne : lecture des ${avail.length} titre(s) disponibles`);
+      toasts.push(avail.length > 1 ? `Hors-ligne : lecture des ${counted(avail.length, "titre")} disponibles` : "Hors-ligne : lecture du seul titre disponible");
     }
     return avail;
   });

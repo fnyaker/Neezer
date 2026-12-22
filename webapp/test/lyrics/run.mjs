@@ -251,7 +251,7 @@ async function makePage(theme, sleeve, viewport) {
 
 async function openPlayer(page, width) {
   await page.goto(base + "/app/#/playlist/" + ids.big);
-  await page.waitForFunction(() => document.body.innerText.includes("4000 titres"), null, { timeout: 60000 });
+  await page.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText), null, { timeout: 60000 });
   await page.locator('button.play[aria-label="Lire"]').first().click();
   await page.waitForTimeout(1200);
   if (width <= 640) {

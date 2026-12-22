@@ -41,13 +41,16 @@ export function stepOf(level) {
 }
 
 let loaded = false;
+// Moved on this page: what the person just chose beats a read still in flight,
+// which was answered before their choice was saved.
+let chosen = false;
 export async function loadDiscovery() {
   if (loaded) return get(discoveryLevel);
   loaded = true;
   try {
     const r = await api.discoverPrefs();
     adoptPrefs(r);
-    if (r && Number.isFinite(r.level)) {
+    if (!chosen && r && Number.isFinite(r.level)) {
       discoveryLevel.set(r.level);
       try {
         localStorage.setItem(KEY, String(r.level));
@@ -71,6 +74,7 @@ export function onDiscoverySettled(fn) {
 
 export function setDiscovery(level) {
   const v = Math.min(1, Math.max(0, Number(level) || 0));
+  chosen = true;
   discoveryLevel.set(v);
   try {
     localStorage.setItem(KEY, String(v));

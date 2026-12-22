@@ -24,6 +24,7 @@ import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.playback.LibraryTrees
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +68,7 @@ object AutoLibrary {
         this.player = player
         this.session = session
         val client = screens ?: return
-        val tree = AutoLibraryTree(client, ::notifyChanged, scope)
+        val tree = AutoLibraryTree(client, ::notifyChanged, scope, account = { NzBridge.core?.me()?.id })
         LibraryTrees.current = tree
         tree.warmUp()
         Log.i(TAG, "arbre Auto installé")

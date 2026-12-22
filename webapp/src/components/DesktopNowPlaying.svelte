@@ -73,6 +73,7 @@
   import PartyButton from "./PartyButton.svelte";
   import RemoteButton from "./RemoteButton.svelte";
   import TimeEnd from "./TimeEnd.svelte";
+  import { wheelVolume } from "../lib/wheelvolume.js";
   import Icon from "./Icon.svelte";
   import FlowControls from "./FlowControls.svelte";
   import FlowUpNext from "./FlowUpNext.svelte";
@@ -475,7 +476,7 @@
       {/if}
 
       <div class="footer">
-        <div class="vol">
+        <div class="vol" use:wheelVolume>
           <button class="sm" on:click={() => player.toggleMute()} aria-label={$player.muted || $player.volume === 0 ? "Rétablir le son" : "Couper le son"}>
             <Icon name={$player.muted || $player.volume === 0 ? "mute" : "volume"} size={19} />
           </button>

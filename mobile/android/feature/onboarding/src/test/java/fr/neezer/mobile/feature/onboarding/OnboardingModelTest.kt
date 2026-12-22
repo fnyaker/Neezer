@@ -459,7 +459,7 @@ class OnboardingModelTest {
     @Test
     fun the_server_can_refuse_the_end_and_send_the_person_back_to_artists() = runTest {
         val service = FakeOnboardingService()
-        service.accountDoneError = IllegalStateException("Termine d'abord l'étape des artistes.")
+        service.accountDoneError = uniffi.nz_ffi.NzException.Conflict("artists_not_done")
         val model = model(service)
         model.start()
         runCurrent()
@@ -612,6 +612,28 @@ class OnboardingModelTest {
         advanceTimeBy(5_000)
         runCurrent()
         assertTrue(service.calls.none { it.startsWith("related") })
+    }
+
+    /** Only the core's own refusal ends an import: a lost request is asked again, whatever it says. */
+    @Test
+    fun a_lost_poll_never_ends_an_import() = runTest {
+        val service = FakeOnboardingService()
+        service.startedValue = uniffi.nz_ffi.StartedImport(
+            job = OnboardingFixtures.job(state = ImportState.READING),
+            options = OnboardingFixtures.options(),
+        )
+        service.jobStatus = OnboardingFixtures.finishedJob()
+        service.jobError = IllegalStateException("Le lien a expiré, dit le réseau")
+        val model = model(service)
+        model.start()
+        runCurrent()
+        model.gotoAccountForStart()
+        model.startImport("https://open.spotify.com/playlist/x")
+        advanceTimeBy(60_000L)
+        assertEquals(ImportState.READING, model.state.value.importJob!!.state)
+        service.jobError = null
+        advanceTimeBy(60_000L)
+        assertEquals(ImportState.DONE, model.state.value.importJob!!.state)
     }
 
     /**

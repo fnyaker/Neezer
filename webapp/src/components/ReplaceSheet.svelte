@@ -156,10 +156,17 @@
 
   // -- committing ------------------------------------------------------------
 
-  async function replaceWith(candidate) {
-    if (busy || !target) return;
-    busy = true;
-    if (await applyReplacement(target, candidate)) closeReplace();
+  // A swap belongs to the track it was asked for: the sheet can be closed, or
+  // opened on another track, while the answer travels. It is only touched when
+  // it still shows that track.
+  const shows = (t) => target === t;
+
+  async function replaceWith(candidate, t = target) {
+    if (!t || (busy && shows(t))) return;
+    if (shows(t)) busy = true;
+    const done = await applyReplacement(t, candidate);
+    if (!shows(t)) return;
+    if (done) closeReplace();
     else busy = false;
   }
 
@@ -168,20 +175,21 @@
   async function onFile(e) {
     const files = [...(e.target.files || [])];
     e.target.value = "";
-    if (!files.length || !target) return;
+    const t = target;
+    if (!files.length || !t) return;
     uploading = true;
     try {
       const r = await api.upload(files);
       const added = (r.imported || [])[0];
       if (!r.count || !added) {
-        toasts.push("Fichier refusé (format non géré ou quota atteint)", "error");
+        toasts.push(`« ${t.title} » : fichier refusé (format non géré ou quota atteint)`, "error");
         return;
       }
-      await replaceWith(added);
+      await replaceWith(added, t);
     } catch (e) {
-      toasts.push(`Import impossible : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
+      toasts.push(`« ${t.title} » : import impossible, ${failureCause(e) || "le serveur ne répond pas"}`, "error");
     } finally {
-      uploading = false;
+      if (shows(t)) uploading = false;
     }
   }
 
@@ -193,7 +201,8 @@
   let confirming = false;
 
   async function removeTrack() {
-    if (busy || !target) return;
+    const t = target;
+    if (busy || !t) return;
     if (!confirming) {
       confirming = true;
       return;
@@ -201,13 +210,15 @@
     busy = true;
     stopPreview();
     try {
-      const r = await api.deleteTrack(trackRef(target));
-      clearUnavailable(trackKey(target));
+      const r = await api.deleteTrack(trackRef(t));
+      clearUnavailable(trackKey(t));
       invalidatePlaylists();
       loadFavorites(true);
-      toasts.push(`« ${target.title} » retiré de la bibliothèque`);
-      confirming = false;
-      closeReplace();
+      toasts.push(`« ${t.title} » retiré de la bibliothèque`);
+      if (shows(t)) {
+        confirming = false;
+        closeReplace();
+      }
       if (r?.job) watchJob(r.job, "La suppression a échoué côté serveur");
     } catch (e) {
       // The one error worth spelling out: the track turned out to be playable.
@@ -217,6 +228,7 @@
           : `Suppression impossible : ${failureCause(e) || "le serveur ne répond pas"}`,
         "error"
       );
+      if (!shows(t)) return;
       busy = false;
       confirming = false;
     }

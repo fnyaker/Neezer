@@ -28,6 +28,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.designsystem.nzCount
 import uniffi.nz_ffi.RunningDownload
 import uniffi.nz_ffi.SetProgress
 
@@ -122,7 +123,7 @@ fun DownloadButton(
             modifier = modifier.semantics {
                 contentDescription = when {
                     progress != null -> "Téléchargement en cours, $progress"
-                    total > 0 -> "Téléchargement en cours, $done titre(s) sur $total"
+                    total > 0 -> "Téléchargement en cours, ${nzCount(done, "titre")} sur $total"
                     else -> "Téléchargement en file"
                 }
             },

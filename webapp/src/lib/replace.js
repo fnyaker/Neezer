@@ -6,7 +6,7 @@
 // path, so a swap made in one click is reported exactly like one made from the
 // sheet.
 import { get, writable } from "svelte/store";
-import { api } from "./api.js";
+import { api, failureCause } from "./api.js";
 import {
   toasts,
   clearUnavailable,
@@ -72,7 +72,7 @@ export function togglePreview(track) {
 
 /** Swap `target` for `candidate` everywhere. Resolves true once accepted. */
 export async function applyReplacement(target, candidate) {
-  stopPreview();
+  if (get(previewing) === trackKey(candidate)) stopPreview();
   try {
     const r = await api.replaceTrack(trackRef(target), trackRef(candidate));
     // The dead track is gone from your library, so drop its badge; the
@@ -88,7 +88,7 @@ export async function applyReplacement(target, candidate) {
     if (r?.job) watchJob(r.job);
     return true;
   } catch (e) {
-    toasts.push(e?.message || "Le remplacement a échoué", "error");
+    toasts.push(`« ${target.title} » n'a pas pu être remplacé : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
     return false;
   }
 }

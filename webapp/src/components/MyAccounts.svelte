@@ -688,8 +688,8 @@
     border-color: transparent;
   }
   .ghost-btn.danger {
-    color: #ff6b6b;
-    border-color: #ff6b6b;
+    color: var(--danger);
+    border-color: var(--danger);
   }
   .arl {
     display: flex;

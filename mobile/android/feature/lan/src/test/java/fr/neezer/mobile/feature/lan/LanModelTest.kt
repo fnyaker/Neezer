@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.lan
 
 import fr.neezer.mobile.bridge.ScreenState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -56,9 +57,11 @@ class LanModelTest {
         assertTrue(model.state.value.settings!!.enabled)
         assertEquals(listOf("subscribe", "devices", "friends", "start"), port.calls)
 
+        // Every visit reads the two lists again; the node is subscribed to once.
         model.start()
         runCurrent()
-        assertEquals(1, port.calls.count { it == "devices" })
+        assertEquals(2, port.calls.count { it == "devices" })
+        assertEquals(2, port.calls.count { it == "friends" })
         assertEquals(1, port.calls.count { it == "subscribe" })
     }
 
@@ -415,5 +418,116 @@ class LanModelTest {
         assertEquals(1, port.calls.count { it == "rotateKey" })
         assertEquals("n° 9f00d1e2", (model.state.value.server as ScreenState.Ready).data.rotated)
         assertEquals(false, model.state.value.confirmingRenew)
+    }
+
+    private fun LanModel.friends(): List<uniffi.nz_ffi.LanFriendFfi> =
+        (state.value.friends as ScreenState.Ready).data.sharesTo
+
+    /** G2: a second tap on the same row is sent too, in the order of the taps. */
+    @Test
+    fun two_quick_taps_on_a_friend_both_reach_the_server() = runTest {
+        val port = FakeLanPort()
+        val model = model(port)
+        val id = model.friends().first().userId
+        port.calls.clear()
+        port.writeGate = CompletableDeferred()
+        model.setFriendAll(id, true)
+        model.setFriendAll(id, false)
+        model.removeFriend(id)
+        runCurrent()
+        assertTrue("painted at once", model.friends().none { it.userId == id })
+        assertEquals("one at a time", 1, port.calls.size)
+        port.writeGate!!.complete(Unit)
+        runCurrent()
+        assertEquals(
+            listOf("setFriendScope:$id:true:null", "setFriendScope:$id:false:null", "removeFriend:$id"),
+            port.calls,
+        )
+        assertEquals(null, model.state.value.busy)
+    }
+
+    /** G2: both refused: the friend is back as the server has it, not as the first tap drew it. */
+    @Test
+    fun two_refused_taps_put_the_servers_row_back() = runTest {
+        val port = FakeLanPort()
+        val model = model(port)
+        val before = model.friends()
+        val id = before.first().userId
+        port.writeGate = CompletableDeferred()
+        port.failSetScope = IllegalStateException("non")
+        port.failRemoveFriend = IllegalStateException("non")
+        model.setFriendAll(id, !before.first().all)
+        model.removeFriend(id)
+        runCurrent()
+        port.writeGate!!.complete(Unit)
+        runCurrent()
+        assertEquals(before, model.friends())
+        assertEquals("non", model.state.value.notice)
+    }
+
+    /** G2: the server's switch, tapped twice: the last tap is the last request. */
+    @Test
+    fun the_server_switch_ends_where_it_was_left() = runTest {
+        val port = FakeLanPort().apply { admin = true }
+        val model = model(port)
+        port.writeGate = CompletableDeferred()
+        model.toggleServer()
+        model.toggleServer()
+        runCurrent()
+        port.writeGate!!.complete(Unit)
+        runCurrent()
+        assertEquals(
+            listOf("setServerEnabled:false", "setServerEnabled:true"),
+            port.calls.filter { it.startsWith("setServerEnabled") },
+        )
+        assertTrue((model.state.value.server as ScreenState.Ready).data.enabled)
+    }
+
+    /**
+     * G3: a visit reads again over what is drawn, and an answer made before a
+     * « Retirer » does not bring the friend back.
+     */
+    @Test
+    fun a_visit_reads_again_and_never_undoes_a_tap() = runTest {
+        val port = FakeLanPort()
+        val model = model(port)
+        val id = model.friends().first().userId
+        port.readGate = CompletableDeferred()
+        model.start()
+        runCurrent()
+        assertTrue("no blank frame", model.state.value.friends is ScreenState.Ready)
+        model.removeFriend(id)
+        runCurrent()
+        port.friendsValue = port.friendsValue.copy(
+            sharesTo = port.friendsValue.sharesTo.filterNot { it.userId == id },
+        )
+        port.readGate!!.complete(Unit)
+        runCurrent()
+        assertTrue(model.friends().none { it.userId == id })
+        assertEquals("first visit, second, and once more after the tap", 3, port.calls.count { it == "friends" })
+    }
+
+    /** G3: the model outlives the session: nothing of one account is drawn, or sent, as another. */
+    @Test
+    fun another_account_starts_blank() = runTest {
+        val port = FakeLanPort().apply { admin = true }
+        val model = model(port)
+        val id = model.friends().first().userId
+        port.writeGate = CompletableDeferred()
+        model.setFriendAll(id, true)
+        model.removeFriend(id)
+        runCurrent()
+
+        port.who = "nadia"
+        port.admin = false
+        port.failFriends = IllegalStateException("hors ligne")
+        model.start()
+        runCurrent()
+        assertTrue(model.state.value.friends is ScreenState.Failed)
+        assertEquals(null, model.state.value.server)
+        port.writeGate!!.complete(Unit)
+        runCurrent()
+        assertEquals(0, port.calls.count { it.startsWith("removeFriend") })
+        assertTrue(model.state.value.friends is ScreenState.Failed)
     }
 }

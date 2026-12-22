@@ -46,6 +46,10 @@ struct State {
     duration_ms: i64,
     chunk_ms: i64,
     audio: Vec<u8>,
+    /// Bytes each coming audio answer sends before the link drops (last first).
+    cuts: Vec<usize>,
+    /// A server (or a proxy) that answers a `Range` with the whole file.
+    ignores_range: bool,
     /// Answer the next N claims with `429` + `Retry-After: 1`.
     rate_limit_claims: u32,
     /// Answer the next N claims with `500`.
@@ -77,6 +81,8 @@ impl State {
             duration_ms: 1_800_000,
             chunk_ms: 600_000,
             audio: b"1800000\n".to_vec(),
+            cuts: Vec::new(),
+            ignores_range: false,
             rate_limit_claims: 0,
             fail_claims: 0,
             cancel_at_beat: None,
@@ -281,7 +287,27 @@ fn answer(
             );
         }
         let slice = &state.audio[from as usize..];
-        if from > 0 {
+        if let Some(sent) = state.cuts.pop() {
+            // The link drops: fewer bytes than the head announced.
+            let head = if from > 0 {
+                format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{total}",
+                    total - 1
+                )
+            } else {
+                "HTTP/1.1 200 OK".to_owned()
+            };
+            stream.write_all(
+                format!(
+                    "{head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    slice.len()
+                )
+                .as_bytes(),
+            )?;
+            stream.write_all(&slice[..sent])?;
+            return stream.flush();
+        }
+        if from > 0 && !state.ignores_range {
             return respond_bytes(
                 stream,
                 206,
@@ -295,7 +321,7 @@ fn answer(
                 ],
             );
         }
-        return respond_bytes(stream, 200, slice, &[("Accept-Ranges", "bytes")]);
+        return respond_bytes(stream, 200, &state.audio, &[("Accept-Ranges", "bytes")]);
     }
     if let Some(rest) = path.strip_prefix(&format!("/api/transcribe/worker/{}", state.episode)) {
         if leased != state.lease {
@@ -1247,6 +1273,93 @@ async fn a_partial_download_resumes_with_range() {
     assert_eq!(std::fs::read(&dest).expect("audio"), b"0123456789");
     assert_eq!(fake.state().ranges, ["bytes=5-"], "the request resumes");
     assert_eq!(fake.state().requests.len(), 1, "one request, not a restart");
+    std::fs::remove_dir_all(&directory).expect("clean up");
+}
+
+/// A link that drops twice in the middle costs the bytes it had not sent, not the
+/// file; one that never holds ends after the schedule's attempts; and a server
+/// that answers a resume with the whole file gets a file of its real length.
+#[tokio::test]
+async fn a_dropped_link_resumes_the_audio_where_it_stopped() {
+    let directory = scratch("dropped");
+    let state = Arc::new(Mutex::new(State::new()));
+    state.lock().expect("state").audio = b"0123456789".to_vec();
+    let fake = Fake::start(state);
+    let retry = Retry {
+        attempts: 3,
+        base: 0.01,
+        max: 0.02,
+        retry_after_cap: 0.02,
+    };
+    let token = Token::new("device-token").expect("token");
+    let client = Client::with_retry(&fake.base, token, retry).expect("client");
+    let dest = directory.join("audio");
+
+    fake.state().cuts = vec![3, 4];
+    let bytes = client
+        .download(EPISODE, "lease-token", &dest, || false)
+        .await
+        .expect("the third request ends it");
+    assert_eq!(bytes, 10);
+    assert_eq!(std::fs::read(&dest).expect("audio"), b"0123456789");
+    assert_eq!(fake.state().ranges, ["bytes=0-", "bytes=4-", "bytes=7-"]);
+
+    std::fs::remove_file(&dest).expect("again");
+    fake.state().ranges.clear();
+    fake.state().cuts = vec![1; 10];
+    let failure = client
+        .download(EPISODE, "lease-token", &dest, || false)
+        .await
+        .expect_err("a link that never holds");
+    assert_eq!(failure.code(), "audio_http", "{failure}");
+    assert_eq!(fake.state().ranges.len(), 3, "the schedule, no more");
+
+    std::fs::remove_file(&dest).expect("again");
+    {
+        let mut state = fake.state();
+        state.ranges.clear();
+        state.cuts = vec![4];
+        state.ignores_range = true;
+    }
+    let bytes = client
+        .download(EPISODE, "lease-token", &dest, || false)
+        .await
+        .expect("the whole file, from its start");
+    assert_eq!(bytes, 10, "the four first bytes are counted once");
+    assert_eq!(std::fs::read(&dest).expect("audio"), b"0123456789");
+    assert_eq!(fake.state().ranges, ["bytes=0-", "bytes=4-"]);
+    std::fs::remove_dir_all(&directory).expect("clean up");
+}
+
+/// A worker the app has paused (battery, music) asks the server for nothing, and
+/// takes the episode when the pause ends.
+#[tokio::test]
+async fn a_paused_machine_claims_nothing() {
+    let directory = scratch("paused-claim");
+    let state = Arc::new(Mutex::new(State::new()));
+    let fake = Fake::start(state);
+    let mut run = harness(&fake, &directory, Retry::default(), Duration::from_secs(5));
+    run.supervisor.poll = Duration::from_millis(20);
+    let halt = run.supervisor.halt.clone();
+    halt.pause(true);
+    let watched = run.sink.clone();
+    let claims = async {
+        let mut before = None;
+        let deadline = Instant::now() + FIXTURE_GUARD;
+        while Instant::now() < deadline && !watched.tags().contains(&"done".to_owned()) {
+            // « idle » is said after the first refusal to claim.
+            if before.is_none() && watched.tags().contains(&"idle".to_owned()) {
+                before = Some(fake.state().count("/claim"));
+                halt.pause(false);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        halt.stop();
+        before
+    };
+    let (_, before) = tokio::join!(run.supervisor.run_worker(None), claims);
+    assert_eq!(before, Some(0), "it claimed while paused");
+    assert!(run.sink.tags().contains(&"done".to_owned()));
     std::fs::remove_dir_all(&directory).expect("clean up");
 }
 

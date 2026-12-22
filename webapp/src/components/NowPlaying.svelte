@@ -43,10 +43,10 @@
   </header>
 
   {#if $current}
-    <div class="art">
-      <Cover src={$current.album?.cover} alt={$current.title} kind={$current.podcast ? "podcast" : "album"} fallbackId={trackRef($current)} eager />
-    </div>
     <div class="meta">
+      <div class="art">
+        <Cover src={$current.album?.cover} alt={$current.title} kind={$current.podcast ? "podcast" : "album"} fallbackId={trackRef($current)} eager />
+      </div>
       <div class="info">
         <button class="t" on:click={() => trackEntityRef($current, "album", $current.album) && go("/album/" + trackEntityRef($current, "album", $current.album))}>
           {$current.title}
@@ -82,7 +82,8 @@
 
 <style>
   .np {
-    --qh-x: 14px;
+    /* One left edge, 20 px: head, sleeve, tabs, counter and queue covers. */
+    --qh-x: 16px;
     background: var(--s1);
     border-left: 1px solid var(--ln);
     color: var(--tx);
@@ -125,15 +126,17 @@
     color: var(--tx);
     background: var(--s2);
   }
+  /* Beside the title, not over it: a 72 px box with 20 px of padding each side
+     drew a 32 px sleeve, smaller than the queue's own, on a line of its own. */
   .art {
-    width: 72px;
-    padding: 12px 20px 0;
+    flex: none;
+    width: 56px;
   }
   .meta {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 12px 20px 14px;
+    gap: 12px;
+    padding: 8px 20px 14px;
   }
   .info {
     min-width: 0;
@@ -143,6 +146,7 @@
     gap: 2px;
   }
   .t {
+    padding: 0;
     font-family: var(--font-display);
     font-weight: 700;
     font-size: 1.3rem;
@@ -185,7 +189,7 @@
   .tabs {
     display: flex;
     gap: 6px;
-    padding: 0 16px 6px;
+    padding: 0 20px 6px;
   }
   .tabs button {
     height: 32px;
@@ -205,7 +209,7 @@
   .body {
     flex: 1;
     overflow-y: auto;
-    padding: 8px 14px 18px;
+    padding: 8px 15px 18px;
     min-height: 0;
   }
   .queue {

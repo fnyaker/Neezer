@@ -251,7 +251,7 @@
     background: var(--bg-hover);
   }
   .icon.cut:hover {
-    color: #ffb4a8;
+    color: var(--danger);
   }
   .confirm {
     flex: none;
@@ -276,7 +276,7 @@
     border-radius: 999px;
     font-size: 0.8rem;
     font-weight: 700;
-    color: #ffb4a8;
+    color: var(--danger);
   }
   .danger:hover:not(:disabled) {
     background: rgba(255, 120, 100, 0.12);

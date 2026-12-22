@@ -67,10 +67,13 @@ use crate::hashing::Hashing;
 use crate::index::Index;
 use crate::peers::Peers;
 use crate::proto;
+use crate::scope::Scope;
 use crate::serve::{ServeLimits, Server};
 use crate::settings;
 use crate::store::{Store, StoredPeer};
-use crate::transport::{CLOSE_DUPLICATE, Endpoint, Identity, PeerConn, SharedTrust, TrustState};
+use crate::transport::{
+    CLOSE_DUPLICATE, Endpoint, Identity, Incoming, PeerConn, SharedTrust, TrustState,
+};
 use crate::types::{DevicePub, LanError, Relation, Source, Tolerance, Urgency};
 
 /// What the app gives `Lan` once, at login.
@@ -2355,6 +2358,16 @@ async fn accept_loop(endpoint: Arc<Endpoint>, internal: mpsc::UnboundedSender<In
 }
 
 /// Answers a peer's requests, within the scope authentication gave it.
+///
+/// A `Fetch` is answered in a task of its own: a body lasts as long as the peer
+/// takes to read it, and a download must never stand between the person's tap and
+/// its bytes (rule 1). Everything else (inventory, sets, covers) keeps ONE task,
+/// in the order it was asked. How much runs at once is bounded twice: the serve
+/// limits answer `Busy` beyond their four transfers, and QUIC refuses a 65th open
+/// request (`max_concurrent_bidi_streams`).
+///
+/// The tasks belong to this loop: aborting it, or the end of the connection, ends
+/// them all, and `Closed` is only said once none is left.
 async fn serve_loop(
     shared: Arc<Shared>,
     conn: PeerConn,
@@ -2369,7 +2382,19 @@ async fn serve_loop(
         .as_ref()
         .map(|hello| hello.name.clone())
         .unwrap_or_default();
+    let mut serving: JoinSet<()> = JoinSet::new();
+    let (ordered, mut asked) = mpsc::unbounded_channel();
+    {
+        let (shared, scope) = (Arc::clone(&shared), scope.clone());
+        serving.spawn(async move {
+            while let Some(incoming) = asked.recv().await {
+                serve_one(&shared, &scope, incoming, None).await;
+            }
+        });
+    }
     while let Some(incoming) = conn.next_incoming().await {
+        // The finished ones leave as new ones arrive, so the set never grows.
+        while serving.try_join_next().is_some() {}
         if !shared.settings_now().serve {
             // « Partager mes sons » is off: this device shares nothing, and it says
             // so with the answers of a node that HAS nothing — never a refusal that
@@ -2396,39 +2421,74 @@ async fn serve_loop(
             }
             continue;
         }
-        let transfer = match &incoming.request {
-            proto::Request::Fetch { track, urgency, .. } => {
-                Some(shared.begin_transfer(TransferView {
-                    track: track.clone(),
-                    title: String::new(),
-                    peer: peer_name.clone(),
-                    direction: Direction::Send,
-                    bytes: 0,
-                    total: 0,
-                    urgency: *urgency,
-                }))
+        let row = match &incoming.request {
+            proto::Request::Fetch { track, urgency, .. } => TransferView {
+                track: track.clone(),
+                title: String::new(),
+                peer: peer_name.clone(),
+                direction: Direction::Send,
+                bytes: 0,
+                total: 0,
+                urgency: *urgency,
+            },
+            _ => {
+                let _ = ordered.send(incoming);
+                continue;
             }
-            _ => None,
         };
-        match shared.server.handle(&scope, incoming).await {
-            Ok(bytes) => {
-                if let Some(id) = transfer {
-                    shared.end_transfer(id, bytes);
-                }
-            }
-            Err(error) => {
-                if let Some(id) = transfer {
-                    shared.end_transfer(id, 0);
-                }
-                debug!(%error, "LAN : un service a échoué");
-            }
-        }
+        let (shared, scope) = (Arc::clone(&shared), scope.clone());
+        serving.spawn(async move {
+            let transfer = Transfer::begin(&shared, row);
+            serve_one(&shared, &scope, incoming, Some(transfer)).await;
+        });
     }
+    serving.shutdown().await;
     let _ = internal.send(Internal::Closed {
         peer,
         connection,
         duplicate: closed_as_duplicate(&conn),
     });
+}
+
+/// One request, answered to its last byte.
+async fn serve_one(
+    shared: &Arc<Shared>,
+    scope: &Scope,
+    incoming: Incoming,
+    transfer: Option<Transfer>,
+) {
+    match shared.server.handle(scope, incoming).await {
+        Ok(bytes) => {
+            if let Some(mut transfer) = transfer {
+                transfer.bytes = bytes;
+            }
+        }
+        Err(error) => debug!(%error, "LAN : un service a échoué"),
+    }
+}
+
+/// A row of « en cours », there exactly as long as its transfer: a serve ended by
+/// its connection, or by the node going off, takes its row with it.
+struct Transfer {
+    shared: Arc<Shared>,
+    id: u64,
+    bytes: u64,
+}
+
+impl Transfer {
+    fn begin(shared: &Arc<Shared>, row: TransferView) -> Transfer {
+        Transfer {
+            shared: Arc::clone(shared),
+            id: shared.begin_transfer(row),
+            bytes: 0,
+        }
+    }
+}
+
+impl Drop for Transfer {
+    fn drop(&mut self) {
+        self.shared.end_transfer(self.id, self.bytes);
+    }
 }
 
 /// Whether this connection ended because the transport COLLAPSED a duplicate pair.

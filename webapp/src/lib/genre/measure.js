@@ -14,6 +14,7 @@
 // its 16 threads — past it the fetch is refused and waits).
 
 import { api } from "../api.js";
+import { createWorkerJobs } from "../workerjobs.js";
 
 const SAMPLE_RATE = 48000;
 // Opus at 128k keeps the whole band the analyser reads (the piep's 1.4-5 kHz,
@@ -39,40 +40,23 @@ export function measureParallelism() {
 
 // One worker per track in flight, each with at most one job: the callers bound
 // how many there are (measureParallelism), so the pool never outgrows them.
-const pool = []; // { worker, job: { id, resolve, reject } | null }
-let seq = 0;
+const pool = [];
 
-function idleSlot() {
-  let slot = pool.find((s) => !s.job);
-  if (slot) return slot;
-  slot = { worker: new Worker(new URL("./measure.worker.js", import.meta.url), { type: "module" }), job: null };
-  slot.worker.onmessage = (ev) => {
-    const msg = ev.data || {};
-    const job = slot.job;
-    if (!job || job.id !== msg.id) return;
-    slot.job = null;
-    if (msg.type === "done") job.resolve(msg.summary);
-    else job.reject(new Error(msg.message || "measurement failed"));
-  };
-  slot.worker.onerror = (ev) => {
-    const job = slot.job;
-    slot.job = null;
-    slot.worker.terminate();
-    const i = pool.indexOf(slot);
-    if (i >= 0) pool.splice(i, 1);
-    if (job) job.reject(new Error(ev.message || "measurement worker failed"));
-  };
-  pool.push(slot);
-  return slot;
+function idleLane() {
+  let lane = pool.find((l) => !l.busy());
+  if (!lane) {
+    lane = createWorkerJobs(() => new Worker(new URL("./measure.worker.js", import.meta.url), { type: "module" }), {
+      read: (msg) => (msg.type === "done" ? { value: msg.summary } : { error: msg.message || "measurement failed" }),
+      lost: "measurement worker failed",
+    });
+    pool.push(lane);
+  }
+  return lane;
 }
 
 /** Drop the workers (the studio calls this when it unmounts). */
 export function releaseMeasurer() {
-  for (const slot of pool.splice(0)) {
-    slot.worker.terminate();
-    if (slot.job) slot.job.reject(new Error("cancelled"));
-    slot.job = null;
-  }
+  for (const lane of pool.splice(0)) lane.release();
 }
 
 async function fetchAudio(id, quality, signal) {
@@ -215,15 +199,10 @@ export async function measureTrack(id, bpm, signal, opts = {}) {
     for (let i = 0; i < n; i++) mono[i] += data[i] / channels;
   }
   if (signal?.aborted) throw new Error("cancelled");
-  const slot = idleSlot();
-  const jobId = ++seq;
-  const summary = await new Promise((resolve, reject) => {
-    slot.job = { id: jobId, resolve, reject };
-    slot.worker.postMessage(
-      { type: "measure", id: jobId, pcm: mono.buffer, sampleRate: audio.sampleRate, bpm: +bpm || 0 },
-      [mono.buffer]
-    );
-  });
+  const summary = await idleLane().run(
+    { type: "measure", pcm: mono.buffer, sampleRate: audio.sampleRate, bpm: +bpm || 0 },
+    [mono.buffer]
+  );
   if (summary) await api.analysisLive(id, summary);
   else remember(key, NOTHING);
   return summary;

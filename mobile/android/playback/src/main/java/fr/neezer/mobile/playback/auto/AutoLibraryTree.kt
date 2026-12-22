@@ -33,6 +33,8 @@ class AutoLibraryTree(
     private val onChanged: (parent: String, count: Int) -> Unit,
     private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Who is signed in: the rows kept in memory are one person's. */
+    private val account: () -> String? = { null },
 ) : LibraryTree {
     /**
      * What the device holds, per node, already as Media3 objects: a browse of
@@ -40,15 +42,7 @@ class AutoLibraryTree(
      * of a hundred rows per node (Rust caps a node at `MAX_CHILDREN`), so its
      * counted size stays around a hundred kilobytes for the whole tree.
      */
-    private val warm = java.util.concurrent.ConcurrentHashMap<String, List<MediaItem>>()
-
-    /** When each node was last read behind a paint (this process): see [AutoRefresh]. */
-    private val readAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
-
-    /** The nodes a read is already in flight for: one request, never a storm. */
-    private val loading = java.util.Collections.newSetFromMap(
-        java.util.concurrent.ConcurrentHashMap<String, Boolean>(),
-    )
+    private val warm = AutoCopies<MediaItem>(account)
 
     override fun root(): MediaItem = AutoItems.root()
 
@@ -79,7 +73,7 @@ class AutoLibraryTree(
         if (parent != null) {
             painted(parent).firstOrNull { it.mediaId == mediaId }?.let { return it }
         }
-        for (rows in warm.values) {
+        for (rows in warm.all()) {
             rows.firstOrNull { it.mediaId == mediaId }?.let { return it }
         }
         return null
@@ -101,7 +95,7 @@ class AutoLibraryTree(
             // A copy held for the whole life of the process never saw the 15 minute
             // rule (audit MOBILEKT09-14): the read behind the paint replaces it when
             // the device's copy is older than the beat below.
-            if (AutoRefresh.due(readAt[parent], clock())) refresh(parent)
+            if (warm.due(parent, clock())) refresh(parent)
             return it
         }
         val copy =
@@ -113,11 +107,11 @@ class AutoLibraryTree(
                 Log.i(TAG, "copie $parent : ${nzErrorText(error)}")
                 emptyList()
             }
-        if (copy.isNotEmpty()) warm[parent] = copy
+        if (copy.isNotEmpty()) warm.put(parent, copy)
         // A disk copy is painted at once AND checked behind the paint; a cold node
         // is one `Prefetch` request away (rule 3's "never a spinner" becomes "never
         // an empty list without a cause").
-        if (AutoRefresh.due(readAt[parent], clock())) refresh(parent)
+        if (warm.due(parent, clock())) refresh(parent)
         return copy
     }
 
@@ -127,14 +121,11 @@ class AutoLibraryTree(
      * costs nothing at all — MB25's measured acceptance.
      */
     private fun refresh(parent: String) {
-        if (!loading.add(parent)) return
-        readAt[parent] = clock()
+        val read = warm.leave(parent, clock()) ?: return
         scope.launch {
             try {
                 val fresh = screens.autoChildren(parent).map(AutoItems::mediaItem)
-                val before = warm[parent]
-                if (fresh == before) return@launch
-                if (fresh.isEmpty()) warm.remove(parent) else warm[parent] = fresh
+                if (!read.landed(fresh)) return@launch
                 // The browser paints what it has; this is how it learns that the
                 // node has more (MB3c's `LibraryTree` contract).
                 onChanged(parent, fresh.size)
@@ -144,7 +135,7 @@ class AutoLibraryTree(
                 // provider is never a verdict).
                 Log.i(TAG, "nœud $parent : ${nzErrorText(error)}")
             } finally {
-                loading.remove(parent)
+                read.over()
             }
         }
     }

@@ -280,6 +280,7 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<Strin
     } else {
         ""
     };
+    crate::core::gate::pass(stream, &method, &route);
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{wait}Content-Length: {}\r\nConnection: close\r\n\r\n",
         answer.len()
@@ -398,7 +399,7 @@ fn episode_answer(method: &str, route: &str, query: &str, body: &str) -> (u16, V
     (404, br#"{"error":"not found"}"#.to_vec())
 }
 
-fn show_answer(method: &str, route: &str, path: &str, _body: &str) -> (u16, Vec<u8>) {
+fn show_answer(method: &str, route: &str, path: &str, body: &str) -> (u16, Vec<u8>) {
     // `transcribe.py#show_transcript_seasons`: two seasons, one with nothing
     // ready, and one the server names without a key (it cannot be asked for).
     if route.ends_with("/transcripts/seasons") {
@@ -419,7 +420,7 @@ fn show_answer(method: &str, route: &str, path: &str, _body: &str) -> (u16, Vec<
         return (200, transcript_search_body(path).into_bytes());
     }
     if route.ends_with("/auto_archive") {
-        return (200, auto_archive_body().into_bytes());
+        return (200, auto_archive_body(!body.contains("false")).into_bytes());
     }
     if route.ends_with("/markers") {
         return (200, show_markers_body().into_bytes());
@@ -522,11 +523,11 @@ fn search_body() -> String {
         .to_owned()
 }
 
-fn auto_archive_body() -> String {
+fn auto_archive_body(on: bool) -> String {
     format!(
         r#"{{"id":"{BIG_SHOW}","deezer_id":"9400001","title":"Les Histoires",
             "description":"","cover":null,"subscribed":true,"local":false,"status":"ok",
-            "episode_count":{BIG_SHOW_EPISODES},"archived_count":9,"auto_archive":true,
+            "episode_count":{BIG_SHOW_EPISODES},"archived_count":9,"auto_archive":{on},
             "auto_transcribe":false,"transcribe_language":"auto","queued":17}}"#
     )
 }

@@ -1050,3 +1050,76 @@ async fn an_upload_forgets_the_kept_local_files() {
         "the copy without the new file must not be painted"
     );
 }
+
+/// F7: the library opens on a slow link, the person makes a folder over the
+/// copy, and the list the server answered BEFORE it lands after it. The folder
+/// stays in memory, on the disk and in what the reader hears; ONE read follows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_read_in_flight_never_takes_a_new_folder_back() {
+    // Cold process with a copy on disk (`false`), then a list in memory (`true`).
+    for warm in [false, true] {
+        let (server, dir, core) = configured().await;
+        core.library_playlists().await.expect("the first read");
+        let core = if warm {
+            core.invalidate_playlists();
+            std::sync::Arc::new(core)
+        } else {
+            drop(core);
+            let core = dir.core();
+            core.login("bench", "Bench1").await.expect("a session");
+            std::sync::Arc::new(core)
+        };
+        server.forget();
+        let mut first = crate::core::gate::hold(&server.base(), "GET /api/me/playlists");
+        let reading = tokio::spawn({
+            let core = std::sync::Arc::clone(&core);
+            async move { core.library_playlists().await }
+        });
+        first.arrived().await;
+        core.create_folder("Nuit").await.expect("created");
+        let has = |tree: &LibraryTree| tree.folders.iter().any(|folder| folder.title == "Nuit");
+        let mut second = crate::core::gate::hold(&server.base(), "GET /api/me/playlists");
+        first.release();
+        let heard = reading.await.expect("no panic").expect("the tree");
+        assert!(has(&heard), "warm={warm}: what the screen paints");
+        assert!(
+            core.cached_library_playlists().is_some_and(|t| has(&t)),
+            "warm={warm}: the memory"
+        );
+        let body = store::read(&core, store::PLAYLISTS, "").expect("the copy");
+        assert!(body.contains("Nuit"), "warm={warm}: the disk");
+        // The dropped answer is owed: one read, of a server that knows the folder.
+        second.arrived().await;
+        assert_eq!(
+            server
+                .routes()
+                .iter()
+                .filter(|route| *route == "GET /api/me/playlists")
+                .count(),
+            2,
+            "warm={warm}"
+        );
+        second.release();
+        core.playlists_settled().await;
+    }
+}
+
+/// The same for « Je n'aime pas »: a title taken back while the list flies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dislikes_read_in_flight_never_brings_a_title_back() {
+    let (server, _dir, core) = configured().await;
+    let core = std::sync::Arc::new(core);
+    let rows = core.dislikes().await.expect("the list");
+    let gone = rows[0].id.clone();
+    let mut held = crate::core::gate::hold(&server.base(), "GET /api/me/dislikes");
+    let reading = tokio::spawn({
+        let core = std::sync::Arc::clone(&core);
+        async move { core.dislikes().await }
+    });
+    held.arrived().await;
+    core.remove_dislike(&gone).await.expect("removed");
+    server.forget();
+    held.release();
+    reading.await.expect("no panic").expect("the list");
+    assert_eq!(server.routes(), ["GET /api/me/dislikes"], "asked once more");
+}

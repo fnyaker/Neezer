@@ -100,6 +100,14 @@ struct Bucket {
     at: Instant,
 }
 
+impl Bucket {
+    /// What the bucket holds at `now`, filled at `cap` since it was last read.
+    fn refilled(&self, cap: u64, now: Instant) -> f64 {
+        let since = now.duration_since(self.at).as_secs_f64();
+        (self.tokens + since * cap as f64).min(BULK_BURST_BYTES)
+    }
+}
+
 /// The gates of the three lanes, plus the Bulk token bucket.
 pub struct Gates {
     state: Mutex<State>,
@@ -211,11 +219,24 @@ impl Gates {
     }
 
     /// Cap what a Bulk download may read, in bytes per second (`None`: no cap).
+    ///
+    /// Only the FIRST cap grants the burst. The meter of the playing stream sets
+    /// a new one every 250 ms, and a full bucket each time was 256 kB/s given on
+    /// top of any cap.
     pub fn set_bulk_cap(&self, bytes_per_s: Option<u64>) {
         let mut bucket = self.bucket();
+        let now = Instant::now();
+        bucket.tokens = match bucket.cap_bytes_per_s {
+            Some(cap) => bucket.refilled(cap, now),
+            None => BULK_BURST_BYTES,
+        };
+        bucket.at = now;
         bucket.cap_bytes_per_s = bytes_per_s.filter(|rate| *rate > 0);
-        bucket.at = Instant::now();
-        bucket.tokens = BULK_BURST_BYTES;
+    }
+
+    /// The Bulk cap in force, in bytes per second.
+    pub fn bulk_cap(&self) -> Option<u64> {
+        self.bucket().cap_bytes_per_s
     }
 
     /// Wait until `bytes` more may be read at the Bulk cap (a no-op when there
@@ -232,9 +253,7 @@ impl Gates {
                     return;
                 };
                 let now = Instant::now();
-                bucket.tokens = (bucket.tokens
-                    + now.duration_since(bucket.at).as_secs_f64() * cap as f64)
-                    .min(BULK_BURST_BYTES);
+                bucket.tokens = bucket.refilled(cap, now);
                 bucket.at = now;
                 if bucket.tokens >= need.min(BULK_BURST_BYTES) {
                     // A chunk larger than the burst is paid in full: the bucket
@@ -375,6 +394,36 @@ mod tests {
             spent,
             Duration::from_millis(1_500),
             "256 kB at 128 kB/s: three 500 ms waits after the burst"
+        );
+    }
+
+    /// The meter sets the cap again every 250 ms while a track streams: what a
+    /// download reads is still the burst plus the cap, not a burst per setting.
+    #[tokio::test(start_paused = true)]
+    async fn a_cap_set_again_and_again_grants_one_burst() {
+        let gates = Gates::new();
+        let mut read = 0u64;
+        let read_on = async {
+            loop {
+                gates.throttle(16 * 1024).await;
+                read += 16 * 1024;
+            }
+        };
+        let meter = async {
+            for _ in 0..16 {
+                gates.set_bulk_cap(Some(128 * 1024));
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = meter => {}
+            () = read_on => {}
+        }
+        assert!(
+            (448 * 1024..=(64 + 4 * 128) * 1024).contains(&read),
+            "four seconds at 128 kB/s and one burst, not {} kB",
+            read / 1024
         );
     }
 

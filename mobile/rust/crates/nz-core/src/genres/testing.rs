@@ -788,6 +788,7 @@ fn serve(
         ),
         None => answer_for(&method, &path, &route, &body, state, vectors),
     };
+    crate::core::gate::pass(stream, &method, &route);
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
          Connection: close\r\n\r\n",

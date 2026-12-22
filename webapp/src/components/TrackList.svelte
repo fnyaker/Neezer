@@ -158,7 +158,7 @@
   }
 </script>
 
-<div class="tl">
+<div class="tl" class:flush={over && !headers}>
   {#if headers}
     <div class="heads" class:noalbum={!showAlbum} class:over aria-hidden="true">
       {#if !over}<span class="h-num">#</span>{/if}
@@ -199,9 +199,14 @@
   .tl {
     container: tracklist / inline-size;
   }
+  /* No number and no heading over it: the covers stand under the section's own
+     title, and only the row's hover ground reaches past it. */
+  .tl.flush {
+    margin-inline: -8px;
+  }
   .heads {
     display: grid;
-    grid-template-columns: 36px minmax(0, 1fr) minmax(0, 0.8fr) 64px 76px 56px;
+    grid-template-columns: var(--track-play-col) minmax(0, 1fr) minmax(0, 0.8fr) 64px var(--track-acts-col) 56px;
     align-items: center;
     gap: 12px;
     padding: 0 8px 8px;
@@ -209,13 +214,13 @@
     margin-bottom: 4px;
   }
   .heads.noalbum {
-    grid-template-columns: 36px minmax(0, 1fr) 64px 76px 56px;
+    grid-template-columns: var(--track-play-col) minmax(0, 1fr) 64px var(--track-acts-col) 56px;
   }
   .heads.over {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) 64px 76px 56px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) 64px var(--track-acts-col) 56px;
   }
   .heads.over.noalbum {
-    grid-template-columns: minmax(0, 1fr) 64px 76px 56px;
+    grid-template-columns: minmax(0, 1fr) 64px var(--track-acts-col) 56px;
   }
   .heads span {
     font-family: var(--font-mono);
@@ -231,15 +236,20 @@
   .h-dur {
     text-align: right;
   }
+  /* Over what it names: the numbers and the quality badges are centred. */
+  .heads .h-num,
+  .heads .h-q {
+    text-align: center;
+  }
   @media (max-width: 640px) {
     .heads,
     .heads.noalbum {
-      grid-template-columns: 36px minmax(0, 1fr) 68px;
+      grid-template-columns: var(--track-play-col) minmax(0, 1fr) var(--track-acts-col);
       gap: 8px;
     }
     .heads.over,
     .heads.over.noalbum {
-      grid-template-columns: minmax(0, 1fr) 68px;
+      grid-template-columns: minmax(0, 1fr) var(--track-acts-col);
     }
     .h-alb,
     .h-q,
@@ -250,12 +260,12 @@
   @container tracklist (max-width: 520px) {
     .heads,
     .heads.noalbum {
-      grid-template-columns: 36px minmax(0, 1fr) 68px;
+      grid-template-columns: var(--track-play-col) minmax(0, 1fr) var(--track-acts-col);
       gap: 8px;
     }
     .heads.over,
     .heads.over.noalbum {
-      grid-template-columns: minmax(0, 1fr) 68px;
+      grid-template-columns: minmax(0, 1fr) var(--track-acts-col);
     }
     .h-alb,
     .h-q,

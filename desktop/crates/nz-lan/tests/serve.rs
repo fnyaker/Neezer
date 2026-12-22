@@ -855,6 +855,79 @@ async fn a_bulk_serve_waits_while_a_user_request_is_in_flight() {
     assert_eq!(server.counts(), (0, 0, 0), "the bulk slot comes back");
 }
 
+/// A capped `Bulk` serve sends its WHOLE file, and pays each byte once.
+///
+/// In virtual time, so the wait is a count of bytes: 1 MiB at 128 KiB/s is the
+/// 64 KiB burst plus 7.5 s. The serve used to pay again when its wait ended (it
+/// never sent a second chunk), and again after a file read that was not ready.
+#[tokio::test(start_paused = true)]
+async fn a_capped_bulk_serve_sends_every_byte_and_pays_each_once() {
+    let fixture = Fixture::new("bulk-paced");
+    let bytes: Vec<u8> = (0..1024 * 1024u32).map(|at| (at % 251) as u8).collect();
+    fixture.download("bulk", nz_model::Quality::Flac, &bytes);
+    let index = fixture.index();
+    index.refresh();
+    let gates = Arc::new(nz_api::lanes::Gates::new());
+    let server = Server::new(index, Arc::clone(&gates), ServeLimits::default());
+    let request = fetch("bulk", WireQuality::Flac, 0, None, Urgency::Bulk);
+    let mut answer = server.answer(&Scope::Own, &request).await;
+    let mut body = answer.body.take().expect("body");
+
+    gates.set_bulk_cap(Some(128 * 1024));
+    let started = tokio::time::Instant::now();
+    let sent = tokio::time::timeout(Duration::from_secs(60), read_all(&mut body))
+        .await
+        .expect("a capped serve ends");
+    assert!(sent == bytes, "the file, whole: {} bytes", sent.len());
+    let paid = started.elapsed().as_secs_f64() * 128.0 + 64.0;
+    assert!(
+        (1024.0..1034.0).contains(&paid),
+        "1024 KiB sent, {paid} KiB paid"
+    );
+}
+
+/// A download is silent while a tapped track is being read, fits in the gaps of a
+/// player that is ahead, and goes at full speed once the tap is served.
+#[tokio::test(start_paused = true)]
+async fn a_bulk_serve_is_silent_while_a_tap_is_read() {
+    use tokio::io::AsyncReadExt as _;
+    let fixture = Fixture::new("bulk-silent");
+    let bytes = vec![7u8; 1024 * 1024];
+    fixture.download("bulk", nz_model::Quality::Flac, &bytes);
+    fixture.download("tap", nz_model::Quality::Flac, &bytes);
+    let index = fixture.index();
+    index.refresh();
+    let gates = Arc::new(nz_api::lanes::Gates::new());
+    let server = Server::new(index, gates, ServeLimits::default());
+    let ask = |track: &str, urgency| fetch(track, WireQuality::Flac, 0, None, urgency);
+    let mut play = server.answer(&Scope::Own, &ask("tap", Urgency::Play)).await;
+    let mut bulk = server
+        .answer(&Scope::Own, &ask("bulk", Urgency::Bulk))
+        .await;
+    let mut tapped = play.body.take().expect("body");
+    let mut download = bulk.body.take().expect("body");
+    let mut chunk = vec![0u8; 64 * 1024];
+
+    // The burst: a chunk every 10 ms. The download gets nothing in between.
+    for _ in 0..8 {
+        tapped.read_exact(&mut chunk).await.expect("the tap");
+        let early =
+            tokio::time::timeout(Duration::from_millis(10), download.read_exact(&mut chunk)).await;
+        assert!(early.is_err(), "a download read beside a tap's burst");
+    }
+    // The player is ahead and asks for nothing: the download goes on.
+    download.read_exact(&mut chunk).await.expect("in the gap");
+    // The tap is over: nothing to wait for.
+    tapped.read_exact(&mut chunk).await.expect("the tap");
+    drop(tapped);
+    drop(play);
+    let started = tokio::time::Instant::now();
+    let rest = read_all(&mut download).await;
+    assert_eq!(rest.len(), 15 * 64 * 1024);
+    assert!(started.elapsed() < Duration::from_millis(100));
+    drop(bulk);
+}
+
 /// A `Play` serve never waits for the bulk lane: the tapped track is the whole
 /// point of rule 1.
 #[tokio::test]

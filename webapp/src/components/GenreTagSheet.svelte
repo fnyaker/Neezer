@@ -115,24 +115,27 @@
   onDestroy(teardown);
 
   async function apply(tag) {
-    if (busy || !track) return;
+    const t = track;
+    if (busy || !t) return;
+    // The sheet may show another track (or none) once the answer lands.
+    const shows = () => track === t;
     busy = tag?.id || -1;
     // A track's genre is exactly what the analysis serves, so ask the server
     // for the verdict it now holds rather than guessing the shape here: the
     // archetype, the label and the source all come from the same place the
     // player would have read them from anyway.
     try {
-      await api.genreLabel(trackRef(track), tag ? tag.id : null);
-      currentTagId = tag ? tag.id : null;
+      await api.genreLabel(trackRef(t), tag ? tag.id : null);
+      if (shows()) currentTagId = tag ? tag.id : null;
       if (tag) noteRecent(tag.id);
       toasts.push(
-        tag ? `« ${track.title} » étiqueté ${tag.name}` : "Étiquette retirée"
+        tag ? `« ${t.title} » étiqueté ${tag.name}` : "Étiquette retirée"
       );
-      await refreshVerdict(track);
-      closeGenreTag();
+      await refreshVerdict(t);
+      if (shows()) closeGenreTag();
     } catch (e) {
       toasts.push(e?.message || "Étiquetage impossible", "error");
-      busy = 0;
+      if (shows()) busy = 0;
     }
   }
 

@@ -423,6 +423,17 @@
 </section>
 
 <style>
+  .tree {
+    padding: 20px;
+  }
+  @media (max-width: 640px) {
+    .tree {
+      padding: 16px 14px;
+    }
+  }
+  .head h2 {
+    margin: 0;
+  }
   .head {
     display: flex;
     flex-wrap: wrap;

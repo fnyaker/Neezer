@@ -393,15 +393,26 @@ function applyState(st, ack) {
   if (pending.seq > ack && Date.now() - pending.at < ACK_WAIT_MS) return;
   pending = { seq: 0, at: 0 };
   anchor = { p: st.p || 0, t: st.t || serverNow(), playing: !!st.playing, duration: st.duration || 0 };
-  const q = qv === st.qv ? queue : get(player).queue;
+  let q = queue;
+  let index = st.index;
+  if (qv !== st.qv) {
+    // That queue did not load. The rows on screen stay while they still name the
+    // playing title; otherwise the title shows alone, or its index would mark a
+    // row of the previous queue as playing.
+    q = get(player).queue;
+    if (st.track && trackKey(q[index]) !== trackKey(st.track)) {
+      q = [st.track];
+      index = Math.min(index, 0);
+    }
+  }
   player.update((s) => {
     const was = s.queue[s.index];
-    const now = q[st.index];
+    const now = q[index];
     const changed = trackKey(was) !== trackKey(now);
     return {
       ...s,
       queue: q,
-      index: st.index,
+      index,
       playing: !!st.playing,
       currentTime: position(),
       duration: st.duration || (now && now.duration) || 0,

@@ -28,7 +28,7 @@ class ImportModelTest {
         val done = PlaylistFixtures.importDone()
         val saving = done.copy(state = "saving", running = true, items = emptyList(), playlistId = null)
         service.importSaveAnswer = saving
-        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) { toasts += it }
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined, toast = { toasts += it })
         model.onLink("https://open.spotify.com/playlist/abc")
         model.submit()
         advanceUntilIdle()
@@ -57,13 +57,13 @@ class ImportModelTest {
         val service = FakePlaylistService()
         fun starts() = service.calls.count { it == "importStart" }
         val link = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
-        val pasted = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        val pasted = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined, toast = {})
         pasted.onLink(link)
         pasted.submit() // the button, pressed out of habit
         advanceUntilIdle()
         assertEquals(1, starts())
 
-        val typed = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        val typed = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined, toast = {})
         for (n in 1..link.length) typed.onLink(link.take(n))
         typed.onLink("https://example.org/playlist/1")
         advanceUntilIdle()
@@ -98,7 +98,7 @@ class ImportModelTest {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val service = FakePlaylistService()
         val toasts = mutableListOf<String>()
-        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) { toasts += it }
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined, toast = { toasts += it })
         model.onLink("https://open.spotify.com/playlist/abc")
         model.submit()
         advanceUntilIdle()
@@ -134,7 +134,7 @@ class ImportModelTest {
         val service = FakePlaylistService()
         service.importStatus = running()
         repeat(6) { service.importStatusFailures.add(RuntimeException("hors ligne")) }
-        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined, toast = {})
         model.onLink("https://open.spotify.com/playlist/abc")
         model.submit()
         runCurrent()
@@ -172,7 +172,7 @@ class ImportModelTest {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val service = FakePlaylistService()
         service.importStatus = running()
-        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined, toast = {})
         model.setVisible(true)
         model.onLink("https://open.spotify.com/playlist/abc")
         model.submit()
@@ -200,7 +200,7 @@ class ImportModelTest {
         val service = FakePlaylistService()
         service.importStatus = running()
         repeat(3) { service.importStatusFailures.add(RuntimeException("hors ligne")) }
-        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined, toast = {})
         model.onLink("https://open.spotify.com/playlist/abc")
         model.submit()
         runCurrent()
@@ -225,7 +225,7 @@ class ImportModelTest {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val service = FakePlaylistService()
         service.importStatusFailures.add(NzException.Server(404u, "introuvable"))
-        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined, toast = {})
         model.onLink("https://open.spotify.com/playlist/abc")
         model.submit()
         runCurrent()
@@ -233,6 +233,25 @@ class ImportModelTest {
         assertEquals(1, service.polls())
         assertNull(model.state.value.job)
         assertEquals("Cet import a expiré : relancez-le.", model.state.value.failure)
+        scope.cancel()
+    }
+
+    /** G12: a link cleared while it is sent never comes back over the empty screen. */
+    @Test
+    fun a_cleared_link_never_comes_back() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val service = FakePlaylistService()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.importStartGate = gate
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined, toast = {})
+        model.onLink("https://open.spotify.com/playlist/abc")
+        model.submit()
+        testScheduler.runCurrent()
+        model.clear()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(ImportModel.State(), model.state.value)
+        assertEquals(0, service.calls.count { it == "importStatus" })
         scope.cancel()
     }
 }

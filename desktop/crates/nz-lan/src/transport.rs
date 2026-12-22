@@ -50,7 +50,7 @@ use crate::keys::DeviceKey;
 use crate::proto;
 use crate::scope::Scope;
 use crate::socket::LanSocket;
-use crate::types::{DevicePub, Kid, LanError, Relation, Subject};
+use crate::types::{DevicePub, Kid, LanError, Relation, Subject, Urgency};
 
 /// The ALPN both peers must offer and accept.
 ///
@@ -940,6 +940,15 @@ pub struct Incoming {
 }
 
 impl Incoming {
+    /// Ends when the peer stops wanting this answer (it dropped its side of the
+    /// stream, or the connection went).
+    pub(crate) fn abandoned(&self) -> impl Future<Output = ()> + Send + 'static {
+        let stopped = self.send.stopped();
+        async move {
+            let _ = stopped.await;
+        }
+    }
+
     /// Answers this request: the head frame, then `body` until its end. Answers
     /// the number of body bytes written.
     ///
@@ -952,6 +961,17 @@ impl Incoming {
         head: proto::Response,
         body: Option<Box<dyn AsyncRead + Unpin + Send>>,
     ) -> Result<u64, LanError> {
+        // The answers of one connection share its link: QUIC sends the higher
+        // priority first, so a tapped track's bytes leave before a prefetch's,
+        // and a download's last (rule 1). Nothing goes above the default, where
+        // the control stream lives.
+        if let proto::Request::Fetch { urgency, .. } = &self.request {
+            let _ = self.send.set_priority(match urgency {
+                Urgency::Play => 0,
+                Urgency::Prefetch => -1,
+                Urgency::Bulk => -2,
+            });
+        }
         codec::write_frame(&mut self.send, &head).await?;
         let announced = match &head {
             proto::Response::Cover { len, .. } => Some(u64::from(*len)),

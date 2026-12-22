@@ -39,6 +39,8 @@ class PartyGuestModel(
     private val trimDebounceMs: Long = 350,
     /** The French sentence for a failure (`NzErrors.text` in the app). */
     private val errorText: (Throwable) -> String = { NzErrors.text(it) },
+    /** Where a write runs: it must end even if the screen is gone (the app passes `NzWrites.scope`). */
+    private val writes: CoroutineScope = scope,
 ) {
     data class State(
         val phase: PartyPhase = PartyPhase.IDLE,
@@ -200,7 +202,7 @@ class PartyGuestModel(
 
     /** « Quitter »: the seat goes, the screen says so, the sound stops. */
     fun leave() {
-        scope.launch {
+        writes.launch {
             try {
                 service.leave()
             } catch (_: Exception) {

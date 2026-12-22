@@ -32,6 +32,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import uniffi.nz_ffi.TrackRow
 
 /**
@@ -427,8 +429,9 @@ class CarModeService : Service(), CarHost {
 
     private var carPlayer: CarPlayer? = null
     @Volatile private var lastState: CarNow? = null
-    /** The heart the person just tapped, until the core's own answer agrees. */
-    @Volatile private var favouriteOverride: Pair<String, Boolean>? = null
+    private val heart = CarHeart()
+    /** Two taps in a row are two flips, in their order. */
+    private val heartLane = Mutex()
     /** The catalogue and heart reads run off the main thread, one at a time. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -1030,10 +1033,7 @@ class CarModeService : Service(), CarHost {
         followSleeve(lastState?.cover)
         // A different title means the heart the person tapped belongs to the
         // previous one: drop it rather than paint it on the new row.
-        val key = nowKey()
-        if (favouriteOverride != null && favouriteOverride?.first != key) {
-            favouriteOverride = null
-        }
+        heart.follow(nowKey())
         if (overlayAttached) renderOverlay()
         updateNotification()
     }
@@ -1232,10 +1232,7 @@ class CarModeService : Service(), CarHost {
      * same optimistic boolean). One FFI read per repaint, never a request.
      */
     override fun now(): CarNow? = (carPlayer?.now() ?: lastState)?.let { s ->
-        val key = nowKey()
-        val pending = favouriteOverride?.takeIf { it.first == key }?.second
-            ?: coreFavorite()
-        s.copy(favorite = pending)
+        s.copy(favorite = heart.shown(nowKey(), coreFavorite()))
     }
 
     /** The current row's key, as the player names it (`<source>:<id>`). */
@@ -1302,21 +1299,17 @@ class CarModeService : Service(), CarHost {
             // Optimistic (rule 4): the heart answers the tap at once, the network
             // then confirms or takes it back. A second tap before the answer
             // flips from what is drawn, never from a stale read.
-            favouriteOverride = key to !(now()?.favorite ?: false)
+            val tap = heart.tap(key, coreFavorite())
             renderOverlay()
             scope.launch {
-                val answer = runCatching { core.carToggleFavorite() }
+                val answer = heartLane.withLock { runCatching { core.carToggleFavorite() } }
                 runMain {
-                    val state = answer.getOrNull()
-                    if (state == null) {
-                        favouriteOverride = null
-                        renderOverlay()
+                    heart.settled(tap)
+                    renderOverlay()
+                    if (answer.getOrNull() == null) {
                         val cause = answer.exceptionOrNull()?.let { NzErrors.text(it) }
                         toast(cause ?: getString(R.string.car_favorites_unavailable))
-                        return@runMain
                     }
-                    favouriteOverride = key to state
-                    renderOverlay()
                 }
             }
         }

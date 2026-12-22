@@ -3,7 +3,7 @@
   import { trackKey } from "../lib/trackkey.js";
   import { push } from "svelte-spa-router";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { online } from "../lib/net.js";
   import { get } from "svelte/store";
   import { player, currentId, playing, isAdmin, toasts, seekTo, openExport, openTranscriptExport, immersiveOpen } from "../lib/stores.js";
@@ -15,7 +15,7 @@
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
   import { downloadTrack } from "../lib/offline.js";
   import { isMobile } from "../lib/viewport.js";
-  import { duration as fmtDuration } from "../lib/format.js";
+  import { counted, duration as fmtDuration } from "../lib/format.js";
   import { onMount, onDestroy, tick } from "svelte";
   import { animate, fadeIn, DUR, EASE_CSS } from "../lib/motion.js";
   import {
@@ -83,6 +83,7 @@
   async function load(pid) {
     const mine = ++loadSeq;
     archiving = false; // another show: its own count, not this one's
+    autoBusy = false; // and its own switch
     clearTimeout(pollTimer);
     pollTimer = null;
     backlogMode = "all";
@@ -178,16 +179,23 @@
   async function toggleShowTranscribe() {
     if (!data || batchBusy || !transcribe) return;
     const on = !data.auto_transcribe;
-    const before = data;
+    const show = data.id;
+    // The answer may land on another show (Back between two of them keeps this
+    // component): it is written on the one it was asked for, and only the field
+    // it is about goes back.
+    const here = () => data?.id === show;
+    const putBack = () => {
+      if (here()) data = { ...data, auto_transcribe: !on };
+    };
     data = { ...data, auto_transcribe: on };
     batchBusy = true;
     try {
       const payload = on
         ? { auto: true, backlog: backlogMode, language: data.transcribe_language || "auto" }
         : { auto: false };
-      const r = await withRateLimitRetry(() => api.setShowTranscribe(data.id, payload), {
+      const r = await withRateLimitRetry(() => api.setShowTranscribe(show, payload), {
         onWait: (seconds) => {
-          data = before;
+          putBack();
           toasts.push(`Trop de demandes. Nouvelle tentative dans ${seconds} s.`);
         },
       });
@@ -198,7 +206,7 @@
           transcribe_language: r.transcribe_language,
         };
       }
-      if (r.backlog) backlogMode = r.backlog;
+      if (r.backlog && here()) backlogMode = r.backlog;
       if (on) {
         const skipped = r.skipped && typeof r.skipped === "object"
           ? Object.values(r.skipped).reduce((a, b) => a + (Number(b) || 0), 0)
@@ -206,24 +214,26 @@
         if (r.queued) toasts.push(`${r.queued} épisode${r.queued > 1 ? "s" : ""} en file de transcription.`);
         else if (skipped) toasts.push(`${skipped} épisode${skipped > 1 ? "s" : ""} ignoré${skipped > 1 ? "s" : ""} (trop longs ou hors budget).`, "error");
         else toasts.push("Aucun épisode à transcrire pour le moment.");
-        watchTranscript();
+        if (here()) watchTranscript();
       }
     } catch (error) {
-      data = before;
+      putBack();
       toasts.push(transcribeError(error), "error");
     } finally {
-      batchBusy = false;
+      if (here()) batchBusy = false;
     }
   }
 
   async function setShowLanguage(value) {
-    const previous = data?.transcribe_language || "auto";
+    if (!data) return;
+    const show = data.id;
+    const previous = data.transcribe_language || "auto";
     data = { ...data, transcribe_language: value };
     try {
-      const r = await api.setShowTranscribe(data.id, { language: value });
+      const r = await api.setShowTranscribe(show, { language: value });
       if (data?.id === r.id) data = { ...data, transcribe_language: r.transcribe_language };
     } catch (error) {
-      data = { ...data, transcribe_language: previous };
+      if (data?.id === show) data = { ...data, transcribe_language: previous };
       toasts.push(transcribeError(error), "error");
     }
   }
@@ -256,6 +266,7 @@
     if (!transcribeAvailable || batchBusy || !data) return;
     const wanted = eligible.slice(0, batchCount);
     if (!wanted.length) return;
+    const show = data.id;
     batchBusy = true;
     const previous = new Map(wanted.map((ep) => [ep.id, ep.transcript || null]));
     for (const ep of wanted) setEpisodeTranscript(ep.id, { status: "queued", progress: 0 });
@@ -293,9 +304,9 @@
       if (accepted) toasts.push(`${accepted} épisode${accepted > 1 ? "s" : ""} en file de transcription.`);
       if (skipped) toasts.push(`${skipped} ignoré${skipped > 1 ? "s" : ""}${cause ? ` : ${cause}` : ""}`, "error");
       if (!accepted && !skipped) toasts.push("Aucun épisode à transcrire.");
-      if (accepted) watchTranscript();
+      if (accepted && data?.id === show) watchTranscript();
     } finally {
-      batchBusy = false;
+      if (data?.id === show) batchBusy = false;
     }
   }
 
@@ -475,21 +486,23 @@
   async function toggleAuto() {
     if (autoBusy || !data) return;
     const on = !data.auto_archive;
-    const before = data;
+    const show = data.id;
     data = { ...data, auto_archive: on };
     autoBusy = true;
     try {
-      const r = await api.setPodcastAutoArchive(data.id, on);
+      const r = await api.setPodcastAutoArchive(show, on);
       if (data?.id === r.id) data = { ...data, auto_archive: r.auto_archive, archived_count: r.archived_count };
       if (on && r.queued) {
         toasts.push(`${r.queued} épisode${r.queued > 1 ? "s" : ""} en file d'archivage`);
-        watchArchive();
+        if (data?.id === show) watchArchive();
       }
     } catch (e) {
-      data = before;
-      toasts.push(e?.message || "Réglage non enregistré", "error");
+      // Only this switch, and only on the show it belongs to.
+      if (data?.id === show) data = { ...data, auto_archive: !on };
+      const cause = failureCause(e);
+      toasts.push(`Réglage non enregistré${cause ? ` : ${cause}` : ""}`, "error");
     } finally {
-      autoBusy = false;
+      if (data?.id === show) autoBusy = false;
     }
   }
 
@@ -641,10 +654,10 @@
       const done = list.length - failed;
       toasts.push(
         unread
-          ? `${done} épisode(s) téléchargé(s) ; la suite de la liste n'a pas pu être lue`
+          ? `${counted(done, "épisode téléchargé", "épisodes téléchargés")} ; la suite de la liste n'a pas pu être lue`
           : failed
-            ? `${done} épisode(s) téléchargé(s), ${failed} en échec`
-            : `${list.length} épisode(s) disponibles hors-ligne`,
+            ? `${counted(done, "épisode téléchargé", "épisodes téléchargés")}, ${failed} en échec`
+            : `${counted(list.length, "épisode disponible", "épisodes disponibles")} hors-ligne`,
         failed || unread ? "error" : undefined
       );
     } finally {
@@ -698,11 +711,14 @@
   }
 
   async function unsubscribe() {
+    // The show the question names, whatever page is shown once answered.
+    const show = data?.id || id;
+    const page = id;
     if (!(await confirmDialog({ title: "Se désabonner de ce podcast ?", confirm: "Se désabonner", danger: true }))) return;
     try {
-      await api.unsubscribePodcast(data?.id || id);
+      await api.unsubscribePodcast(show);
       toasts.push("Désabonné");
-      push("/library/podcasts");
+      if (alive && id === page) push("/library/podcasts");
     } catch (e) {
       toasts.push(e?.message || "Échec", "error");
     }
@@ -1044,7 +1060,7 @@
                 {:else}
                   {fmtDuration(ep.duration)}
                 {/if}
-                {#if ep.status === "completed"}· <Icon name="downloaded" size={14} />{/if}
+                {#if ep.status === "completed"}<Icon name="downloaded" size={14} />{/if}
                 {#if ep.unavailable}
                   · <span class="gone"><Icon name="alert" size={13} /> non archivé</span>
                 {/if}

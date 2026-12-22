@@ -498,25 +498,18 @@ impl Core {
             tracing::debug!(%cause, "the recap card failed");
             None
         });
-        let (adopted, reco) = match prefs_and_reco {
-            Ok((prefs, reco)) => (prefs, reco),
+        let reco = match prefs_and_reco {
+            Ok(reco) => reco,
             Err(cause) => {
                 tracing::debug!(%cause, "the discovery prefs or 'pour toi' failed");
                 failures += 1;
-                (None, Vec::new())
+                Vec::new()
             }
         };
 
-        // The account's copy wins over the device's — but only for what it
-        // really said (`discovery.js#loadDiscovery`, `flow.js#adoptPrefs`).
-        let prefs = match adopted {
-            Some(adopted) => {
-                self.store_level(adopted.level);
-                self.store_energy(adopted.energy);
-                self.home_prefs()
-            }
-            None => prefs,
-        };
+        // What the device holds NOW: the account's copy, adopted as soon as it
+        // answered, or what the person chose while the shelves were on their way.
+        let prefs = self.home_prefs();
 
         let mut data = HomeData {
             releases,
@@ -587,6 +580,7 @@ impl Core {
     /// (`discovery.js#SETTLE_MS` is 450 ms), never per pixel of a drag.
     pub async fn save_discovery_level(&self, level: f64) -> Result<f64, CoreError> {
         let level = prefs::clamp_level(level);
+        let _edit = self.edits().begin(prefs::KEY_LEVEL, "");
         self.store_level(level);
         let api = self.api()?;
         let api = Arc::new(api.with_tag(TAG_HOME));
@@ -604,6 +598,7 @@ impl Core {
     /// copy (`flow.js#setStartEnergy`).
     pub async fn save_energy(&self, energy: Option<f64>) -> Result<Option<f64>, CoreError> {
         let energy = energy.map(prefs::clamp_level);
+        let _edit = self.edits().begin(prefs::KEY_ENERGY, "");
         self.store_energy(energy);
         let api = self.api()?;
         let api = Arc::new(api.with_tag(TAG_HOME));
@@ -653,6 +648,7 @@ impl Core {
         }
         let step = step.clamp(0, NOTCHES.len() as i32 - 1) as usize;
         let value = NOTCHES[step];
+        let _edit = self.edits().begin(prefs::KEY_ENERGY, "");
         self.store_energy(Some(value));
         Some(value)
     }
@@ -1156,35 +1152,39 @@ impl Core {
         &self,
         api: &Api,
         local_level: f64,
-    ) -> Result<(Option<wire::AdoptedPrefs>, Vec<TrackCard>), CoreError> {
+    ) -> Result<Vec<TrackCard>, CoreError> {
         // `discovery.js#loadDiscovery`: the account's prefs are read ONCE per
         // session (a failure is forgotten, so the next open asks again); after
         // that the device's copy, which adopted them, is the level.
-        let adopted = if home_session(self, |session| session.prefs_read) {
-            None
-        } else {
+        let mut level = local_level;
+        if !home_session(self, |session| session.prefs_read) {
+            let level_mark = self.edits().mark(prefs::KEY_LEVEL, "");
+            let energy_mark = self.edits().mark(prefs::KEY_ENERGY, "");
             match wire::fetch_prefs(api).await {
                 Ok(answer) => {
                     home_session(self, |session| session.prefs_read = true);
-                    Some(wire::AdoptedPrefs {
-                        level: prefs::clamp_level(answer.level),
-                        energy: answer.energy.map(prefs::clamp_level),
-                    })
+                    // The account's copy wins over the device's, but for a
+                    // notch or a level moved while this read flew.
+                    if self.edits().settled(&level_mark) {
+                        self.store_level(prefs::clamp_level(answer.level));
+                    }
+                    if self.edits().settled(&energy_mark) {
+                        self.store_energy(answer.energy.map(prefs::clamp_level));
+                    }
                 }
                 Err(cause) => {
                     tracing::debug!(%cause, "the discovery prefs failed; the device's level is used");
-                    None
                 }
             }
-        };
-        let level = adopted
-            .as_ref()
-            .map_or(local_level, |adopted| adopted.level);
-        let answer = wire::fetch_recommend(api, level, None).await?;
-        Ok((
-            adopted,
-            answer.tracks.iter().map(wire::track_card).collect(),
-        ))
+            level = self.home_prefs().level;
+        }
+        let mut answer = wire::fetch_recommend(api, level, None).await?;
+        // Another level chosen meanwhile: these titles are the old one's.
+        let now = self.home_prefs().level;
+        if now != level {
+            answer = wire::fetch_recommend(api, now, None).await?;
+        }
+        Ok(answer.tracks.iter().map(wire::track_card).collect())
     }
 }
 
@@ -1340,6 +1340,44 @@ mod tests {
             bytes < 4_096,
             "two rows are a few hundred bytes, not a megabyte: {bytes}"
         );
+    }
+
+    /// F13: a notch moved and a level chosen while the first home loads are not
+    /// put back by the account's prefs, read before them; « Pour toi » is the
+    /// level's. Before the prefs answered, then after (the shelves still fly).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_home_in_flight_never_undoes_a_flow_choice() {
+        for slow in ["GET /api/discover/prefs", "GET /api/releases"] {
+            let (server, _dir, core) = testing::configured().await;
+            let core = Arc::new(core);
+            server.forget();
+            let mut held = crate::core::gate::hold(&server.base(), slow);
+            // Held second: once it is asked, the prefs are adopted.
+            let mut reco = crate::core::gate::hold(&server.base(), "GET /api/recommend");
+            let loading = tokio::spawn({
+                let core = Arc::clone(&core);
+                async move { core.home().await }
+            });
+            held.arrived().await;
+            if slow == "GET /api/releases" {
+                reco.arrived().await;
+            }
+            core.save_energy(Some(0.9)).await.expect("the notch");
+            core.save_discovery_level(0.8).await.expect("the level");
+            held.release();
+            reco.release();
+            let data = loading.await.expect("no panic").expect("the home");
+            assert_eq!(core.home_prefs().energy, Some(0.9), "{slow}");
+            assert_eq!(core.home_prefs().level, 0.8, "{slow}");
+            assert_eq!(data.hero.energy, Some(0.9), "{slow}: painted");
+            assert_eq!(data.discovery.level, 0.8, "{slow}: painted");
+            let last = server
+                .hits()
+                .into_iter()
+                .rfind(|hit| hit.path.starts_with("/api/recommend"))
+                .expect("« Pour toi »");
+            assert_eq!(last.query("d").as_deref(), Some("0.80"), "{slow}");
+        }
     }
 }
 

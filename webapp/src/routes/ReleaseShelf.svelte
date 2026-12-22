@@ -10,7 +10,7 @@
   import { filterField } from "../lib/fieldkeys.js";
   import { readSort, saveSort } from "../lib/listsort.js";
   import { player } from "../lib/stores.js";
-  import { duration as fmtDuration } from "../lib/format.js";
+  import { span } from "../lib/format.js";
   import { SORTS, createProjector } from "../lib/tracklist.js";
   import {
     SHELF_COPY,
@@ -126,7 +126,7 @@
           <button class="back" on:click={back} aria-label="Retour aux nouveautés">
             <Icon name="chevronLeft" size={18} />
           </button>
-          <span class="kind"><span class="prefix">Nouveautés · </span>{facts}{#if total}<span class="total"> · {fmtDuration(total)}</span>{/if}</span>
+          <span class="kind"><span class="prefix">Nouveautés · </span>{facts}{#if total}<span class="total"> · {span(total)}</span>{/if}</span>
         </div>
         <h1>{copy.title}</h1>
       </div>

@@ -62,6 +62,7 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzCount
 import uniffi.nz_ffi.AdminCause
 import uniffi.nz_ffi.AdminJobFailures
 
@@ -435,7 +436,7 @@ internal fun failuresText(failures: AdminJobFailures, label: String): String = b
     failures.causes.forEach { appendLine("  ${it.count}x ${it.reason}") }
     appendLine()
     failures.rows.forEach { appendLine("  ${it.track.ifBlank { "?" }} — ${it.reason}") }
-    if (failures.hidden > 0u) appendLine("  … et ${failures.hidden} autre(s)")
+    if (failures.hidden > 0u) appendLine("  … et ${nzCount(failures.hidden, "autre")}")
 }.trimEnd()
 
 /**

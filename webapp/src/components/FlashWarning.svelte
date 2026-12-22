@@ -138,7 +138,7 @@
     width: 42px;
     height: 42px;
     border-radius: 12px;
-    color: #ffb547;
+    color: var(--warn);
     background: rgba(255, 181, 71, 0.13);
     box-shadow: inset 0 0 0 1px rgba(255, 181, 71, 0.28);
   }
@@ -185,7 +185,7 @@
   .warn :global(svg) {
     flex: none;
     margin-top: 2px;
-    color: #ff6b6b;
+    color: var(--danger);
   }
   .warn strong {
     display: block;

@@ -60,6 +60,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.PageWindow
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
@@ -105,7 +106,7 @@ fun GenresEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
         return
     }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val model = remember(service) { GenresModel(service, scope) }
+    val model = remember(service) { GenresModel(service, scope, writes = NzWrites.scope) }
     LaunchedEffect(service) {
         GenreYielding.install(service)
         model.open()

@@ -34,11 +34,11 @@ class TransferNotesTest {
             ),
         )
         val summary = TransferNotes.summary(state, setOf("album:1", "playlist:2"))!!
-        assertEquals("14/15 téléchargé(s), 1 échec(s)", summary.title)
+        assertEquals("14/15 téléchargés, 1 échec", summary.title)
         assertEquals(listOf("Titre 3 — HTTP 404 : introuvable"), summary.lines)
 
         val clean = TransferNotes.summary(state, setOf("playlist:2"))!!
-        assertEquals("5 titre(s) téléchargé(s)", clean.title)
+        assertEquals("5 titres téléchargés", clean.title)
         assertTrue(clean.lines.isEmpty())
         assertNull("nothing worked, nothing to say", TransferNotes.summary(state, emptySet()))
     }
@@ -49,7 +49,7 @@ class TransferNotesTest {
         val state = DownloadsModel.State(loading = false, sets = listOf(set("album:1", 1u, 10u, failures, running = false)))
         val lines = TransferNotes.summary(state, setOf("album:1"))!!.lines
         assertEquals(7, lines.size)
-        assertEquals("et 3 autre(s) échec(s)", lines.last())
+        assertEquals("et 3 autres échecs", lines.last())
     }
 
     @Test

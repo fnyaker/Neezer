@@ -94,6 +94,11 @@
   $: if (!runningAccount) endAccountWatch();
   $: if (onActivity) onActivity(importInFlight);
 
+  // False once the step is left. A read in flight at that moment re-armed its
+  // timer when it landed, and `runningAccount`, no longer recomputed in a
+  // destroyed component, stayed true: the poll went on for ever.
+  let alive = true;
+
   onMount(() => {
     const account = accountName();
     const saved = readStore("import", { maxAge: 3 * 60 * 60 * 1000 });
@@ -111,6 +116,7 @@
     watchAccounts();
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      alive = false;
       document.removeEventListener("visibilitychange", onVisibility);
       stopPolling();
       stopAccountPoll();
@@ -149,6 +155,7 @@
         const final = e && (e.status === 401 || e.status === 403 || e.status === 404);
         if (attempt < retries && !final) {
           await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+          if (!alive) return false;
           continue;
         }
         loadError = e;
@@ -302,6 +309,7 @@
     // The clock of the fast phase starts when a watch starts (or restarts),
     // not at every poll — it used to be reset by each poll, so the cap below
     // never applied.
+    if (!alive) return;
     if (restart || !accountWatching) {
       accountWatching = true;
       accountStart = Date.now();
@@ -333,6 +341,7 @@
 
   function schedule(delay) {
     if (pollTimer) clearTimeout(pollTimer);
+    if (!alive) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       pollTimer = null;
       return;

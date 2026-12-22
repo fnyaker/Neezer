@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.CoverImage
@@ -728,6 +729,7 @@ internal fun LazyListScope.trackRows(
                     placementSpec = specs.placement,
                     fadeOutSpec = null,
                 ),
+                start = if (numbered) NzSpacing.s else NzSpacing.pageX,
             )
         } else {
             LibraryTrackRow(
@@ -789,7 +791,14 @@ internal fun LibraryTrackRow(
                     onLongClick = onMore,
                     onLongClickLabel = "Plus d'actions pour ${row.title}",
                 )
-                .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
+                // Without a number the sleeve is the row's edge: it stands on the
+                // page's own margin, under the title and the tools.
+                .padding(
+                    start = if (number == null) NzSpacing.pageX else NzSpacing.s,
+                    end = NzSpacing.s,
+                    top = NzSpacing.xs,
+                    bottom = NzSpacing.xs,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (ownActions) 8.dp else NzSpacing.m),
         ) {
@@ -869,12 +878,12 @@ internal fun LibraryTrackRow(
 
 /** What a page that has not landed yet draws: a row-shaped skeleton. */
 @Composable
-internal fun SkeletonRow(modifier: Modifier = Modifier) {
+internal fun SkeletonRow(modifier: Modifier = Modifier, start: Dp = NzSpacing.s) {
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(56.dp)
-            .padding(horizontal = NzSpacing.s, vertical = NzSpacing.s),
+            .padding(start = start, end = NzSpacing.s, top = NzSpacing.s, bottom = NzSpacing.s),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {

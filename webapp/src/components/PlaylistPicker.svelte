@@ -206,12 +206,13 @@
     if (!title) return;
     if (mode === "queue" && !queueRefs.length) return;
     busy = true;
+    const mine = picker;
     try {
       let r = null;
       if (mode === "queue") r = await saveQueueAsPlaylist(title, queueRefs);
       else if (mode === "track" && track) r = await createPlaylistFrom(title, [trackRef(track)]);
       else r = await createPlaylistFrom(title, []);
-      if (r) closePlaylistPicker();
+      if (r && picker === mine) closePlaylistPicker();
     } finally {
       busy = false;
     }

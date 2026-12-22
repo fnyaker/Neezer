@@ -247,6 +247,10 @@ jobs:
       # (5/16 red on the old card).
       - name: Mini player card (tap, swipe up, swipe left/right)
         run: node test/mini/run.mjs
+      # Answers held until the person has moved on (another sheet, queue, show,
+      # page, account): 39 of its 58 checks were red on the build of 2026-12-21.
+      - name: Late answers (replace, radio, session, hearts, studio, worker)
+        run: node test/late/run.mjs
       # The contextual menu on every surface (title, album, playlist, artist,
       # show, episode, history, queue), desktop and phone: its items, the
       # keyboard, the focus given back, and 0 request to open it. It was red
@@ -363,3 +367,8 @@ jobs:
 
       - name: Glass ladder (three themes, desktop and phone)
         run: node test/glass/run.mjs
+
+      # Left edges, a leaving notice, the light theme's job cards: 8 of its
+      # checks were red on the build of 2026-12-22. About 30 s.
+      - name: Alignment (panel, track table, notices, light theme)
+        run: node test/align/run.mjs

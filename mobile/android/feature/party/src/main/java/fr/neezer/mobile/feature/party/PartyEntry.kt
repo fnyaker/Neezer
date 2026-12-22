@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzPlaceholder
 
 /**
@@ -29,6 +30,6 @@ fun PartyEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         )
         return
     }
-    val model = remember(id, service) { PartyGuestModel(service, scope, id) }
+    val model = remember(id, service) { PartyGuestModel(service, scope, id, writes = NzWrites.scope) }
     PartyGuestScreen(model = model, nav = nav, modifier = modifier)
 }

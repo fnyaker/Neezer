@@ -51,7 +51,7 @@ use nz_lan::proto::{self, Control, Request, Response, WireQuality};
 use nz_lan::service::{
     Activity, DEFAULT_PORT, DiscoveryKind, Lan, LanConfig, LanSettings, LanState,
 };
-use nz_lan::transport::{Endpoint, Identity, PeerConn, TrustState};
+use nz_lan::transport::{Endpoint, IDLE_TIMEOUT, Identity, PeerConn, TrustState};
 use nz_lan::types::{Kid, LanError, Relation, Source, Subject, Urgency};
 
 // --- the note's reference material, verbatim --------------------------------
@@ -1916,6 +1916,210 @@ async fn a_bulk_lan_request_yields_to_the_persons_request() {
         "l'inventaire d'un pair attend le calme d'une seconde : {lan_waited:?}"
     );
 
+    a.lan.shutdown();
+}
+
+/// The `Fetch` a peer sends for a whole file.
+fn whole(track: &str, urgency: Urgency) -> Request {
+    Request::Fetch {
+        track: track.to_owned(),
+        quality: WireQuality::Flac,
+        from: 0,
+        expect: None,
+        urgency,
+    }
+}
+
+/// Rows of « en cours » this node sends right now.
+fn sending(lan: &Lan) -> usize {
+    lan.snapshot().transfers.len()
+}
+
+/// A device with nothing to share, connected to `node`. It ANSWERS the node's own
+/// requests: an inventory left unanswered would hold the node's one Bulk lane, and
+/// the download under test would wait for that instead.
+async fn empty_peer(tag: &str, node: &Node) -> (Endpoint, PeerConn) {
+    enrolled(node).await;
+    let client = own_client(tag);
+    let conn = client
+        .connect(loopback(node.port()))
+        .await
+        .expect("le nœud accepte un appareil du même sujet");
+    let answering = conn.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = answering.next_incoming().await {
+            let head = match &incoming.request {
+                Request::Inventory { page, .. } => Response::InventoryFull {
+                    version: 1,
+                    page: *page,
+                    last: true,
+                    items: Vec::new(),
+                },
+                Request::Sets { page } => Response::Sets {
+                    version: 0,
+                    page: *page,
+                    last: true,
+                    sets: Vec::new(),
+                },
+                _ => Response::NotFound,
+            };
+            let _ = incoming.respond(head, None).await;
+        }
+    });
+    (client, conn)
+}
+
+/// **Rule 1 on one connection: a download in progress never holds up a tap.**
+///
+/// The download is 4 MiB and nobody reads it: larger than what QUIC buffers for a
+/// stream (1.25 MB), so its serve is still running however fast the machine is.
+/// The peer's other requests must be answered beside it, the download must then
+/// arrive whole, and « off » must end a serve and its row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tap_is_served_beside_a_download_nobody_reads() {
+    let _one = only_node();
+    let fixture = Fixture::new("tap-beside-bulk");
+    let fake = Fake::start();
+    let api = api_for(&fake, &fixture.root.join("a-api"));
+    let big: Vec<u8> = (0..4 * 1024 * 1024u32).map(|at| (at % 251) as u8).collect();
+    let tapped = vec![0x42u8; 256 * 1024];
+    let a = start_node(
+        &fixture,
+        "a",
+        "PC",
+        &api,
+        &[("30000001", &big), ("30000002", &tapped)],
+    );
+    until("l'inventaire local", &a.lan, || {
+        ["30000001", "30000002"].iter().all(|track| {
+            matches!(
+                a.lan.decide(track, Quality::Flac, Urgency::Play),
+                Source::Local(_)
+            )
+        })
+    })
+    .await;
+    let (_client, conn) = empty_peer("tap-client", &a).await;
+
+    let bulk = conn
+        .request(whole("30000001", Urgency::Bulk))
+        .await
+        .expect("the download's answer");
+    let mut bulk = bulk.body.expect("the download's body");
+    let first = bulk.chunk(64 * 1024).await.expect("bytes").expect("bytes");
+    assert_eq!(sending(&a.lan), 1, "the download is « en cours »");
+
+    // The tap, on the same connection, while the download is stuck on its window.
+    let tap = async {
+        let answer = conn.request(whole("30000002", Urgency::Play)).await?;
+        let mut body = answer.body.expect("the tapped track's body");
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.chunk(64 * 1024).await? {
+            bytes.extend(chunk);
+        }
+        Ok::<_, LanError>(bytes)
+    };
+    let heard = tokio::time::timeout(Duration::from_secs(10), tap)
+        .await
+        .expect("a tap must not wait for the download to end")
+        .expect("the tapped track");
+    assert!(heard == tapped, "the tapped track, whole");
+    // And so is a screen's request.
+    let pong = tokio::time::timeout(Duration::from_secs(10), conn.request(Request::Ping))
+        .await
+        .expect("a ping beside a download")
+        .expect("an answer");
+    assert!(matches!(pong.head, Response::Pong));
+    // The one Bulk slot is taken: a second download is told so, not queued.
+    let second = conn
+        .request(whole("30000002", Urgency::Bulk))
+        .await
+        .expect("an answer");
+    assert!(matches!(second.head, Response::Busy { .. }));
+
+    // The download was only waiting for its reader.
+    let mut got = first;
+    while let Some(chunk) = bulk.chunk(64 * 1024).await.expect("the rest") {
+        got.extend(chunk);
+    }
+    assert!(got == big, "the download, whole: {} bytes", got.len());
+    until("la fin des envois", &a.lan, || sending(&a.lan) == 0).await;
+
+    // « Off » ends a serve in progress, and its row with it.
+    let stuck = conn
+        .request(whole("30000001", Urgency::Play))
+        .await
+        .expect("an answer");
+    let mut stuck = stuck.body.expect("a body");
+    stuck.chunk(64 * 1024).await.expect("bytes");
+    assert_eq!(sending(&a.lan), 1);
+    a.lan.set_settings(LanSettings {
+        enabled: false,
+        ..a.lan.settings()
+    });
+    until("l'arrêt des envois", &a.lan, || sending(&a.lan) == 0).await;
+    // The close is one datagram, and the megabyte in flight can cost it (seen on
+    // this loopback: 13 to 42 datagrams dropped a run): the peer then learns the
+    // end from its idle timeout.
+    let end = tokio::time::timeout(IDLE_TIMEOUT + Duration::from_secs(15), async {
+        loop {
+            match stuck.chunk(64 * 1024).await {
+                Ok(Some(_)) => {}
+                other => return other,
+            }
+        }
+    })
+    .await
+    .expect("the stream ends");
+    assert!(end.is_err(), "a cut body is a failure, never a short file");
+    a.lan.shutdown();
+}
+
+/// A download the peer gave up while it waited for this device's person frees the
+/// one Bulk slot at once: the peer's next request is not `Busy` because of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_download_given_up_while_it_waits_frees_its_slot() {
+    let _one = only_node();
+    let fixture = Fixture::new("bulk-given-up");
+    let fake = Fake::start();
+    let api = api_for(&fake, &fixture.root.join("a-api"));
+    let a = start_node(&fixture, "a", "PC", &api, &[("30000001", b"titre")]);
+    until("l'inventaire local", &a.lan, || {
+        matches!(
+            a.lan.decide("30000001", Quality::Flac, Urgency::Play),
+            Source::Local(_)
+        )
+    })
+    .await;
+    let (_client, conn) = empty_peer("given-up-client", &a).await;
+
+    // This device's person is waiting for something: a Bulk serve waits behind.
+    let gates = api.gates();
+    let person = gates.acquire(Lane::User).await;
+    let asking = tokio::spawn({
+        let conn = conn.clone();
+        async move { conn.request(whole("30000001", Urgency::Bulk)).await }
+    });
+    // A row that BEGINS wakes no watcher (only its end does): look again.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while sending(&a.lan) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the serve began");
+    asking.abort();
+    until("l'abandon", &a.lan, || sending(&a.lan) == 0).await;
+    drop(person);
+    let again = conn
+        .request(whole("30000001", Urgency::Bulk))
+        .await
+        .expect("an answer");
+    assert!(
+        matches!(again.head, Response::FetchOk { .. }),
+        "{:?}",
+        again.head
+    );
     a.lan.shutdown();
 }
 

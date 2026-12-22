@@ -13,6 +13,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.PlaylistConflict
 import uniffi.nz_ffi.PlaylistRole
 
@@ -316,6 +317,96 @@ class PlaylistModelTest {
             harness.toasts.any { it.contains("n'a pas pu être retiré") },
         )
         assertNotNull("the toast offers Réessayer", harness.retryValue)
+    }
+
+    private fun rows(vararg ids: Int): List<TrackRow> = ids.map { PlaylistFixtures.track(it) }
+
+    /** G4: the list was read again after the failure; an index names another title. */
+    @Test
+    fun a_retried_removal_names_the_row_not_its_place() = runTest {
+        // (removed index, the list the core holds after the failure, what the retry cuts)
+        val cases = listOf(
+            // Somebody added a title at the top meanwhile.
+            Triple(2, rows(7, 1, 2, 3, 1, 4), listOf(3)),
+            // The request had landed, its answer was lost: nothing left to remove.
+            Triple(2, rows(1, 2, 1, 4), null),
+            // The second row of a title held twice, not the first.
+            Triple(3, rows(1, 2, 3, 1, 4), listOf(3)),
+            // One of the two is gone already: the other one stays.
+            Triple(3, rows(1, 2, 3, 4), null),
+        )
+        for ((index, after, expected) in cases) {
+            val harness = harness()
+            val service = harness.service
+            service.page = PlaylistFixtures.page().copy(rows = FakeRows(rows(1, 2, 3, 1, 4)))
+            service.naturalRows = rows(1, 2, 3, 1, 4)
+            val model = harness.model
+            model.start("pl-1")
+            advanceUntilIdle()
+            model.toggleEdit()
+            advanceUntilIdle()
+            service.writeFailure = RuntimeException("hors ligne")
+            model.removeAt(index)
+            advanceUntilIdle()
+            assertEquals(listOf(index), service.lastCut)
+
+            service.writeFailure = null
+            service.naturalRows = after
+            harness.retryValue!!.invoke()
+            advanceUntilIdle()
+            assertEquals("$index", if (expected == null) 1 else 2, service.cuts)
+            assertEquals("$index", expected ?: listOf(index), service.lastCut)
+            harness.close()
+        }
+    }
+
+    /** G4: an append whose answer was lost landed; « Réessayer » adds it once. */
+    @Test
+    fun a_retried_append_never_duplicates_what_the_server_took() = runTest {
+        for (landed in listOf(true, false)) {
+            val harness = harness()
+            val service = harness.service
+            // The title is in the list once already: adding it again is a choice.
+            service.page = PlaylistFixtures.page().copy(rows = FakeRows(rows(1, 2)))
+            service.naturalRows = rows(1, 2)
+            val model = harness.model
+            model.start("pl-1")
+            advanceUntilIdle()
+            service.writeFailure = RuntimeException("délai dépassé")
+            model.addTracks(rows(2, 5))
+            advanceUntilIdle()
+            assertEquals(1, service.appends)
+
+            service.writeFailure = null
+            if (landed) service.naturalRows = rows(1, 2, 2, 5)
+            harness.toasts.clear()
+            harness.retryValue!!.invoke()
+            advanceUntilIdle()
+            assertEquals("landed=$landed", if (landed) 1 else 2, service.appends)
+            assertEquals(listOf("2 titres ajoutés à la playlist"), harness.toasts)
+            harness.close()
+        }
+    }
+
+    /** G4: « Tout ajouter » again sends the same titles, not the section's new ones. */
+    @Test
+    fun a_retried_add_all_sends_the_titles_that_were_asked() = runTest {
+        val harness = harness()
+        val service = harness.service
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        val asked = (model.state.value.recs as RecsUi.Ready).tracks.map { it.key }
+        service.naturalRows = rows(1, 2)
+        service.writeFailure = RuntimeException("hors ligne")
+        service.recs = listOf(PlaylistFixtures.track(9_100))
+        model.addAllRecommendations()
+        advanceUntilIdle()
+        service.writeFailure = null
+        harness.retryValue!!.invoke()
+        advanceUntilIdle()
+        assertEquals(asked, service.lastAppend)
+        assertEquals(2, service.appends)
     }
 
     /** An append is one request, and the suggestions that were added leave. */
