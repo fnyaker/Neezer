@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzHearts
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.feature.genres.GenreBulkHost
@@ -63,6 +64,7 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(model, id) { model.load(id) }
+    LaunchedEffect(model) { NzHearts.artists.collect { model.followDrawn(it.ids, it.on) } }
     val state by model.state.collectAsState()
     val admin = remember { isAdmin() }
     var tagging by remember(id) { mutableStateOf(false) }
@@ -76,6 +78,20 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             playTopAll = model::playTopAll,
             radio = model::startRadio,
             favorite = model::toggleFavorite,
+            menu = {
+                state.data?.let { artist ->
+                    fr.neezer.mobile.feature.trackactions.EntityActions.open(
+                        fr.neezer.mobile.feature.trackactions.EntityTarget(
+                            kind = "artist",
+                            id = artist.id,
+                            title = artist.name,
+                            cover = artist.picture,
+                            onPage = true,
+                        ),
+                        nav,
+                    )
+                }
+            },
             playAllTracks = model::playAllTracks,
             shuffleTracks = model::shuffleAllTracks,
             playTrack = { row -> TrackActions.tap(row, nav) { model.playFromTracks(row) } },

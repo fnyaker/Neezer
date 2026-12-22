@@ -967,14 +967,6 @@ impl Screens {
 
     // -- what the person can do here -----------------------------------------
 
-    /// `POST /discover/mute` — never propose this artist again.
-    pub async fn mute_artist(&self, provider: String, id: String) -> Result<(), NzError> {
-        self.core()
-            .mute_artist(&provider, &id)
-            .await
-            .map_err(NzError::from)
-    }
-
     /// `GET /recommend?d=` — what the discovery level proposes now, windowed.
     pub async fn recommendations(&self, level: f64) -> Result<Arc<ListHandle>, NzError> {
         let rows = self

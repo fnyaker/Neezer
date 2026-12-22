@@ -48,6 +48,27 @@ async function openPlaylist(page, base, id) {
 /** One entry of the menu a ⋯ just opened (ContextMenu.svelte). */
 const menuItem = (page, name) => page.getByRole("menuitem", { name });
 
+/** The page of the first title's artist, everything it reads of its own accord
+ *  read (the seed's `ids.artist` may hold no title in a library this small). */
+async function openArtist(page, base, playlist) {
+  const id = await page.evaluate(
+    async (pl) => (await (await fetch("/api/playlist/" + pl)).json()).tracks[0].artist.deezer_id,
+    playlist,
+  );
+  await page.goto(base + "/app/#/artist/" + id);
+  await page.getByRole("heading", { level: 1 }).waitFor();
+  await page.waitForLoadState("networkidle");
+}
+
+/** The artist page's « … » → « Je n'aime pas cet artiste », up to its « Annuler ». */
+async function dislikeArtist(page) {
+  await page.getByRole("button", { name: "Plus d'actions" }).first().click();
+  const sent = answered(page, "POST", "/api/discover/mute");
+  await menuItem(page, "Je n'aime pas cet artiste").click();
+  await sent;
+  await toastAction(page, "Annuler").waitFor();
+}
+
 /** The first row's ⋯ on the open playlist page (lib/trackmenu.js#buildTrackMenu). */
 async function firstRowMenu(page) {
   await page.getByRole("main").getByRole("button", { name: "Plus d'options" }).first().click();
@@ -147,6 +168,33 @@ export const actions = [
     },
     async run({ page }) {
       const sent = answered(page, "POST", "/api/dislike");
+      await toastAction(page, "Annuler").click();
+      await sent;
+    },
+  },
+  {
+    // Artist page's « … » → « Je n'aime pas cet artiste »: ONE POST /discover/mute.
+    name: "artist-dislike",
+    web: "webapp/src/lib/actions.js toggleArtistDislike (lib/trackmenu.js#artistDislikeItem)",
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openArtist(page, base, ids.small);
+    },
+    async run({ page }) {
+      await dislikeArtist(page);
+    },
+  },
+  {
+    // Its toast → « Annuler »: ONE DELETE, and no toast of its own.
+    name: "artist-dislike-undo",
+    web: "webapp/src/lib/actions.js toggleArtistDislike(artist, { quiet: true })",
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openArtist(page, base, ids.small);
+      await dislikeArtist(page);
+    },
+    async run({ page }) {
+      const sent = answered(page, "DELETE", "/api/discover/mute");
       await toastAction(page, "Annuler").click();
       await sent;
     },

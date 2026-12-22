@@ -94,6 +94,8 @@ enum class EntityEntry(val label: String, val glyph: NzGlyph) {
     Download("Télécharger", NzGlyph.Download),
     Favorite("Ajouter aux favoris", NzGlyph.Heart),
     Follow("Suivre", NzGlyph.Heart),
+    Dislike("Je n'aime pas cet artiste", NzGlyph.ThumbsDown),
+    Undislike("Retirer de « Je n'aime pas »", NzGlyph.ThumbsDownFilled),
     /** A catalogue show (`buildPodcastMenu`): subscribe, then its page. */
     SubscribeAndOpen("S'abonner et ouvrir", NzGlyph.Plus),
     /** A catalogue show, kept for later without leaving the results. */
@@ -105,10 +107,15 @@ enum class EntityEntry(val label: String, val glyph: NzGlyph) {
  * file » for an album or a playlist (the whole set, as Spotify, Apple Music and
  * YouTube Music offer on a card), « Ouvrir », « Télécharger » for what has
  * titles to keep, « Ajouter aux favoris » for a catalogue album or playlist, and
- * « Suivre » for an artist. The playlist's folder entries are the library's own
+ * « Suivre » and « Je n'aime pas cet artiste » for an artist ([disliked]: its way
+ * back instead). The playlist's folder entries are the library's own
  * menu (its cards carry them); a card elsewhere does not know the library's tree.
  */
-fun entityEntries(target: EntityTarget, canDownload: Boolean = true): List<EntityEntry> = buildList {
+fun entityEntries(
+    target: EntityTarget,
+    canDownload: Boolean = true,
+    disliked: Boolean = false,
+): List<EntityEntry> = buildList {
     if (target.kind == "show") {
         // `buildPodcastMenu`: a show the library holds (its row id) plays or
         // opens; a catalogue one is subscribed first — and opened, or kept.
@@ -127,11 +134,19 @@ fun entityEntries(target: EntityTarget, canDownload: Boolean = true): List<Entit
         add(EntityEntry.PlayNext)
         add(EntityEntry.AddToQueue)
     }
-    if (target.onPage) return@buildList
+    val artist = target.kind == "artist" && target.id.isNotEmpty()
+    val dislike = if (disliked) EntityEntry.Undislike else EntityEntry.Dislike
+    if (target.onPage) {
+        if (artist) add(dislike)
+        return@buildList
+    }
     add(EntityEntry.Open)
     if (listed && canDownload) add(EntityEntry.Download)
     if (listed && !target.deezerId.isNullOrEmpty()) add(EntityEntry.Favorite)
-    if (target.kind == "artist" && target.id.isNotEmpty()) add(EntityEntry.Follow)
+    if (artist) {
+        add(EntityEntry.Follow)
+        add(dislike)
+    }
 }
 
 /**
@@ -295,6 +310,8 @@ class EntityMenuRunner(
     private val port: EntityActionsPort,
     private val writes: CoroutineScope = NzWrites.scope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** [ArtistDislikeWriter.set]: the artist's id, their name, and which way. */
+    private val dislike: (id: String, name: String, on: Boolean) -> Unit = { _, _, _ -> },
     private val toast: (String) -> Unit,
 ) {
     private val shows = LateStart<EntityActionsPort>(writes)
@@ -348,6 +365,8 @@ class EntityMenuRunner(
                     toast("Le podcast n'a pas pu être ajouté : ${NzErrors.text(e)}.")
                 }
             }
+            EntityEntry.Dislike, EntityEntry.Undislike ->
+                dislike(target.id, target.title, entry == EntityEntry.Dislike)
             EntityEntry.Favorite, EntityEntry.Follow -> writes.launch {
                 val heart = heartWrite(io, on = true) { port.favorite(target) } ?: return@launch
                 val followed = entry == EntityEntry.Follow && heart.state == HeartState.DONE
@@ -379,7 +398,7 @@ object EntityActions {
     fun currentRequest(): Request? = current.value
 
     fun open(target: EntityTarget, nav: NzNavigator) {
-        // No id, or nothing to offer (an artist's own page): no empty sheet.
+        // No id, or nothing to offer: no empty sheet.
         if (target.id.isEmpty() || entityEntries(target).isEmpty()) return
         current.value = Request(target, nav)
     }
@@ -403,11 +422,19 @@ fun EntityActionsHost() {
     // No `rememberCoroutineScope()` here: the host leaves composition the frame
     // after `close()`, and its scope took the entry's write with it.
     val runner = remember(core) {
-        EntityMenuRunner(NzEntityActionsPort(core)) { NzToasts.show(it) }
+        val artists = ArtistDislikeWriter(
+            write = core.screens()::setArtistDislike,
+            drop = { ids -> TrackActionsPlayerHolder.api()?.dropArtist(ids) ?: false },
+            writes = NzWrites.scope,
+        ) { text, label, run -> NzToasts.show(text, label, run) }
+        EntityMenuRunner(NzEntityActionsPort(core), dislike = artists::set) { NzToasts.show(it) }
     }
+    val target = request.target
+    // In the core's memory: no request, no disk.
+    val disliked = remember(request) { target.kind == "artist" && core.screens().artistDisliked(target.id) }
     EntityMenuSheet(
-        target = request.target,
-        entries = entityEntries(request.target),
+        target = target,
+        entries = entityEntries(target, disliked = disliked),
         onRun = { entry ->
             EntityActions.close()
             runner.run(entry, request.target, request.nav)

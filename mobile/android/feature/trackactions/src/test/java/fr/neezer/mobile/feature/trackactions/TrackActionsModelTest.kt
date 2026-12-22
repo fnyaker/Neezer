@@ -23,6 +23,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import uniffi.nz_ffi.ArtistDislikeOutcome
+import uniffi.nz_ffi.HeartState
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.DislikeArtistHint
 import uniffi.nz_ffi.MenuAction
@@ -133,7 +135,7 @@ class TrackActionsModelTest {
         /** What `/api/dislike` answers: the artist of a third dislike, or none. */
         var hint: DislikeArtistHint? = null
         var failMute: Exception? = null
-        val mutes = mutableListOf<Pair<String, String>>()
+        val mutes = mutableListOf<Pair<String, Boolean>>()
         val adds = mutableListOf<Triple<String, String, List<String>>>()
         val creates = mutableListOf<Pair<String, List<String>>>()
         val candidateQueries = mutableListOf<Triple<String, String, Boolean>>()
@@ -221,9 +223,10 @@ class TrackActionsModelTest {
             return hint
         }
 
-        override suspend fun muteArtist(provider: String, id: String) {
+        override suspend fun dislikeArtist(id: String, on: Boolean, name: String, follow: Boolean): ArtistDislikeOutcome {
             failMute?.let { throw it }
-            mutes += provider to id
+            mutes += id to on
+            return ArtistDislikeOutcome(HeartState.DONE, on, false, listOf(id), null)
         }
 
         override suspend fun undislike(key: String) {
@@ -684,9 +687,9 @@ class TrackActionsModelTest {
     }
 
     /// `lib/actions.js#toggleDislike`: the third title of one artist names the
-    /// artist, and the toast offers « Ne plus le recommander », which posts the
-    /// hint's provider and id to `/api/discover/mute` (the SPA's two requests). A
-    /// refused mute says why and offers to try again.
+    /// artist, and the toast offers « Ne plus le recommander », which is « Je
+    /// n'aime pas cet artiste » (the SPA's two requests). A refusal says why and
+    /// offers to try again.
     @Test
     fun a_third_dislike_offers_to_mute_its_artist() {
         val harness = Harness()
@@ -699,12 +702,13 @@ class TrackActionsModelTest {
         offer.run?.invoke()
         assertTrue("a refused mute sends nothing more", harness.service.mutes.isEmpty())
         val failed = harness.toasts.last()
-        assertTrue(failed.text, failed.text.startsWith("Ascenseur n'a pas pu être écarté des recommandations : "))
+        assertTrue(failed.text, failed.text.startsWith("L'artiste n'a pas pu être écarté : "))
         assertEquals("Réessayer", failed.action)
         harness.service.failMute = null
         failed.run?.invoke()
-        assertEquals(listOf("deezer" to "42"), harness.service.mutes)
-        assertEquals("Ascenseur ne sera plus recommandé", harness.toasts.last().text)
+        assertEquals(listOf("42" to true), harness.service.mutes)
+        assertEquals("Cet artiste ne sera plus proposé", harness.toasts.last().text)
+        assertEquals("Annuler", harness.toasts.last().action)
         assertEquals("one dislike, never a second", 1, harness.service.dislikes.size)
     }
 

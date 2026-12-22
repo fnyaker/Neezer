@@ -14,15 +14,13 @@ answers ``pending`` and starts one worker; no route waits on a provider.
 from __future__ import annotations
 
 import logging
-import operator
 import uuid
-from functools import reduce
 
 from flask import Blueprint, Response, jsonify, request, send_file
 from peewee import IntegrityError
 
-from .. import discover, sources
-from ..db import Artist, ArtistMute, EntityRef, StarredArtist, now
+from .. import discover, dislikes, sources
+from ..db import Artist, EntityRef, StarredArtist, now
 from ..deezer import ids, library
 from ..deezer import onboarding_pool as pool
 from ..onboarding import (
@@ -190,22 +188,6 @@ def _starred_ids(user, cards):
         .tuples()
     )
     return {str(value) for (value,) in rows}
-
-
-def _mute_keys(user):
-    rows = (
-        ArtistMute.select(ArtistMute.provider, ArtistMute.ref)
-        .where(ArtistMute.user == user)
-        .tuples()
-    )
-    return {(str(provider), str(ref)) for provider, ref in rows}
-
-
-def _muted(card, mutes):
-    keys = {(card.provider, card.ref), ("local", card.entity_id)}
-    if card.provider == "deezer":
-        keys.add(("deezer", card.ref))
-    return bool(keys & mutes)
 
 
 def _build_flags(app):
@@ -389,21 +371,6 @@ def _row_for_card(card):
     return row, card
 
 
-def _unmute(user, card, row):
-    conditions = []
-    if card.provider == "deezer":
-        conditions.append((ArtistMute.provider == "deezer") & (ArtistMute.ref == card.ref))
-        conditions.append((ArtistMute.provider == "local") & (ArtistMute.ref == str(row.id)))
-    elif card.provider == "youtube":
-        conditions.append((ArtistMute.provider == "youtube") & (ArtistMute.ref == card.ref))
-        conditions.append((ArtistMute.provider == "local") & (ArtistMute.ref == str(row.id)))
-    else:
-        conditions.append((ArtistMute.provider == "local") & (ArtistMute.ref == str(row.id)))
-    ArtistMute.delete().where(
-        (ArtistMute.user == user) & reduce(operator.or_, conditions)
-    ).execute()
-
-
 def _artist_payload(card, row):
     return {
         "deezer_id": card.api_id,
@@ -564,8 +531,8 @@ def onboarding_artists():
     ordered = diversify(cards, seed, limit=MAX_FEED)
     page = ordered[after : after + limit]
     starred = _starred_ids(user, page)
-    mutes = _mute_keys(user)
-    visible = [card for card in page if not _muted(card, mutes)]
+    disliked = dislikes.artist_identity(user)
+    visible = [card for card in page if not disliked.holds(card.provider, card.ref, card.entity_id, card.name)]
     pool.remember_cards(visible)
     hints = page_hints(visible)
     building, error, state = _build_flags(app)
@@ -636,7 +603,7 @@ def onboarding_like():
         StarredArtist.create(user=user, starred=row, date=now())
     except IntegrityError:
         pass
-    _unmute(user, card, row)
+    dislikes.followed(user, row)
     discover.invalidate(user)
     search_cache.clear()
     seen = data.get("seen") if isinstance(data.get("seen"), list) else ()

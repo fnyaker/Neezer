@@ -121,10 +121,10 @@ class DislikesTestCase(_Disliked):
         discover.apply_dislikes(pool, dislikes.load(self.user))
         self.assertEqual(list(pool), ["deezer:778"])
 
-    def test_loading_costs_four_statements_at_most(self):
+    def test_loading_costs_five_statements_at_most(self):
         dislikes.set_disliked(self.user, self.bad, True)
         n = count_statements(lambda: dislikes.load(self.user, fresh=True))
-        self.assertLessEqual(n, 4)
+        self.assertLessEqual(n, 5)  # 4, plus one that also asks for the disliked artists
 
 
 class RoutesTestCase(_Disliked):

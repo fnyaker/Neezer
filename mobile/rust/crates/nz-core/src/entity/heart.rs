@@ -88,6 +88,8 @@ impl Core {
         let answer = self.send_favorite(kind, id, on, &meta).await;
         if let Ok(answer) = &answer {
             ticket.landed(on);
+            // Following takes « Je n'aime pas » back, and the server says of whom.
+            self.mark_artist_disliked(&answer.undisliked, false);
             if body == PLAYLIST_STAR {
                 let title = meta["title"].as_str().unwrap_or_default();
                 self.note_playlist_heart(visit, id, title, on && answer.pending);
@@ -143,7 +145,7 @@ impl Core {
         Some(star_in(&page, body))
     }
 
-    fn write_star(&self, body: &str, id: &str, on: bool) {
+    pub(super) fn write_star(&self, body: &str, id: &str, on: bool) {
         self.edits().leave(body, id, Some(on));
         if body == PLAYLIST_STAR {
             crate::playlist::write_star(&self.config().data_dir, id, on);

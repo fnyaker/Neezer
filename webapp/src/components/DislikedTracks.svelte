@@ -1,30 +1,36 @@
 <script>
-  // Réglages → Découverte: the titles the person said they do not like, each
-  // with "Retirer" (Deezer's "Manage my dislikes"). Read once when the card
+  // Réglages → Découverte: the artists and the titles the person said they do
+  // not like, each with "Retirer" (Deezer's "Manage my dislikes"). Read once when the card
   // opens; a removal is optimistic and puts the row back if the server says no.
   import { onMount } from "svelte";
   import { get } from "svelte/store";
   import { push } from "svelte-spa-router";
   import { api, failureCause } from "../lib/api.js";
   import { fadeIn } from "../lib/motion.js";
-  import { disliked } from "../lib/stores.js";
-  import { buildTrackMenu, toggleDislike } from "../lib/actions.js";
+  import { disliked, dislikedArtists, isArtistDisliked } from "../lib/stores.js";
+  import { buildTrackMenu, buildEntityMenu, toggleDislike, toggleArtistDislike } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
   import { trackKey } from "../lib/trackkey.js";
   import { artistLine } from "../lib/format.js";
+  import { entityRef } from "../lib/entity.js";
+  import Avatar from "./Avatar.svelte";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import Hold from "./Hold.svelte";
 
   const PAGE = 30;
   let tracks = null;
+  let artists = [];
   let failed = "";
   let shown = PAGE;
+  let shownArtists = PAGE;
 
   async function load() {
     failed = "";
     try {
-      tracks = (await api.myDislikes()).tracks || [];
+      const r = await api.myDislikes();
+      artists = r.artists || [];
+      tracks = r.tracks || [];
     } catch (e) {
       failed = failureCause(e) || "le serveur ne répond pas";
     }
@@ -49,34 +55,73 @@
     }
   }
 
-  function menu(e, track) {
-    if (keepNativeMenu(e)) return;
-    openMenuAt(e, buildTrackMenu(track, push), e.currentTarget);
+  async function removeArtist(a) {
+    const i = artists.indexOf(a);
+    artists = artists.filter((x) => x !== a);
+    if (!isArtistDisliked(get(dislikedArtists), a)) dislikedArtists.add(entityRef(a));
+    await toggleArtistDislike(a, { quiet: true });
+    if (isArtistDisliked(get(dislikedArtists), a) && !artists.includes(a)) {
+      artists = [...artists.slice(0, i), a, ...artists.slice(i)];
+    }
   }
+
+  function menu(e, items) {
+    if (keepNativeMenu(e)) return;
+    openMenuAt(e, items(), e.currentTarget);
+  }
+  const trackMenu = (t) => () => buildTrackMenu(t, push);
+  const artistMenu = (a) => () => buildEntityMenu("artist", a, push);
 
   onMount(load);
 </script>
 
 <section class="card">
-  <h2>Titres que tu n'aimes pas</h2>
+  <h2>Je n'aime pas</h2>
   <Hold name="s.disliked" ready={tracks !== null || !!failed}>  {#if failed}
     <div class="state">
       <span class="muted">Liste indisponible : {failed}.</span>
       <button class="ghost-btn" on:click={load}><Icon name="refresh" size={15} /> Réessayer</button>
     </div>
-  {:else if !tracks.length}
+  {:else if !tracks.length && !artists.length}
     <div class="state empty">
       <Icon name="thumbsDown" size={18} />
       <span class="muted">Aucun pour l'instant.</span>
     </div>
   {:else}
-    <ul class="list" in:fadeIn>
+    <div in:fadeIn>
+    {#if artists.length}
+    <p class="label-mono sub">Artistes</p>
+    <ul class="list">
+      {#each artists.slice(0, shownArtists) as a (entityRef(a))}
+        <!-- svelte-ignore a11y-no-static-element-interactions a11y-no-noninteractive-element-interactions -->
+        <li
+          tabindex="-1"
+          on:contextmenu={(e) => menu(e, artistMenu(a))}
+          on:keydown={(e) => menuKey(e, (ev) => menu(ev, artistMenu(a)))}
+        >
+          <span class="cov"><Avatar src={a.picture} name={a.name} size={44} /></span>
+          <span class="txt"><span class="t">{a.name}</span></span>
+          <button class="ghost-btn rm" on:click={() => removeArtist(a)} aria-label="Retirer {a.name} de « Je n'aime pas »">
+            Retirer
+          </button>
+        </li>
+      {/each}
+    </ul>
+    {#if artists.length > shownArtists}
+      <button class="ghost-btn more" on:click={() => (shownArtists += PAGE)}>
+        Afficher {Math.min(PAGE, artists.length - shownArtists)} de plus
+      </button>
+    {/if}
+    {/if}
+    {#if tracks.length}
+    <p class="label-mono sub">Titres</p>
+    <ul class="list">
       {#each tracks.slice(0, shown) as t (trackKey(t))}
         <!-- svelte-ignore a11y-no-static-element-interactions a11y-no-noninteractive-element-interactions -->
         <li
           tabindex="-1"
-          on:contextmenu={(e) => menu(e, t)}
-          on:keydown={(e) => menuKey(e, (ev) => menu(ev, t))}
+          on:contextmenu={(e) => menu(e, trackMenu(t))}
+          on:keydown={(e) => menuKey(e, (ev) => menu(ev, trackMenu(t)))}
         >
           <span class="cov"><Cover src={t.album?.cover} alt={t.title} kind="album" /></span>
           <span class="txt">
@@ -94,6 +139,8 @@
         Afficher {Math.min(PAGE, tracks.length - shown)} de plus
       </button>
     {/if}
+    {/if}
+    </div>
   {/if}
   </Hold>
 </section>
@@ -127,6 +174,9 @@
   .state.empty {
     color: var(--text-dim);
     align-items: flex-start;
+  }
+  .sub {
+    margin: 14px 0 0;
   }
   .list {
     list-style: none;

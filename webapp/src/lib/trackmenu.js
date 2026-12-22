@@ -17,6 +17,8 @@ import {
   player,
   favorites,
   disliked,
+  dislikedArtists,
+  isArtistDisliked,
   playlists,
   lastPlaylist,
   isAdmin,
@@ -55,6 +57,16 @@ export function entityMeta(kind, item) {
     };
   if (kind === "artist") return { title: item.name || item.title };
   return { title: item.title || item.name };
+}
+
+/** « Je n'aime pas cet artiste » / back, for a card's menu and the page's « … ». */
+export function artistDislikeItem(artist, toggle) {
+  const no = isArtistDisliked(get(dislikedArtists), artist);
+  return {
+    label: no ? "Retirer de « Je n'aime pas »" : "Je n'aime pas cet artiste",
+    icon: no ? "thumbsDownFilled" : "thumbsDown",
+    action: () => toggle(artist),
+  };
 }
 
 // The menu's vocabulary, bound once by actions.js. `ops` holds the operations
@@ -346,6 +358,7 @@ export function createTrackMenus(ops) {
           icon: "heart",
           action: () => ops.toggleEntityFavorite("artist", routeId, true, meta),
         });
+      if (kind === "artist" && routeId) items.push(artistDislikeItem(item, ops.toggleArtistDislike));
     }
     return items;
   }

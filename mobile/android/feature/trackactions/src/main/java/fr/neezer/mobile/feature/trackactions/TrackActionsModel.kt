@@ -535,7 +535,7 @@ class TrackActionsModel(
                     // The undo: nothing to say.
                 } else if (hint != null) {
                     toast("${hint.count} titres de ${hint.name} que vous n'aimez pas", "Ne plus le recommander") {
-                        muteArtist(hint)
+                        artists.set(hint.id, hint.name, on = true)
                     }
                 } else if (on) {
                     toast(
@@ -558,22 +558,8 @@ class TrackActionsModel(
         }
     }
 
-    /** « Ne plus le recommander » — the SPA's sentences, success and failure. */
-    private fun muteArtist(hint: DislikeArtistHint) {
-        writes.launch {
-            try {
-                withContext(io) { service.muteArtist(hint.provider, hint.id) }
-                toast("${hint.name} ne sera plus recommandé", null, null)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast(
-                    "${hint.name} n'a pas pu être écarté des recommandations : ${causeText(e)}.",
-                    "Réessayer",
-                ) { muteArtist(hint) }
-            }
-        }
-    }
+    /** « Ne plus le recommander »: « Je n'aime pas cet artiste », the menu's own write. */
+    private val artists = ArtistDislikeWriter(service::dislikeArtist, player::dropArtist, writes, io, causeText, toast)
 
     // -- the playlist picker --------------------------------------------------
 

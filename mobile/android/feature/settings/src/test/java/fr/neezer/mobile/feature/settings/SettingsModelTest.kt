@@ -182,6 +182,26 @@ class SettingsModelTest {
         readGate.complete(Unit)
     }
 
+    /** « Retirer » on an artist: gone with the tap, back when the server refuses. */
+    @Test
+    fun a_disliked_artist_leaves_the_list_at_once_and_returns_on_a_refusal() = runTest {
+        val service = FakeSettingsService()
+        val gate = CompletableDeferred<Unit>()
+        service.restoreGate = gate
+        val model = model(service)
+        model.restoreArtist("42")
+        assertEquals("before the answer", listOf("42"), model.hiddenArtists.toList())
+        gate.complete(Unit)
+        assertEquals(listOf("restoreArtist:42"), service.calls)
+        assertEquals("accepted: it stays out", listOf("42"), model.hiddenArtists.toList())
+
+        service.artistAnswer = uniffi.nz_ffi.ArtistDislikeOutcome(
+            uniffi.nz_ffi.HeartState.REFUSED, true, false, emptyList(), "hors ligne",
+        )
+        model.restoreArtist("43")
+        assertEquals("the refused one is back", listOf("42"), model.hiddenArtists.toList())
+    }
+
     /** A card that cannot reach the server keeps the copy and says why (rule 3). */
     @Test
     fun a_failure_keeps_the_copy_with_its_cause() = runTest {

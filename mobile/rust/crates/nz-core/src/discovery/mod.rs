@@ -18,7 +18,6 @@
 //! | [`explorer`], [`Core::explorer_styles`] | `ExplorerStyles.svelte#parentStyles` |
 //! | [`Core::explorer_discover`] | `ExplorerStyles.svelte#discover`, `#schedule` |
 //! | [`Core::genre_station`] | `lib/genrestation.js`, `/api/radio/genre/<style>` |
-//! | [`Core::mute_artist`] | `lib/actions.js#muteArtist` |
 //! | [`Core::recommendations`] | `/api/recommend`, the discovery level |
 //!
 //! # The request budget (rule 3)
@@ -1179,22 +1178,6 @@ impl Core {
     }
 
     // -- what the person can also do here ------------------------------------
-
-    /// `POST /api/discover/mute` — never propose this artist again.
-    pub async fn mute_artist(&self, provider: &str, id: &str) -> Result<(), CoreError> {
-        let provider = provider.trim();
-        let id = id.trim();
-        if provider.is_empty() || id.is_empty() {
-            return Err(CoreError::Invalid {
-                detail: "Cet artiste ne peut pas être masqué".to_owned(),
-            });
-        }
-        let api = wire::tagged(self)?;
-        let before = wire::totals(&api);
-        let answer = wire::mute_artist(&api, provider, id).await;
-        self.note_discovery_traffic(&api, before);
-        answer
-    }
 
     /// `GET /api/recommend?d=` — what the discovery level proposes, at the
     /// person's own level (`discovery.js#settle`). The level itself is MB5's
@@ -2867,13 +2850,6 @@ mod lot_tests {
             .expect("the station");
         let hit = server.hits().pop().expect("the hit");
         assert_eq!(hit.route(), "/api/radio/genre/Disco%20%2F%20funk");
-
-        server.forget();
-        core.mute_artist("deezer", "42").await.expect("muted");
-        assert_eq!(server.routes(), vec!["POST /api/discover/mute".to_owned()]);
-        let body = server.last_body("/api/discover/mute").expect("a body");
-        assert!(body.contains("\"provider\":\"deezer\""));
-        assert!(body.contains("\"id\":\"42\""));
     }
 
     /// `/recommend` is ONE request carrying the person's level, as

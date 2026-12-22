@@ -9,6 +9,7 @@ import time
 
 from flask import current_app, request
 
+from .. import discover, dislikes
 from ..db import Track, Album, Artist, Folder
 from ..db import StarredTrack, StarredAlbum, StarredArtist, StarredFolder
 from ..db import RatingTrack, RatingFolder
@@ -78,6 +79,9 @@ def star_single(cls, starcls, eid):
         pass
 
     starcls.create(user=request.user, starred=e)
+    if cls is Artist:
+        dislikes.followed(request.user, e)
+        discover.invalidate(request.user)
     _deezer_favorite(cls, e, True)
 
 

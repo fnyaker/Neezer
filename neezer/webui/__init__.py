@@ -71,7 +71,7 @@ from ..deezer.provider import TrackUnavailable
 from ..managers.user import UserManager
 from ..numparse import read_float, read_int
 from ..ratelimit import auth_limiter
-from .. import access, playlist_access as placcess, radio, similar
+from .. import access, dislikes, playlist_access as placcess, radio, similar
 from . import refs, uploadquota
 from ..utils import like_term
 from .refs import cover_url_for
@@ -1656,6 +1656,7 @@ def _db_artist_response(ar: Artist) -> dict:
         .order_by(Track.play_count.desc())
         .limit(15)
     )
+    favorite, disliked = dislikes.artist_state(request.webuser, artist=ar)
     return {
         "artist": {
             "id": str(ar.id),
@@ -1665,7 +1666,8 @@ def _db_artist_response(ar: Artist) -> dict:
             # artist with no Deezer id has none.
             "picture": f"/api/cover/{ar.id}" if ar.deezer_id else None,
             "nb_fan": None,
-            "is_favorite": _starred("artist", row=ar),
+            "is_favorite": favorite,
+            "is_disliked": disliked,
         },
         "bio": None,
         "top": _db_tracks(top_q),
@@ -2540,7 +2542,8 @@ def artist(artist_id):
             _log_deezer_failure("artist %s lookup failed", artist_id, exc=exc)
         if info and info.get("id"):
             artist_out = _artist_api(info)
-            artist_out["is_favorite"] = _starred("artist", deezer_id=artist_id)
+            artist_out["is_favorite"], artist_out["is_disliked"] = dislikes.artist_state(
+                request.webuser, ref=artist_id, name=artist_out["name"])
             return jsonify(
                 {
                     "artist": artist_out,
@@ -3307,6 +3310,8 @@ def my_favorite_ids():
         .where(TrackDislike.user == request.webuser)
         .tuples()
     ]
+    # The artists: every id a client may know each of them by.
+    out["disliked_artists"] = dislikes.artist_keys(request.webuser)
     return jsonify(out)
 
 
@@ -4251,6 +4256,16 @@ def _starred(kind, row=None, deezer_id=None) -> bool:
     )
 
 
+def _artist_followed(user, row):
+    """Following an artist takes back « Je n'aime pas cet artiste »."""
+    from .discover import _forget_reco
+
+    keys = dislikes.followed(user, row)
+    if keys:
+        _forget_reco(user)
+    return keys
+
+
 def _name_field(data, key):
     value = data.get(key)
     if not isinstance(value, str):
@@ -4342,6 +4357,7 @@ def favorite_entity(kind):
     provider = _provider()
     app = current_app._get_current_object()
     pending = False
+    undisliked = None
     if row is None:
         if kind == "playlist":
             if not on:
@@ -4365,6 +4381,8 @@ def favorite_entity(kind):
     title = _name_field(data, "title")
     if row is not None:
         _set_star(row, on, star)
+        if kind == "artist" and on:
+            undisliked = _artist_followed(request.webuser, row)
         if kind == "playlist" and deezer_id:
             favimport.cancel(request.webuser.id, deezer_id)
     elif not app.testing:
@@ -4384,6 +4402,8 @@ def favorite_entity(kind):
 
         backfill.archive_entity(app, provider, kind, deezer_id)
     out = {"ok": True, "favorite": on}
+    if undisliked:
+        out["undisliked"] = undisliked
     if pending:
         # Starred once it is imported (a few seconds), not at the click:
         # ``/favorites/pending`` says which hearts wait, and why one failed.

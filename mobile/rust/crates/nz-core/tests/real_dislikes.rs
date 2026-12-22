@@ -74,9 +74,10 @@ async fn a_third_dislike_offers_to_mute_its_artist_on_the_real_server() {
     );
 
     let before = requests(&core);
-    core.mute_artist(&hint.provider, &hint.id)
-        .await
-        .unwrap_or_else(|err| panic!("POST /api/discover/mute {hint:?}: {err:?}"));
+    let muted = core
+        .set_artist_dislike(&hint.id, true, &hint.name, false)
+        .await;
+    assert_eq!(muted.cause, None, "POST /api/discover/mute {hint:?}");
     assert_eq!(
         requests(&core) - before,
         1,
@@ -99,6 +100,69 @@ async fn a_third_dislike_offers_to_mute_its_artist_on_the_real_server() {
             .expect("undone"),
         None
     );
+
+    let _ = core.logout().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// « Je n'aime pas cet artiste », whole: the real server ends the follow and lists
+/// the artist; the undo gives everything back, and
+/// a follow takes the dislike back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_artist_disliked_is_listed_and_comes_back_on_the_real_server() {
+    let bench = Bench::start(&["--tracks", "200", "--big-playlist", "200"]);
+    let (core, dir) = bench.device("bench", "phone").await;
+    let big = bench.big_playlist();
+    let page = core.playlist(&big).await.expect("the big playlist's page");
+    let artist = page.rows[0].artist_refs[0].clone();
+
+    let opened = core.artist(&artist.id).await.expect("the artist's page");
+    let (row, deezer) = (opened.id.clone(), opened.deezer_id.clone());
+    assert_eq!(core.artist_disliked(&[&row]), Some(false));
+    if !opened.favorite {
+        core.set_favorite("artist", &row, true, serde_json::json!({}))
+            .await;
+    }
+
+    let before = requests(&core);
+    let off = core
+        .set_artist_dislike(&artist.id, true, &artist.name, false)
+        .await;
+    assert_eq!(off.cause, None);
+    assert_eq!(requests(&core) - before, 1, "one request per tap");
+    assert!(off.unfollowed, "it was followed");
+    assert_eq!(core.artist_disliked(&[&row]), Some(true));
+    assert_eq!(core.artist_disliked(&[&deezer]), Some(true));
+    let kept = core.cached_artist(&artist.id).expect("the kept page");
+    assert!(!kept.favorite, "the heart of the kept page");
+
+    core.disliked_tracks().await.expect("the list");
+    let listed = core.cached_disliked_artists();
+    assert_eq!(listed.len(), 1);
+    assert_eq!((&listed[0].id, &listed[0].name), (&row, &artist.name));
+
+    // Their own page, chosen by the person, still opens and still plays.
+    let again = core.artist(&artist.id).await.expect("their page");
+    assert!(!again.top.is_empty() && !again.favorite);
+    assert_eq!(core.artist_disliked(&[&row]), Some(true));
+
+    let back = core
+        .set_artist_dislike(&artist.id, false, &artist.name, off.unfollowed)
+        .await;
+    assert_eq!(back.cause, None);
+    assert!(core.cached_disliked_artists().is_empty());
+    let again = core.artist(&artist.id).await.expect("their page");
+    assert!(again.favorite, "followed again");
+    assert_eq!(core.artist_disliked(&[&row]), Some(false));
+
+    // Following excludes disliking.
+    core.set_artist_dislike(&row, true, &artist.name, false)
+        .await;
+    core.set_favorite("artist", &row, true, serde_json::json!({}))
+        .await;
+    assert_eq!(core.artist_disliked(&[&row, &deezer]), Some(false));
+    core.disliked_tracks().await.expect("the list");
+    assert!(core.cached_disliked_artists().is_empty());
 
     let _ = core.logout().await;
     let _ = std::fs::remove_dir_all(dir);

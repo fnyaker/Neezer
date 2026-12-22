@@ -338,6 +338,7 @@ pub(super) fn favorite_ids_from(answer: &FavoriteIds) -> super::FavoriteIdSet {
         artists: answer.artists.clone(),
         playlists: answer.playlists.clone(),
         disliked: answer.disliked.clone(),
+        disliked_artists: answer.disliked_artists.clone(),
     }
 }
 

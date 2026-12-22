@@ -23,12 +23,23 @@ object NzHearts {
     /** A playlist's heart changed without a tap on its page. */
     data class Drawn(val id: String, val on: Boolean)
 
+    /** An artist's heart moved by « Je n'aime pas » (or its undo), by every id they have. */
+    data class ArtistDrawn(val ids: List<String>, val on: Boolean)
+
     // Told from a Rust thread, so never suspended; an end is rare and said once.
     private val endings = MutableSharedFlow<Ended>(replay = 0, extraBufferCapacity = 64)
     private val drawings = MutableSharedFlow<Drawn>(replay = 0, extraBufferCapacity = 64)
 
+    private val artistDrawings = MutableSharedFlow<ArtistDrawn>(replay = 0, extraBufferCapacity = 64)
+
     val ended: SharedFlow<Ended> = endings.asSharedFlow()
     val drawn: SharedFlow<Drawn> = drawings.asSharedFlow()
+
+    val artists: SharedFlow<ArtistDrawn> = artistDrawings.asSharedFlow()
+
+    fun artistDrawn(ids: List<String>, on: Boolean) {
+        artistDrawings.tryEmit(ArtistDrawn(ids, on))
+    }
 
     fun install(screens: Screens) = screens.subscribeHearts(object : HeartsListener {
         override fun onImportEnded(id: String, title: String, error: String?) {

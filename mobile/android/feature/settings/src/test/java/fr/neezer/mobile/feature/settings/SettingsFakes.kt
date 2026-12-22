@@ -1,6 +1,8 @@
 package fr.neezer.mobile.feature.settings
 
 import kotlinx.coroutines.CompletableDeferred
+import uniffi.nz_ffi.ArtistDislikeOutcome
+import uniffi.nz_ffi.HeartState
 import uniffi.nz_ffi.AccessData
 import uniffi.nz_ffi.AccessAccountData
 import uniffi.nz_ffi.AccessData as Access
@@ -12,7 +14,6 @@ import uniffi.nz_ffi.DeezerStatusData
 import uniffi.nz_ffi.FeatureData
 import uniffi.nz_ffi.GrantData
 import uniffi.nz_ffi.GroupData
-import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.Normalization
 import uniffi.nz_ffi.PersonData
 import uniffi.nz_ffi.ProviderData
@@ -487,9 +488,19 @@ class FakeSettingsService(
         return deezer ?: throw IllegalStateException("hors ligne")
     }
 
-    override fun cachedDislikes(): ListHandle? = null
+    override fun cachedDislikes(): uniffi.nz_ffi.DislikesData? = null
 
-    override suspend fun dislikes(): ListHandle {
+    /** What « Retirer » on an artist answers. */
+    var artistAnswer = ArtistDislikeOutcome(HeartState.DONE, false, false, emptyList(), null)
+    var restoreGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    override suspend fun restoreArtist(id: String): ArtistDislikeOutcome {
+        record("restoreArtist:$id")
+        restoreGate?.await()
+        return artistAnswer
+    }
+
+    override suspend fun dislikes(): uniffi.nz_ffi.DislikesData {
         record("dislikes")
         throw IllegalStateException("un handle ne se fabrique pas sur la JVM")
     }

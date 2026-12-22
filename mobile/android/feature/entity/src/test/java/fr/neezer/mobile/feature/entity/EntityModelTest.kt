@@ -502,6 +502,18 @@ class EntityModelTest {
         assertTrue(harness.toasts.single().contains("Réessayer"))
     }
 
+    /** « Je n'aime pas cet artiste » ends the follow: the page's heart goes out, no request. */
+    @Test
+    fun aHeartMovedByTheDislikeIsDrawnOnThatArtistsPageOnly() {
+        val service = FakeArtist()
+        val model = ArtistHarness(service).loaded()
+        model.followDrawn(listOf("another", "row"), on = true)
+        assertFalse(model.state.value.isFavorite)
+        model.followDrawn(listOf("another", EntityFixtures.ARTIST_DEEZER), on = true)
+        assertTrue(model.state.value.isFavorite)
+        assertTrue(service.favorites.isEmpty())
+    }
+
     @Test
     fun aRowOfTheShelvesPlaysTheTitleThenItsRadioAndTheListPlaysFromTheTappedRow() {
         val harness = ArtistHarness()

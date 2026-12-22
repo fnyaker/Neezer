@@ -2,8 +2,9 @@
   import { entityRef } from "../lib/entity.js";
   import { api } from "../lib/api.js";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
-  import { player, isAdmin, openGenreBulk } from "../lib/stores.js";
-  import { toggleEntityFavorite, entityHeart, entityMeta, startArtistRadio } from "../lib/actions.js";
+  import { player, isAdmin, openGenreBulk, dislikedArtists } from "../lib/stores.js";
+  import { toggleEntityFavorite, entityHeart, watchEntityHeart, entityMeta, startArtistRadio, toggleArtistDislike } from "../lib/actions.js";
+  import { artistDislikeItem } from "../lib/trackmenu.js";
   import Avatar from "../components/Avatar.svelte";
   import Card from "../components/Card.svelte";
   import TrackList from "../components/TrackList.svelte";
@@ -155,6 +156,13 @@
     });
   }
 
+  // « Je n'aime pas cet artiste » ends the follow; its « Annuler » gives it back.
+  onDestroy(
+    watchEntityHeart((kind, ref, on) => {
+      if (kind === "artist" && ref === String(id)) fav = on;
+    })
+  );
+
   const TYPE_LABEL = { album: "Album", single: "Single", ep: "EP", compile: "Compilation" };
   function releaseSubtitle(r) {
     const type = TYPE_LABEL[r.record_type] || "Sortie";
@@ -200,6 +208,7 @@
         action: () => openGenreBulk({ kind: "artist", artist: id, title: data.artist.name, cover: data.artist.picture }),
       },
     ]}
+    items={CAN_KEEP ? ($dislikedArtists, [artistDislikeItem(data.artist, toggleArtistDislike)]) : []}
   />
 {/snippet}
 

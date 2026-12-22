@@ -1991,6 +1991,55 @@ impl Player {
             .collect()
     }
 
+    /// « Je n'aime pas cet artiste » (`actions.js#dropArtistAhead`): a queue the
+    /// server GENERATED loses what is still ahead of the artist any of `ids`
+    /// names, and the title playing if it is theirs (then `true`: skipped). A
+    /// queue the person chose is left alone, and so is the radio they started ON
+    /// the artist.
+    pub fn drop_artist(&self, ids: &[String]) -> bool {
+        const GENERATED: [&str; 5] = ["flow", "radio", "artist-radio", "reco", "genre-radio"];
+        let named = |id: &str| !id.is_empty() && ids.iter().any(|own| own == id);
+        let theirs = |entry: &Entry| {
+            entry.artist.as_ref().is_some_and(|artist| {
+                [&artist.id, &artist.deezer_id]
+                    .into_iter()
+                    .flatten()
+                    .any(|id| named(id))
+            })
+        };
+        let (ahead, playing) = {
+            let machine = self.lock();
+            let Some(context) = machine.state.context() else {
+                return false;
+            };
+            if !GENERATED.contains(&context.kind.as_str()) {
+                return false;
+            }
+            if matches!(radio_seed(context), Some(Seed::Artist(seed)) if named(&seed)) {
+                return false;
+            }
+            let Ok(index) = usize::try_from(machine.state.index()) else {
+                return false;
+            };
+            let queue = machine.state.queue();
+            let ahead: Vec<(u32, String)> = queue
+                .iter()
+                .enumerate()
+                .skip(index + 1)
+                .filter(|(_, entry)| theirs(entry))
+                .map(|(position, entry)| (position as u32, entry.id.clone()))
+                .collect();
+            (ahead, queue.get(index).is_some_and(|entry| theirs(entry)))
+        };
+        for (index, key) in ahead.into_iter().rev() {
+            self.command(Command::Remove { index, key }, 0);
+        }
+        if playing {
+            self.command(Command::Next, 0);
+        }
+        playing
+    }
+
     /// The version of the queue's composition: a screen re-windows its handle
     /// when it changes (`PlayerListener::on_queue_changed`).
     pub fn queue_version(&self) -> u64 {
@@ -4227,13 +4276,23 @@ impl Player {
     /// keeps its reserve in the home's session, read when this holds none
     /// ([`Core::take_flow_reserve`]: taken once, by that session only).
     fn take_flow_reserve(&self, sid: Option<&str>, work: &mut Work) -> Option<Entry> {
+        // Disliked since it was held (`flow.js` drops its reserve the same way).
+        let wanted =
+            |id: Option<&str>| id.is_none_or(|id| self.core.artist_disliked(&[id]) != Some(true));
         match &work.flow_reserve {
             Some((held, _)) if Some(held.as_str()) == sid => {
-                return work.flow_reserve.take().map(|(_, row)| row);
+                return work.flow_reserve.take().map(|(_, row)| row).filter(|row| {
+                    row.artist.as_ref().is_none_or(|artist| {
+                        wanted(artist.id.as_deref()) && wanted(artist.deezer_id.as_deref())
+                    })
+                });
             }
             _ => {}
         }
-        let card = self.core.take_flow_reserve(sid?)?;
+        let card = self
+            .core
+            .take_flow_reserve(sid?)
+            .filter(|card| wanted(card.artist_refs.first().map(|credit| credit.id.as_str())))?;
         TrackRef {
             key: card.key,
             id: card.id,

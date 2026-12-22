@@ -139,9 +139,8 @@ pub(crate) async fn fetch_deezer_status(api: &Api, force: bool) -> Result<Deezer
 }
 
 /// `GET /api/me/dislikes` — "Je n'aime pas".
-pub(super) async fn fetch_dislikes(api: &Api) -> Result<Vec<Track>, CoreError> {
-    let answer: MyDislikes = api.my_dislikes().await?;
-    Ok(answer.tracks)
+pub(super) async fn fetch_dislikes(api: &Api) -> Result<MyDislikes, CoreError> {
+    Ok(api.my_dislikes().await?)
 }
 
 // --- the device's copy -------------------------------------------------------
@@ -164,6 +163,8 @@ pub(super) struct Snapshot {
     pub deezer: Option<DeezerStatus>,
     #[serde(default)]
     pub dislikes: Option<Vec<Track>>,
+    #[serde(default)]
+    pub disliked_artists: Option<Vec<nz_model::Artist>>,
 }
 
 impl Snapshot {

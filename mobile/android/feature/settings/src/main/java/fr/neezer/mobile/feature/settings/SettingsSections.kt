@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.NzCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -609,7 +610,8 @@ internal fun DiscoverySection(model: SettingsModel, state: SettingsModel.State) 
 }
 
 /**
- * `DislikedTracks.svelte`: the rows, each with « Retirer » (optimistic).
+ * `DislikedTracks.svelte`: the artists, then the titles, each with « Retirer »
+ * (optimistic).
  *
  * A person with thousands of them reads 30 rows, then 30 more on demand
  * ([DislikesList]).
@@ -619,7 +621,7 @@ private fun DislikesCard(model: SettingsModel, state: SettingsModel.State) {
     val colors = Sillon.colors
     val section = state.dislikes
     SettingsCard(
-        title = "Titres que vous n'aimez pas",
+        title = "Je n'aime pas",
     ) {
         // The card's phase replaces in place (M7): the cause, the loading line,
         // the empty note or the window.
@@ -632,12 +634,15 @@ private fun DislikesCard(model: SettingsModel, state: SettingsModel.State) {
                 SETTINGS_PHASE_LOADING -> Text("Chargement…", style = Sillon.type.bodySmall, color = colors.dim)
                 else -> {
                     if (section.stale) StaleNote()
-                    val handle = section.data ?: return@NzSwap
-                    DislikesList(
-                        source = remember(handle) { handle.asRowSource() },
-                        hidden = model.hiddenDislikes,
-                        onRemove = model::undislike,
-                    )
+                    val data = section.data ?: return@NzSwap
+                    val tracks = remember(data) { data.tracks.asRowSource() }
+                    Column {
+                        DislikedArtists(data.artists, model.hiddenArtists, onRemove = { model.restoreArtist(it.id) })
+                        if (data.artists.isEmpty() || tracks.len() > 0) {
+                            if (tracks.len() > 0) DislikesLabel("TITRES")
+                            DislikesList(source = tracks, hidden = model.hiddenDislikes, onRemove = model::undislike)
+                        }
+                    }
                 }
             }
         }
@@ -689,8 +694,69 @@ internal fun DislikesList(source: NzRowSource, hidden: Collection<String>, onRem
     }
 }
 
+@Composable
+private fun DislikesLabel(text: String) {
+    Text(
+        text = text,
+        style = Sillon.type.labelMono,
+        color = Sillon.colors.dim,
+        modifier = Modifier.padding(top = NzSpacing.s, bottom = NzSpacing.xs),
+    )
+}
+
+/** The disliked artists, thirty at a time like the titles. */
+@Composable
+internal fun DislikedArtists(
+    artists: List<uniffi.nz_ffi.ArtistTileData>,
+    hidden: Collection<String>,
+    onRemove: (uniffi.nz_ffi.ArtistTileData) -> Unit,
+) {
+    val left = artists.filter { it.id !in hidden }
+    if (left.isEmpty()) return
+    val colors = Sillon.colors
+    var shown by rememberSaveable { mutableIntStateOf(DISLIKES_PAGE) }
+    Column {
+        DislikesLabel("ARTISTES")
+        for (artist in left.take(shown)) {
+            key(artist.id) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = NzSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Avatar(name = artist.name, sizeDp = 40.dp, url = artist.picture)
+                    Text(
+                        text = artist.name,
+                        style = Sillon.type.rowTitle,
+                        color = colors.tx,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    NzButton(
+                        text = "Retirer",
+                        onClick = { onRemove(artist) },
+                        kind = NzButtonKind.Ghost,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Retirer ${artist.name} de « Je n'aime pas »"
+                        },
+                    )
+                }
+            }
+        }
+        if (left.size > shown) {
+            NzButton(
+                text = "Afficher ${minOf(DISLIKES_PAGE, left.size - shown)} de plus",
+                onClick = { shown += DISLIKES_PAGE },
+                kind = NzButtonKind.Ghost,
+                modifier = Modifier.padding(top = NzSpacing.xs),
+            )
+        }
+    }
+}
+
 /**
- * One row of « Titres que vous n'aimez pas »: the sleeve, the names, and
+ * One title of « Je n'aime pas »: the sleeve, the names, and
  * « Retirer » spelled out. The ⋯ button used to remove the dislike at once —
  * a glyph that everywhere else opens a menu, taken back with no word.
  */

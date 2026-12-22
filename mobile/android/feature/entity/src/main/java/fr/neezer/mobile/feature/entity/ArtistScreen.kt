@@ -109,6 +109,8 @@ data class ArtistActions(
     val radio: () -> Unit = {},
     /** « Suivre » / « Ne plus suivre ». */
     val favorite: () -> Unit = {},
+    /** « … »: the cards' ONE menu, for what the page has no button for. */
+    val menu: (() -> Unit)? = null,
     val playAllTracks: () -> Unit = {},
     /** « Mélanger » under the « Titres » tab: the same list, shuffled once. */
     val shuffleTracks: () -> Unit = {},
@@ -304,6 +306,9 @@ private fun ArtistBand(
                         onClick = actions.favorite,
                     )
                     actions.tagGenre?.let { TagGenreButton("Donner un genre à l'artiste", it) }
+                    actions.menu?.let {
+                        NzIconButton(glyph = NzGlyph.More, contentDescription = "Plus d'actions", onClick = it, outlined = true)
+                    }
                 }
             }
         }

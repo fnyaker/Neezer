@@ -17,12 +17,13 @@ import random
 import secrets
 import threading
 import time
+import uuid
 
 from flask import current_app, jsonify, request
 
 from .. import discover, dislikes, energy, genretree, listening, moods, releases
 from ..db import (
-    Album, Artist, ArtistMute, ArtistRelease, Track, TrackAnalysis, UserTaste, now,
+    Album, Artist, ArtistRelease, Track, TrackAnalysis, UserTaste, now,
 )
 from ..deezer.analysis import FAMILY_LABEL
 from ..numparse import read_float, read_int
@@ -445,30 +446,47 @@ def recommend():
 @webapi.route("/discover/mute", methods=["POST", "DELETE"])
 @login_required
 def discover_mute():
-    """Never recommend this artist again (POST), or again (DELETE)."""
+    """« Je n'aime pas cet artiste » (POST), or no longer (DELETE):
+    ``{provider: "deezer"|"local", id}``. Its titles leave what the app picks by
+    itself, never what the person opens (neezer/dislikes.py). ``name`` names an
+    artist the library does not hold, for the list in Réglages; ``follow`` (an
+    undo) gives back the follow the dislike ended."""
+    from . import _artist_row, _name_field, _rate_limited, _window_limiter, FAVORITE_STUBS_PER_HOUR
+
     data = _json_object()
     provider = str(data.get("provider") or "deezer")
     ref = str(data.get("id") or "").strip()
-    if provider not in ("deezer", "local") or not ref or len(ref) > 128:
+    if provider not in ("deezer", "local"):
         return jsonify({"error": "invalid id"}), 400
-    if provider == "deezer" and not ref.isdigit():
+    if provider == "deezer" and not (ref.isascii() and ref.isdigit() and len(ref) <= 20):
         return jsonify({"error": "invalid id"}), 400
     if provider == "local":
         try:
-            import uuid
-
             ref = str(uuid.UUID(ref))
         except ValueError:
             return jsonify({"error": "invalid id"}), 400
     user = request.webuser
-    if request.method == "DELETE":
-        ArtistMute.delete().where(
-            (ArtistMute.user == user) & (ArtistMute.provider == provider) & (ArtistMute.ref == ref)
-        ).execute()
-    else:
-        ArtistMute.insert(user=user, provider=provider, ref=ref, created=now()).on_conflict_ignore().execute()
+    on = request.method == "POST"
+    row = _artist_row(ref)
+    if row is None and on:
+        if provider == "local":
+            return jsonify({"error": "not found"}), 404
+        name = _name_field(data, "name")
+        if name:
+            limited = _rate_limited(
+                _window_limiter("favorite-stub", FAVORITE_STUBS_PER_HOUR, 3600),
+                f"favorite-stub:{user.id}",
+            )
+            if limited is not None:
+                return limited
+            from ..deezer import library
+
+            row = library.upsert_artist(ref, name)
+    out = dislikes.set_artist_disliked(
+        user, on, artist=row, pair=(provider, ref), follow=data.get("follow") is True
+    )
     _forget_reco(user)
-    return jsonify({"ok": True})
+    return jsonify(dict(out, ok=True))
 
 
 # -- the titles a person does not like ---------------------------------------------
@@ -525,8 +543,10 @@ def dislike():
 @webapi.route("/me/dislikes")
 @login_required
 def my_dislikes():
-    """The titles this person said they do not like, newest first (Réglages)."""
-    return jsonify({"tracks": _tracks_in_order(dislikes.ids(request.webuser))})
+    """The titles and the artists this person said they do not like, newest
+    first (Réglages)."""
+    user = request.webuser
+    return jsonify({"tracks": _tracks_in_order(dislikes.ids(user)), "artists": dislikes.artists(user)})
 
 
 # -- the releases ---------------------------------------------------------------------
@@ -621,6 +641,12 @@ def _user_releases(user, limit=RELEASES_MAX, with_rows=False):
                    & ArtistRelease.artist_ref.in_(refs[i : i + 500])
                    & (ArtistRelease.released >= since))
         )
+    # What the person follows is theirs; the artists they only listened to and
+    # the close ones are picked here, so a disliked one is not.
+    no = dislikes.load(user)
+    if no:
+        rows = [r for r in rows
+                if r.artist_ref in favs or not no.artist_out(r.artist_ref, r.artist_name)]
     # Newest first; on the same day, a favourite before an artist listened to,
     # before an artist close to a favourite.
     tier = {r: 0 for r in favs}

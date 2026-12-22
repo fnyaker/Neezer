@@ -408,7 +408,7 @@ pub struct Data {
     pub services: Load<Services>,
     pub server: Load<ServerSettings>,
     pub deezer: Load<nz_model::DeezerStatus>,
-    pub dislikes: Load<nz_model::TrackList>,
+    pub dislikes: Load<nz_model::MyDislikes>,
     pub version: Load<nz_model::Version>,
     pub storage: Load<nz_model::Storage>,
     /// The machine's outputs, from `nz_audio::output_devices` (Réglages →
@@ -428,7 +428,7 @@ pub enum Reply {
     Services(Result<Services, String>),
     ServerSettings(Result<ServerSettings, String>),
     Deezer(Result<nz_model::DeezerStatus, String>),
-    Dislikes(Result<nz_model::TrackList, String>),
+    Dislikes(Result<nz_model::MyDislikes, String>),
     Version(Result<nz_model::Version, String>),
     Storage(Result<nz_model::Storage, String>),
     Sinks(Vec<String>),

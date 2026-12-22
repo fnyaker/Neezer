@@ -7,6 +7,8 @@ import kotlinx.coroutines.launch
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzThemeKind
+import uniffi.nz_ffi.ArtistDislikeOutcome
+import uniffi.nz_ffi.DislikesData
 import uniffi.nz_ffi.AccessData
 import uniffi.nz_ffi.ReleaseSettingsChange
 import uniffi.nz_ffi.ReleaseSettingsData
@@ -15,7 +17,6 @@ import uniffi.nz_ffi.AccountsData
 import uniffi.nz_ffi.AudioSettings
 import uniffi.nz_ffi.DeezerStatusData
 import uniffi.nz_ffi.GrantData
-import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.PersonData
 import uniffi.nz_ffi.PlayerApi
 import uniffi.nz_ffi.ServerSettingsData
@@ -96,9 +97,12 @@ interface SettingsService {
     suspend fun deezerStatus(force: Boolean): DeezerStatusData
 
     // -- "Je n'aime pas" ----------------------------------------------------
-    fun cachedDislikes(): ListHandle?
-    suspend fun dislikes(): ListHandle
+    fun cachedDislikes(): DislikesData?
+    suspend fun dislikes(): DislikesData
     suspend fun setDisliked(rowId: String, on: Boolean)
+
+    /** « Retirer » on a disliked artist: one request, never throws. */
+    suspend fun restoreArtist(id: String): ArtistDislikeOutcome
 }
 
 /** The one real implementation: this lot's `nz-ffi` methods. */
@@ -196,12 +200,15 @@ class NzSettingsService(private val api: SettingsApi) : SettingsService {
 
     override suspend fun deezerStatus(force: Boolean): DeezerStatusData = api.deezerStatus(force)
 
-    override fun cachedDislikes(): ListHandle? = api.cachedDislikes()
+    override fun cachedDislikes(): DislikesData? = api.cachedDislikes()
 
-    override suspend fun dislikes(): ListHandle = api.dislikes()
+    override suspend fun dislikes(): DislikesData = api.dislikes()
 
     override suspend fun setDisliked(rowId: String, on: Boolean) =
         fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Dislikes) { api.setDisliked(rowId, on) }
+
+    override suspend fun restoreArtist(id: String): ArtistDislikeOutcome =
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Dislikes) { api.restoreArtist(id) }
 }
 
 /**

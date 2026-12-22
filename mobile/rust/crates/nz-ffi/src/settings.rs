@@ -34,6 +34,7 @@ use std::sync::Arc;
 use nz_core::core::Core;
 use nz_core::settings as core_settings;
 
+use crate::entity::{ArtistDislikeOutcome, ArtistTileData};
 use crate::errors::NzError;
 use crate::lists::{ListHandle, TrackRow};
 
@@ -1090,18 +1091,25 @@ impl SettingsApi {
 
     // --- "Je n'aime pas" --------------------------------------------------
 
-    /// The device's copy of the list, as a windowed handle (rule 4).
-    pub fn cached_dislikes(&self) -> Option<Arc<ListHandle>> {
-        self.core
-            .cached_disliked_tracks()
-            .map(|rows| crate::lists::open_rows(&self.core, rows))
+    /// The device's copy of the list, its titles as a windowed handle (rule 4).
+    pub fn cached_dislikes(&self) -> Option<DislikesData> {
+        let rows = self.core.cached_disliked_tracks()?;
+        Some(self.dislikes_of(rows))
     }
 
     /// `GET /api/me/dislikes` — one request, then a `ListHandle`: a person with
     /// thousands of them scrolls without a second copy crossing the boundary.
-    pub async fn dislikes(&self) -> Result<Arc<ListHandle>, NzError> {
+    pub async fn dislikes(&self) -> Result<DislikesData, NzError> {
         let rows = self.core.disliked_tracks().await.map_err(NzError::from)?;
-        Ok(crate::lists::open_rows(&self.core, rows))
+        Ok(self.dislikes_of(rows))
+    }
+
+    /// « Retirer » on an artist of the list (`entity/dislike.rs`'s one write).
+    pub async fn restore_artist(&self, id: String) -> ArtistDislikeOutcome {
+        self.core
+            .set_artist_dislike(&id, false, "", false)
+            .await
+            .into()
     }
 
     /// `POST /api/dislike` with `on = false` — the title comes back into the
@@ -1112,6 +1120,27 @@ impl SettingsApi {
             .await
             .map_err(NzError::from)
     }
+}
+
+impl SettingsApi {
+    fn dislikes_of(&self, rows: Vec<nz_core::lists::Row>) -> DislikesData {
+        DislikesData {
+            artists: self
+                .core
+                .cached_disliked_artists()
+                .into_iter()
+                .map(ArtistTileData::from)
+                .collect(),
+            tracks: crate::lists::open_rows(&self.core, rows),
+        }
+    }
+}
+
+/// « Je n'aime pas »: the artists and the titles, newest first.
+#[derive(uniffi::Record, Clone)]
+pub struct DislikesData {
+    pub artists: Vec<ArtistTileData>,
+    pub tracks: Arc<ListHandle>,
 }
 
 /// A row of a list crossing the boundary, for a caller that only wants the

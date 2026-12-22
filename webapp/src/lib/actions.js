@@ -11,6 +11,8 @@ import { onOwnerChange, scopedKey } from "./account.js";
 import {
   favorites,
   disliked,
+  dislikedArtists,
+  isArtistDisliked,
   favTracks,
   player,
   playlists,
@@ -686,6 +688,7 @@ let favoritesInFlight = null;
 let idReads = 0;
 const heartTouched = new Map(); // id -> on
 const dislikeTouched = new Map();
+const artistTouched = new Map();
 function touch(map, id, on) {
   if (idReads > 0) map.set(id, on);
 }
@@ -710,6 +713,7 @@ export function loadFavorites(force = false) {
       // The server may still name a track by its Deezer id: a key is a key.
       favorites.set(overlaid((r.ids || []).map(migrateKey), heartTouched));
       disliked.set(overlaid((r.disliked || []).map(migrateKey), dislikeTouched));
+      dislikedArtists.set(overlaid((r.disliked_artists || []).map(String), artistTouched));
       favoritesLoaded = true;
     } catch {
       /* ignore */
@@ -717,6 +721,7 @@ export function loadFavorites(force = false) {
       if (--idReads === 0) {
         heartTouched.clear();
         dislikeTouched.clear();
+        artistTouched.clear();
       }
       if (favoritesInFlight === mine) favoritesInFlight = null;
     }
@@ -857,11 +862,7 @@ export async function toggleDislike(track, { quiet = false } = {}) {
       const h = r.artist_hint;
       toasts.push(`${h.count} titres de ${h.name} que tu n'aimes pas`, "info", 8000, {
         label: "Ne plus le recommander",
-        run: () =>
-          api
-            .muteArtist(h.provider, h.id)
-            .then(() => toasts.push(`${h.name} ne sera plus recommandé`))
-            .catch((e) => toasts.push(`${h.name} n'a pas pu être écarté des recommandations : ${failureCause(e) || "réessaie"}.`, "error")),
+        run: () => toggleArtistDislike({ [h.provider === "deezer" ? "deezer_id" : "id"]: h.id, name: h.name }),
       });
     } else if (on) {
       toasts.push(
@@ -880,6 +881,69 @@ export async function toggleDislike(track, { quiet = false } = {}) {
     touch(dislikeTouched, id, !on);
     const cause = failureCause(err);
     const what = on ? "Le titre n'a pas pu être écarté" : "Le titre n'a pas pu être rétabli";
+    toasts.push(cause ? `${what} : ${cause}.` : `${what}.`, "error");
+  }
+}
+
+const artistIds = (a) => [a?.id, a?.deezer_id].filter(Boolean).map(String);
+function markArtist(keys, on) {
+  for (const k of keys) {
+    if (on) dislikedArtists.add(k);
+    else dislikedArtists.remove(k);
+    touch(artistTouched, k, on);
+  }
+}
+
+// A queue the server generated loses what is still ahead of this artist, and
+// the title playing if it is theirs. The radio started ON the artist is what
+// the person asked for: it plays on.
+function dropArtistAhead(keys) {
+  const s = get(player);
+  if (!GENERATED.has(s.context?.kind)) return false;
+  if (s.context.kind === "artist-radio" && keys.includes(String(s.context.id))) return false;
+  const theirs = (t) => artistIds(t?.artist).some((k) => keys.includes(k));
+  for (let i = s.queue.length - 1; i > s.index; i--) if (theirs(s.queue[i])) player.removeAt(i);
+  if (s.index < 0 || !theirs(s.queue[s.index])) return false;
+  player.next();
+  return true;
+}
+
+// « Je n'aime pas cet artiste » / back (`artist`: id, deezer_id, name): the
+// title's rules. Following and disliking exclude each other: the server ends the
+// follow and says so, and « Annuler » gives it back.
+export async function toggleArtistDislike(artist, { quiet = false, follow = false } = {}) {
+  if (!CAN_KEEP) {
+    toasts.push("Ce lien est en lecture seule", "info");
+    return;
+  }
+  const keys = artistIds(artist);
+  if (!keys.length) return;
+  const on = !isArtistDisliked(get(dislikedArtists), artist);
+  markArtist(keys, on);
+  const skipped = on && dropArtistAhead(keys);
+  let r = null;
+  try {
+    const done = await laneWrite(`dislike-artist:${keys.at(-1)}`, async () => {
+      r = await api.dislikeArtist(keys.at(-1), on, on ? { name: artist.name } : follow ? { follow } : {});
+    });
+    if (!done.latest) return;
+    markArtist((r?.keys || []).map(String), on);
+    const unfollowed = on && !!r?.unfollowed;
+    if (unfollowed || (!on && follow)) paintHeart("artist", [...keys, ...(r?.keys || [])], !on);
+    if (quiet) return;
+    if (on)
+      toasts.push(
+        skipped ? "Titre passé, cet artiste ne sera plus proposé" : "Cet artiste ne sera plus proposé",
+        "info",
+        6000,
+        { label: "Annuler", run: () => toggleArtistDislike(artist, { quiet: true, follow: unfollowed }) }
+      );
+    else toasts.push("Cet artiste peut de nouveau être proposé");
+  } catch (err) {
+    if (err?.superseded) return;
+    markArtist(keys, !on);
+    const cause = failureCause(err);
+    const what = on ? "L'artiste n'a pas pu être écarté" : "L'artiste n'a pas pu être rétabli";
     toasts.push(cause ? `${what} : ${cause}.` : `${what}.`, "error");
   }
 }
@@ -913,6 +977,13 @@ const heartWatchers = new Set();
 export function watchEntityHeart(fn) {
   heartWatchers.add(fn);
   return () => heartWatchers.delete(fn);
+}
+// A heart another action moved (« Je n'aime pas cet artiste » ends the follow).
+function paintHeart(kind, ids, on) {
+  for (const id of new Set(ids.map(String))) {
+    entityHearts.set(`${kind}:${id}`, { on, server: on, pending: 0, at: Date.now() });
+    for (const fn of heartWatchers) fn(kind, id, on);
+  }
 }
 const HEARTS_KEY = "hearts.pending";
 const pendingHearts = createPendingHearts({
@@ -982,6 +1053,7 @@ export async function toggleEntityFavorite(kind, id, on, meta = {}, paint = () =
     const done = await laneWrite(`fav:${key}`, async () => {
       const answer = await api.favoriteEntity(kind, id, on, meta);
       heart.server = on;
+      if (answer?.undisliked) markArtist(answer.undisliked, false); // following takes the dislike back
       importing = kind === "playlist" && on && !!answer?.pending;
       if (importing && /^[0-9]+$/.test(String(id))) pendingHearts.add(id, meta.title); // named by its Deezer id
       else if (kind === "playlist") pendingHearts.remove(id);
@@ -1363,6 +1435,7 @@ export async function playShow(id) {
 const MENUS = createTrackMenus({
   toggleFavorite,
   toggleDislike,
+  toggleArtistDislike,
   startTrackRadio,
   addTrackToPlaylist,
   downloadTrackTo,

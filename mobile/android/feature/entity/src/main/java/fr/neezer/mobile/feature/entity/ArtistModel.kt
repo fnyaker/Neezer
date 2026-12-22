@@ -311,6 +311,14 @@ class ArtistModel(
         }
     }
 
+    /** The heart moved elsewhere: « Je n'aime pas cet artiste » ends the follow. */
+    fun followDrawn(ids: List<String>, on: Boolean) {
+        _state.update {
+            val own = listOfNotNull(it.id, it.data?.id, it.data?.deezerId)
+            if (own.any(ids::contains)) it.copy(favorite = on) else it
+        }
+    }
+
     // -- what the person taps --------------------------------------------------
 
     /** The popular shelf's row: the title alone, then its radio. */

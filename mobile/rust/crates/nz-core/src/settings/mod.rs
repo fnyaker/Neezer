@@ -67,6 +67,7 @@ pub use view::{
 };
 
 use crate::core::{Core, CoreError};
+use crate::entity::ArtistCard;
 use crate::lists::Row;
 
 /// The tag every request of this screen is counted under (`NzCore::stats`).
@@ -748,14 +749,47 @@ impl Core {
         })
     }
 
-    /// `GET /api/me/dislikes` — the titles the person said they do not like.
+    /// The artists of the same list, newest first: what [`Core::disliked_tracks`]
+    /// last read, or left there by a removal. Disk only.
+    pub fn cached_disliked_artists(&self) -> Vec<ArtistCard> {
+        wire::Snapshot::read(self)
+            .disliked_artists
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|artist| !artist.request_id().as_str().is_empty())
+            .map(|artist| ArtistCard {
+                id: artist
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| artist.request_id().to_string()),
+                name: artist.name,
+                picture: artist.picture,
+            })
+            .collect()
+    }
+
+    /// « Retirer »: the artist leaves the device's copy with the write.
+    pub(crate) fn forget_disliked_artist(&self, keys: &[String]) {
+        wire::Snapshot::write(self, |snapshot| {
+            if let Some(artists) = snapshot.disliked_artists.as_mut() {
+                artists.retain(|artist| {
+                    !keys.iter().any(|key| {
+                        artist.id.as_ref() == Some(key) || artist.deezer_id.as_str() == key
+                    })
+                });
+            }
+        });
+    }
+
+    /// `GET /api/me/dislikes` — the titles the person said they do not like, and
+    /// their artists ([`Core::cached_disliked_artists`]).
     pub async fn disliked_tracks(&self) -> Result<Vec<Row>, CoreError> {
         let api = self.settings_api()?;
-        let mark = self.edits().mark("settings.dislikes", "");
+        let mark = self.edits().mark(crate::entity::DISLIKES, "");
         let before = wire::totals(&api);
         let answer = wire::fetch_dislikes(&api).await;
         self.note_settings_traffic(&api, before);
-        let tracks = answer?;
+        let nz_model::MyDislikes { tracks, artists } = answer?;
         // Changed while this read flew: the answer is older than the change.
         if !self.edits().settled(&mark)
             && let Some(kept) = self.cached_disliked_tracks()
@@ -764,6 +798,7 @@ impl Core {
         }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.dislikes = Some(tracks.clone());
+            snapshot.disliked_artists = Some(artists);
         });
         Ok(tracks
             .iter()
@@ -774,7 +809,7 @@ impl Core {
 
     /// `POST /api/dislike` with `on = false` — the row comes back into the Flow.
     pub async fn set_disliked(&self, id: &str, on: bool) -> Result<(), CoreError> {
-        let _edit = self.edits().begin("settings.dislikes", "");
+        let _edit = self.edits().begin(crate::entity::DISLIKES, "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = api.dislike(id, on).await;
@@ -1421,6 +1456,25 @@ mod tests {
             Some(r#"{"id":"22222222-2222-4222-8222-111111111111","on":false}"#),
             "the SPA's own body (`api.dislike(trackRef(t), false)`)"
         );
+    }
+
+    /// The same answer names the artists: one request for the card, and an
+    /// artist taken back leaves the device's copy, by either of its ids.
+    #[tokio::test]
+    async fn the_disliked_artists_come_with_the_list_and_leave_it() {
+        let (server, _dir, core) = testing::configured().await;
+        assert!(core.cached_disliked_artists().is_empty());
+        core.disliked_tracks().await.expect("the list");
+        assert_eq!(server.routes(), vec!["GET /api/me/dislikes"]);
+        let artists = core.cached_disliked_artists();
+        let names: Vec<_> = artists.iter().map(|artist| artist.name.as_str()).collect();
+        assert_eq!(names, ["Ascenseur", "June"]);
+        assert_eq!(artists[1].id, "43", "no row: its Deezer id names it");
+
+        core.set_artist_dislike("42", false, "", false).await;
+        let left = core.cached_disliked_artists();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].name, "June");
     }
     /// F18: the screen's read leaves first and lands last. The order the admin
     /// just saved, and the title just taken back, are what stays.

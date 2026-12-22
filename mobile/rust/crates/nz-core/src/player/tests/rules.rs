@@ -2718,3 +2718,56 @@ fn the_snapshot_names_the_context_kind_and_id() {
     );
     player.shutdown();
 }
+
+/// « Je n'aime pas cet artiste » (`actions.js#dropArtistAhead`): a queue the
+/// server generated loses the titles ahead of them and skips the one playing;
+/// what the person chose (a playlist, the radio started ON the artist) does not
+/// move.
+#[test]
+fn a_disliked_artist_leaves_a_generated_queue_only() {
+    let dir = TempDir::new("artist-dislike");
+    let bench = Bench::start();
+    let tone = Fixture::Tone440.write(dir.path());
+    for id in ["a", "b", "c", "d"] {
+        bench.track(id, &tone);
+    }
+    let player = player_for(&dir, bench.base());
+    let theirs = [
+        "42".to_owned(),
+        "aaaaaaaa-1111-4111-8111-111111111111".to_owned(),
+    ];
+    let by = |id: &str, artist: &str| crate::player::TrackRef {
+        artist_id: Some(artist.to_owned()),
+        ..track_ref(id)
+    };
+    let play = |kind: &str, context: &str| {
+        player.command(
+            Command::PlayQueue {
+                // One names the artist by its row, the other by its Deezer id.
+                tracks: vec![
+                    by("a", "42"),
+                    by("b", "7"),
+                    by("c", &theirs[1]),
+                    by("d", "7"),
+                ],
+                start: 0,
+                context: Some(crate::player::Context {
+                    kind: kind.to_owned(),
+                    id: Some(context.to_owned()),
+                    title: None,
+                }),
+            },
+            1,
+        );
+        let skipped = player.drop_artist(&theirs);
+        let keys: Vec<String> = player.queue_rows().into_iter().map(|row| row.key).collect();
+        (skipped, keys, player.snapshot().index)
+    };
+    let all = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+    assert_eq!(play("playlist", "p"), (false, all.clone(), Some(0)));
+    assert_eq!(play("radio", "artist:42"), (false, all, Some(0)));
+    let left = ["a", "b", "d"].map(str::to_owned).to_vec();
+    assert_eq!(play("radio", "track:9"), (true, left.clone(), Some(1)));
+    assert_eq!(play("reco", ""), (true, left, Some(1)));
+    player.shutdown();
+}

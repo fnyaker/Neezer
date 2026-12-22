@@ -522,8 +522,15 @@ export const api = {
   // the archived library; no provider is asked.
   moods: () => req("/moods"),
   mood: (id, opts) => req("/moods/" + encodeURIComponent(id), opts),
-  muteArtist: (provider, id) =>
-    req("/discover/mute", { method: "POST", body: body({ provider, id }) }),
+  // « Je n'aime pas cet artiste » / back: named by its Deezer id (digits) or its
+  // row. `name` for one the library does not hold, `follow` gives back, on an
+  // undo, the follow the dislike ended.
+  dislikeArtist: (id, on, extra = {}) =>
+    req("/discover/mute", {
+      method: on ? "POST" : "DELETE",
+      body: body({ ...extra, provider: /^[0-9]+$/.test(String(id)) ? "deezer" : "local", id: String(id) }),
+      timeout: SWITCH_MS,
+    }),
   releases: () => req("/releases"),
   releasesSeen: () => req("/releases/seen", { method: "POST" }),
   releasesSettings: () => req("/releases/settings"),
