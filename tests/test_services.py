@@ -425,7 +425,7 @@ class ServicesTestCase(unittest.TestCase):
         self._link_spotify(refresh="dead", expires_at=0)
         job = self._run(self.alice, "spotify")
         self.assertTrue(job["relink"])
-        self.assertIn("reconnectez", job["error"])
+        self.assertIn("reconnecte ", job["error"])
 
     def test_exports_are_private_to_their_user(self):
         self._configure()
