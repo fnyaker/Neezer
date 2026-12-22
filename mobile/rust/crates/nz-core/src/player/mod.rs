@@ -1141,6 +1141,16 @@ struct Work {
     loudness: HashMap<String, Option<f32>>,
     edges: HashMap<(String, i32), nz_audio::Edges>,
     edges_pending: std::collections::HashSet<(String, i32)>,
+    /// The bounds answered by a MISS (`ready: false`, a failure) while the
+    /// row's file was already on the device: nothing will have changed when its
+    /// voice is built, so they are not asked again before a row starts. A miss
+    /// from before the file came is not here: the server measures only what it
+    /// has archived, and the warm that brings the file is what archives it.
+    edges_missed: std::collections::HashSet<(String, i32)>,
+    /// The row the extra rung last ran for (the queue's version, its index), and
+    /// the bounds it asked then: a seek starts a voice, not another play of the
+    /// title.
+    edges_asked: ((u64, i64), std::collections::HashSet<(String, i32)>),
     /// The rows whose loudness a `POST /api/gains` in flight will answer: the
     /// tap's window is asked BESIDE its stream (`Player.svelte#maybePrimeGains`),
     /// never in front of it, and a preload never asks it twice.
@@ -1377,6 +1387,8 @@ impl Player {
                 loudness: HashMap::new(),
                 edges: HashMap::new(),
                 edges_pending: std::collections::HashSet::new(),
+                edges_missed: std::collections::HashSet::new(),
+                edges_asked: ((0, -1), std::collections::HashSet::new()),
                 gains_pending: std::collections::HashSet::new(),
                 preload_due: None,
                 last_manual_open: None,
@@ -2151,6 +2163,8 @@ impl Player {
             loudness: HashMap::new(),
             edges: HashMap::new(),
             edges_pending: std::collections::HashSet::new(),
+            edges_missed: std::collections::HashSet::new(),
+            edges_asked: ((0, -1), std::collections::HashSet::new()),
             gains_pending: std::collections::HashSet::new(),
             preload_due: None,
             last_manual_open: None,
@@ -3069,11 +3083,7 @@ impl Player {
     /// heard has no known length, or it ends within [`PRELOAD_LEAD_S`] plus the
     /// crossfade.
     fn preload_is_due(&self, reference: &str) -> bool {
-        use nz_audio::StreamOpener as _;
-        let quality = to_audio_quality(self.effective_quality());
-        if self.opener.local(reference, quality).is_some()
-            || self.opener.memory(reference, quality).is_some()
-        {
+        if self.on_device(reference) {
             return true;
         }
         // Its length unknown: nothing to wait for.
@@ -3081,6 +3091,14 @@ impl Player {
             return true;
         };
         self.preload_eager.load(Ordering::SeqCst) || left <= PRELOAD_LEAD_S
+    }
+
+    /// The file is here (a download, the play cache, the RAM slot).
+    fn on_device(&self, reference: &str) -> bool {
+        use nz_audio::StreamOpener as _;
+        let quality = to_audio_quality(self.effective_quality());
+        self.opener.local(reference, quality).is_some()
+            || self.opener.memory(reference, quality).is_some()
     }
 
     /// The loudness or the silence bounds of `reference` are being asked, and
@@ -3280,6 +3298,7 @@ impl Player {
         if trim
             && !current
             && !work.edges.contains_key(&edges_key)
+            && !work.edges_missed.contains(&edges_key)
             && work.edges_pending.insert(edges_key.clone())
         {
             let answer = self.block_on_latest(
@@ -3287,7 +3306,7 @@ impl Player {
                 api.audio_edges_on(nz_api::Lane::User, &reference, f64::from(edges_key.1)),
             );
             work.edges_pending.remove(&edges_key);
-            if let Some(Ok(edges)) = answer
+            if let Some(Ok(edges)) = &answer
                 && edges.ready
                 && let (Some(start), Some(end), Some(duration)) =
                     (edges.start, edges.end, edges.duration)
@@ -3300,6 +3319,8 @@ impl Player {
                         duration,
                     },
                 );
+            } else if answer.is_some() {
+                self.edges_miss(edges_key.clone(), work);
             }
         }
         let edges = work
@@ -3319,7 +3340,7 @@ impl Player {
     /// is built with. Podcasts and shared titles are never trimmed.
     fn extra_rung(&self, work: &mut Work) {
         self.regain_window(work);
-        let (trim, trim_db, rows) = {
+        let (row, trim, trim_db, rows) = {
             let machine = self.lock();
             let rows: Vec<String> = [machine.state.current(), machine.state.next_entry()]
                 .into_iter()
@@ -3327,16 +3348,24 @@ impl Player {
                 .filter(|entry| !entry.is_podcast() && !public::is_public(entry))
                 .filter_map(|entry| entry.reference().map(str::to_owned))
                 .collect();
-            (machine.audio.trim_silence, machine.audio.trim_db, rows)
+            let audio = &machine.audio;
+            let row = (machine.queue_version, machine.state.index());
+            (row, audio.trim_silence, audio.trim_db, rows)
         };
         if !trim || !self.core.network().is_online() {
             return;
+        }
+        if work.edges_asked.0 != row {
+            // Another play: what was a miss is worth one more ask.
+            work.edges_asked = (row, std::collections::HashSet::new());
+            work.edges_missed.clear();
         }
         let db = trim_db.round() as i32;
         let keys: Vec<(String, i32)> = rows
             .into_iter()
             .map(|id| (id, db))
             .filter(|key| !work.edges.contains_key(key))
+            .filter(|key| !work.edges_asked.1.contains(key))
             .filter(|key| work.edges_pending.insert(key.clone()))
             .collect();
         if keys.is_empty() {
@@ -3348,6 +3377,7 @@ impl Player {
             }
             return;
         };
+        work.edges_asked.1.extend(keys.iter().cloned());
         let jobs = self.jobs.clone();
         self.runtime_handle().spawn(async move {
             // One after the other, the current row first: two small answers,
@@ -3437,13 +3467,22 @@ impl Player {
         }
     }
 
+    /// See [`Work::edges_missed`].
+    fn edges_miss(&self, key: (String, i32), work: &mut Work) {
+        if self.on_device(&key.0) {
+            work.edges_missed.insert(key);
+        }
+    }
+
     /// An extra-rung answer: kept for every later play of the row, and handed to
     /// the engine — the row being heard ends where its audio ends.
     fn edges_answered(&self, key: (String, i32), edges: Option<nz_audio::Edges>, work: &mut Work) {
         work.edges_pending.remove(&key);
         let Some(edges) = edges else {
             // Not archived yet (`ready: false`) or the request failed: a MISS,
-            // asked again at the row's next play (`edges.js#primeEdges`).
+            // asked again at the row's next play (`edges.js#primeEdges`), or
+            // once more for the next row when its file comes in meanwhile.
+            self.edges_miss(key, work);
             return;
         };
         work.edges.insert(key.clone(), edges);

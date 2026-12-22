@@ -702,7 +702,7 @@ impl PlaylistSharedData {
 
 /// The page as the screen draws it, with its rows behind a handle.
 fn data(core: &Arc<core_type::Core>, page: core::Data) -> PlaylistData {
-    let handle = crate::lists::open_rows(core, page.rows.as_ref().clone());
+    let handle = crate::lists::open_rows(core, page.rows.to_rows());
     let collaborative = page.collaborative();
     PlaylistData {
         meta: page.meta.into(),
@@ -726,7 +726,7 @@ fn write(core: &Arc<core_type::Core>, answer: core::Write) -> PlaylistWrite {
 
 fn order(core: &Arc<core_type::Core>, answer: core::Order) -> PlaylistOrder {
     PlaylistOrder {
-        tracks: crate::lists::open_rows(core, answer.rows.as_ref().clone()),
+        tracks: crate::lists::open_rows(core, answer.rows.to_rows()),
         version: answer.version,
         conflict: answer.conflict.map(Into::into),
     }
@@ -867,7 +867,7 @@ impl Screens {
     pub fn playlist_rows(&self, id: String) -> Option<Arc<ListHandle>> {
         self.core()
             .playlist_rows(&id)
-            .map(|rows| crate::lists::open_rows(self.core(), rows.as_ref().clone()))
+            .map(|rows| crate::lists::open_rows(self.core(), rows.to_rows()))
     }
 
     /// Renames and/or describes the playlist. `None` leaves that field alone.

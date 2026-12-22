@@ -138,7 +138,8 @@ cd webapp && node test/skip/run.mjs                 # a crossfaded skip in a HID
                                                      # radio): the next track must be heard at once, graph and direct paths
 cd webapp && node test/gainramp/run.mjs             # what is HEARD at a pause and at a change of title, on the graph's output (one sine per
                                                      # title, a DFT per 128-frame quantum): softened pause/play are ramps (0.75 s), a skip
-                                                     # mid-fade never steps a title's gain, 6 × « Suivant » = 1 stream served; ONLY=B|C|D
+                                                     # mid-fade never steps a title's gain, 6 × « Suivant » = 1 stream served, no jump under a heavy
+                                                     # render either; ONLY=B|C|D|E
 cd webapp && node test/offline/run.mjs              # downloads kept by the Android app: an old Blob moved in byte for byte, played off
                                                      # /__nsoffline/, a new download, the Réglages list (a stand-in app; needs npm run build)
 cd webapp && node test/clicks/run.mjs               # what a click costs before the screen answers (Event Timing, 4x CPU throttle): the

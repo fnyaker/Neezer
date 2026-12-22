@@ -4071,8 +4071,10 @@ panel, public page) plus the import job.
   parses it, and paints. A dead link keeps it with « Hors ligne · version mémorisée »; with nothing
   kept, `LoadFailed` with the cause and « Réessayer », proven with **0 sockets** opened at the peer.
 - **Every write is optimistic, in the person's order, and never replayed.** A drag is TWO beats as
-  in the SPA: `playlist_move` reorders in memory and sends nothing (measured: **0.696 ms** for
-  4 000 rows, inside a frame), then the model coalesces a burst into ONE `PUT` after 400 ms. A
+  in the SPA: `playlist_move` reorders in memory and sends nothing (it copies
+  POINTERS: `playlist::Rows` shares the rows between the screen's list, the server's last known one and
+  the undo; 0 title copied of 4 000, 0.09 × the time of the copy it used to make; a row's place is its
+  index, `to_rows()` numbers what a screen opens), then the model coalesces a burst into ONE `PUT` after 400 ms. A
   removal and an append touch the list at once (`playlist_cut` / `playlist_append`, 0 requests) and
   one request follows; a failure undoes them EXACTLY from the core's own undo slot (no second read,
   which a dead link cannot make) and the toast offers « Réessayer ». A `409` is never retried: the
@@ -10413,6 +10415,12 @@ entrant) :
   `ensure_preload` le reconstruit après chaque `Started`.
 - **« Suivant » vers la ligne préchargée ne demande rien au réseau** : la promotion passe avant
   `prime` (1 requête `/api/audio/edges` par saut → 0).
+- **Des bornes absentes (`ready: false`) se demandent une fois par écoute** (`Work::edges_asked`,
+  `edges_missed`), comme le web ; une seconde fois pour le titre suivant SEULEMENT si son fichier est
+  arrivé entre-temps (le serveur ne mesure que ce qu'il a archivé, et c'est ce téléchargement qui
+  l'archive). Avant : deux demandes dans la même seconde pour un titre déjà sur l'appareil, et deux de
+  plus à chaque déplacement dans le titre (3 déplacements : 6 requêtes → 0). Un test qui coupe le
+  réseau attend `preloaded_id()`, pas la seule RAM : la voix demande ses bornes juste après.
 - **Un téléchargement se cherche par UUID, puis par l'alias de son ensemble**
   (`offline.alias.<contexte>`) : les titres téléchargés avec une playlist étaient relus en
   streaming (1 requête `/api/stream/<uuid>` → 0), et le préchauffeur les re-téléchargeait.

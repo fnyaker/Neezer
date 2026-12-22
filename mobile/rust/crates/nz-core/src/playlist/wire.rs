@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ConflictScope, Data, ExportFormat, ExportFormats, ExportJob, ImportItem, ImportLine,
-    ImportStatus, MemberRow, Meta, MissingTitle, Recommendations, Role, ServiceRow, Services,
+    ImportStatus, MemberRow, Meta, MissingTitle, Recommendations, Role, Rows, ServiceRow, Services,
     ShareLink, SharedData, SharedHeader, SharedRow, VersionProbe,
 };
 use crate::core::{Core, CoreError};
@@ -217,7 +217,7 @@ pub(super) fn data(page: PlaylistPage) -> Data {
         can_manage: playlist.can_manage,
         admin,
         members,
-        rows: Arc::new(rows_of(&page.tracks)),
+        rows: Rows::of(rows_of(&page.tracks)),
         recommendations: Recommendations::default(),
     }
 }

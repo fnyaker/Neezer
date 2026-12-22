@@ -193,6 +193,58 @@ test("the fade still lands on its end value", async () => {
   assert.equal(p.events.at(-1).v, 1);
 });
 
+// Chrome 158 (`AudioParamHandler::ClampNewEventsToCurrentTime`): an event that
+// reaches the audio thread after its quantum was computed is moved to the next
+// one — a SET is, a value CURVE is not. Then the last event at or before the
+// time rendered says the value, so a set scheduled at a curve's own start ends
+// up after it, and wins until the curve's end.
+function lateParam(value) {
+  const p = mockParam(value);
+  p.cancelAndHoldAtTime = (t) => {
+    const e = p.events.find((e) => e.type === "curve" && e.t < t && t < e.t + e.d);
+    p.cancelScheduledValues(t);
+    if (!e) return p;
+    e.d = t - e.t;
+    p.events.push({ type: "set", v: at(e, t), t });
+    return p;
+  };
+  const full = new WeakMap(); // a truncated curve keeps its points' own times
+  const at = (e, t) => {
+    if (!full.has(e)) full.set(e, e.d);
+    const x = Math.min(1, (t - e.t) / full.get(e)) * (e.c.length - 1);
+    const i = Math.min(e.c.length - 2, Math.floor(x));
+    return e.c[i] + (e.c[i + 1] - e.c[i]) * (x - i);
+  };
+  p.renderFrom = (now) => {
+    for (const e of p.events) if (e.type === "set" && e.t < now) e.t = now;
+    p.events.sort((x, y) => x.t - y.t);
+  };
+  p.at = (t) => {
+    let v = value;
+    for (const e of p.events) if (e.t <= t) v = e.type === "set" ? e.v : at(e, t);
+    return v;
+  };
+  return p;
+}
+
+test("a fade that reaches the audio thread one quantum late still fades", async () => {
+  const { fadeParam, setParam, valueAt } = await import("../src/lib/audio/graph.js");
+  const Q = 128 / 44100;
+  // The incoming title, armed silent, starts.
+  const p = lateParam(1);
+  setParam(p, 0, 1);
+  p.renderFrom(1 + Q);
+  fadeParam(p, 0, 1, 2, 1.5);
+  p.renderFrom(2 + Q);
+  assert.ok(Math.abs(p.at(2.75) - Math.SQRT1_2) < 0.01, `half way up: ${p.at(2.75).toFixed(3)} (was 0 for the whole fade)`);
+  // The next skip takes it down from where it is.
+  const from = valueAt(p, 2.5);
+  fadeParam(p, from, 0, 2.5, 1.5);
+  p.renderFrom(2.5 + Q);
+  assert.ok(p.at(3.25) < 0.75 * from, `half way down from ${from.toFixed(3)}: ${p.at(3.25).toFixed(3)} (was held)`);
+  assert.ok(p.at(4) < 1e-6);
+});
+
 // The Android WebView (Chrome 154) does not truncate a curve that
 // cancelAndHoldAtTime interrupts: it restarts the REST of it at the cancel
 // time. Measured from the log it produced — a 60 ms skip ramp interrupted

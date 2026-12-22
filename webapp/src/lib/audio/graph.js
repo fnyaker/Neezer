@@ -289,17 +289,8 @@ let autoLead = (() => {
 let scheduledLead = null; // seconds: what the delay is on its way to
 let leadSettlesAt = 0; // performance.now() when that ramp lands
 
-// The interval of the setValueCurveAtTime we last scheduled on a param.
-//
-// This exists because of a spec rule with teeth: setValueCurveAtTime(T, D)
-// THROWS NotSupportedError when any automation method is called at a time
-// inside [T, T+D). And cancelScheduledValues(t) only drops events whose time is
-// at or after `t` — a curve that started BEFORE `t` has an event time before
-// `t`, so it survives the cancel with its interval still straddling `t`.
-// Scheduling the next fade at `t` then lands inside the live curve and throws.
-// Remembering where the curve starts is what lets us cancel it for real.
-//
-// It also remembers the curve ITSELF (and the last value set), so the value a
+// The setValueCurveAtTime we last scheduled on a param: its interval, and
+// the curve ITSELF (as `setValues` does the last value set), so the value a
 // param has at any time is known exactly — `valueAt`. `param.value` is not
 // that: it is the value of the last quantum the audio thread RENDERED, a few
 // milliseconds behind `currentTime`, so a fade re-armed from it started from a
@@ -333,45 +324,28 @@ export function valueAt(param, t) {
   return param.value;
 }
 
-// Cancel whatever automation is scheduled on a param and hold it where it
-// audibly IS. cancelScheduledValues alone is not enough: per spec it misses a
-// setValueCurveAtTime already running (a crossfade in flight), which would keep
-// running to its end. cancelAndHoldAtTime is the call that stops it; older
-// engines lack it, and there the curve has to be cancelled from its own start.
+// Stop a param that moves by a ramp or an exponential (the balance, the
+// look-ahead) and hold it where it audibly IS. Never for a value curve: see
+// fadeParam.
 function holdParam(param, t) {
-  // Where the envelope IS at `t`, by our own record: the hold must land there.
   const v = valueAt(param, t);
   if (typeof param.cancelAndHoldAtTime === "function") {
     try {
       param.cancelAndHoldAtTime(t);
-      runningCurves.delete(param);
       setValues.set(param, { v, t });
       return;
     } catch {
       /* fall through */
     }
   }
-  const curve = runningCurves.get(param);
-  // Cancel from the curve's start, not from `t`: only a cancel time at or
-  // before the curve's event time actually removes it. This is the whole reason
-  // interrupting a fade used to throw instead of re-arming.
-  const from = curve && curve.start <= t && t < curve.end ? curve.start : t;
-  param.cancelScheduledValues(from);
+  param.cancelScheduledValues(t);
   setAt(param, v, t);
-  runningCurves.delete(param);
 }
 
-// setValueAtTime that cannot throw. After the hold above, nothing should be
-// left over `t` — but engines disagree on what cancelAndHoldAtTime leaves
-// behind a curve it interrupts, and one of them (the Android WebView, Chrome
-// 154) left the REST of the curve, restarted at the cancel time: a 60 ms skip
-// ramp interrupted 9 ms in became a 50.7 ms curve starting exactly at `t`, and
-// the next setValueAtTime(1, t) threw NotSupportedError. That throw landed
-// inside the player's track load, which then never finished — no gain snap, no
-// "done loading", the seek bar ignoring the new track. So whatever an engine
-// leaves, the timeline is cleared and the value set: cancelScheduledValues(0)
-// removes every event, a curve in flight included, and the param is then at
-// `v` from `t`, which is what the caller asked for.
+// setValueAtTime that cannot throw: it does (NotSupportedError) at a time
+// inside a curve an engine left behind, and a throw inside the player's track
+// load leaves that load unfinished. Then the timeline is cleared and the value
+// set: cancelScheduledValues(0) removes every event, a curve in flight included.
 function setAt(param, v, t) {
   try {
     param.setValueAtTime(v, t);
@@ -396,47 +370,43 @@ function clearParam(param) {
   setValues.delete(param);
 }
 
-// Schedule the equal-power ramp on a gain param and remember its interval.
-function scheduleFadeCurve(param, from, to, t, seconds) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const curve = equalPowerCurve(from, to);
-      param.setValueCurveAtTime(curve, t, seconds);
-      runningCurves.set(param, { start: t, end: t + seconds, curve });
-      return;
-    } catch {
-      // Something an engine left on the timeline is in the way. Clear it and
-      // try once more from where the fade starts: a curve lost is a cut, and a
-      // cut mid-waveform is the click this fade exists to avoid.
-      if (attempt === 0) {
-        clearParam(param);
-        setAt(param, from, t);
-      }
-    }
-  }
-  // A scheduling quirk must never cost the fade — or the track. Land the end
-  // value instead and forget the curve; the gain is still correct, just not
-  // curved.
-  setAt(param, to, t);
-  runningCurves.delete(param);
-}
-
-// Re-arm one gain param: hold where it is, then ramp to `to`. Exported so the
-// interruption path can be driven from Node with a spec-faithful mock param.
+// Ramp one gain param from `from` (where it is) to `to`, whatever is scheduled
+// on it. The curve is ALONE on the timeline: everything else goes first, and
+// nothing is set at its start (its first point says it).
+//
+// A setValueAtTime(from, t) used to come before it, or cancelAndHoldAtTime(t),
+// which leaves one. `t` is the quantum being rendered: when this lands after
+// the gain was computed in it, Chrome (158, `ClampNewEventsToCurrentTime`)
+// moves the late SET to the next quantum and leaves the curve where it is. The
+// set then came after the curve and won: the title held its level for the
+// whole fade, then was cut (a « jump » of 0.47 to 0.93). The heavier the
+// render, the likelier: 14 % of the fades with a graph that takes a good part
+// of its quantum, none with the curve alone (test/gainramp/run.mjs, E).
+//
+// Clearing from 0 is also what removes a curve in flight: from `t`, the one
+// that started before it stays, and the new one throws over it.
+// Exported so the interruption path can be driven from Node with a
+// spec-faithful mock param.
 export function fadeParam(param, from, to, t, seconds) {
-  holdParam(param, t);
   if (seconds <= 0.01) {
-    setAt(param, to, t);
+    setParam(param, to, t);
     return;
   }
-  setAt(param, from, t);
-  scheduleFadeCurve(param, from, to, t, seconds);
+  const curve = equalPowerCurve(from, to);
+  clearParam(param);
+  try {
+    param.setValueCurveAtTime(curve, t, seconds);
+    runningCurves.set(param, { start: t, end: t + seconds, curve });
+  } catch {
+    // A scheduling quirk must never cost the track: land the end value.
+    setAt(param, to, t);
+  }
 }
 
 // Hold a param at `v` from `t`, whatever is scheduled on it. Exported for the
 // same reason as fadeParam.
 export function setParam(param, v, t) {
-  holdParam(param, t);
+  clearParam(param);
   setAt(param, v, t);
 }
 

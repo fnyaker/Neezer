@@ -10,15 +10,22 @@
 //     in the middle of a fade takes both titles on from where they are;
 //  D. with « adoucir les changements manuels » on, pause and play are a ramp
 //     of half that time on the transition gain (not the volume), then the
-//     element pauses; off, the pause is immediate as before.
+//     element pauses; off, the pause is immediate as before;
+//  E. a skip fades all the same under a graph so heavy that a quantum's render
+//     takes a good part of it (a phone, a busy machine), when the page's calls
+//     land in the middle of one.
 //
 //   npm run build && node test/gainramp/run.mjs      (DIST=<dir> for another build)
 //
 // Every title is a sine of its own frequency, an integer number of cycles in a
 // 128-frame render quantum, so a DFT over each quantum of the graph's output
 // reads every title's amplitude exactly and separately, phase whatever. The
-// tap is a ScriptProcessor fed by the look-ahead delay (the last node before
-// the destination). A JUMP is a change of a title's amplitude between two
+// tap is an AudioWorklet fed by the look-ahead delay (the last node before the
+// destination): it measures on the audio thread, every quantum once and in
+// order. (A ScriptProcessor hands its two buffers to the page's thread: when
+// that one is late, a buffer is read after the next has been written in it, or
+// twice, and a smooth 60 ms ramp came out as a « jump » of 0.15 to 0.37 on a
+// loaded machine.) A JUMP is a change of a title's amplitude between two
 // consecutive quanta (2.7 ms) larger than any ramp the player schedules can
 // make: the steepest is the 60 ms anti-click one, π/2 / 22.5 quanta = 0.07.
 import { loadPlaywright, startServer, login, checker, installSessionPrefix, deezerHost } from "../harness.mjs";
@@ -65,8 +72,33 @@ const tracks = ids.ids.slice(0, K.length);
 const wav = new Map(tracks.map((id, i) => [String(id), sine(K[i])]));
 const song = (id) => ({ deezer_id: id, title: "Sine " + id, duration: LEN, artist: { deezer_id: "a1", name: "Band" }, album: { deezer_id: "al1", title: "Album", cover: "" } });
 
-async function open({ settings, slowMs = 0 }) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+// [time, amplitude of each title] per quantum, posted eight at a time.
+const TAP = `registerProcessor("tap", class extends AudioWorkletProcessor {
+  constructor({ processorOptions: { K } }) {
+    super();
+    const table = (f) => K.map((k) => Float32Array.from({ length: 128 }, (_, n) => f((2 * Math.PI * k * n) / 128)));
+    this.cos = table(Math.cos);
+    this.sin = table(Math.sin);
+    this.rows = [];
+  }
+  process([[x]]) {
+    const row = [currentTime];
+    for (let i = 0; i < this.cos.length; i++) {
+      let re = 0, im = 0;
+      if (x) for (let n = 0; n < 128; n++) {
+        re += x[n] * this.cos[i][n];
+        im += x[n] * this.sin[i][n];
+      }
+      row.push((2 / 128) * Math.hypot(re, im));
+    }
+    this.rows.push(row);
+    if (this.rows.length >= 8) this.port.postMessage(this.rows.splice(0));
+    return true;
+  }
+});`;
+
+async function open({ settings, slowMs = 0, repeat = "off" }) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, bypassCSP: true });
   await ctx.route(deezerHost, (r) => r.abort());
   const reqs = []; // { idx, done, aborted }
   await ctx.route(/\/api\/stream\//, async (r) => {
@@ -93,7 +125,7 @@ async function open({ settings, slowMs = 0 }) {
   });
   await ctx.addInitScript(installSessionPrefix);
   await ctx.addInitScript(
-    ({ K }) => {
+    ({ K, TAP }) => {
       try {
         const pkey = window.__nsPkey;
         const j = sessionStorage.getItem("__inject");
@@ -106,7 +138,7 @@ async function open({ settings, slowMs = 0 }) {
         }
       } catch {}
       // The tap: whatever the look-ahead delay sends to the destination also
-      // goes through a ScriptProcessor that measures every quantum.
+      // goes through it.
       window.__q = []; // [ctxTime, amp per K...]
       window.__marks = {};
       const connect = AudioNode.prototype.connect;
@@ -115,31 +147,13 @@ async function open({ settings, slowMs = 0 }) {
         if (dest instanceof AudioDestinationNode && this instanceof DelayNode && !this.context.__tap) {
           const c = this.context;
           window.__ctx = c;
-          const sp = c.createScriptProcessor(1024, 1, 1);
-          const mute = c.createGain();
-          mute.gain.value = 0;
-          connect.call(this, sp);
-          connect.call(sp, mute);
-          connect.call(mute, c.destination);
-          const cos = K.map((k) => Float32Array.from({ length: 128 }, (_, n) => Math.cos((2 * Math.PI * k * n) / 128)));
-          const sin = K.map((k) => Float32Array.from({ length: 128 }, (_, n) => Math.sin((2 * Math.PI * k * n) / 128)));
-          sp.onaudioprocess = (e) => {
-            const x = e.inputBuffer.getChannelData(0);
-            const t0 = e.playbackTime - e.inputBuffer.duration;
-            for (let b = 0; b < x.length; b += 128) {
-              const row = [t0 + b / c.sampleRate];
-              for (let i = 0; i < K.length; i++) {
-                let re = 0, im = 0;
-                for (let n = 0; n < 128; n++) {
-                  re += x[b + n] * cos[i][n];
-                  im += x[b + n] * sin[i][n];
-                }
-                row.push((2 / 128) * Math.hypot(re, im));
-              }
-              window.__q.push(row);
-            }
-          };
-          c.__tap = sp;
+          c.__tap = true;
+          c.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP], { type: "text/javascript" }))).then(() => {
+            const tap = new AudioWorkletNode(c, "tap", { processorOptions: { K } });
+            tap.port.onmessage = (e) => window.__q.push(...e.data);
+            connect.call(this, tap);
+            connect.call(tap, c.destination); // its output is silent
+          });
         }
         return r;
       };
@@ -156,13 +170,13 @@ async function open({ settings, slowMs = 0 }) {
       };
       window.Audio.prototype = Native.prototype;
     },
-    { K }
+    { K, TAP }
   );
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log("pageerror:", e.message));
   page.on("console", (m) => process.env.TRACE && console.log(m.text().slice(0, 200)));
   await login(page, base);
-  const session = { queue: tracks.map(song), index: 0, start: 0, currentTime: 0, context: null, shuffle: false, repeat: "off", _orig: null, at: Date.now() };
+  const session = { queue: tracks.map(song), index: 0, start: 0, currentTime: 0, context: null, shuffle: false, repeat, _orig: null, at: Date.now() };
   await page.evaluate((j) => sessionStorage.setItem("__inject", j), JSON.stringify({ session, settings: { "audio.output": "graph", "fade.seconds": 6, ...settings } }));
   await page.reload();
   await page.waitForFunction(() => document.querySelector("footer.player .pp"), null, { timeout: 30000 });
@@ -320,9 +334,42 @@ async function burst({ slowMs, fade, n = 6, gap = 150 }) {
   return { label, started, finished, inBetween, forLast, heard: heardAt - m.bN, full: fullAt - m.bN, between, steps: a.steps, ctx };
 }
 
+// -- E: skips under a heavy render ---------------------------------------------------
+async function heavyRender({ n = 40, gap = 230 }) {
+  const { ctx, page } = await open({ settings: { "fade.enabled": true, "fade.onSkip": true, "fade.skipSeconds": 0.5 }, repeat: "all" });
+  await page.evaluate(() => {
+    const c = window.__ctx;
+    const mute = c.createGain();
+    mute.gain.value = 0;
+    mute.connect(c.destination);
+    for (let i = 0; i < 120; i++) {
+      const o = c.createOscillator();
+      const f = c.createBiquadFilter();
+      f.frequency.setValueAtTime(100, 0);
+      f.frequency.linearRampToValueAtTime(9000, 1000); // its coefficients, sample by sample
+      o.connect(f);
+      f.connect(mute);
+      o.start();
+    }
+    window.__mark("e0");
+  });
+  for (let i = 0; i < n; i++) {
+    await page.evaluate(() => document.querySelector("footer.player button.next").click());
+    await page.waitForTimeout(gap + ((i * 97) % 500)); // in the middle of a fade, or after it
+  }
+  await page.waitForTimeout(800);
+  const m = await page.evaluate(() => window.__marks);
+  const a = analyse(await quanta(page), m.e0, Infinity);
+  let jumps = 0;
+  for (let i = 1; i < a.rows.length; i++) if (a.rows[i].slice(1).some((x, j) => Math.abs(x - a.rows[i - 1][1 + j]) / AMP >= JUMP)) jumps++;
+  console.log(`   ${n} × « Suivant » sous un rendu chargé: ${jumps} quanta avec un saut, le plus grand ${f3(Math.max(...a.steps))}`);
+  check(jumps === 0, "E: a fade scheduled in the middle of a quantum is heard as a fade", `largest step ${f3(Math.max(...a.steps))}`);
+  await ctx.close();
+}
+
 console.log(`context ${SR} Hz, titles at ${K.map((k) => Math.round((k * SR) / 128)).join(", ")} Hz`);
-// ONLY=B (or C, D) runs one part.
-const ONLY = process.env.ONLY || "BCD";
+// ONLY=B (or C, D, E) runs one part.
+const ONLY = process.env.ONLY || "BCDE";
 if (ONLY.includes("D")) {
   console.log("D — pause / lecture");
   await pausePlay(true);
@@ -331,6 +378,10 @@ if (ONLY.includes("D")) {
 if (ONLY.includes("C")) {
   console.log("C — un « Suivant » au milieu d'un fondu");
   await skipMidFade();
+}
+if (ONLY.includes("E")) {
+  console.log("E — « Suivant » sous un rendu chargé");
+  await heavyRender({});
 }
 if (ONLY.includes("B")) console.log("B — une rafale de « Suivant »");
 for (const o of !ONLY.includes("B") ? [] : [

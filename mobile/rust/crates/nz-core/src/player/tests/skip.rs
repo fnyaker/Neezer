@@ -370,6 +370,13 @@ fn the_next_row_kept_in_ram_plays_with_the_disk_copy_gone_and_the_network_cut() 
         player.memory_bytes() >= held,
         "the player's counted bytes include the slot"
     );
+    // Its file in, « b » gets its voice, and that voice asks its bounds one last
+    // time (the server had not archived it at the start): the link is cut on a
+    // player with nothing left to ask, not on the way to that request.
+    while player.engine.preloaded_id().as_deref() != Some("b") && Instant::now() < deadline {
+        let _ = pump(&mut sink, 0.01);
+    }
+    assert_eq!(player.engine.preloaded_id().as_deref(), Some("b"));
     // The disk copy goes (the play cache's cap, « Vider le cache »), and so does
     // the link.
     for quality in qualities {

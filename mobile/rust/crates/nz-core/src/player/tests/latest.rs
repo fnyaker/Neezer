@@ -500,6 +500,87 @@ fn the_next_title_on_the_device_carries_the_bounds_that_land_after_it() {
     player.shutdown();
 }
 
+/// Bounds the server does not have (`ready: false`) are asked once per play of
+/// a title, as the web does (`Player.svelte#primeEdgesAround`), and once more
+/// for the next one when its file has come in since: the server measures only
+/// what it has archived, and that download is what archives it.
+///
+/// Old code: a next title already on the device was asked twice within the same
+/// second, at every start, for the same `ready: false`.
+#[test]
+fn a_miss_is_asked_again_only_when_the_file_came_in_since() {
+    let dir = TempDir::new("latest-miss");
+    let bench = Bench::start();
+    bench.track("a", &Fixture::Noise45.write(dir.path()));
+    bench.track("b", &Fixture::Padded.write(dir.path()));
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let mut audio = player.audio();
+    audio.trim_silence = true;
+    player.set_audio(audio);
+    let queue = || Command::PlayQueue {
+        tracks: vec![
+            track_ref_of("a", 45),
+            track_ref_of("b", Fixture::Padded.seconds()),
+        ],
+        start: 0,
+        context: None,
+    };
+    let bounds = |id: &str| asked(&bench, &format!("/api/audio/edges/{id}"));
+    let ready = || player.engine.preloaded_id().as_deref() == Some("b");
+
+    // « b » is not on the device: a miss at the start, one more ask once its
+    // file is in.
+    player.command(queue(), 1);
+    pump_while(&mut sink, "« b » ready", ready);
+    println!("MEASURE first play: a {}, b {}", bounds("a"), bounds("b"));
+    assert_eq!((bounds("a"), bounds("b")), (1, 2), "the file came in once");
+
+    // Now it is: the miss is the answer, for its voice too.
+    player.command(queue(), 2);
+    pump_while(&mut sink, "the second play's bounds asked", || {
+        bounds("b") >= 3
+    });
+    pump_while(&mut sink, "« b » ready again", ready);
+    let _ = pump(&mut sink, 0.3);
+    println!("MEASURE second play: a {}, b {}", bounds("a"), bounds("b"));
+    assert_eq!(
+        (bounds("a"), bounds("b")),
+        (2, 3),
+        "asked again for nothing"
+    );
+
+    // Moving inside the title is not another play of it.
+    for (tap, at) in [(3, 20.0), (4, 10.0), (5, 30.0)] {
+        player.command(Command::Seek { s: at }, tap);
+        pump_while(&mut sink, "the seek heard", || {
+            player.position().position_s > at + 0.05
+                && player.engine.position() > at
+                && player.engine.position() < at + 2.0
+        });
+        pump_while(&mut sink, "« b » still ready", ready);
+        let _ = pump(&mut sink, 0.2);
+    }
+    println!(
+        "MEASURE after 3 seeks: a {}, b {}",
+        bounds("a"),
+        bounds("b")
+    );
+    assert_eq!(
+        (bounds("a"), bounds("b")),
+        (2, 3),
+        "a seek asked the bounds"
+    );
+
+    // The next play may: measured since, « b » has them.
+    bench.edges("b", 0.5, 2.5, 5.5);
+    player.command(queue(), 6);
+    pump_while(&mut sink, "« b » ready with its bounds", || {
+        ready() && player.engine.track_meta("b").edges.is_some()
+    });
+    player.shutdown();
+}
+
 /// The wait is bounded by the title being heard, never by the answer: with the
 /// loudness never answered, « b » (on the device) is ready while « a » ends
 /// ([`crate::player::PRELOAD_HOLD_S`]) and takes over with no request.

@@ -182,9 +182,18 @@ broke it, each measured on the sound:
 - **A ramp re-armed from `param.value`**, which is the last RENDERED quantum's value, already behind
   `currentTime`. The graph now keeps the curve it scheduled and computes the value at the re-arm time
   the way the spec interpolates a value curve (Web Audio §1.6.3, linear between points) — `valueAt` —
-  and `cancelAndHoldAtTime` holds exactly there ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/AudioParam/cancelAndHoldAtTime);
-  older engines: cancel from the curve's own start). A param moved by automation it does not model
+  where the new curve then starts. A param moved by automation it does not model
   (`setTargetAtTime`, a linear ramp) is `forget`-ten and read from `value` as before.
+- **A value curve is ALONE on its param's timeline** (`graph.js#fadeParam`, 2026-12-22): clear from 0,
+  then the curve, never a `setValueAtTime` (nor `cancelAndHoldAtTime`, which leaves one) at its start.
+  `currentTime` names the quantum being rendered; an event that lands after the gain was computed in it
+  is late, and Chrome 158 moves a late SET to the next quantum but not a late CURVE
+  ([`ClampNewEventsToCurrentTime`](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/modules/webaudio/audio_param_handler.cc)):
+  the set ends up after the curve and wins. The leaving title held its level through the whole fade then
+  was cut, the incoming one stayed silent then jumped. The heavier the render (a phone), the likelier:
+  40 « Suivant » under a loaded graph, a jump of 0.72 to 0.99 in 7 runs of 8, now 0 of 10, ≤ 0.071
+  (part E). A tap that measures on the page's thread (a ScriptProcessor) invents jumps of its own when
+  the page is late (0.37 seen, the same 23 ms delivered twice): measure in an AudioWorklet.
 - **`setFade` is the one instantaneous write, and on an AUDIBLE element** (playing, buffered) a value
   other than the one it has becomes a 60 ms ramp (`GUARD_RAMP`). On a paused, empty or loading element
   it lands at once — nothing is heard moving.
