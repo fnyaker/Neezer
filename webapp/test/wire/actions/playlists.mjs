@@ -170,6 +170,10 @@ export const actions = [
     // own list, and both go through their cover queue (lib/coverqueue.js,
     // nz-cache), whose cost the cover benches count. The page's own reads stay.
     ignore: ["/api/cover/"],
+    // The kept copy paints while the page's own read is on its way, and the
+    // bottom section asks at that paint: two reads in flight together, logged
+    // as their answers leave.
+    unordered: true,
     async setup({ page, base }) {
       await openLibrary(page, base);
     },
