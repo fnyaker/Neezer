@@ -281,6 +281,20 @@ class MiniPlayerMotionTest {
     }
 
     /**
+     * Another player's versions start again: taking the feed over drops the picture
+     * of the one before (without it the device test of the empty bar waited 10 s).
+     */
+    @Test
+    fun anotherPlayerTakesTheBarOverWhateverItsVersion() {
+        reset(playing(title = "Le lecteur d'avant").copy(version = 9uL))
+        PlayerFeed.usePortForTest(FakePlayerPort(empty().copy(version = 0uL)), subscribe = null)
+        setBar(NzMotionLevel.Off)
+
+        rule.composeRule.onNodeWithText("Le lecteur d'avant").assertDoesNotExist()
+        rule.composeRule.onNodeWithText("Rien en lecture").assertExists()
+    }
+
+    /**
      * The playing card is the SPA's phone card (`PlayerBar.svelte`, max-width
      * 640px): the sleeve, the title on 600, the play/pause disc on the button
      * ink, then « Suivant » — the two controls the web keeps on a phone.

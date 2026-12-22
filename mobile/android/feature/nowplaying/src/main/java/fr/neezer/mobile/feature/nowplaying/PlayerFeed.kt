@@ -91,12 +91,14 @@ object PlayerFeed {
      *
      * The process has ONE player and one feed (the bar and the sheet must not
      * disagree); a test that needs its own player therefore has to take the feed
-     * over, and this is that door, named so a search for it finds every caller
-     * (one, in `androidTest`).
+     * over, and this is that door, named so a search for it finds every caller.
+     * Another player counts its versions from its own start, so what the shared
+     * model showed of the one before goes too: [newer] only orders ONE player.
      */
     internal fun usePortForTest(port: PlayerPort, subscribe: ((PlayerListener) -> Unit)?) {
         installed.set(false)
         _snapshot.value = null
+        NowPlayingSession.forgetPlayerForTest()
         install(port, subscribe)
     }
 

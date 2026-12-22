@@ -1059,7 +1059,14 @@ internal object NowPlayingSession {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /** The one model, built on first use (no core → a silent player). */
-    val model: NowPlayingModel by lazy {
+    val model: NowPlayingModel get() = held.value
+
+    /** [PlayerFeed.usePortForTest]'s other half: the model built, its picture gone. */
+    fun forgetPlayerForTest() {
+        if (held.isInitialized()) held.value.forgetPlayerForTest()
+    }
+
+    private val held = lazy {
         // The feed's port IS the process's player: install it first (a no-op when
         // a test already owns the feed) and build the model on what the feed
         // holds. Building it on `NowPlayingCore.player()` instead made the bar a

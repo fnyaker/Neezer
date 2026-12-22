@@ -132,6 +132,9 @@ class NowPlayingModel(
         }
     }
 
+    /** A TEST's player takes over ([PlayerFeed.usePortForTest]): nothing shown is its own. */
+    internal fun forgetPlayerForTest() = _state.update { it.copy(snapshot = null) }
+
     /**
      * Rust pushed a new picture: replace what the guess said. Never by an OLDER
      * one: [refresh] reads the player directly, and the push it overtook would put
