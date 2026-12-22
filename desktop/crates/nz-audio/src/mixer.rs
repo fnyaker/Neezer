@@ -1390,7 +1390,6 @@ impl Mixer {
 mod tests {
     use std::sync::Arc;
     use std::thread;
-    use std::time::Instant;
 
     use super::*;
     use crate::dsp::{Normalization, Settings};
@@ -2107,6 +2106,16 @@ mod tests {
         );
     }
 
+    /// The CPU this thread has spent, in µs: a preempted thread spends none, so the
+    /// figure is the code's and not the machine's.
+    fn thread_cpu_us() -> f64 {
+        let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+        // SAFETY: `time` is a valid out pointer for the duration of the call.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+        assert_eq!(read, 0, "the thread's CPU clock");
+        time.tv_sec as f64 * 1e6 + time.tv_nsec as f64 / 1e3
+    }
+
     /// What the callback costs with every effect on: EQ and bass (ten biquads,
     /// two compressors and the limiter) plus two voices, each with its gain and
     /// a fade, plus the tap and the pan stage. p99 over 2 000 buffers of 480
@@ -2182,8 +2191,8 @@ mod tests {
 
         let mut out = vec![0.0f32; 480 * 2];
         // 20 batches of 500 buffers. The criterion is about the CALLBACK's own
-        // work, and the OS preempts a test thread that shares sixteen cores with
-        // fifty other tests; the least-disturbed batch is the honest measurement
+        // work, so it is counted on this thread's CPU clock. Neighbours still cost
+        // it its caches; the least-disturbed batch is the honest measurement
         // of the mixer, and the raw worst batch is printed next to it so a real
         // regression cannot hide behind the trick. "Least disturbed" is chosen
         // on the P99, the number the assertion reads: a batch with one
@@ -2194,9 +2203,9 @@ mod tests {
         for _ in 0..20 {
             let mut times = Vec::with_capacity(500);
             for _ in 0..500 {
-                let started = Instant::now();
+                let started = thread_cpu_us();
                 mixer.render(&mut out);
-                times.push(started.elapsed().as_secs_f64() * 1e6);
+                times.push(thread_cpu_us() - started);
             }
             let mut sorted = times.clone();
             sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());

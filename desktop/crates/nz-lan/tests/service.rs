@@ -51,7 +51,7 @@ use nz_lan::proto::{self, Control, Request, Response, WireQuality};
 use nz_lan::service::{
     Activity, DEFAULT_PORT, DiscoveryKind, Lan, LanConfig, LanSettings, LanState,
 };
-use nz_lan::transport::{Endpoint, IDLE_TIMEOUT, Identity, PeerConn, TrustState};
+use nz_lan::transport::{Endpoint, Identity, PeerConn, TrustState};
 use nz_lan::types::{Kid, LanError, Relation, Source, Subject, Urgency};
 
 // --- the note's reference material, verbatim --------------------------------
@@ -453,7 +453,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<ServerState>, hits: &Mutex<Vec<Hit
     // Taken BEFORE the answer is written: a lane's quiet window is measured from
     // when the request was answered, which is its conservative side.
     let answered = Instant::now();
-    write_answer(&mut stream, status, &headers, &response);
+    // Written down first: a test that has its answer finds its request here.
     hits.lock().expect("hits").push(Hit {
         method,
         path,
@@ -461,6 +461,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<ServerState>, hits: &Mutex<Vec<Hit
         status,
         answered,
     });
+    write_answer(&mut stream, status, &headers, &response);
 }
 
 fn write_answer(stream: &mut TcpStream, status: u16, headers: &[(String, String)], body: &[u8]) {
@@ -660,9 +661,18 @@ struct Fixture {
     root: PathBuf,
 }
 
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 impl Fixture {
     fn new(tag: &str) -> Fixture {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ln10-{tag}"));
+        // One directory per process: two runs share the target directory, and each
+        // used to delete the other's files mid-test.
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("ln10-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("fixture dir");
         Fixture { root }
@@ -1945,6 +1955,15 @@ async fn empty_peer(tag: &str, node: &Node) -> (Endpoint, PeerConn) {
         .connect(loopback(node.port()))
         .await
         .expect("le nœud accepte un appareil du même sujet");
+    // What a real node does with a goodbye (`service.rs#control_loop`).
+    let hearing = conn.clone();
+    tokio::spawn(async move {
+        while let Some(frame) = hearing.next_control().await {
+            if frame == Control::Bye {
+                hearing.close(0);
+            }
+        }
+    });
     let answering = conn.clone();
     tokio::spawn(async move {
         while let Some(incoming) = answering.next_incoming().await {
@@ -2058,10 +2077,9 @@ async fn a_tap_is_served_beside_a_download_nobody_reads() {
         ..a.lan.settings()
     });
     until("l'arrêt des envois", &a.lan, || sending(&a.lan) == 0).await;
-    // The close is one datagram, and the megabyte in flight can cost it (seen on
-    // this loopback: 13 to 42 datagrams dropped a run): the peer then learns the
-    // end from its idle timeout.
-    let end = tokio::time::timeout(IDLE_TIMEOUT + Duration::from_secs(15), async {
+    // Well under the 30 s idle timeout: the megabyte in flight costs this loopback
+    // 13 to 42 datagrams a run, and the goodbye must not be one of them.
+    let end = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match stuck.chunk(64 * 1024).await {
                 Ok(Some(_)) => {}
@@ -2121,6 +2139,168 @@ async fn a_download_given_up_while_it_waits_frees_its_slot() {
         again.head
     );
     a.lan.shutdown();
+}
+
+/// A peer that never answers what it is asked keeps this device's one `Bulk` lane
+/// for two seconds, not until its idle timeout (30 s): the person's downloads go on.
+/// One that was only slow is still replicated when it answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_peer_gives_the_bulk_lane_back() {
+    let _one = only_node();
+    let fixture = Fixture::new("silent-peer");
+    let fake = Fake::start();
+    let api = api_for(&fake, &fixture.root.join("a-api"));
+    let a = start_node(&fixture, "a", "PC", &api, &[]);
+    enrolled(&a).await;
+    let client = own_client("silent-client");
+    let conn = client
+        .connect(loopback(a.port()))
+        .await
+        .expect("le nœud accepte un appareil du même sujet");
+    // The node asks inside its Bulk lane; nothing answers.
+    let asked = tokio::time::timeout(Duration::from_secs(20), conn.next_incoming())
+        .await
+        .expect("the node asks for the peer's lists")
+        .expect("a request");
+    let gates = api.gates();
+    let lane = tokio::time::timeout(Duration::from_secs(10), gates.acquire(Lane::Bulk))
+        .await
+        .expect("the lane is held by a peer that says nothing");
+    drop(lane);
+
+    // It wakes up: the question was not thrown away.
+    asked
+        .respond(Response::NotFound, None)
+        .await
+        .expect("the late answer");
+    let tracks = Arc::new(vec!["30000009".to_owned()]);
+    let serving = tokio::spawn(fake_serve(
+        conn.clone(),
+        tracks,
+        0,
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+    ));
+    until("l'inventaire tardif", &a.lan, || {
+        matches!(
+            a.lan.decide("30000009", Quality::Flac, Urgency::Play),
+            Source::Peer { .. }
+        )
+    })
+    .await;
+    serving.abort();
+    a.lan.shutdown();
+}
+
+/// A UDP hop between two nodes that loses what it is told to lose.
+struct LossyHop {
+    port: u16,
+    /// Datagrams still to lose on the way BACK (from the node behind the hop).
+    lose: Arc<AtomicUsize>,
+    /// Datagrams carried or lost, both ways.
+    seen: Arc<AtomicUsize>,
+}
+
+impl LossyHop {
+    async fn to(node: u16) -> LossyHop {
+        let front = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let back = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        back.connect(loopback(node)).await.expect("connect");
+        let hop = LossyHop {
+            port: front.local_addr().expect("address").port(),
+            lose: Arc::default(),
+            seen: Arc::default(),
+        };
+        let (lose, seen) = (Arc::clone(&hop.lose), Arc::clone(&hop.seen));
+        tokio::spawn(async move {
+            let (mut there, mut here) = (vec![0u8; 65_536], vec![0u8; 65_536]);
+            let mut dialler = None;
+            loop {
+                tokio::select! {
+                    got = front.recv_from(&mut there) => {
+                        let Ok((len, from)) = got else { continue };
+                        dialler = Some(from);
+                        seen.fetch_add(1, Ordering::Relaxed);
+                        let _ = back.send(&there[..len]).await;
+                    }
+                    got = back.recv(&mut here) => {
+                        // An error is the closed port behind the hop.
+                        let Ok(len) = got else { continue };
+                        seen.fetch_add(1, Ordering::Relaxed);
+                        // This task is the only one that takes.
+                        let left = lose.load(Ordering::Relaxed);
+                        if left > 0 {
+                            lose.store(left - 1, Ordering::Relaxed);
+                        } else if let Some(to) = dialler {
+                            let _ = front.send_to(&here[..len], to).await;
+                        }
+                    }
+                }
+            }
+        });
+        hop
+    }
+
+    /// Until nothing has crossed the hop for half a second.
+    async fn quiet(&self) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let before = self.seen.load(Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if self.seen.load(Ordering::Relaxed) == before {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the connection goes quiet");
+    }
+}
+
+/// « Off » is heard although its first datagram is lost: QUIC's close is one
+/// datagram, and a peer that missed it waited for the 30 s idle timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_goodbye_is_said_again() {
+    let _one = only_node();
+    let fixture = Fixture::new("lost-goodbye");
+    let fake = Fake::start();
+    let a_api = api_for(&fake, &fixture.root.join("a-api"));
+    let b_api = api_for(&fake, &fixture.root.join("b-api"));
+    let a = start_node(&fixture, "a", "PC", &a_api, &[("30000001", b"titre")]);
+    let b = start_node(&fixture, "b", "Téléphone", &b_api, &[]);
+    enrolled(&a).await;
+    enrolled(&b).await;
+    let hop = LossyHop::to(a.port()).await;
+    b.lan.found(IpAddr::from([127, 0, 0, 1]), hop.port);
+    until("le titre du pair", &b.lan, || {
+        matches!(
+            b.lan.decide("30000001", Quality::Flac, Urgency::Play),
+            Source::Peer { .. }
+        )
+    })
+    .await;
+    hop.quiet().await;
+
+    hop.lose.store(1, Ordering::Relaxed);
+    a.lan.set_settings(LanSettings {
+        enabled: false,
+        ..a.lan.settings()
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !b.lan.snapshot().peers.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the peer still believes in a device that went off");
+    assert_eq!(hop.lose.load(Ordering::Relaxed), 0, "nothing was lost");
+    a.lan.shutdown();
+    b.lan.shutdown();
 }
 
 // --- fake peers: the real transport, scripted inventories --------------------
@@ -2335,10 +2515,12 @@ fn eight_thousand_tracks() -> Vec<String> {
 /// A device key written by the real key path (`0600`, atomic) under `target/`, with
 /// the credential the test server signs for it (the same subject: an own device).
 fn fake_identity(tag: &str) -> Arc<Identity> {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ln10-keys-{tag}"));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("ln10-keys-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("un répertoire de clé");
     let key = DeviceKey::load_or_create(&dir).expect("une clé d'appareil");
+    let _ = std::fs::remove_dir_all(&dir);
     let raw = signed_credential(
         &reference_subject().0,
         &[0x01; 12],

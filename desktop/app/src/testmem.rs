@@ -89,6 +89,12 @@ pub fn retained_bytes() -> u64 {
     allocated.saturating_sub(freed)
 }
 
+/// Bytes this thread has asked for since it started, freed or not: the WORK of a
+/// piece of code, the same number on an idle machine and on a loaded one.
+pub fn allocated_bytes() -> u64 {
+    ALLOCATED.with(Cell::get)
+}
+
 /// A reading of [`retained_bytes`], taken before and after the work a test
 /// measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

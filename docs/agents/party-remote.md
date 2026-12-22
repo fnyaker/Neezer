@@ -276,6 +276,9 @@ correction rule are the ones above, unchanged:
 - **Remote control: one read of the state at a time**, web (`controller.js#poll`) and native. A read asked for
   meanwhile follows the one under way; only a new link (back online, page shown) drops it. Two at once let the
   older answer land last (`test/remote-onepoll.test.mjs`).
+- **A loan whose queue does not load never points at another queue's row** (`ReadOutcome::queue_missing`):
+  the phone keeps rows of its own (`nz-core` `Loan`), so it takes them from the view then. Test:
+  `a_loan_whose_queue_does_not_load_never_points_at_the_wrong_row`.
 - **Remote control: a new loan starts from nothing** (`nz_remote` `Controller::begin`). The controller
   is one per process: a tap of the LAST loan still « in flight » hid the new owner's title for 2.5 s
   (`ACK_WAIT`), and an answer of the ended loan could land in the new one. Tests:

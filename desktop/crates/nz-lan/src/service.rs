@@ -72,7 +72,7 @@ use crate::serve::{ServeLimits, Server};
 use crate::settings;
 use crate::store::{Store, StoredPeer};
 use crate::transport::{
-    CLOSE_DUPLICATE, Endpoint, Identity, Incoming, PeerConn, SharedTrust, TrustState,
+    self, CLOSE_DUPLICATE, Endpoint, Identity, Incoming, PeerConn, SharedTrust, TrustState,
 };
 use crate::types::{DevicePub, LanError, Relation, Source, Tolerance, Urgency};
 
@@ -160,6 +160,12 @@ pub const LAN_NICE: i32 = 5;
 /// How often quinn's own counters are read into [`WireCounts`] while a peer is
 /// connected (never when none is: an idle node has no timer at all).
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
+
+/// How long a peer's sets and inventory may hold this device's one `Bulk` lane.
+///
+/// The largest inventory is 480 KB, well under a second on a LAN. A peer that
+/// answers nothing used to hold every download until the 30 s idle timeout.
+const LANE_FOR_A_LIST: Duration = Duration::from_secs(2);
 
 /// How many track ids « Sur vos appareils » may weigh per call before a set's
 /// size is left at `0`: a screen refresh must not walk a library. 50 000 ids is
@@ -1012,6 +1018,16 @@ impl Lan {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
+    }
+
+    /// The stream frames sent to every live peer: a question is one at least. For the
+    /// tests that claim an answer came from memory.
+    #[doc(hidden)]
+    pub fn stream_frames(&self) -> u64 {
+        let conns = self.inner.conns.lock();
+        let conns = conns.unwrap_or_else(|error| error.into_inner());
+        let sent = |conn: &PeerConn| conn.connection().stats().frame_tx.stream;
+        conns.values().map(sent).sum()
     }
 
     /// The live connection to `peer`, if there is one. `None` is not an error:
@@ -1986,11 +2002,9 @@ impl Driver {
                 .unwrap_or_else(|error| error.into_inner());
             conns.drain().map(|(_, conn)| conn).collect()
         };
-        for conn in drained {
-            // Code 0 is "going away", never `CLOSE_REFUSED`: the peer must not back
-            // off for ten minutes because the phone's screen went off.
-            conn.close(0);
-        }
+        // Code 0 is "going away", never `CLOSE_REFUSED`: the peer must not back
+        // off for ten minutes because the phone's screen went off.
+        transport::leave_all(drained).await;
         if self.running {
             self.feed.as_discovery().stop();
             self.running = false;
@@ -2602,12 +2616,11 @@ async fn control_loop(
     // (a tap, and LN10's own measurement of "a tap sends no request") then already
     // has the sets, so no request can land in the window it starts measuring once
     // the inventory is visible.
-    {
-        let gates = shared.api.gates();
-        let _bulk = gates.acquire(nz_api::Lane::Bulk).await;
+    in_bulk(&shared, async {
         replicate_sets(&shared, &internal, &conn).await;
         replicate_inventory(&shared, &internal, &peer).await;
-    }
+    })
+    .await;
     while let Some(frame) = conn.next_control().await {
         match frame {
             proto::Control::Revocations { .. } | proto::Control::Roster { .. } => {
@@ -2618,14 +2631,10 @@ async fn control_loop(
                 }
             }
             proto::Control::InventoryChanged { .. } => {
-                let gates = shared.api.gates();
-                let _bulk = gates.acquire(nz_api::Lane::Bulk).await;
-                replicate_inventory(&shared, &internal, &peer).await;
+                in_bulk(&shared, replicate_inventory(&shared, &internal, &peer)).await;
             }
             proto::Control::SetsChanged { .. } => {
-                let gates = shared.api.gates();
-                let _bulk = gates.acquire(nz_api::Lane::Bulk).await;
-                replicate_sets(&shared, &internal, &conn).await;
+                in_bulk(&shared, replicate_sets(&shared, &internal, &conn)).await;
             }
             proto::Control::Bye => {
                 conn.close(0);
@@ -2639,6 +2648,24 @@ async fn control_loop(
         connection,
         duplicate: closed_as_duplicate(&conn),
     });
+}
+
+/// Asks a peer for its lists in the one `Bulk` lane, and gives the lane back after
+/// [`LANE_FOR_A_LIST`] if the peer has not answered.
+///
+/// The question itself goes on: a peer that was only slow is still replicated, and
+/// a silent one costs an idle stream, not every download of this device.
+async fn in_bulk(shared: &Shared, work: impl Future<Output = ()>) {
+    let gates = shared.api.gates();
+    let bulk = gates.acquire(nz_api::Lane::Bulk).await;
+    let mut work = std::pin::pin!(work);
+    if tokio::time::timeout(LANE_FOR_A_LIST, &mut work)
+        .await
+        .is_err()
+    {
+        drop(bulk);
+        work.await;
+    }
 }
 
 /// Replicates one peer's inventory. The caller holds the `Bulk` lane: this is

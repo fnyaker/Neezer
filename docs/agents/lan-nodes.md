@@ -302,6 +302,12 @@ otherwise it simply expires). Logout wipes the key, the credential and the roste
   certificate verifiers accept any certificate but still verify the TLS 1.3 handshake signature with
   it (`rustls::crypto::verify_tls13_signature`). The certificate is NOT the identity — the
   exporter-bound proof is.
+- **A silent peer gives the one Bulk lane back after 2 s** (`service::in_bulk`): its unanswered
+  `Inventory`/`Sets` stopped every download of this device until the idle timeout. The question goes on, so
+  a slow peer is still replicated. Test: `a_silent_peer_gives_the_bulk_lane_back`.
+- **« Off » says `Bye` on the control stream and waits for its acknowledgement, 500 ms at most, then
+  closes** (`transport::leave_all`): QUIC's close is one datagram, and a lost one left the peer believing in
+  this device for 30 s. Test: `a_lost_goodbye_is_said_again` (a relay that loses it).
 - Idle timeout 30 s; keep-alive 10 s only while foreground or transferring; at most 16 connections;
   **one connection per peer pair** — when two exist (both dialled), the one dialled by the lower
   `device_pub` survives.

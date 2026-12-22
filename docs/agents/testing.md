@@ -348,6 +348,11 @@ browser's did. So a parity claim is a CONTRACT:
 - A contract test that passes on its first run proves nothing: break the native side once (or run
   the old code) and see it fail. The transport tests in `nz-api/tests/deadlines.rs` failed 3 of 5
   on the old client and hung on the fourth; the fifth (body stall) passes on both by design.
+- **A test about cost counts the work, or compares two neighbours in time.** Rust, four red at a load of 14 to
+  27 with nothing broken: count stream frames, bytes allocated or sound rendered; else `CLOCK_THREAD_CPUTIME_ID`,
+  or alternate the two cases and compare the FASTEST of each (a busy machine only adds). The desktop queue's
+  8 ms budget hid a real cost: a paint cloned the 4 000 rows (332 KB, 3.4 ms; now 12 KB, 0.09 ms, as for 40).
+- **A test directory carries the process id**: two runs of one shared target deleted each other's files.
 - **Playwright's `networkidle` is useless after a hash navigation**: it is a load state, reached
   once per document, so after the first page it returns at once (measured < 70 ms after a click,
   with the edit list's covers still in flight: 6 to 10 setup lines leaked into three contracts).

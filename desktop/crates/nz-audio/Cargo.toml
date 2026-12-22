@@ -36,3 +36,5 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 hound = { workspace = true }
+# The CPU clock of one thread: what the callback's own work costs.
+libc = "0.2"
