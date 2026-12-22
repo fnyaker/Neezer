@@ -148,6 +148,8 @@ fn the_silence_bounds_are_trimmed_at_both_edges() {
     // What the server's own ffmpeg measurement answers: the head starts 0.5 s
     // in, the tone ends at 2.5 s, of a 5.5 s file.
     bench.edges("padded", 0.5, 2.5, 5.5);
+    // On a slow link: the answer is what the next play needs, not the request.
+    bench.delay_edges(400);
 
     let player = player_for(&dir, bench.base());
     let (_, mut sink) = player.take_sink().expect("the sink");
@@ -176,17 +178,17 @@ fn the_silence_bounds_are_trimmed_at_both_edges() {
     // First contact: it sounds without them, then they are asked, once.
     play(&mut sink, 1);
     for _ in 0..200 {
-        if edges_asked() >= 1 {
+        if player.engine.track_meta("padded").edges.is_some() {
             break;
         }
         let _ = pump(&mut sink, 0.05);
     }
+    assert!(player.engine.track_meta("padded").edges.is_some());
     assert_eq!(
         edges_asked(),
         1,
         "the bounds are asked once the audio is under way"
     );
-    let _ = pump(&mut sink, 0.3);
     // The next play knows them.
     play(&mut sink, 2);
     assert_eq!(edges_asked(), 1, "bounds known are never asked again");
@@ -200,19 +202,22 @@ fn the_silence_bounds_are_trimmed_at_both_edges() {
         "the head silence was played (peak {head_peak:.4})"
     );
 
-    // And the track ENDS at its bound: 2 s of tone after the trim, so by 2.2 s
-    // the queue is over and nothing more is heard.
-    let rest = pump(&mut sink, 2.3);
-    let ended = player.snapshot();
-    let tail_peak = peak(&rest[rest.len().saturating_sub(4_800 * 2)..]);
-    println!(
-        "after the trim: state {:?}, tail peak {tail_peak:.4}",
-        ended.state
-    );
-    assert!(
-        ended.state != PlayState::Playing || tail_peak < 0.05,
-        "the trailing silence was played (peak {tail_peak:.4})"
-    );
+    // And the track ENDS at its bound: 2 s of tone after the trim, then the
+    // queue is over, not after the 3 s of silence the file still holds. Counted
+    // from the last buffer that sounds, so a decoder starved by the machine
+    // moves nothing.
+    let (mut loud, mut silent) = (0, 0);
+    while player.snapshot().state == PlayState::Playing && silent < 40 {
+        if peak(&pump_buffers(&mut sink, 1)) > 0.05 {
+            loud += 1;
+            silent = 0;
+        } else {
+            silent += 1;
+        }
+    }
+    println!("after the trim: {loud} buffers of tone, then {silent} silent before the end");
+    assert!(silent < 40, "the trailing silence was played");
+    assert!(loud <= 200, "more than the 2 s of tone ({loud} buffers)");
     player.shutdown();
 }
 
