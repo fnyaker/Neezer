@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.entity
 
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.heart
 import fr.neezer.mobile.designsystem.ListWindow
 import fr.neezer.mobile.designsystem.NzRowSource
 import uniffi.nz_ffi.AlbumCardData
@@ -8,6 +9,7 @@ import uniffi.nz_ffi.AlbumData
 import uniffi.nz_ffi.ArtistData
 import uniffi.nz_ffi.DiscographyData
 import fr.neezer.mobile.designsystem.asRowSource
+import uniffi.nz_ffi.HeartOutcome
 import uniffi.nz_ffi.PersonCreditsData
 import uniffi.nz_ffi.PersonRoleData
 import uniffi.nz_ffi.PlayContext
@@ -83,7 +85,7 @@ interface ArtistService {
     /** `GET /api/radio/artist/<id>` — the « Radio » button. */
     suspend fun artistRadio(id: String): List<TrackRow>
 
-    /** The heart: the device's copy first, then `POST /api/favorite/<kind>`. */
+    /** The heart: the core's one write (`entity/heart.rs`). */
     suspend fun setFavorite(
         kind: String,
         id: String,
@@ -91,7 +93,7 @@ interface ArtistService {
         title: String,
         artist: String? = null,
         artistId: String? = null,
-    )
+    ): HeartOutcome
 }
 
 /** What the album page asks of the core. */
@@ -111,7 +113,7 @@ interface AlbumService {
         title: String,
         artist: String? = null,
         artistId: String? = null,
-    )
+    ): HeartOutcome
 }
 
 /** What a credits sheet and a credits page ask of the core. */
@@ -155,7 +157,7 @@ class NzArtistService(private val screens: Screens) : ArtistService {
         title: String,
         artist: String?,
         artistId: String?,
-    ) = screens.setEntityFavorite(kind, id, on, title, artist, artistId).also { fr.neezer.mobile.bridge.NzLibrary.favoriteChanged(kind) }
+    ) = screens.heart(kind, id, on, title, artist, artistId)
 }
 
 class NzAlbumService(private val screens: Screens) : AlbumService {
@@ -172,7 +174,7 @@ class NzAlbumService(private val screens: Screens) : AlbumService {
         title: String,
         artist: String?,
         artistId: String?,
-    ) = screens.setEntityFavorite(kind, id, on, title, artist, artistId).also { fr.neezer.mobile.bridge.NzLibrary.favoriteChanged(kind) }
+    ) = screens.heart(kind, id, on, title, artist, artistId)
 
     private fun view(page: AlbumData) = AlbumView(
         id = page.id,

@@ -9,7 +9,8 @@ use crate::client::Api;
 use crate::error::ApiError;
 use crate::lanes::Lane;
 use nz_model::{
-    DislikeAnswer, FavoriteIds, MyAlbums, MyArtists, MyDislikes, MyFavorites, MyLocal, PlaylistList,
+    DislikeAnswer, FavoriteAnswer, FavoriteIds, MyAlbums, MyArtists, MyDislikes, MyFavorites,
+    MyLocal, PendingFavorites, PlaylistList,
 };
 
 /// `POST /api/download`'s answer: how much of the batch the archive queue took.
@@ -84,7 +85,7 @@ impl Api {
         reference: &str,
         on: bool,
         meta: &Value,
-    ) -> Result<(), ApiError> {
+    ) -> Result<FavoriteAnswer, ApiError> {
         let key = if reference.bytes().all(|byte| byte.is_ascii_digit()) {
             "deezer_id"
         } else {
@@ -96,7 +97,17 @@ impl Api {
             "on",
             Value::Bool(on),
         );
-        self.send_none(Method::POST, &path, &body).await
+        let answer = self
+            .send(Lane::User, Method::POST, &path, Some(&body))
+            .await?;
+        Ok(answer.unwrap_or_default())
+    }
+
+    /// `GET /api/favorites/pending` — the hearts whose playlist the server is
+    /// still importing, or could not. Nobody waits for it (`X-NS-Background`):
+    /// one attempt, once the person's own requests are over.
+    pub async fn pending_favorites(&self) -> Result<PendingFavorites, ApiError> {
+        self.fetch(Lane::Bulk, "/favorites/pending").await
     }
 
     /// `POST /api/dislike` — the title leaves the Flow, the radios and the

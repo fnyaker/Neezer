@@ -937,6 +937,23 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
   import it and write `impl PlayerApi`. A `Player` test is a sync `#[test]` with its own
   runtime: dropping the Player's runtime inside `#[tokio::test]` panics.
 
+### The hearts of albums, artists and playlists have one owner, the core (2026-12-22)
+
+- **A screen paints its tap, then what `HeartOutcome` says** (`heartWrite`, `said`:
+  `bridge/NzHearts.kt`). No model orders, retries or rolls back by itself: four did, each its
+  own way, and a refusal painted « the opposite of my tap », wrong after two taps.
+- **`entity/heart.rs`**: writes leave one at a time per heart, in tap order, on the title hearts'
+  own `WriteLanes`; a tap a newer one overtook is not sent (3 taps while one is in flight:
+  2 requests) and answers `Superseded`: draw nothing, say nothing. A refusal goes back to the
+  server's last KNOWN value, kept in the lane. A page read beside a tap keeps it (`core/edits.rs`).
+- **A pending heart** (`entity/pending.rs`, the web's `lib/pendinghearts.js`): remembered per
+  account in `kv`, asked 3, 5, 8, 14, 25, 42 then 60 s apart, on the `Bulk` lane, only while
+  something is remembered, the app is shown, online and signed in. The app shown again, the
+  link back or a new tap start again at 3 s. An answer older than a tap on that heart settles
+  nothing for it. Logout forgets, an expired session keeps.
+- `perf_api.py --pending-heart`: a stand-in Deezer with one playlist to import. Contract
+  `playlists/pending-heart`: 3 requests (the POST, ONE background GET, the playlists).
+
 ### A job's first read waits a beat; a contract logs keys, not values (2026-12-21, lot 2a)
 
 - **A server job is first read one beat (1 s) AFTER its write** (`lib/jobpoll.js`
@@ -11215,6 +11232,8 @@ The web's `podcastProgress.js#whereToStart` is the same rule: change both. `epis
 - **The type of an error decides, never the words of its sentence**: only a 404 says a link is dead (`RemoteModel.claimPhase`), only `NzException.Invalid` ends an import. No `contains(` on an error text.
 - **What is painted is sent**: a second write on the same row or list is queued (one lane per key, only the latest value sent, the rollback is the server's last row), never dropped by a busy flag (`LanModel`, `SettingsModel.saveSourceOrder`).
 - **A write runs on `writes` (`NzWrites.scope`), a read or a poll on the screen's `scope`**: every model takes both; leaving the screen must not cancel a request, nor its failure toast.
+- **A refusal undoes its own row on the list as it is NOW, never the list captured before the request**, and a success answers the list as it is now (`library/mod.rs#Drawn`, `LibraryModel.moveBack`, `GenresModel.undo`): nothing serialises two gestures.
+- **A long download inside a job takes the job's stop** (`tokio::select!` on `train::cancelled`): « Arrêter » waited for every vector batch (180 s and more behind one held answer, now 0.1 s). Leaving the genre studio stops its training, as on the web.
 
 ## A row's edge, a count's noun (2026-12-22)
 

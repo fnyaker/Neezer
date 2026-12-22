@@ -929,8 +929,7 @@ class LibraryModel(
      * answered — the folder's id, its title, the order the server says it held.
      */
     fun deleteFolder(folderId: String) {
-        val before = _state.value.treeData ?: return
-        if (_state.value.busy != null) return
+        if (_state.value.treeData == null || _state.value.busy != null) return
         _state.update { it.copy(busy = "folder:$folderId") }
         writes.launch {
             try {
@@ -949,7 +948,8 @@ class LibraryModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(tree = ScreenState.Ready(before), busy = null) }
+                // Nothing was drawn before the answer: what the person did meanwhile stays.
+                _state.update { it.copy(busy = null) }
                 toast(
                     if (e is NzException.Offline) {
                         OFFLINE_FOLDERS
@@ -1094,21 +1094,30 @@ class LibraryModel(
         }
         val ids = containerPlaylists(before, folderId).map { it.id }.filter { it != target.playlistId } +
             target.playlistId
+        val drawn = moveLocally(before, target.playlistId, folderId, ids)
         _state.update {
             it.copy(
-                tree = ScreenState.Ready(moveLocally(before, target.playlistId, folderId, ids)),
+                tree = ScreenState.Ready(drawn),
                 moveTarget = target.copy(busy = true),
             )
         }
         writes.launch {
             try {
                 val next = withContext(io) { service.movePlaylistTo(target.playlistId, folderId) }
-                _state.update { it.copy(tree = ScreenState.Ready(next), moveTarget = null) }
+                _state.update {
+                    // Something else was drawn since (the move is in it too): it stays.
+                    it.copy(tree = if (it.treeData === drawn) ScreenState.Ready(next) else it.tree, moveTarget = null)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(tree = ScreenState.Ready(before), moveTarget = target.copy(busy = false))
+                    val now = it.treeData
+                    val back = when {
+                        now == null || now === drawn -> before
+                        else -> moveBack(now, before, target.playlistId, folderId)
+                    }
+                    it.copy(tree = ScreenState.Ready(back), moveTarget = target.copy(busy = false))
                 }
                 toast("Impossible de déplacer la playlist : ${NzErrors.text(e)}. Réessayer.")
             }
@@ -1641,6 +1650,22 @@ internal fun moveLocally(
     }
     val outside = tree.playlists.filter { row -> destination.none { it.id == row.id } }
     return tree.copy(playlists = outside + destination)
+}
+
+/**
+ * A refused move to [folder], taken back from the tree as it is [now]: only that
+ * playlist goes back where [before] had it, whatever else was done since. Moved
+ * again meanwhile, it stays: that move is the person's last word.
+ */
+internal fun moveBack(now: LibraryTree, before: LibraryTree, playlistId: String, folder: String?): LibraryTree {
+    val row = now.playlists.firstOrNull { it.id == playlistId } ?: return now
+    if (row.folderId != folder) return now
+    val home = before.playlists.firstOrNull { it.id == playlistId }?.folderId
+        ?.takeIf { id -> now.folders.any { it.id == id } }
+    val at = containerPlaylists(before, home).indexOfFirst { it.id == playlistId }
+    val ids = containerPlaylists(now, home).map { it.id }.toMutableList()
+    ids.add(if (at < 0) ids.size else at.coerceAtMost(ids.size), playlistId)
+    return moveLocally(now, playlistId, home, ids)
 }
 
 /**

@@ -1,8 +1,8 @@
 package fr.neezer.mobile.feature.entity
 
-import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.heartWrite
 import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
@@ -126,7 +126,7 @@ class AlbumModel(
         }
     }
 
-    /** The heart: the icon answers now, the request follows, a refusal rolls back. */
+    /** The heart: the icon answers now, the core writes and says what to draw. */
     fun toggleFavorite() {
         val page = _state.value.data ?: return
         val next = !_state.value.isFavorite
@@ -135,16 +135,12 @@ class AlbumModel(
         val artist = page.artistName.ifBlank { null }
         val artistId = page.artistId.ifBlank { null }
         writes.launch {
-            try {
-                withContext(io) {
-                    service.setFavorite("album", id, next, page.title, artist, artistId)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(favorite = !next) }
-                toast("Impossible de mettre à jour le favori : ${NzErrors.text(e)}. Réessayer.")
-            }
+            val heart = heartWrite(io, next) {
+                service.setFavorite("album", id, next, page.title, artist, artistId)
+            } ?: return@launch
+            // Tapped again since the answer: that tap draws its own.
+            _state.update { if (it.favorite == next) it.copy(favorite = heart.on) else it }
+            heart.cause?.let { toast("Impossible de mettre à jour le favori : $it. Réessayer.") }
         }
     }
 

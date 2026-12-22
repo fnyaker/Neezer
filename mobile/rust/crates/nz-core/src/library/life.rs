@@ -161,7 +161,7 @@ impl ListLife {
         self.settled.notify_waiters();
     }
 
-    fn generation(&self) -> u64 {
+    pub(super) fn generation(&self) -> u64 {
         lock(&self.state).generation
     }
 
@@ -510,6 +510,13 @@ impl Core {
         self.playlist_list().invalidate(ctx);
     }
 
+    /// The same for a task that holds no `Core`: what it needs, taken now.
+    pub(crate) fn playlists_invalidator(&self) -> impl Fn() + Send + Sync + use<> {
+        let ctx = Ctx::of(self).ok();
+        let life = Arc::clone(self.playlist_list());
+        move || life.invalidate(ctx.clone())
+    }
+
     /// `refreshPlaylistsIfStale()`: the app came back to the foreground. One
     /// `GET /me/playlists` when a list was read before, none is in flight, the
     /// link is up and the last ask is older than [`FOCUS_AGE`] — a list shared
@@ -665,13 +672,13 @@ fn age(ctx: &Ctx, path: &str) -> Option<Duration> {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Totals {
+pub(crate) struct Totals {
     requests: u64,
     bytes_in: u64,
     bytes_out: u64,
 }
 
-fn totals(api: &Api, tag: &str) -> Totals {
+pub(crate) fn totals(api: &Api, tag: &str) -> Totals {
     api.stats()
         .into_iter()
         .find(|row| row.tag == tag)
@@ -684,7 +691,7 @@ fn totals(api: &Api, tag: &str) -> Totals {
 }
 
 /// Books what one call spent in the core's meter (`NzCore::stats`).
-fn book(meter: &Meter, api: &Api, tag: &'static str, before: Totals) {
+pub(crate) fn book(meter: &Meter, api: &Api, tag: &'static str, before: Totals) {
     let after = totals(api, tag);
     let requests = after.requests.saturating_sub(before.requests);
     if requests == 0 {

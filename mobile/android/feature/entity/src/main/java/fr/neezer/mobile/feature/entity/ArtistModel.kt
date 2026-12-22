@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.entity
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.heartWrite
 import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzRowSource
@@ -294,21 +295,18 @@ class ArtistModel(
         _state.update { it.copy(creditsRole = "", creditsTracks = it.creditsPage?.tracks) }
     }
 
-    /** The heart: the icon answers now, the request follows, a refusal rolls back. */
+    /** The heart: the icon answers now, the core writes and says what to draw. */
     fun toggleFavorite() {
         val data = _state.value.data ?: return
         val id = _state.value.id
         val next = !_state.value.isFavorite
         _state.update { it.copy(favorite = next) }
         writes.launch {
-            try {
-                withContext(io) { service.setFavorite("artist", id, next, data.name) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(favorite = !next) }
-                toast("Impossible de mettre à jour le suivi : ${NzErrors.text(e)}. Réessayer.")
-            }
+            val heart = heartWrite(io, next) { service.setFavorite("artist", id, next, data.name) }
+                ?: return@launch
+            // Tapped again since the answer: that tap draws its own.
+            _state.update { if (it.favorite == next) it.copy(favorite = heart.on) else it }
+            heart.cause?.let { toast("Impossible de mettre à jour le suivi : $it. Réessayer.") }
         }
     }
 

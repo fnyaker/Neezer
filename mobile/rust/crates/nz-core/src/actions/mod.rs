@@ -61,8 +61,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use nz_api::Api;
 use nz_model::ArtistHint;
 
-use lanes::Flag;
-pub(crate) use lanes::WriteLanes;
+pub(crate) use lanes::{Flag, Ticket, WriteLanes};
 
 pub use audition::{Audition, READ_AHEAD_BYTES, READ_TIMEOUT, SEEK_SLACK_BYTES};
 pub use menu::{

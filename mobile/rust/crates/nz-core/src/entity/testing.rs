@@ -53,12 +53,15 @@ impl Hit {
     }
 }
 
+type Answers = Arc<Mutex<std::collections::HashMap<String, String>>>;
+
 /// The fake server: a port, a request log, and a per-route status a test can
 /// break on purpose.
 pub struct EntityServer {
     address: String,
     log: Arc<Mutex<Vec<Hit>>>,
     broken: Arc<Mutex<Vec<String>>>,
+    answers: Answers,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     connections: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
@@ -77,6 +80,8 @@ impl EntityServer {
 
         let shared_log = Arc::clone(&log);
         let shared_broken = Arc::clone(&broken);
+        let answers = Answers::default();
+        let shared_answers = Arc::clone(&answers);
         let stopping = Arc::clone(&stop);
         let shared_connections = Arc::clone(&connections);
         let counter = Arc::clone(&accepted);
@@ -86,11 +91,12 @@ impl EntityServer {
                 counter.fetch_add(1, Ordering::SeqCst);
                 let log = Arc::clone(&shared_log);
                 let broken = Arc::clone(&shared_broken);
+                let answers = Arc::clone(&shared_answers);
                 let handle = std::thread::spawn(move || {
                     let Ok(mut stream) = stream.try_clone() else {
                         return;
                     };
-                    serve(&mut stream, &log, &broken);
+                    serve(&mut stream, &log, &broken, &answers);
                 });
                 shared_connections
                     .lock()
@@ -105,6 +111,7 @@ impl EntityServer {
             address,
             log,
             broken,
+            answers,
             stop,
             thread: Some(thread),
             connections,
@@ -161,6 +168,22 @@ impl EntityServer {
             .push(format!("{route} {status}"));
     }
 
+    /// The route answers again.
+    pub fn repair_route(&self, route: &str) {
+        self.broken
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .retain(|entry| !entry.starts_with(&format!("{route} ")));
+    }
+
+    /// `route` answers this body from now on.
+    pub fn answer(&self, route: &str, body: &str) {
+        self.answers
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(route.to_owned(), body.to_owned());
+    }
+
     /// How many sockets were accepted at all — the "0 sockets offline" measure.
     pub fn accepted(&self) -> usize {
         self.accepted.load(Ordering::SeqCst)
@@ -189,7 +212,12 @@ impl Drop for EntityServer {
 }
 
 /// One request, one answer, one closed connection (every client reopens).
-fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<String>>) {
+fn serve(
+    stream: &mut TcpStream,
+    log: &Mutex<Vec<Hit>>,
+    broken: &Mutex<Vec<String>>,
+    answers: &Answers,
+) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 2048];
     while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -248,7 +276,21 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<Strin
             "Content-Type: application/json".to_owned(),
             br#"{"error":"broken on purpose"}"#.to_vec(),
         ),
-        None => answer_for(&method, &route, &path, &body),
+        None => {
+            let given = answers
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .get(&route)
+                .cloned();
+            match given {
+                Some(body) => (
+                    200,
+                    "Content-Type: application/json".to_owned(),
+                    body.into_bytes(),
+                ),
+                None => answer_for(&method, &route, &path, &body),
+            }
+        }
     };
     crate::core::gate::pass(stream, &method, &route);
     let head = format!(

@@ -62,6 +62,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 
 use crate::core::{Core, CoreError};
+use crate::entity::PLAYLIST_STAR;
 use crate::lists::Row;
 
 pub use wire::TAG_PLAYLIST;
@@ -1148,6 +1149,29 @@ fn held(core: &Core, id: &str) -> Option<Arc<Playlist>> {
     Some(found)
 }
 
+/// The heart of the page this process holds, if it holds it.
+pub(crate) fn star_of(data_dir: &std::path::Path, id: &str) -> Option<bool> {
+    Some(page_at(data_dir, id)?.meta().is_favorite)
+}
+
+/// Draws it; a page nobody holds needs nothing.
+pub(crate) fn write_star(data_dir: &std::path::Path, id: &str, on: bool) {
+    if let Some(state) = page_at(data_dir, id)
+        && state.meta().is_favorite != on
+    {
+        state.set_favorite(on);
+    }
+}
+
+/// [`held`] for a task that holds no `Core`, the order of the pages untouched.
+fn page_at(data_dir: &std::path::Path, id: &str) -> Option<Arc<Playlist>> {
+    let key = format!("{}|{id}", data_dir.display());
+    let open = OPEN.lock().unwrap_or_else(|err| err.into_inner());
+    open.iter()
+        .find(|(held, _)| *held == key)
+        .map(|(_, state)| Arc::clone(state))
+}
+
 fn adopt(core: &Core, state: Arc<Playlist>) {
     let key = key_of(core, &state.id());
     let owner = key.split('|').next().unwrap_or_default().to_owned();
@@ -1250,8 +1274,7 @@ async fn resync(core: &Core, state: &Arc<Playlist>, scope: ConflictScope) -> Res
     let id = state.id();
     match scope {
         ConflictScope::Content => {
-            let page = wire::read_page(core, &id).await.map_err(cause_of)?;
-            state.adopt(wire::data(page));
+            state.adopt(read_data(core, &id).await?);
         }
         ConflictScope::Members => {
             let answer = wire::read_members(core, &id).await.map_err(cause_of)?;
@@ -1301,8 +1324,8 @@ async fn refused(core: &Core, state: &Arc<Playlist>, cause: CoreError, queue: Qu
         Refusal::Refused => {
             state.restore();
             // The write may have landed: ONE read takes the truth.
-            if let Ok(page) = wire::read_page(core, &id).await {
-                state.adopt(wire::data(page));
+            if let Ok(data) = read_data(core, &id).await {
+                state.adopt(data);
             }
         }
     }
@@ -1491,6 +1514,19 @@ fn saved_import(core: &Core, status: &ImportStatus) {
     }
 }
 
+/// The page as the server has it, its heart as the person left it: one tapped
+/// (or whose import ended) while the page flew knows better, and one whose
+/// playlist is still being imported is lit.
+async fn read_data(core: &Core, id: &str) -> Result<Data, CoreError> {
+    let star = core.edits().mark(PLAYLIST_STAR, id);
+    let page = wire::read_page(core, id).await.map_err(cause_of)?;
+    let mut data = wire::data(page);
+    data.meta.is_favorite = star_of(&core.config().data_dir, id)
+        .filter(|_| !core.edits().settled(&star))
+        .unwrap_or(data.meta.is_favorite || core.heart_pending(id));
+    Ok(data)
+}
+
 fn cause_of(failure: wire::Failure) -> CoreError {
     failure.cause
 }
@@ -1549,7 +1585,8 @@ impl Core {
             return Some(state.data());
         }
         let page = wire::cached_page(self, id)?;
-        let data = wire::data(page);
+        let mut data = wire::data(page);
+        data.meta.is_favorite |= self.heart_pending(id);
         adopt(self, Arc::new(Playlist::new(data.clone())));
         Some(data)
     }
@@ -1564,14 +1601,7 @@ impl Core {
     pub async fn playlist(&self, id: &str) -> Result<Data, CoreError> {
         let held_state = held(self, id);
         let reading = held_state.as_ref().map(|state| state.reading());
-        let page = wire::read_page(self, id).await.map_err(cause_of);
-        let data = match page {
-            Ok(page) => wire::data(page),
-            Err(cause) => {
-                drop(reading);
-                return Err(cause);
-            }
-        };
+        let data = read_data(self, id).await?;
         let answer = match held(self, id).or(held_state.clone()) {
             Some(state) => {
                 state.adopt(data);
@@ -2029,49 +2059,6 @@ impl Core {
         answer?;
         forget(self, id);
         Ok(())
-    }
-
-    /// The heart of a playlist the person cannot edit (`Playlist.svelte`
-    /// `toggleFav`, shown when `!editable && CAN_KEEP`): ONE `POST
-    /// /api/favorite/playlist {title, id|deezer_id, on}`. The page this process
-    /// holds flips FIRST (a reopen while it flies paints the new heart) and
-    /// flips back on any way out but a yes — a refusal, no session, the future
-    /// dropped — which is the `Err` the screen turns into its toast.
-    pub async fn set_playlist_favorite(
-        &self,
-        id: &str,
-        on: bool,
-        title: &str,
-    ) -> Result<(), CoreError> {
-        struct Restore {
-            state: Option<Arc<Playlist>>,
-            before: bool,
-            armed: bool,
-        }
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                if self.armed
-                    && let Some(state) = &self.state
-                {
-                    state.set_favorite(self.before);
-                }
-            }
-        }
-        let state = held(self, id);
-        let mut restore = Restore {
-            before: state.as_ref().is_some_and(|state| state.meta().is_favorite),
-            state,
-            armed: true,
-        };
-        if let Some(state) = &restore.state {
-            state.set_favorite(on);
-        }
-        let meta = Core::favorite_meta("playlist", title, None, None);
-        let answer = wire::favorite(self, id, on, &meta).await.map_err(cause_of);
-        if answer.is_ok() {
-            restore.armed = false;
-        }
-        answer
     }
 
     /// `GET /api/playlist/<id>/members` — who is on it and what the caller may
@@ -3247,5 +3234,31 @@ mod tests {
             Err(CoreError::Server { status, .. }) => assert_eq!(status, 403),
             other => panic!("a viewer's move is refused, not applied: {other:?}"),
         }
+    }
+
+    /// A page asked before a tap on its heart, and answered after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_page_in_flight_keeps_the_heart_just_tapped() {
+        let server = PlaylistServer::start(4);
+        let core = Arc::new(server.core("heart").await);
+        let id = server.id().to_owned();
+        core.playlist(&id).await.expect("the page");
+        let route = format!("GET {}", server.path());
+        let mut held = crate::core::gate::hold(&server.base(), &route);
+        let reading = {
+            let core = Arc::clone(&core);
+            let id = id.clone();
+            tokio::spawn(async move { core.playlist(&id).await })
+        };
+        held.arrived().await;
+        let mut tap = Box::pin(core.set_favorite("playlist", &id, true, serde_json::json!({})));
+        let sent = std::future::poll_fn(|cx| std::task::Poll::Ready(tap.as_mut().poll(cx))).await;
+        assert!(sent.is_pending(), "the write is on its way");
+        // This server answers one request at a time.
+        held.release();
+        let page = reading.await.expect("no panic").expect("the page");
+        assert!(page.meta.is_favorite, "the older page erased the tap");
+        tap.await;
+        assert!(core.cached_playlist(&id).expect("kept").meta.is_favorite);
     }
 }

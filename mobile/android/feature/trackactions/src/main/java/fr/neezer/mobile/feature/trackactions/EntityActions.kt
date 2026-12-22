@@ -31,6 +31,9 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.bridge.NzWrites
+import fr.neezer.mobile.bridge.heart
+import fr.neezer.mobile.bridge.heartWrite
+import fr.neezer.mobile.bridge.said
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzGlyph
@@ -47,6 +50,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AppLink
+import uniffi.nz_ffi.HeartOutcome
+import uniffi.nz_ffi.HeartState
 import uniffi.nz_ffi.NzCore
 import uniffi.nz_ffi.PlayerCommand
 
@@ -159,7 +164,7 @@ interface EntityActionsPort {
 
     suspend fun download(target: EntityTarget)
 
-    suspend fun favorite(target: EntityTarget)
+    suspend fun favorite(target: EntityTarget): HeartOutcome
 
     /**
      * `actions.js#subscribeToPodcast`: ONE `POST /api/podcasts {url}` for a
@@ -216,17 +221,8 @@ class NzEntityActionsPort(private val core: NzCore) : EntityActionsPort {
         downloads.downloadSet(target.kind, target.id, target.title)
     }
 
-    override suspend fun favorite(target: EntityTarget) {
-        core.screens().setEntityFavorite(
-            target.kind,
-            target.id,
-            true,
-            target.title,
-            target.artist,
-            target.artistId,
-        )
-        fr.neezer.mobile.bridge.NzLibrary.favoriteChanged(target.kind)
-    }
+    override suspend fun favorite(target: EntityTarget) =
+        core.screens().heart(target.kind, target.id, true, target.title, target.artist, target.artistId)
 
     override suspend fun queue(target: EntityTarget, next: Boolean): Int {
         val handle = when (target.kind) {
@@ -340,14 +336,9 @@ class EntityMenuRunner(
                 }
             }
             EntityEntry.Favorite, EntityEntry.Follow -> writes.launch {
-                try {
-                    withContext(io) { port.favorite(target) }
-                    toast(if (entry == EntityEntry.Follow) "Artiste suivi" else "Ajouté à vos favoris")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    toast("Échec de la mise à jour : ${NzErrors.text(e)}")
-                }
+                val heart = heartWrite(io, on = true) { port.favorite(target) } ?: return@launch
+                val followed = entry == EntityEntry.Follow && heart.state == HeartState.DONE
+                toast(if (followed) "Artiste suivi" else heart.said())
             }
         }
     }

@@ -887,7 +887,7 @@ async fn opening_the_members_sheet_sends_nothing_like_the_web() {
 /// `--plain-bench`: an admin may edit every playlist): the page shows
 /// the heart (`PlaylistScreen.ActionLine`, `!editable`), and one tap is
 /// `PlaylistModel.toggleFavorite` → `service.setFavorite` →
-/// `Core::set_playlist_favorite`: ONE `POST /favorite/playlist {title, id, on}`,
+/// `Core::set_favorite`: ONE `POST /favorite/playlist {title, id, on}`,
 /// nothing re-read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_heart_of_a_read_only_playlist_sends_what_the_web_sends() {
@@ -907,9 +907,9 @@ async fn the_heart_of_a_read_only_playlist_sends_what_the_web_sends() {
     assert!(!page.meta.is_favorite);
 
     let mark = bench.wire_mark();
-    core.set_playlist_favorite(&id, true, &page.meta.title)
-        .await
-        .expect("starred");
+    let meta = Core::favorite_meta("playlist", &page.meta.title, None, None);
+    let heart = core.set_favorite("playlist", &id, true, meta).await;
+    assert_eq!(heart.cause, None, "starred");
     assert!(
         core.cached_playlist(&id)
             .expect("the page")
@@ -918,6 +918,30 @@ async fn the_heart_of_a_read_only_playlist_sends_what_the_web_sends() {
         "the page in memory holds the new heart"
     );
     bench.assert_wire(mark, "playlists/favorite");
+    done(core, dir);
+}
+
+/// [21] The same heart on a playlist the server imports first: the POST
+/// answers « pending », ONE background question 3 s later finds it done, and
+/// the list is read again (`entity/pending.rs`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_heart_that_waits_for_its_import_asks_what_the_web_asks() {
+    use nz_core::entity::HeartState;
+    let bench = Bench::start(&["--pending-heart", "--plain-bench"]);
+    let (core, dir, _) = warmed_with(&bench, 2).await;
+    let id = bench.ids["pending_heart"]["id"]
+        .as_str()
+        .expect("--pending-heart")
+        .to_owned();
+    let page = core.playlist(&id).await.expect("the Deezer page");
+    assert!(!page.meta.is_favorite);
+    core.set_foreground(true);
+
+    let mark = bench.wire_mark();
+    let meta = Core::favorite_meta("playlist", &page.meta.title, None, None);
+    let heart = core.set_favorite("playlist", &id, true, meta).await;
+    assert_eq!((heart.state, heart.on), (HeartState::Importing, true));
+    bench.assert_wire(mark, "playlists/pending-heart");
     done(core, dir);
 }
 

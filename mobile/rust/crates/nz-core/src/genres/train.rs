@@ -136,6 +136,15 @@ pub struct Matrix {
     pub pool_rows: u32,
 }
 
+pub(super) const INTERRUPTED: &str = "entraînement interrompu";
+
+/// Resolves once the run is stopped (`Control` is two flags, read by polling).
+pub(super) async fn cancelled(control: &Control) {
+    while !control.is_cancelled() {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 /// Builds the training matrix: the hand-labelled rows, their stored vectors, and
 /// (when `self_train`) the untagged pool. Network on the `Bulk` lane — a
 /// training run is never the action just taken.
@@ -319,7 +328,7 @@ pub fn run_training(
     }
     let _ = handle.join();
     if trainer.control.is_cancelled() {
-        return Err("entraînement interrompu".to_owned());
+        return Err(INTERRUPTED.to_owned());
     }
     match (outcome, cause) {
         (Some(head), _) => Ok((head, kept)),

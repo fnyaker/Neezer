@@ -1,6 +1,8 @@
 package fr.neezer.mobile.feature.playlist
 
 import fr.neezer.mobile.designsystem.NzRowSource
+import uniffi.nz_ffi.HeartOutcome
+import uniffi.nz_ffi.HeartState
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.PlaylistExportFormat
 import uniffi.nz_ffi.PlaylistExportFormats
@@ -390,11 +392,13 @@ class FakePlaylistService(
     /** Every page heart sent: (id, on, title). */
     val favorites = mutableListOf<Triple<String, Boolean, String>>()
     var favoriteFails = false
+    var favoriteAnswer: HeartOutcome? = null
 
-    override suspend fun setFavorite(id: String, on: Boolean, title: String) {
+    override suspend fun setFavorite(id: String, on: Boolean, title: String): HeartOutcome {
         writeGate?.await()
         favorites += Triple(id, on, title)
         if (favoriteFails) error("hors ligne")
+        return favoriteAnswer ?: HeartOutcome(HeartState.DONE, on, null)
     }
 
     override suspend fun setLiked(key: String, liked: Boolean) {

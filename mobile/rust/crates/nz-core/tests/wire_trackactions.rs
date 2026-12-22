@@ -379,9 +379,8 @@ async fn a_playlist_cards_heart_sends_what_the_web_sends() {
 
     let mark = bench.wire_mark();
     let meta = Core::favorite_meta("playlist", &card.title, None, None);
-    core.set_favorite("playlist", &card.id, true, meta)
-        .await
-        .expect("starred");
+    let heart = core.set_favorite("playlist", &card.id, true, meta).await;
+    assert_eq!(heart.cause, None, "starred");
     bench.assert_wire(mark, "trackactions/entity-favorite-playlist");
     done(core, dir);
 }

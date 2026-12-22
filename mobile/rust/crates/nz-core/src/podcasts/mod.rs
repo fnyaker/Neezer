@@ -749,7 +749,7 @@ impl Core {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn signed_in(&self) -> Option<String> {
+    pub(crate) fn signed_in(&self) -> Option<String> {
         self.me().map(|me| me.user.id.to_string())
     }
 

@@ -804,6 +804,24 @@ export const actions = [
     },
   },
   {
+    // [21] The same heart on a Deezer playlist this server has to import first:
+    // the POST answers « pending », then ONE background GET /favorites/pending
+    // (3 s later, lib/pendinghearts.js) says it is in, and the list is re-read.
+    name: "pending-heart",
+    web: "webapp/src/lib/actions.js toggleEntityFavorite → lib/pendinghearts.js",
+    server: ["--pending-heart", "--plain-bench"],
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.pending_heart.id);
+      await pageHeart(page).waitFor();
+    },
+    async run({ page, ids }) {
+      await pageHeart(page).click();
+      await page.getByText("Ajout à vos favoris en cours…").waitFor();
+      await page.getByText(`« ${ids.pending_heart.title} » est dans vos favoris`).waitFor({ timeout: 30000 });
+    },
+  },
+  {
     // [52] ⋯ → « Exporter » → « Télécharger le ZIP »: the browser downloads
     // the archive through a hidden frame — a plain request, the person's own.
     name: "export-zip",

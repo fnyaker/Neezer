@@ -687,7 +687,11 @@ class FakeGenresService(
 
     // --- fixtures ------------------------------------------------------------
 
+    /** A refusal that happens once. */
+    val failOnce = mutableMapOf<String, String>()
+
     private fun fail(key: String) {
+        failOnce.remove(key)?.let { throw IllegalStateException(it) }
         failures[key]?.let { throw IllegalStateException(it) }
     }
 

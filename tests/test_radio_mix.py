@@ -104,8 +104,10 @@ class RadioTestCase(_Graph):
         return shares
 
     def test_anchored_on_its_seed_the_radio_does_not_drift(self):
-        drift = self.refills(anchored=False)
-        kept = self.refills(anchored=True)
+        # Three refills of 8 leave room among the 32 titles that sound like the
+        # seed. Three of 10 nearly used them up, and one draw in 150 met a Y.
+        drift = self.refills(anchored=False, n=8)
+        kept = self.refills(anchored=True, n=8)
         # measured: the old way is all Y from the third refill on; anchored,
         # Y only comes once the seed's own sound is used up.
         self.assertGreaterEqual(max(drift), 0.9, drift)

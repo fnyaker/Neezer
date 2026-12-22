@@ -16,6 +16,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.GenreBulkPreview
 import uniffi.nz_ffi.GenreCandidates
@@ -266,7 +268,7 @@ class GenresModel(
      * its way counts for the next page too.
      */
     private val sinceRead = LinkedHashMap<String, uniffi.nz_ffi.GenreCandidate?>()
-    private val tagging = HashSet<String>()
+    private val tagging = HashMap<String, Int>()
     private var relabelJob: Job? = null
     private var embedJob: Job? = null
     private var extractorJob: Job? = null
@@ -353,7 +355,7 @@ class GenresModel(
 
     private fun loadCandidates(manual: Boolean) {
         candidatesJob?.cancel()
-        sinceRead.keys.retainAll(tagging)
+        sinceRead.keys.retainAll(tagging.keys)
         candidatesJob = scope.launch {
             screenFlow(
                 cached = { withContext(io) { service.cachedCandidates(state.sort) } },
@@ -428,49 +430,51 @@ class GenresModel(
         state = state.copy(query = query).reranked()
     }
 
-    /** Un clic, une requête : la ligne part AVANT la requête (optimiste). */
+    /** The labels leave one after the other: « Annuler » is sent behind the one it undoes. */
+    private val labelling = Mutex()
+
+    /** The labels « Annuler » took back before their answer, and those of them the server refused: nothing to send. */
+    private val undone = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<LastLabel, Boolean>())
+    private val refused = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<LastLabel, Boolean>())
+
+    /**
+     * Un clic, une requête : la ligne part AVANT la requête (optimiste), et le
+     * titre suivant s'étiquette sans attendre la réponse (`Genres.svelte#label`).
+     */
     fun label(tag: GenreRankedTag) {
         val candidate = state.current ?: return
         val at = state.cursor
         // Ré-étiqueter le MÊME titre ne compte pas un titre de plus.
         val rewritten = state.last?.candidate?.reference == candidate.reference
-        val page = state.candidates.data
-        val rows = page?.rows?.filter { it.reference != candidate.reference }.orEmpty()
-        state = state.copy(
-            candidates = if (page != null) {
-                state.candidates.copy(data = page.copy(rows = rows))
-            } else {
-                state.candidates
-            },
-            cursor = at.coerceIn(0, (rows.size - 1).coerceAtLeast(0)),
-            query = "",
-            busy = true,
-            last = LastLabel(
-                candidate = candidate,
-                tagId = tag.id,
-                tagName = tag.name,
-                at = at,
-                rewritten = rewritten,
-            ),
+        val mine = LastLabel(
+            candidate = candidate,
+            tagId = tag.id,
+            tagName = tag.name,
+            at = at,
+            rewritten = rewritten,
         )
-        state = state.reranked("")
+        leave(candidate.reference)
+        state = state.copy(query = "", last = mine).reranked("")
+        bump(tag.name, +1, !rewritten)
         sinceRead[candidate.reference] = null
-        tagging += candidate.reference
-        writes.launch {
+        writeLabel(candidate.reference) {
             try {
                 withContext(io) { service.label(candidate.reference, tag.id) }
-                tagging -= candidate.reference
-                bump(tag.name, +1, !rewritten)
-                state = state.copy(busy = false, actionError = null)
+                state = state.copy(actionError = null)
                 if (state.candidates.data?.rows.isNullOrEmpty()) loadCandidates()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Le refus remet la ligne où elle était, et dit pourquoi.
-                tagging -= candidate.reference
-                sinceRead[candidate.reference] = candidate
-                restore(candidate, at)
-                state = state.copy(busy = false, actionError = causeText(e), last = null)
+                // Le refus remet la ligne où elle était, et dit pourquoi ; « Annuler »
+                // l'a peut-être déjà fait, et une étiquette plus récente garde le sien.
+                if (mine in undone) {
+                    refused += mine
+                } else {
+                    sinceRead[candidate.reference] = candidate
+                    bump(tag.name, -1, !rewritten)
+                    restore(candidate, at, front = state.last === mine)
+                }
+                state = state.copy(actionError = causeText(e), last = state.last.takeIf { it !== mine })
                 toast(causeText(e))
             }
         }
@@ -482,24 +486,63 @@ class GenresModel(
      */
     fun undo() {
         val last = state.last ?: return
-        state = state.copy(last = null, busy = true)
+        val reference = last.candidate.reference
+        undone += last
+        state = state.copy(last = null)
         bump(last.tagName, -1, !last.rewritten)
         restore(last.candidate, last.at)
-        sinceRead[last.candidate.reference] = last.candidate
-        writes.launch {
+        sinceRead[reference] = last.candidate
+        writeLabel(reference) {
+            undone -= last
+            if (refused.remove(last)) return@writeLabel
             try {
-                withContext(io) { service.label(last.candidate.reference, null) }
-                state = state.copy(busy = false, actionError = null)
+                withContext(io) { service.label(reference, null) }
+                state = state.copy(actionError = null)
                 toast(GenresCopy.undone(last.candidate.title))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Le refus remet la ligne DEHORS, et le compte avec.
-                bump(last.tagName, +1, !last.rewritten)
-                state = state.copy(busy = false, actionError = causeText(e), last = last)
+                // Le refus remet la ligne DEHORS, et le compte avec — sauf si elle
+                // a été étiquetée de nouveau entre-temps.
+                if (holds(reference)) {
+                    leave(reference)
+                    sinceRead[reference] = null
+                    bump(last.tagName, +1, !last.rewritten)
+                    state = state.copy(last = state.last ?: last).reranked()
+                }
+                state = state.copy(actionError = causeText(e))
                 toast(causeText(e))
             }
         }
+    }
+
+    /** One title's write, behind the ones already on their way. */
+    private fun writeLabel(reference: String, block: suspend () -> Unit) {
+        tagging[reference] = (tagging[reference] ?: 0) + 1
+        writes.launch {
+            try {
+                labelling.withLock { block() }
+            } finally {
+                val left = (tagging[reference] ?: 1) - 1
+                if (left > 0) tagging[reference] = left else tagging.remove(reference)
+            }
+        }
+    }
+
+    private fun holds(reference: String): Boolean =
+        state.candidates.data?.rows.orEmpty().any { it.reference == reference }
+
+    /** The row leaves the list; the cursor stays on the title it was on, or on the next one. */
+    private fun leave(reference: String) {
+        val page = state.candidates.data ?: return
+        val at = page.rows.indexOfFirst { it.reference == reference }
+        if (at < 0) return
+        val rows = page.rows.filter { it.reference != reference }
+        val cursor = if (at < state.cursor) state.cursor - 1 else state.cursor
+        state = state.copy(
+            candidates = state.candidates.copy(data = page.copy(rows = rows)),
+            cursor = cursor.coerceIn(0, (rows.size - 1).coerceAtLeast(0)),
+        )
     }
 
     fun skip() {
@@ -525,16 +568,18 @@ class GenresModel(
         ).reranked()
     }
 
-    private fun restore(candidate: uniffi.nz_ffi.GenreCandidate, at: Int) {
+    /** The row is back at [at]; in [front], else the title being tagged stays the current one. */
+    private fun restore(candidate: uniffi.nz_ffi.GenreCandidate, at: Int, front: Boolean = true) {
         val page = state.candidates.data ?: return
         val rows = page.rows.toMutableList()
         val where = at.coerceIn(0, rows.size)
         rows.add(where, candidate)
         // The restored title is current again: its own ranking, not the one of
         // the title it displaced.
+        val cursor = if (front || page.rows.isEmpty()) where else state.cursor + if (where <= state.cursor) 1 else 0
         state = state.copy(
             candidates = state.candidates.copy(data = page.copy(rows = rows)),
-            cursor = where,
+            cursor = cursor,
         ).reranked()
     }
 
@@ -843,7 +888,8 @@ class GenresModel(
     /** Le lancement rend la main : la progression arrive par le fil d'entraînement. */
     fun train() {
         if (state.training.running) return
-        writes.launch {
+        // Not a write that outlives the page: leaving it stops the run ([leave]).
+        scope.launch {
             try {
                 withContext(io) { service.trainStart(state.mode, state.selfTrain) }
                 state = state.copy(training = runCatching { service.training() }.getOrDefault(state.training))
@@ -859,6 +905,13 @@ class GenresModel(
     fun stopTraining() {
         runCatching { service.trainStop() }
     }
+
+    /**
+     * The studio leaves the screen: its run stops, the vectors' download too
+     * (`Genres.svelte#onDestroy` → `trainer.js#release`). The head would have
+     * nobody left to judge it, and the download is about 1 MB per batch.
+     */
+    fun leave() = stopTraining()
 
     /**
      * Les deux abonnements du noyau : la progression, et la mesure locale.

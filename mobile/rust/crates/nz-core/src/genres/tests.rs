@@ -556,6 +556,29 @@ fn a_bulk_preview_names_the_disagreements() {
     assert_eq!(empty.kind(), "invalid");
 }
 
+/// « Arrêter » (or leaving the screen) cuts the vectors' download: the run ends
+/// while their request is still unanswered, not after every batch.
+#[test]
+fn a_stopped_run_does_not_wait_for_its_vectors() {
+    let bench = Bench::start("train-stop").with_vectors();
+    let waiter = Arc::new(Waiter::default());
+    bench
+        .studio
+        .subscribe_training(Arc::clone(&waiter) as Arc<dyn TrainingSink>);
+    let mut held = crate::core::gate::hold(&bench.server.base(), "POST /api/genre/embeddings");
+    bench.runtime.block_on(async {
+        bench
+            .studio
+            .start_training(TrainMode::Auto, true)
+            .expect("the run starts");
+        held.arrived().await;
+    });
+    bench.studio.stop_training();
+    assert_eq!(waiter.wait().as_deref(), Some("entraînement interrompu"));
+    assert!(!bench.studio.training().running);
+    held.release();
+}
+
 /// The trainer: twelve labelled rows with two clusters, two artists a genre. It
 /// learns them, reports PROGRESS, says what it did, and its head is accepted by
 /// the server.

@@ -1,9 +1,11 @@
 package fr.neezer.mobile.feature.discovery
 
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.heart
 import uniffi.nz_ffi.ExplorerDiscoverData
 import uniffi.nz_ffi.ExplorerSettingsData
 import uniffi.nz_ffi.ExplorerStylesData
+import uniffi.nz_ffi.HeartOutcome
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.MoodRowData
 import uniffi.nz_ffi.PlayContext
@@ -216,7 +218,7 @@ interface DiscoveryService {
      * The heart of a release (`Releases.svelte#favoriteGroup`): the album into
      * the favourites, with what its row already knows, or out of them.
      */
-    suspend fun favoriteRelease(release: ReleaseRowData, on: Boolean) {
+    suspend fun favoriteRelease(release: ReleaseRowData, on: Boolean): HeartOutcome {
         throw UnsupportedOperationException("favoriteRelease")
     }
 
@@ -284,14 +286,14 @@ class NzDiscoveryService(private val screens: Screens) : DiscoveryService {
 
     override suspend fun releasesSeen() = screens.releasesSeen()
 
-    override suspend fun favoriteRelease(release: ReleaseRowData, on: Boolean) = screens.setEntityFavorite(
+    override suspend fun favoriteRelease(release: ReleaseRowData, on: Boolean) = screens.heart(
         "album",
         release.key,
         on,
         release.title,
         release.artist.ifEmpty { null },
         release.artistId,
-    ).also { fr.neezer.mobile.bridge.NzLibrary.changed(fr.neezer.mobile.bridge.NzShelf.Albums) }
+    )
 
     override fun releaseShelf(kind: String): ShelfPage? =
         screens.releaseShelf(kind)?.let { page ->

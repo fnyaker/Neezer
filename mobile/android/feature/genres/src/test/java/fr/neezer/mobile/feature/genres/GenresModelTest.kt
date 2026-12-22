@@ -1328,4 +1328,82 @@ class GenresModelTest {
         advanceUntilIdle()
         assertEquals(1, service.labels.size)
     }
+
+    /** « Annuler » pressed before the label's answer: sent behind it, so the server ends untagged. */
+    @Test
+    fun anUndoDuringTheLabelLeavesTheTitleUntagged() = runTest {
+        val service = FakeGenresService()
+        service.seedRanking()
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.gateLabel = gate
+        model.label(model.state.picks.first { it.name == "Hardtek" })
+        advanceUntilIdle()
+        assertFalse("the next title is tagged without waiting", model.state.busy)
+        model.undo()
+        advanceUntilIdle()
+        assertEquals("the undo waits for its label", 1, service.calls.count { it == "POST /genre/label" })
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf<Pair<String, Long?>>("1001" to 4L, "1001" to null), service.labels)
+        assertEquals(6, model.state.countOf("Hardtek"))
+        assertEquals(74, model.state.labelled)
+        assertEquals(2, model.state.candidates.data?.rows?.size)
+    }
+
+    /** The same with a refused label: nothing to undo on the server, the row back once. */
+    @Test
+    fun anUndoOfARefusedLabelSendsNothing() = runTest {
+        val service = FakeGenresService()
+        service.seedRanking()
+        service.failures["label"] = "Non."
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.gateLabel = gate
+        model.label(model.state.picks.first { it.name == "Hardtek" })
+        model.undo()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, service.calls.count { it == "POST /genre/label" })
+        assertEquals(2, model.state.candidates.data?.rows?.size)
+        assertEquals(6, model.state.countOf("Hardtek"))
+    }
+
+    /** A refusal gives back its own title and keeps the undo of the one tagged since. */
+    @Test
+    fun aLateRefusalKeepsTheNewerUndo() = runTest {
+        val service = FakeGenresService()
+        service.seedRanking()
+        service.failOnce["label"] = "Non."
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.gateLabel = gate
+        val tag = model.state.picks.first { it.name == "Hardtek" }
+        model.label(tag)
+        val second = model.state.current!!.reference
+        model.label(tag)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(second, model.state.last?.candidate?.reference)
+        assertEquals(listOf("1001"), model.state.candidates.data!!.rows.map { it.reference })
+        assertEquals("one of the two counts", 7, model.state.countOf("Hardtek"))
+    }
+
+    /** Leaving the studio stops its training run, like the web's. */
+    @Test
+    fun leavingStopsTheTraining() = runTest {
+        val service = FakeGenresService()
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        service.calls.clear()
+        model.leave()
+        assertEquals(listOf("train/stop"), service.calls)
+    }
 }

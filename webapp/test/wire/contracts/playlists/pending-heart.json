@@ -1,0 +1,48 @@
+{
+  "action": "playlists/pending-heart",
+  "web": "webapp/src/lib/actions.js toggleEntityFavorite → lib/pendinghearts.js",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/favorite/playlist",
+      "q": {},
+      "b": [
+        "deezer_id",
+        "on",
+        "title"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/favorites/pending",
+      "q": {},
+      "b": null,
+      "h": {
+        "X-NS-Background": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

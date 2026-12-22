@@ -764,6 +764,30 @@ def pin_party_ids():
 # -- the track menu's wire contracts (docs/parity/06-track-actions.md) --------
 
 
+def serve_one_deezer_playlist(app, ids):
+    """A Deezer that knows one playlist this library does not hold: its page
+    opens, and a heart on it answers ``pending`` until the import (at once, the
+    worker waits for nobody here) is done. ``ids["pending_heart"] = {"id",
+    "title"}``."""
+    from neezer.deezer import accounts, workload
+
+    playlist = {"id": "4000009", "title": "Playlist de nuit"}
+
+    class OnePlaylist:
+        archive_dir = app.config["DEEZER"]["archive_dir"]
+
+        def get_playlist_page(self, playlist_id):
+            return {"DATA": {"PLAYLIST_ID": playlist_id, "TITLE": playlist["title"], "NB_SONG": 0}}
+
+        def get_playlist_tracks(self, _playlist_id):
+            return []
+
+    provider = OnePlaylist()
+    accounts.serving = lambda *_args, **_kwargs: (provider, False)
+    workload.quiet_wait = lambda *_args, **_kwargs: None
+    ids["pending_heart"] = playlist
+
+
 def seed_track_actions(app, ids, lost_upload, deezer_playlist):
     """The targets the track menu's contracts act on, in « Playlist 1 » (ids.small).
 
@@ -1527,6 +1551,12 @@ def main():
         help="give « Playlist 1 » (ids.small) a Deezer id, so its card's menu offers "
         "« Ajouter aux favoris » (trackmenu.js#buildEntityMenu); no provider is called",
     )
+    ap.add_argument(
+        "--pending-heart",
+        action="store_true",
+        help="a stand-in Deezer that knows ONE playlist the library does not hold "
+        "(ids[\"pending_heart\"]): its heart answers « pending », the import ends at once",
+    )
     # -- end of the track menu's flags --
     # -- library wire contracts --
     ap.add_argument(
@@ -1696,6 +1726,8 @@ def main():
     if args.lost_upload or args.deezer_playlist:
         print("seeding the track menu's targets…", file=sys.stderr)
         seed_track_actions(app, ids, args.lost_upload, args.deezer_playlist)
+    if args.pending_heart:
+        serve_one_deezer_playlist(app, ids)
     if args.history_events:
         seed_history_events(app, args.history_events)
     if args.party_ids:

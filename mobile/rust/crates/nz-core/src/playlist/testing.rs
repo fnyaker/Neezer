@@ -139,6 +139,10 @@ impl PlaylistServer {
         }
     }
 
+    pub fn base(&self) -> String {
+        self.address.clone()
+    }
+
     /// The id of the playlist these tests open.
     pub fn id(&self) -> &str {
         &self.state.id
@@ -477,6 +481,7 @@ fn serve(stream: &mut TcpStream, state: &State) {
     }
 
     let (status, answer) = route(&method, path, query, &value, state);
+    crate::core::gate::pass(stream, &method, path);
     let body = answer.to_string();
     let cookie = if path == "/api/login" {
         "\r\nSet-Cookie: session=good; Path=/"
@@ -861,6 +866,7 @@ fn route(
             (200, members_answer(state))
         }
         ("DELETE", path) if path.starts_with("/api/playlist/") => (200, json!({"ok": true})),
+        ("POST", "/api/favorite/playlist") => (200, json!({"ok": true})),
         _ => (404, json!({"error": "not found"})),
     }
 }

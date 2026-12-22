@@ -15,6 +15,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.ArtistData
 import uniffi.nz_ffi.DiscographyData
+import uniffi.nz_ffi.HeartOutcome
+import uniffi.nz_ffi.HeartState
 import uniffi.nz_ffi.TrackCreditsData
 import uniffi.nz_ffi.TrackRow
 
@@ -110,10 +112,11 @@ class EntityModelTest {
             title: String,
             artist: String?,
             artistId: String?,
-        ) {
+        ): HeartOutcome {
             favoriteGate?.await()
             failFavorite?.let { throw it }
             favorites += Triple(kind, id, on)
+            return HeartOutcome(HeartState.DONE, on, null)
         }
     }
 
@@ -131,6 +134,7 @@ class EntityModelTest {
 
         /** Holds the heart's request in flight until a test completes it. */
         var favoriteGate: CompletableDeferred<Unit>? = null
+        var favoriteAnswer: HeartOutcome? = null
 
         override suspend fun cachedAlbum(id: String): AlbumView? {
             cachedCalls++
@@ -156,9 +160,10 @@ class EntityModelTest {
             title: String,
             artist: String?,
             artistId: String?,
-        ) {
+        ): HeartOutcome {
             favoriteGate?.await()
             favorites += Triple(kind, id, on)
+            return favoriteAnswer ?: HeartOutcome(HeartState.DONE, on, null)
         }
     }
 
@@ -635,6 +640,22 @@ class EntityModelTest {
 
         assertEquals(listOf(Triple("album", EntityFixtures.ALBUM_DEEZER, true)), service.favorites)
         assertTrue("no rollback was invented", harness.toasts.isEmpty())
+    }
+
+    /** Refused, the heart shows what the server holds, not the opposite of the tap. */
+    @Test
+    fun aRefusedAlbumHeartShowsTheServersWord() {
+        val service = FakeAlbum()
+        val harness = AlbumHarness(service)
+        val model = harness.loaded()
+
+        service.favoriteAnswer = HeartOutcome(HeartState.REFUSED, true, "Serveur en erreur")
+        model.toggleFavorite()
+        assertTrue(model.state.value.isFavorite)
+        assertEquals(
+            listOf("Impossible de mettre à jour le favori : Serveur en erreur. Réessayer."),
+            harness.toasts.toList(),
+        )
     }
 
     /** The same for the artist's « Suivre ». Before: 0 writes. */
