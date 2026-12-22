@@ -115,16 +115,8 @@ pub struct DiversityStep {
 /// The six stops of `flow.js#DIVERSITY_STEPS`.
 pub fn diversity_steps() -> Vec<DiversityStep> {
     [
-        (
-            "Prudent",
-            0.0,
-            "Presque uniquement ce que tu écoutes déjà.",
-        ),
-        (
-            "Proche",
-            0.2,
-            "Ta bibliothèque et ses voisins immédiats.",
-        ),
+        ("Prudent", 0.0, "Presque uniquement ce que tu écoutes déjà."),
+        ("Proche", 0.2, "Ta bibliothèque et ses voisins immédiats."),
         ("Voisin", 0.4, "Des artistes proches de tes favoris."),
         (
             "Exploration",
