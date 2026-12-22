@@ -9,6 +9,8 @@ per-video locks."""
 
 import gc
 import os
+import queue
+import threading
 import unittest
 import unittest.mock
 
@@ -99,10 +101,83 @@ class DownloadWritesBackTestCase(_ty.YoutubeTestCase):
             self.assertAlmostEqual(row.gain, -7.5)
 
 
-# Only the test above runs here: the inherited ones already ran in test_youtube.
+class ForegroundSlotTestCase(_ty.YoutubeTestCase):
+    """Two downloads at once, and the background may hold only one of them: a
+    title tapped while the server fetches others starts at once."""
+
+    WAIT = 15
+
+    def setUp(self):
+        super().setUp()
+        self._login()
+        self.gate = threading.Event()
+        self.started = queue.Queue()
+        self.addCleanup(self.gate.set)
+
+        def download(video_id, workdir):
+            self.started.put(video_id)
+            self.gate.wait(self.WAIT)
+            raise yt.YoutubeError("the test ends here")
+
+        p = unittest.mock.patch.object(yt, "_download", download)
+        p.start()
+        self.addCleanup(p.stop)
+        self.threads = []
+
+    def _go(self, work, *args, **kwargs):
+        def run():
+            with self.app.app_context():
+                try:
+                    work(*args, **kwargs)
+                except yt.YoutubeError:
+                    pass
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        self.threads.append(thread)
+
+    def _end(self):
+        self.gate.set()
+        for thread in self.threads:
+            thread.join(self.WAIT)
+
+    def _started(self, timeout):
+        try:
+            return self.started.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def _row(self):
+        tid = self._search()[0]["deezer_id"]
+        with self.app.app_context():
+            return yt.upsert_track(yt.recall(tid, None), self.archive)
+
+    def test_a_tap_starts_while_two_background_downloads_are_asked_for(self):
+        track = self._row()
+        for vid in ("backgrou001", "backgrou002"):
+            self._go(yt.download_audio, vid, self.archive)
+        self.assertIsNotNone(self._started(self.WAIT))
+        self.assertIsNone(self._started(0.5), "both slots went to the background")
+        self._go(yt.ensure_archived, track, self.archive)
+        self.assertEqual(self._started(3), track.youtube_id)
+        self._end()
+
+    def test_a_tap_on_a_title_whose_background_turn_has_not_come(self):
+        track = self._row()
+        self._go(yt.download_audio, "backgrou001", self.archive)
+        self.assertEqual(self._started(self.WAIT), "backgrou001")
+        self._go(yt.ensure_archived, track, self.archive, background=True)
+        self.assertIsNone(self._started(0.5))
+        self._go(yt.ensure_archived, track, self.archive)
+        self.assertEqual(self._started(3), track.youtube_id)
+        self._end()
+
+
+# Only the tests above run here: the inherited ones already ran in test_youtube.
 for _name in dir(_ty.YoutubeTestCase):
     if _name.startswith("test_"):
         setattr(DownloadWritesBackTestCase, _name, None)
+        setattr(ForegroundSlotTestCase, _name, None)
 del _name
 
 if __name__ == "__main__":

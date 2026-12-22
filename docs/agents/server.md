@@ -489,7 +489,8 @@ or shared to the native app. Every rule is about calling YouTube as little as po
   (#518, `test_a_search_answered_from_its_cache_still_plays`). Only a hit missing from memory is
   written again, so a warm repeat costs no disk write.
 - **The audio is fetched once, on the first PLAY** (`ensure_archived`: one extraction + one
-  download, ~2 s for five minutes, serialized per video, two at a time), staged in
+  download, ~2 s for five minutes, serialized per video, two at a time, of which ONE at most for the
+  background: `_background_slots`, taken before the video's lock), staged in
   `archive_dir/.youtube-staging` (the local scanner skips dot-directories) and published under
   `archive_dir/YouTube/<artist>/<album>/<title> [<id>].opus` with tags, cover and a `.json`
   sidecar. A prefetch (`X-NS-Background`) never fetches; the cleanup
@@ -1575,3 +1576,28 @@ An auto-match failure carries its `track`, or the panel cannot tell two failures
 failure** (`similar.run_rebuild`): a failure before `job.run()` (the index not dropped, no
 connection) left `running` up for ever, an endless poll and every press « already running »;
 it now ends with `error` set to the exception's kind.
+`LibraryJob.crash(exc)` is how: `run()` calls it for its own failure (the cause was lost), and every wrapper
+(`diskmigrate`, `coverstore`, `trackcredits`, `enrich/backfill`, `chapters`, `libjob.resume_if_interrupted`) for one before it.
+
+**What the static audit of 2026-12-22 taught** (each rule has its `tests/test_audit_*.py`):
+
+- **A file event under the archive root never decides about a provider's row** (`scanner.__provider_keeps`, the one
+  guard of `scan_file`, `remove_file`, `move_file`): the row is the catalogue, its file is optional. A file placed
+  there by hand still becomes a track, owned by the `Uploads/<user>` it lies in.
+- **An episode's file name is chosen when it is PUBLISHED, against the other rows** (`episodefiles.publish`, exclusive
+  creation): two episodes of one title shared a path, and the second played the first. An existing path is never
+  moved. `heal_shared_files` gives a shared file to the only row its measure fits, resets the others to « new », and
+  leaves it alone when it cannot tell; it deletes nothing. A shared folder's cover lives in the per-uuid store.
+- **Subsonic looks at the disk before it looks for Deezer** (stream, download, episode, cover).
+- **A heart on a Deezer playlist is a queued job** (`webui/favimport.py`: 2 workers, BULK, kept in `Meta` across a
+  restart). The answer says `"pending": true`; `GET /api/favorites/pending` says what waits and why one failed.
+- **An upload RESERVES its bytes in a ledger** (`webui/uploadquota.py`) and takes its name by exclusive creation: no
+  lock is held while the body arrives, and ten uploads at once cannot pass a quota that fits one.
+- **A number a client sent goes through `numparse.read_int` / `read_float`**, never `int()` / `float()`: `1e999`, `NaN`,
+  400 digits and `true` are a `ValueError`, so the route's 400 or its default.
+- **Every write that changes who may use an account calls `access.bump()`**, disabling, enabling and an import that
+  finds the account refused (or well again) included: the rights are cached until the version moves.
+- **Stopped is not interrupted**: a stopped analysis keeps its cursor marked `stopped`, for the button and the next
+  window; a boot resumes only a run that was cut.
+- **A name compared folded in Python is not limited in SQL**: `onboarding_pool.local_search` read the 500 most played
+  artists only. All of them cost 75 ms for 8 000 artists (one match), 22 ms for a common word.

@@ -44,6 +44,7 @@ from ..onboarding import (
     valid_uuid,
 )
 from ..ratelimit import WindowLimiter
+from ..numparse import read_int
 from . import login_required, same_origin_guard
 from .remote import NEVER, POLICY
 
@@ -539,7 +540,7 @@ def onboarding_artists():
     if after is None:
         raise _bad("Curseur invalide.", "invalid_cursor")
     try:
-        limit = int(request.args.get("limit") or PAGE)
+        limit = read_int(request.args.get("limit") or PAGE)
     except (TypeError, ValueError):
         raise _bad("Limite invalide.", "invalid_limit")
     if not 1 <= limit <= PAGE_MAX:
@@ -595,7 +596,7 @@ def onboarding_artists():
 @login_required
 def onboarding_search():
     try:
-        limit = int(request.args.get("limit") or SEARCH_DEFAULT)
+        limit = read_int(request.args.get("limit") or SEARCH_DEFAULT)
     except (TypeError, ValueError):
         raise _bad("Limite invalide.", "invalid_limit")
     if not 1 <= limit <= SEARCH_MAX:
@@ -785,7 +786,7 @@ _BLANK_PNG = bytes.fromhex(
 @login_required
 def onboarding_picture(entity_id):
     try:
-        size = int(request.args.get("s") or 250)
+        size = read_int(request.args.get("s") or 250)
     except (TypeError, ValueError):
         size = 250
     app = request_app()

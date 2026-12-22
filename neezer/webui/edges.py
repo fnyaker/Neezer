@@ -36,6 +36,7 @@ import subprocess  # nosec B404 - ffmpeg, a fixed binary, argument list, no shel
 
 from flask import current_app, jsonify, request, send_file
 
+from ..numparse import read_float
 from . import login_required, webapi
 from .share import (
     FFMPEG_TIMEOUT,
@@ -90,12 +91,9 @@ def _clamp_threshold(raw):
     silence threshold cannot be heard.
     """
     try:
-        v = float(raw)
-    except (TypeError, ValueError):
+        return float(round(read_float(raw, MIN_THRESHOLD, MAX_THRESHOLD)))
+    except ValueError:
         return DEFAULT_THRESHOLD
-    if v != v:  # NaN
-        return DEFAULT_THRESHOLD
-    return float(round(max(MIN_THRESHOLD, min(MAX_THRESHOLD, v))))
 
 
 def _local_path(mid):

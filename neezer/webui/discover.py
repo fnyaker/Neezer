@@ -25,6 +25,7 @@ from ..db import (
     Album, Artist, ArtistMute, ArtistRelease, Track, TrackAnalysis, UserTaste, now,
 )
 from ..deezer.analysis import FAMILY_LABEL
+from ..numparse import read_float, read_int
 from . import _json_object
 from . import (
     _image, _tracks_in_order, admin_required, login_required, webapi,
@@ -288,7 +289,7 @@ def flow_next():
         return jsonify({"error": bad}), 400
     sid = "".join(ch for ch in str(data.get("sid") or "")[:32] if ch.isalnum()) or None
     try:
-        n = max(1, min(int(data.get("n") or 1), 2))
+        n = read_int(data.get("n") or 1, 1, 2)
     except (TypeError, ValueError, OverflowError):
         n = 1
     heard_raw = data.get("heard") if isinstance(data.get("heard"), list) else []
@@ -308,7 +309,7 @@ def flow_next():
         if row.deezer_id:
             heard_keys.add(f"deezer:{row.deezer_id}")
         try:
-            secs = max(0, min(int(float(h.get("s") or 0)), 86400))
+            secs = int(read_float(h.get("s") or 0, 0, 86400))
         except (TypeError, ValueError, OverflowError):
             secs = 0
         heard.append((row.id, listening.outcome(secs, row.duration)))

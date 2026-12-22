@@ -32,6 +32,7 @@ from ..db import (
     db,
 )
 
+from ..numparse import read_int
 from . import get_entity, api_routing
 from .exceptions import Forbidden, MissingParameter, NotFound
 
@@ -161,7 +162,7 @@ def _visible_indexes(playlist, indexes, user):
     the list, a client can only name what it sees; the hidden rows stay where
     they are and are never removed by an off-by-one.
     """
-    wanted = [int(index) for index in indexes]
+    wanted = [read_int(index) for index in indexes]
     if not wanted:
         return []
     stored = [

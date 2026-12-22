@@ -42,6 +42,7 @@ from ..db import (
     db,
     now,
 )
+from ..numparse import read_int
 from . import _json_object
 from . import _is_admin, _valid_id, admin_required, login_required, webapi
 
@@ -264,8 +265,8 @@ def resume_if_interrupted(app):
                 open_connection(reuse=True)
                 if emb.why_unavailable():
                     return  # nothing to resume WITH
-                plain = _checkpoint_read(EMBED_CURSOR_KEY, force=False)
-                forced = _checkpoint_read(EMBED_CURSOR_KEY, force=True)
+                plain = _checkpoint_read(EMBED_CURSOR_KEY, force=False, interrupted=True)
+                forced = _checkpoint_read(EMBED_CURSOR_KEY, force=True, interrupted=True)
                 if plain is None and forced is None:
                     return
                 force = plain is None
@@ -810,7 +811,7 @@ def genre_embed_start():
     raw_force = data.get("force", request.args.get("force"))
     force = raw_force is True or str(raw_force).strip().lower() in ("1", "true", "yes", "on")
     try:
-        workers = int(data.get("workers") or 0)
+        workers = read_int(data.get("workers") or 0)
     except (TypeError, ValueError):
         workers = 0
     workers = auto_workers(workers)
@@ -916,7 +917,7 @@ def _retagged(ids) -> None:
 @login_required
 @admin_required
 def genre_tag_edit(tag_id):
-    tag = GenreTag.get_or_none(GenreTag.id == tag_id)
+    tag = _tag_by_id(tag_id)
     if tag is None:
         return jsonify({"error": "not found"}), 404
     if request.method == "DELETE":
@@ -1039,12 +1040,21 @@ def _tree_answer(extra=None):
     return jsonify(out)
 
 
+def _tag_by_id(raw):
+    """The tag of this id; None for an unknown one and for anything that is no
+    id (a name, a number no column holds)."""
+    try:
+        return GenreTag.get_or_none(GenreTag.id == read_int(raw))
+    except ValueError:
+        return None
+
+
 def _tree_names(data, *keys):
     out = []
     for k in keys:
         v = data.get(k)
         if isinstance(v, int) and not isinstance(v, bool):
-            tag = GenreTag.get_or_none(GenreTag.id == v)
+            tag = _tag_by_id(v)
             v = tag.name if tag else None
         elif isinstance(v, str):
             v = v.strip()[:48] or None
@@ -1154,7 +1164,7 @@ def genre_label():
         _redecide(track)
         _tell_devices()
         return jsonify({"track": str(track.id), "tag": None})
-    tag = GenreTag.get_or_none(GenreTag.id == raw) or GenreTag.get_or_none(
+    tag = _tag_by_id(raw) or GenreTag.get_or_none(
         GenreTag.name == str(raw)
     )
     if tag is None:
@@ -1235,7 +1245,7 @@ def genre_candidates():
     from ..deezer import genre as gen
 
     try:
-        limit = max(1, min(CANDIDATE_MAX, int(request.args.get("limit", 40))))
+        limit = read_int(request.args.get("limit", 40), 1, CANDIDATE_MAX)
     except (TypeError, ValueError):
         limit = 40
     by_uncertainty = str(request.args.get("sort") or "") in ("active", "uncertainty")
@@ -1424,7 +1434,7 @@ def genre_pool():
     from ..deezer import embedding as emb
 
     try:
-        limit = max(1, min(POOL_MAX, int(request.args.get("limit", 600))))
+        limit = read_int(request.args.get("limit", 600), 1, POOL_MAX)
     except (TypeError, ValueError):
         limit = 600
     labelled = {tt.track_id for tt in TrackTag.select(TrackTag.track)}
@@ -1533,11 +1543,7 @@ def _bulk_tag(data):
     raw = data.get("tag")
     if raw in (None, ""):
         return None
-    try:
-        tag = GenreTag.get_or_none(GenreTag.id == int(raw))
-    except (TypeError, ValueError):
-        tag = None
-    return tag or GenreTag.get_or_none(GenreTag.name == str(raw))
+    return _tag_by_id(raw) or GenreTag.get_or_none(GenreTag.name == str(raw))
 
 
 def _current_tags(rows):
@@ -2196,7 +2202,11 @@ def store_head(data):
 
     labels = data.get("labels")
     weights = data.get("weights")
-    dim = int(data.get("dim") or 0)
+    try:
+        dim = read_int(data.get("dim") or 0)
+        hidden = read_int(data.get("hidden") or 0)
+    except ValueError:
+        return {"error": "bad dimensions"}, 400
     if not isinstance(labels, list) or len(labels) < 2:
         return {"error": "at least two labels are needed"}, 400
     if not isinstance(weights, str) or not weights:
@@ -2209,7 +2219,6 @@ def store_head(data):
     kind = str(data.get("kind") or "linear").lower()
     if kind not in ("linear", "mlp", "mlp2"):
         return {"error": "unknown kind"}, 400
-    hidden = int(data.get("hidden") or 0)
     if kind in ("mlp", "mlp2") and not (1 <= hidden <= 2048):
         return {"error": "bad hidden size"}, 400
 

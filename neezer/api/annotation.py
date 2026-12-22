@@ -15,6 +15,7 @@ from ..db import RatingTrack, RatingFolder
 from ..lastfm import LastFm
 from ..listenbrainz import ListenBrainz
 
+from ..numparse import read_int
 from . import get_entity, get_entity_id, api_routing
 from .exceptions import AggregateException, GenericError, MissingParameter, NotFound
 
@@ -179,7 +180,7 @@ def rate():
     except GenericError:
         fid = None
     uid = None
-    rating = int(rating)
+    rating = read_int(rating)
 
     if tid is None and fid is None:
         raise GenericError("Invalid ID")
@@ -222,7 +223,7 @@ def scrobble():
     res = get_entity(Track)
     _require_readable(res)
     t, submission = map(request.values.get, ("time", "submission"))
-    t = int(t) / 1000 if t else int(time.time())
+    t = read_int(t) / 1000 if t else int(time.time())
 
     lfm = LastFm(current_app.config["LASTFM"], request.user)
     lbz = ListenBrainz(current_app.config["LISTENBRAINZ"], request.user)

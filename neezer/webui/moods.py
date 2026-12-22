@@ -18,6 +18,7 @@ from flask import jsonify, request
 
 from .. import moods
 from ..db import Album, Artist, Track
+from ..numparse import read_int
 from . import _db_track_rows, login_required, webapi
 from .refs import cover_url_for
 
@@ -82,10 +83,9 @@ def mood_mix(mood_id):
         limit = moods.LIST_MAX
     else:
         try:
-            limit = int(raw)
+            limit = read_int(raw, 1, moods.LIST_MAX)
         except (TypeError, ValueError):
             return jsonify({"error": "invalid limit"}), 400
-    limit = max(1, min(limit, moods.LIST_MAX))
     catalog = moods.catalog(request.webuser)
     entry = catalog.get(mood_id)
     if entry is None:  # a definition the catalog did not build (never, today)

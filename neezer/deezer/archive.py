@@ -27,7 +27,7 @@ from uuid import uuid4
 from ..cache import CacheMiss
 from ..db import Album, Track, PodcastChannel, PodcastEpisode
 from ..db import db as _database
-from . import ids, library
+from . import episodefiles, ids, library
 from .metadata import meta_from_gw, tag_file
 from .provider import EXT_FOR_FORMAT, NOMINAL_BITRATE, DeezerError
 
@@ -42,12 +42,16 @@ def _mime_for_path(path) -> str:
     return _MIME_FOR_EXT.get(os.path.splitext(str(path))[1].lower(), "audio/flac")
 
 
-def _fixed_ext_path(path: str, fmt: str) -> str:
+def _fixed_ext_path(track: Track, fmt: str) -> str:
     """The archive path's extension was guessed at import time; correct it to
-    match the format actually obtained (e.g. FLAC unavailable -> MP3)."""
+    match the format actually obtained (e.g. FLAC unavailable -> MP3), under a
+    name nothing else holds."""
     ext = EXT_FOR_FORMAT.get(fmt, ".mp3")
-    base, cur_ext = os.path.splitext(path)
-    return base + ext if cur_ext.lower() != ext else path
+    base, cur_ext = os.path.splitext(track.path)
+    if cur_ext.lower() == ext:
+        return track.path
+    return library.published_path(base + ext, track.id)
+
 
 _LINK_RE = re.compile(
     r"(?:deezer\.com|deezer\.page\.link|dzr\.page\.link)/(?:[a-z]{2}/)?"
@@ -96,7 +100,7 @@ def ensure_archived(provider, track: Track) -> None:
             return
 
         url, fmt, info, used_id = _resolve_or_flag(provider, track)
-        track.path = _fixed_ext_path(track.path, fmt)
+        track.path = _fixed_ext_path(track, fmt)
 
         logger.info("Archiving Deezer track %s (%s) -> %s", track.deezer_id, fmt, track.path)
         # Downloaded and tagged under a name nobody serves, THEN published: see
@@ -211,6 +215,13 @@ def _finalize_archive(provider, track: Track, fmt: str, info: dict, cover=None) 
         # locally, exactly like the audio, even if Deezer later drops the album.
         try:
             library.save_album_cover(track.folder, cover)
+            if library.folder_is_shared(track.folder, track.album):
+                # The folder's one cover.jpg may be the other album's.
+                from . import coverstore
+
+                coverstore.save_cover(
+                    provider.archive_dir, "album", track.album_id, cover
+                )
         except Exception as exc:
             logger.warning("Saving cover sidecar failed for %s: %s", track.path, exc)
 
@@ -288,33 +299,46 @@ def ensure_episode_archived(provider, episode: PodcastEpisode) -> None:
 
     Same contract as ``ensure_archived`` but for spoken-word episodes: the
     source is an external MP3 (no FLAC, no Blowfish), archived once then served
-    locally. Serialized per Deezer episode id.
+    locally. Serialized per Deezer episode id. The file gets its name when it is
+    published, never over another episode's (``episodefiles``).
     """
     if episode.path and os.path.isfile(episode.path):
         return
 
     with provider.track_lock(f"ep:{episode.deezer_id}"):
-        if episode.path and os.path.isfile(episode.path):
+        if _episode_on_disk(provider, episode):
             return
 
-        path = library.episode_archive_path(
-            provider.archive_dir,
-            episode.channel.title,
-            episode.publish_date,
-            episode.title,
-        )
+        staged = episodefiles.staging_path(provider.archive_dir, episode)
         episode.status = "downloading"
         episode.save(only=[PodcastEpisode.status])
-        logger.info("Archiving Deezer episode %s -> %s", episode.deezer_id, path)
+        logger.info("Archiving Deezer episode %s", episode.deezer_id)
         try:
             url = provider.resolve_episode(episode)
-            provider.download_episode_to(url, path)
+            provider.download_episode_to(url, staged)
+            path = episodefiles.publish(provider.archive_dir, episode, staged)
         except Exception:
             episode.status = "error"
             episode.save(only=[PodcastEpisode.status])
             raise
+        finally:
+            _safe_unlink(staged)
 
         _finalize_episode(episode, path, provider)
+
+
+def _episode_on_disk(provider, episode: PodcastEpisode) -> "str | None":
+    """The file this episode already has, or None: what its row says now (the
+    caller's may be stale), else a file of its own no row was written for.
+    Called under the episode's lock."""
+    path = episodefiles.current_file(episode)
+    if path:
+        episode.path = path
+        return path
+    path = episodefiles.adoptable(provider.archive_dir, episode)
+    if path:
+        _finalize_episode(episode, path, provider)
+    return path
 
 
 def open_live_episode_stream(provider, episode: PodcastEpisode, on_abort=None):
@@ -332,23 +356,20 @@ def open_live_episode_stream(provider, episode: PodcastEpisode, on_abort=None):
     drops the partial and falls back to ``on_abort`` for background archiving.
     """
     url = provider.resolve_episode(episode)
-    path = library.episode_archive_path(
-        provider.archive_dir,
-        episode.channel.title,
-        episode.publish_date,
-        episode.title,
-    )
-    dest = Path(path)
     mimetype = episode.mimetype or "audio/mpeg"
 
     def generate():
-        # Archived in the gap between resolve and first read? Serve from disk.
-        if dest.is_file():
-            with open(dest, "rb") as fh:
-                yield from iter(lambda: fh.read(65536), b"")
+        # Archived in the gap between resolve and first read? Serve from disk:
+        # THIS episode's file, never whatever sits under the usual name.
+        ready = episodefiles.current_file(episode)
+        if not ready and episodefiles.adoptable(provider.archive_dir, episode):
+            with provider.track_lock(f"ep:{episode.deezer_id}"):
+                ready = _episode_on_disk(provider, episode)
+        if ready:
+            yield from _read_file(ready)
             return
 
-        tmp = dest.with_name(f"{dest.name}.{uuid4().hex}.part")
+        tmp = Path(episodefiles.staging_path(provider.archive_dir, episode))
         complete = False
         try:
             tmp.parent.mkdir(parents=True, exist_ok=True)
@@ -359,23 +380,23 @@ def open_live_episode_stream(provider, episode: PodcastEpisode, on_abort=None):
             complete = True
         finally:
             try:
-                if complete and not dest.is_file():
+                if complete:
                     with provider.track_lock(f"ep:{episode.deezer_id}"):
-                        if dest.is_file():
-                            _safe_unlink(tmp)
-                        else:
-                            os.replace(tmp, dest)
-                            _finalize_episode(episode, str(dest))
-                else:
-                    _safe_unlink(tmp)
-                    if not complete and not dest.is_file() and on_abort is not None:
-                        on_abort()
+                        if not episodefiles.current_file(episode):
+                            path = episodefiles.publish(
+                                provider.archive_dir, episode, tmp
+                            )
+                            _finalize_episode(episode, path)
+                elif on_abort is not None and not episodefiles.current_file(episode):
+                    on_abort()
             except Exception:
                 logger.warning(
                     "Live episode archive finalize failed for %s",
                     episode.deezer_id,
                     exc_info=True,
                 )
+            finally:
+                _safe_unlink(tmp)
 
     return mimetype, generate()
 
@@ -403,12 +424,20 @@ def _finalize_episode(episode: PodcastEpisode, path: str, provider=None) -> None
     if provider is not None:
         try:
             channel = episode.channel
-            if not library.show_cover_file(provider.archive_dir, channel):
+            from . import coverstore
+
+            root = provider.archive_dir
+            if not (
+                library.show_cover_file(root, channel)
+                or coverstore.local_cover(root, "show", channel.id)
+            ):
                 md5 = channel.cover_art_md5 or episode.image_md5
                 if md5:
                     art = provider.fetch_cover(md5)
-                    if art:
-                        library.save_show_cover(provider.archive_dir, channel, art)
+                    if art and library.show_name_is_shared(channel):
+                        coverstore.save_cover(root, "show", channel.id, art)
+                    elif art:
+                        library.save_show_cover(root, channel, art)
         except Exception as exc:
             logger.debug("Could not archive show art: %s", exc)
     # A new episode of a show marked auto_transcribe joins the queue. This is a
@@ -845,7 +874,7 @@ def open_live_stream(provider, track: Track, on_abort=None):
         return _mime_for_path(track.path), _read_file(track.path)
 
     url, fmt, info, used_id = _resolve_or_flag(provider, track)
-    track.path = _fixed_ext_path(track.path, fmt)
+    track.path = _fixed_ext_path(track, fmt)
     live = _LiveArchive(provider, track, url, fmt, info, used_id, on_abort)
     winner = _live_register(key, live)
     if winner is not live:
@@ -961,7 +990,8 @@ def deezer_cover_path(provider, cache, eid: str, archive_dir: str | None = None)
     if kind == "album":
         # Prefer the archived cover.jpg sidecar (served straight from disk, no
         # Deezer call) and only fall back to the store, then to Deezer.
-        local = library.album_cover_file(row)
+        # Nobody is named here: the folder of a private upload is not looked at.
+        local = library.album_cover_file(row, Track.visible(row.tracks, None))
         if local:
             return local
     elif kind == "show":
@@ -988,6 +1018,11 @@ def deezer_cover_path(provider, cache, eid: str, archive_dir: str | None = None)
         pass
 
     if provider is None:  # nothing stored, nothing cached, nobody to ask
+        if kind == "show":  # an episode without its own picture has its show's
+            channel = getattr(row, "channel", row)
+            return coverstore.local_cover(
+                archive_dir, kind, channel.id
+            ) or library.show_cover_file(archive_dir, channel, shared=True)
         return None
     data = coverstore.fetch_for(provider, kind, row, eid)
     if not data:

@@ -16,12 +16,26 @@ from queue import Queue, Empty as QueueEmpty
 from threading import Thread, Event
 
 from .covers import find_cover_in_folder, CoverFile
-from .db import Folder, Artist, Album, Track, open_connection, close_connection
+from .db import (
+    Folder,
+    Artist,
+    Album,
+    PodcastEpisode,
+    Track,
+    open_connection,
+    close_connection,
+)
 
 # The root folder the provider archive lives in (``deezer/library.py``'s
 # DEEZER_ROOT_NAME, kept a literal: importing the provider package from the
 # scanner would make a local scan depend on it).
 ARCHIVE_ROOT_NAME = "Deezer"
+# Under it, what the provider keeps for itself and no scan ever lists: the
+# episodes (``library.PODCAST_DIR_NAME``) and the sleeves (``coverstore``).
+ARCHIVE_OWN_DIRS = ("Podcasts", "Covers")
+# The formats an archived title can have: Deezer's two, and the YouTube
+# fallback's own container.
+ARCHIVE_EXTENSIONS = (".flac", ".mp3", ".opus", ".ogg", ".m4a", ".webm")
 
 
 logger = logging.getLogger(__name__)
@@ -84,6 +98,9 @@ class Scanner(Thread):
         self.__stopped = Event()
         self.__queue = ScanQueue()
         self.__stats = Stats()
+        # root folder id -> whether it is the provider archive. Asked once per
+        # file, answered by reading a root's titles: kept for this scanner's life.
+        self.__archive_roots = {}
 
     scanned = property(lambda self: self.__stats.scanned)
 
@@ -149,6 +166,64 @@ class Scanner(Thread):
             .exists()
         )
 
+    def __archive_root_of(self, path):
+        """The provider archive ``path`` lives in, or None."""
+        try:
+            root = self.__find_root_folder(path)
+        except Exception:
+            return None
+        return root if self.__holds_archive(root) else None
+
+    def __holds_archive(self, root):
+        known = self.__archive_roots.get(root.id)
+        if known is None:
+            known = self.__archive_roots[root.id] = self.__is_archive_root(root)
+        return known
+
+    @staticmethod
+    def __provider_row(track):
+        return track.deezer_id is not None or track.youtube_id is not None
+
+    def __provider_keeps(self, path):
+        """Whether ``path`` is the provider's to keep: the ONE guard of the
+        three calls the folder watcher makes directly (scan, remove, move).
+
+        A provider row outlives its file: the disk cleanup removes the audio
+        and the title stays in every playlist, favourite and history, to be
+        fetched again. An event on that file therefore says nothing about the
+        row, which used to be deleted with all of them. A person's own files,
+        uploads and files dropped under the archive included, are not concerned.
+        """
+        track = Track.get_or_none(path=path)
+        if track is not None:
+            return self.__provider_row(track)
+        if PodcastEpisode.select().where(PodcastEpisode.path == path).exists():
+            return True
+        root = self.__archive_root_of(path)
+        if root is None:
+            return False
+        parts = os.path.relpath(path, root.path).split(os.sep)
+        # A download in progress is staged under a dot-directory or a ``.part``.
+        if (
+            parts[0] in ARCHIVE_OWN_DIRS
+            or any(part.startswith(".") for part in parts)
+            or path.endswith(".part")
+        ):
+            return True
+        # Published in another format than its row says (MP3 for a FLAC): the
+        # row is corrected a moment after the file appears.
+        base, ext = os.path.splitext(path)
+        if ext.lower() in ARCHIVE_EXTENSIONS:
+            for other in ARCHIVE_EXTENSIONS:
+                track = Track.get_or_none(path=base + other)
+                if (
+                    track is not None
+                    and self.__provider_row(track)
+                    and not os.path.exists(track.path)
+                ):
+                    return True
+        return False
+
     @staticmethod
     def __volume_present(path):
         """Whether ``path`` holds anything at all. A disk that did not mount
@@ -211,7 +286,8 @@ class Scanner(Thread):
                     elif entry.is_dir():
                         to_scan.append(entry.path)
                     elif entry.is_file() and self.__check_extension(entry.path):
-                        self.scan_file(entry)
+                        # Never the provider's: its root was refused above.
+                        self.__scan_file(entry)
                         self.__stats.scanned += 1
                         scanned += 1
 
@@ -274,6 +350,11 @@ class Scanner(Thread):
         return os.path.splitext(path)[1][1:].lower() in self.__extensions
 
     def scan_file(self, path_or_direntry):
+        path = getattr(path_or_direntry, "path", path_or_direntry)
+        if not self.__provider_keeps(path):
+            self.__scan_file(path_or_direntry)
+
+    def __scan_file(self, path_or_direntry):
         # A file can vanish between being listed (or queued by the watcher) and
         # being looked at: moved, deleted, a download tool renaming its partial
         # file. That is a file that is simply not there any more, not a reason
@@ -343,6 +424,12 @@ class Scanner(Thread):
             trdict["album"] = tralbum
             trdict["artist"] = trartist
             trdict["created"] = datetime.fromtimestamp(mtime)
+            if self.__holds_archive(trdict["root_folder"]):
+                # ``Uploads/<user>/``: private to that person, whoever creates
+                # the row (same rule as ``deezer/local.scan_local``).
+                from .deezer.local import owner_from_path
+
+                trdict["owner"] = owner_from_path(path)
 
             try:
                 Track.create(**trdict)
@@ -369,6 +456,9 @@ class Scanner(Thread):
         if not isinstance(path, str):
             raise TypeError("Expecting string, got " + str(type(path)))
 
+        if self.__provider_keeps(path):
+            return
+
         try:
             Track.get(path=path).delete_instance(recursive=True)
             self.__stats.deleted.tracks += 1
@@ -382,6 +472,10 @@ class Scanner(Thread):
             raise TypeError("Expecting string, got " + str(type(dst_path)))
 
         if src_path == dst_path:
+            return
+
+        # Neither end: the provider renames its own files and rows itself.
+        if self.__provider_keeps(src_path) or self.__provider_keeps(dst_path):
             return
 
         try:

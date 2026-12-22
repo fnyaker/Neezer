@@ -68,6 +68,7 @@ from flask import current_app, jsonify, request, session
 
 from ..db import RemoteLink, User, now
 from ..ratelimit import RateLimiter
+from ..numparse import read_float
 from . import _json_object, login_required, webapi
 from .party import server_ms
 
@@ -259,6 +260,7 @@ POLICY = {
     "my_favorite_ids": "read",
     "my_local": "read",
     "my_favorites": "read",
+    "favorites_pending": "read",
     "my_artists": "read",
     "my_albums": "read",
     "podcasts": "read",
@@ -604,12 +606,9 @@ def _text(v, n=300):
 
 def _num(v, lo, hi, default=None):
     try:
-        f = float(v)
-    except (TypeError, ValueError):
+        return read_float(v, lo, hi)
+    except ValueError:
         return default
-    if f != f:  # NaN
-        return default
-    return max(lo, min(hi, f))
 
 
 def _int(v, lo, hi, default=None):

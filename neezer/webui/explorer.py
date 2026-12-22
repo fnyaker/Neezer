@@ -53,6 +53,7 @@ from .. import discover, genretree
 from ..db import Meta, db
 from deezerpy.errors import is_transport_failure
 
+from ..numparse import read_int
 from . import _dz_live, login_required, same_origin_guard
 
 logger = logging.getLogger(__name__)
@@ -413,7 +414,7 @@ def _request_args():
     try:
         if isinstance(raw_level, float) and not raw_level.is_integer():
             raise ValueError
-        level = int(raw_level)
+        level = read_int(raw_level)
     except (TypeError, ValueError):
         return None, None, (jsonify({"error": "invalid level"}), 400)
     if level not in LEVELS:

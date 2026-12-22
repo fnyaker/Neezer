@@ -1425,12 +1425,14 @@ def local_search(user, query, limit=20) -> list[Card]:
         .join(Track, on=(Track.artist == Artist.id))
         .group_by(Artist.id, Artist.name, Artist.deezer_id)
         .order_by(fn.MAX(Track.play_count).desc(), Artist.name)
-        .limit(500)
     )
+    # Every artist is read, never the 500 most played: the name is compared
+    # here (folded), so a limit in SQL answered « no such artist » for one in
+    # the library. The walk ends at the last card needed.
     if not getattr(user, "admin", False):
         query_obj = query_obj.where(Track.owner.is_null(True) | (Track.owner == user.id))
     cards = []
-    for row in query_obj.tuples():
+    for row in query_obj.tuples().iterator():
         artist_id, name, deezer_id, _plays = row
         name = clean_name(name)
         if not name or folded not in fold_name(name):

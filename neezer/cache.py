@@ -236,6 +236,20 @@ class Cache:
             os.remove(self._filepath(key))
             self._size -= self._files.pop(key).size
 
+    def discard(self, prefixes):
+        """Remove every entry whose key starts with one of ``prefixes``, the
+        recently used included: for content known to be WRONG, where the
+        protection of ``delete`` would keep serving it. Returns the count."""
+        with self._lock:
+            keys = [key for key in self._files if key.startswith(tuple(prefixes))]
+            for key in keys:
+                try:
+                    os.remove(self._filepath(key))
+                except FileNotFoundError:
+                    pass
+                self._size -= self._files.pop(key).size
+            return len(keys)
+
     def prune(self):
         """Prune the cache down to the max size
 

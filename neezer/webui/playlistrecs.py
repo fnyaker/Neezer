@@ -39,6 +39,7 @@ from flask import jsonify, request
 
 from .. import radio
 from ..db import PlaylistTrack, Track
+from ..numparse import read_int
 from . import _playlist_guard, _tracks_in_order, login_required, webapi
 
 #: Enough to fill the section under a phone; the SPA asks for this.
@@ -60,7 +61,7 @@ def _limit() -> int:
     default, and nothing can ask for a hundred suggestions."""
     raw = request.args.get("limit", DEFAULT_LIMIT)
     try:
-        limit = int(raw)
+        limit = read_int(raw)
     except (TypeError, ValueError):
         return DEFAULT_LIMIT
     if limit < 1:

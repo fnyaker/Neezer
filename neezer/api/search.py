@@ -12,6 +12,7 @@ from flask import request
 from ..db import Folder, Track, Artist, Album
 from ..utils import like_term
 
+from ..numparse import read_int
 from . import api_routing, get_root_folder
 from .exceptions import MissingParameter
 
@@ -27,8 +28,7 @@ def _bounded(value, default, maximum=500):
     A non-numeric value still raises ValueError, which the blueprint's
     errorhandler turns into a proper Subsonic error — same as before.
     """
-    value = int(value) if value else default
-    return max(0, min(value, maximum))
+    return read_int(value or default, 0, maximum)
 
 
 @api_routing("/search")
@@ -40,8 +40,10 @@ def old_search():
 
     count = _bounded(count, 20)
     offset = _bounded(offset, 0, 10**6)
-    newer_than = int(newer_than) / 1000 if newer_than else 0
-    min_date = datetime.fromtimestamp(newer_than)
+    try:
+        min_date = datetime.fromtimestamp(read_int(newer_than or 0) / 1000)
+    except (OverflowError, OSError):  # a date outside the calendar
+        raise ValueError("Invalid newerThan") from None
 
     # A term made only of wildcards normalises to None; treat it as "no term"
     # so it falls through to the MissingParameter below instead of matching the

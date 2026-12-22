@@ -97,6 +97,14 @@ class LibraryJob:
                 self._stats["done"] -= 1
         self._record_failure(row, reason)
 
+    def crash(self, exc):
+        """The run itself failed, not a row: say so with its cause, and that it
+        is over. For ``run`` and for whoever marked the job running before its
+        thread got here (a failure on the way left it « running » for ever)."""
+        with self._lock:
+            self._stats["error"] = (f"{type(exc).__name__}: {exc}").strip(": ")[:500]
+            self._stats["running"] = False
+
     # -- checkpoint -----------------------------------------------------
 
     def _pk(self):
@@ -138,13 +146,13 @@ class LibraryJob:
         from .deezer.workload import quiet_wait, renice
 
         renice(12)  # for the life of this thread: a job thread, never a request
-        pk = self._pk()
-        after = self._checkpoint_read()
-        if after is not None:
-            logger.info("%s: resuming after %s", self.name, after)
         with self._lock:
             self._stats["running"] = True
         try:
+            pk = self._pk()
+            after = self._checkpoint_read()
+            if after is not None:
+                logger.info("%s: resuming after %s", self.name, after)
             while True:
                 query = self.query
                 if after is not None:
@@ -173,6 +181,9 @@ class LibraryJob:
                 if self._stop or (limit is not None and self._stats["done"] >= limit):
                     return self.snapshot()
                 quiet_wait(1.0)  # yield to a foreground archive between pages
+        except Exception as exc:
+            self.crash(exc)
+            raise
         finally:
             with self._lock:
                 self._stats["running"] = False
@@ -189,7 +200,11 @@ def resume_if_interrupted(app, jobs):
 
         def target(job=job):
             with app.app_context():
-                job.run()
+                try:
+                    job.run()
+                except Exception as exc:
+                    logger.warning("%s crashed", job.name, exc_info=True)
+                    job.crash(exc)
 
         t = threading.Thread(target=target, name=f"job-{job.name}", daemon=True)
         t.start()

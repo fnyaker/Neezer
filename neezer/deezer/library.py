@@ -489,18 +489,39 @@ def save_album_cover(folder: Folder, data: bytes) -> str | None:
     return path
 
 
-def album_cover_file(album) -> str | None:
+def folder_is_shared(folder, album) -> bool:
+    """Whether ``folder`` also holds titles of ANOTHER Deezer album than this
+    Deezer ``album``: an artist's two editions of one name go to one folder, and
+    its single ``cover.jpg`` is only the first one's."""
+    if folder is None or album is None or not album.deezer_id:
+        return False
+    return (
+        Track.select()
+        .where(
+            (Track.folder == folder)
+            & (Track.album != album)
+            & Track.deezer_id.is_null(False)
+        )
+        .exists()
+    )
+
+
+def album_cover_file(album, tracks=None) -> str | None:
     """On-disk ``cover.jpg`` path for an archived album, or None if not present.
 
     Looks the album's tracks up for a folder carrying a cover marker (set by
     ``save_album_cover``) and returns the file only if it really exists.
+    ``tracks`` narrows the search to the titles a caller may read. A folder two
+    Deezer albums share answers nothing: its picture may be the other's, and
+    each has its own in the store or in its files.
     """
     track = (
-        album.tracks.join(Folder, on=Track.folder)
+        (album.tracks if tracks is None else tracks)
+        .join(Folder, on=Track.folder)
         .where(Folder.cover_art.is_null(False))
         .first()
     )
-    if track is None:
+    if track is None or folder_is_shared(track.folder, album):
         return None
     path = os.path.join(track.folder.path, track.folder.cover_art)
     return path if os.path.isfile(path) else None
@@ -692,6 +713,22 @@ def upsert_album(
 def _track_path(root: Folder, artist: str, album: str, number: int, title: str, ext: str):
     fname = f"{int(number or 0):02d} - {sanitize(title)}{ext}"
     return os.path.join(root.path, sanitize(artist), sanitize(album), fname)
+
+
+def published_path(path: str, tid) -> str:
+    """``path`` when nothing holds it, else its first free ``(n)`` form: for the
+    archive name of a title whose format turned out not to be the one its row
+    was named for. The renamed file must land neither on another row's file nor
+    on one a person put there."""
+    base, ext = os.path.splitext(path)
+    candidate = path
+    n = 0
+    while True:
+        row = Track.get_or_none(path=candidate)
+        if (row is None or row.id == tid) and not os.path.exists(candidate):
+            return candidate
+        n += 1
+        candidate = f"{base} ({n}){ext}"
 
 
 def _unique_path(path: str, tid) -> str:
@@ -888,6 +925,18 @@ def episode_archive_path(archive_dir, channel_title, publish_date, title) -> str
     )
 
 
+def show_name_is_shared(channel) -> bool:
+    """Whether another show's folder has the same name: two different shows with
+    one title, whose single ``cover.jpg`` is only the first one's."""
+    wanted = sanitize(channel.title or "Podcast").casefold()
+    return any(
+        sanitize(title or "Podcast").casefold() == wanted
+        for (title,) in PodcastChannel.select(PodcastChannel.title)
+        .where(PodcastChannel.id != channel.id)
+        .tuples()
+    )
+
+
 def save_show_cover(archive_dir: str, channel, data: bytes) -> "str | None":
     """Persist a show's art as ``cover.jpg`` inside its episode folder.
 
@@ -913,8 +962,9 @@ def save_show_cover(archive_dir: str, channel, data: bytes) -> "str | None":
     return path
 
 
-def show_cover_file(archive_dir: str, channel) -> "str | None":
-    """The archived ``cover.jpg`` for a show, if we have one."""
+def show_cover_file(archive_dir: str, channel, shared=False) -> "str | None":
+    """The archived ``cover.jpg`` for a show, if we have one. The picture of a
+    folder two shows share is returned only when asked for (``shared``)."""
     if channel is None or not archive_dir:
         return None
     path = os.path.join(
@@ -922,7 +972,9 @@ def show_cover_file(archive_dir: str, channel) -> "str | None":
         sanitize(channel.title or "Podcast"),
         COVER_FILENAME,
     )
-    return path if os.path.isfile(path) else None
+    if not os.path.isfile(path) or (not shared and show_name_is_shared(channel)):
+        return None
+    return path
 
 
 def normalize_show(data: dict) -> dict:

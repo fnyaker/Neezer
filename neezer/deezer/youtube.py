@@ -91,6 +91,9 @@ FAILED_MAX = 1024
 
 # At most this many downloads at once, whatever the number of listeners.
 _download_slots = threading.BoundedSemaphore(2)
+# ...of which the background (titles kept offline, the auto-match's candidates)
+# holds at most this many, so that a title tapped now always finds one free.
+_background_slots = threading.BoundedSemaphore(1)
 
 _lock = threading.Lock()
 _search_cache: "OrderedDict[str, tuple[float, list]]" = OrderedDict()
@@ -797,7 +800,8 @@ def download_audio(video_id: str, workdir: str) -> str:
     if not valid_video_id(video_id):
         raise YoutubeError("not a YouTube video id")
     _check_held()
-    with _download_slots:
+    # Nobody waits on a candidate being compared: the background's slot.
+    with _background_slots, _download_slots:
         try:
             return _download(video_id, workdir)
         except YoutubeError:
@@ -924,14 +928,26 @@ def hit_from_track(track: Track) -> dict:
 
 
 def ensure_archived(
-    track: Track, archive_dir: str, hit: dict | None = None, produced: str | None = None
+    track: Track,
+    archive_dir: str,
+    hit: dict | None = None,
+    produced: str | None = None,
+    background: bool = False,
 ) -> Track:
     """Download, tag and publish the audio of a YouTube row. Idempotent.
 
     Serialized per video: two listeners pressing play at once cost ONE
     download. Raises ``YoutubeUnavailable`` (and records it) only when YouTube
-    answered that the video is gone.
+    answered that the video is gone. ``background`` is for a caller nobody
+    waits on: it leaves a download slot free for a person.
     """
+    # Taken BEFORE the video's own lock: held the other way round, a tap on this
+    # very video would wait for a job that itself waits for its turn.
+    with _background_slots if background else contextlib.nullcontext():
+        return _ensure_archived(track, archive_dir, hit, produced)
+
+
+def _ensure_archived(track, archive_dir, hit, produced) -> Track:
     vid = track.youtube_id
     if not valid_video_id(vid):
         raise YoutubeError("not a YouTube track")
@@ -985,7 +1001,7 @@ def ensure_archived(
             except Exception as exc:  # tags never stop the music
                 logger.warning("Tagging %s failed: %s", produced, exc)
             ext = os.path.splitext(produced)[1].lower() or ".opus"
-            dest = os.path.splitext(track.path)[0] + ext
+            dest = library.published_path(os.path.splitext(track.path)[0] + ext, track.id)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             os.replace(produced, dest)  # same filesystem: atomic
         finally:
@@ -1102,7 +1118,7 @@ def _bulk_run() -> None:
                 db.connect(reuse_if_open=True)
             except Exception:  # nosec B110 - the default connection is used instead  # pragma: no cover
                 pass
-            ensure_archived(track, archive_dir, hit)
+            ensure_archived(track, archive_dir, hit, background=True)
         except YoutubeError as exc:
             # Remembered (`failed_recently`) or marked unavailable by
             # `ensure_archived`: the client's next ask is answered with the cause.

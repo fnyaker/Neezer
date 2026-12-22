@@ -454,8 +454,9 @@ def _run(app, job):
             # at the next start; a complete one never does.
             if snap.get("finished") and not _counts.get("unreachable"):
                 _mark_done()
-        except Exception:
+        except Exception as exc:
             logger.warning("Credits backfill crashed", exc_info=True)
+            job.job.crash(exc)
         finally:
             try:
                 close_connection()

@@ -39,6 +39,7 @@ from flask import jsonify, request
 from peewee import fn
 
 from ..db import Album, Artist, ListenEvent, Track, now
+from ..numparse import read_int
 from . import _db_tracks, _uuid_text, _visible_tracks, login_required, webapi
 
 DEFAULT_LIMIT = 50
@@ -57,12 +58,12 @@ def _limit_arg() -> int:
     if raw is None or raw == "":
         return DEFAULT_LIMIT
     try:
-        value = int(raw)
-    except (TypeError, ValueError):
+        value = read_int(raw, 1, MAX_LIMIT)
+    except ValueError:
         raise ValueError("invalid limit")
     # A hostile or buggy client gets the documented bound, not a 500 and not
     # an unbounded scan.
-    return max(1, min(MAX_LIMIT, value))
+    return value
 
 
 def _days_arg() -> int:
@@ -70,10 +71,9 @@ def _days_arg() -> int:
     if raw is None or raw == "":
         return DEFAULT_DAYS
     try:
-        value = int(raw)
-    except (TypeError, ValueError):
+        return read_int(raw, 1, MAX_DAYS)
+    except ValueError:
         raise ValueError("invalid days")
-    return max(1, min(MAX_DAYS, value))
 
 
 def _cursor():
@@ -96,14 +96,18 @@ def _cursor():
         raise ValueError("invalid cursor")
     if before.tzinfo is not None:
         # Everything stored is the server's local naive time (``db.now``).
-        before = before.astimezone().replace(tzinfo=None)
+        try:
+            before = before.astimezone().replace(tzinfo=None)
+        except (OverflowError, ValueError, OSError):
+            # Within hours of year 1 or 9999: no such local time.
+            raise ValueError("invalid cursor")
     try:
-        before_id = int(raw_id)
-    except (TypeError, ValueError):
+        # An id no integer column holds is refused there: the driver's own
+        # OverflowError was the catch-all's 500.
+        before_id = read_int(raw_id)
+    except ValueError:
         raise ValueError("invalid cursor")
-    # An id no integer column holds cannot be bound: the driver's own
-    # OverflowError was the catch-all's 500.
-    if not 0 <= before_id < 2**63:
+    if before_id < 0:
         raise ValueError("invalid cursor")
     return before, before_id
 

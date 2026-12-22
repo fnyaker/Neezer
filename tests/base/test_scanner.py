@@ -13,6 +13,7 @@ import tempfile
 import unittest
 
 from contextlib import contextmanager
+from unittest.mock import patch
 
 from neezer import db
 from neezer.managers.folder import FolderManager
@@ -77,6 +78,25 @@ class ScannerTestCase(unittest.TestCase):
     def test_scan_file(self):
         self.scanner.scan_file("/some/inexistent/path")
         self.assertEqual(db.Track.select().count(), 1)
+
+    def test_a_scan_reads_the_archive_question_once_not_per_file(self):
+        """Whether a root is the provider's reads all its titles: asked for each
+        new file, a first scan of N files read N²/2 rows."""
+        source = db.Track.select().first().path
+        for i in range(6):
+            shutil.copy(source, os.path.join(os.path.dirname(source), f"n{i}.mp3"))
+        asked = []
+        real = db.db.execute_sql
+
+        def spy(sql, *args, **kwargs):
+            if "youtube_id" in sql.split("WHERE")[-1] and "root_folder" in sql.split("WHERE")[-1]:
+                asked.append(sql)
+            return real(sql, *args, **kwargs)
+
+        with patch.object(db.db.obj, "execute_sql", spy):
+            self.__scan()
+        self.assertEqual(db.Track.select().count(), 7)
+        self.assertLessEqual(len(asked), 2)  # 14 with the question per file
 
     def test_scanned_metadata(self):
         self.assertEqual(db.Track.select().count(), 1)

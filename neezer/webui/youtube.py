@@ -26,6 +26,7 @@ from .. import access, linkimport
 from ..db import Album, Artist, Meta, Track
 from ..deezer import youtube as yt
 from ..ratelimit import WindowLimiter
+from ..numparse import read_int
 from . import _json_object, admin_required, login_required, webapi
 
 logger = logging.getLogger(__name__)
@@ -301,7 +302,7 @@ def youtube_search():
     if not ok:
         return _too_many(retry_in)
     try:
-        limit = max(1, min(int(request.args.get("limit", yt.SEARCH_LIMIT)), yt.SEARCH_LIMIT))
+        limit = read_int(request.args.get("limit", yt.SEARCH_LIMIT), 1, yt.SEARCH_LIMIT)
     except (TypeError, ValueError):
         limit = yt.SEARCH_LIMIT
     try:

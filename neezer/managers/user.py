@@ -408,6 +408,8 @@ class UserManager:
             raise ValueError("An acting admin is required")
         uid = uuid.UUID(str(uid))
 
+        from .. import access
+
         with db.atomic():
             target = UserManager._locked(uid)
             if disabled is True and target.id == actor.id:
@@ -435,7 +437,14 @@ class UserManager:
             if was_active_admin and (demote or disable):
                 if not UserManager._active_admin_ids(lock=True):
                     raise LastAdmin("Can't remove the last active administrator")
-            return target
+            if disable or enable:
+                # The rights are cached, and a disabled person has none: one
+                # enabled again stayed without any account until a restart.
+                access.bump()
+        if disable or enable:
+            # Once committed: what was read meanwhile is the old state.
+            access.invalidate()
+        return target
 
     @staticmethod
     def delete_guarded(uid, actor):

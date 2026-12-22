@@ -44,6 +44,7 @@ from datetime import timedelta
 from flask import current_app, jsonify, redirect, request, send_file
 
 from ..db import Album, Artist, Playlist, PlaylistShare, PlaylistTrack, Track, User, now
+from ..numparse import read_int
 from . import (
     _credits_by_raw_id,
     _display_artist,
@@ -272,7 +273,7 @@ def playlist_share_create(playlist_id):
         return jsonify({"error": "invalid body"}), 400
     if data.get("ttl") is not None:
         try:
-            ttl = int(data["ttl"])
+            ttl = read_int(data["ttl"])
         except (TypeError, ValueError):
             return jsonify({"error": "ttl must be a number of seconds"}), 400
         if not TTL_MIN <= ttl <= TTL_MAX:
@@ -507,7 +508,7 @@ def _held_album_cover(share, album):
         # the row, never from the visitor.
         from ..deezer import library
 
-        if path == library.album_cover_file(album):
+        if path == library.album_cover_file(album, Track.visible(album.tracks, None)):
             safe = path
     if safe:
         return send_file(safe, mimetype="image/jpeg", conditional=True)

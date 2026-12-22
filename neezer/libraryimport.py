@@ -699,6 +699,7 @@ def run(app, account_id, kinds=None, only=None) -> dict:
     if row is None or row.user_id is None:
         return {"error": "compte inconnu"}
     user = row.user
+    refused = row.status == "auth"
     opts = options(row)
     if only:
         todo = [k for k in KINDS if k in only]
@@ -756,9 +757,14 @@ def run(app, account_id, kinds=None, only=None) -> dict:
         report["error"], report["reason"] = (str(exc) or exc.__class__.__name__)[:200], "error"
     if kept:
         report["kept"] = kept
-    ProviderAccount.update(status=row.status, checked=now()).where(
+    changed = ProviderAccount.update(status=row.status, checked=now()).where(
         ProviderAccount.id == row.id
     ).execute()
+    if changed and (row.status == "auth") != refused:
+        # A refused account serves nobody, and that is cached (``access``).
+        from . import access
+
+        access.bump()
     fresh = None if only else ProviderAccount.get_or_none(ProviderAccount.id == row.id)
     if fresh is not None:
         opts = options(fresh)  # the default may have moved meanwhile

@@ -23,6 +23,7 @@ from ..db import (
 )
 from ..db import now, random
 
+from ..numparse import read_int
 from . import api_routing, get_root_folder
 from .exceptions import GenericError
 
@@ -36,8 +37,7 @@ MAX_OFFSET = 10**6
 def _bounded(value, default, maximum=MAX_LIST_SIZE):
     """Clamp a client-supplied size/offset; non-numeric input still raises
     ValueError, which the blueprint turns into a Subsonic error as before."""
-    value = int(value) if value else default
-    return max(0, min(value, maximum))
+    return read_int(value or default, 0, maximum)
 
 
 def _primed_stars(query):
@@ -63,8 +63,8 @@ def rand_songs():
     )
 
     size = _bounded(size, 10)
-    fromYear = int(fromYear) if fromYear else None
-    toYear = int(toYear) if toYear else None
+    fromYear = read_int(fromYear) if fromYear else None
+    toYear = read_int(toYear) if toYear else None
     root = get_root_folder(musicFolderId)
 
     query = Track.visible(Track.select(), request.user)
@@ -135,8 +135,8 @@ def album_list():
             .order_by(parent.name, Folder.name)
         )
     elif ltype == "byYear":
-        startyear = int(request.values["fromYear"])
-        endyear = int(request.values["toYear"])
+        startyear = read_int(request.values["fromYear"])
+        endyear = read_int(request.values["toYear"])
         query = query.where(
             Track.year.between(min(startyear, endyear), max(startyear, endyear))
         )
@@ -209,8 +209,8 @@ def album_list_id3():
             .order_by(Artist.name, Album.name)
         )
     elif ltype == "byYear":
-        startyear = int(request.values["fromYear"])
-        endyear = int(request.values["toYear"])
+        startyear = read_int(request.values["fromYear"])
+        endyear = read_int(request.values["toYear"])
         query = query.having(
             fn.min(Track.year).between(min(startyear, endyear), max(startyear, endyear))
         )
