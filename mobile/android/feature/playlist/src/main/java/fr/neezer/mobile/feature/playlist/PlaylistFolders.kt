@@ -39,6 +39,7 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDangerInk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -409,7 +410,7 @@ private fun FolderChoice(
     onChoose: () -> Unit,
 ) {
     val colors = Sillon.colors
-    val detail = count?.let { "$it playlist${if (it > 1) "s" else ""}" }
+    val detail = count?.let { nzCount(it, "playlist") }
     Row(
         modifier = Modifier
             .fillMaxWidth()

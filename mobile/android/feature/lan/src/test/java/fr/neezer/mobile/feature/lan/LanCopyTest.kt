@@ -85,7 +85,7 @@ class LanCopyTest {
         assertEquals("Ami", relationText(false))
         assertEquals("connecté · 7 ms", signalText(samplePeer(rttMs = 7)))
         assertEquals("connecté", signalText(samplePeer(rttMs = 0)))
-        assertEquals("1240 titres · 3 listes", peerDetailText(samplePeer()))
+        assertEquals("1\u202F240 titres · 3 listes", peerDetailText(samplePeer()))
         assertEquals("rien de partagé pour l'instant", peerDetailText(samplePeer(tracks = 0, sets = 0)))
     }
 

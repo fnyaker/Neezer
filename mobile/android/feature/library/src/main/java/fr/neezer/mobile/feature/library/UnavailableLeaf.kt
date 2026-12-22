@@ -50,6 +50,7 @@ import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDangerInk
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzIsPlaying
@@ -263,7 +264,7 @@ private fun DeadBar(
                     Box(Modifier.weight(1f))
                 } else {
                     Text(
-                        "$selected sélectionné${if (selected > 1) "s" else ""}",
+                        nzCount(selected, "sélectionné"),
                         style = Sillon.type.label,
                         color = colors.tx,
                         maxLines = 1,
@@ -275,13 +276,13 @@ private fun DeadBar(
                     NzButton(text = "Annuler", onClick = actions.cancel, kind = NzButtonKind.Ghost)
                 }
                 DeleteButton(
-                    text = if (confirming) "Supprimer $selected titre${if (selected > 1) "s" else ""}" else "Supprimer",
+                    text = if (confirming) "Supprimer ${nzCount(selected, "titre")}" else "Supprimer",
                     armed = confirming,
                     onClick = actions.delete,
                 )
             }
             else -> Text(
-                "$total titre${if (total > 1) "s" else ""}",
+                nzCount(total, "titre"),
                 style = Sillon.type.label,
                 color = colors.dim,
                 maxLines = 1,

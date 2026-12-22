@@ -26,7 +26,7 @@
   } from "../lib/stores.js";
   import { toggleFavorite, buildTrackMenu } from "../lib/actions.js";
   import { keepNativeMenu } from "../lib/trackmenu.js";
-  import { duration as fmtDuration, hiResCover, resolveCover, cssUrl } from "../lib/format.js";
+  import { counted, duration as fmtDuration, hiResCover, resolveCover, cssUrl } from "../lib/format.js";
   import { playbackLabel, playbackBusy } from "../lib/playback.js";
   import { createBackdrop } from "../lib/backdrop.js";
   import { api } from "../lib/api.js";
@@ -1319,7 +1319,7 @@
       {/if}
       <!-- The name is exactly "File d'attente": it is the queue's own door (the
            benches click it by that label), the count is what the eye reads. -->
-      <button class="fb file" on:click={openQueue} aria-label="File d'attente" title={`File d'attente · ${upcoming} titre${upcoming > 1 ? "s" : ""}`}>
+      <button class="fb file" on:click={openQueue} aria-label="File d'attente" title={`File d'attente · ${counted(upcoming, "titre")}`}>
         <span class="fl">File ·</span>
         <span class="n mono">{upcoming}</span>
       </button>
@@ -2042,7 +2042,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 6px) 10px 8px 18px;
+    padding: calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 6px) 10px 8px 14px;
     font-family: var(--font-display);
     font-size: 1.15rem;
     font-weight: 700;
@@ -2067,7 +2067,7 @@
     /* One scroller only: Lyrics.svelte owns the scroll (it follows the active
        line); the view reserves the home indicator under it. */
     overflow: hidden;
-    padding: 0 18px calc(24px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+    padding: 0 10px calc(24px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
     color: var(--tx);
   }
   .lyrics-h {

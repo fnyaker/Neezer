@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.lan
 
+import fr.neezer.mobile.designsystem.nzCount
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -86,9 +87,7 @@ fun peerDetailText(peer: LanPeerFfi): String {
     val tracks = peer.tracks.toInt()
     val sets = peer.sets.toInt()
     if (tracks == 0 && sets == 0) return "rien de partagé pour l'instant"
-    val tracksPart = if (tracks == 1) "1 titre" else "$tracks titres"
-    val setsPart = if (sets == 1) "1 liste" else "$sets listes"
-    return "$tracksPart · $setsPart"
+    return "${nzCount(tracks, "titre")} · ${nzCount(sets, "liste")}"
 }
 
 /** A quality rung, from the server's own spelling ("OPUS_128"). */
@@ -148,8 +147,7 @@ fun setKindText(kind: String): String = when (kind) {
 
 /** « 40 titres · 12 sur cet appareil », or « complet sur PC » when it is named. */
 fun setDetailText(tracks: Int, local: Int, complete: Boolean, peer: String = ""): String {
-    val total = if (tracks == 1) "1 titre" else "$tracks titres"
-    val parts = mutableListOf(total)
+    val parts = mutableListOf(nzCount(tracks, "titre"))
     if (local > 0) parts += "$local sur cet appareil"
     // A row already sits under its peer's header: naming it again only costs the
     // line its last words (measured at 360 dp).

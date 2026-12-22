@@ -16,6 +16,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import fr.neezer.mobile.designsystem.nzCount
 import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
 import kotlin.math.max
@@ -75,12 +76,10 @@ class CarPlaylistsView @JvmOverloads constructor(
                 favorites -> when {
                     count < 0 -> "tes titres aimés"
                     count == 0 -> "aucun titre aimé"
-                    count == 1 -> "1 titre aimé"
-                    else -> "$count titres aimés"
+                    else -> nzCount(count, "titre aimé", "titres aimés")
                 }
                 count <= 0 -> "playlist"
-                count == 1 -> "1 titre"
-                else -> "$count titres"
+                else -> nzCount(count, "titre")
             }
 
         val coverSeed: String get() = if (favorites) FAVORITES_SEED else id

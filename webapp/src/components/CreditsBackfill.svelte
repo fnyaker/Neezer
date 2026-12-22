@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount } from "svelte";
   import { api, failureCause } from "../lib/api.js";
+  import { counted } from "../lib/format.js";
   import { pollJob } from "../lib/jobpoll.js";
   import { toasts } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
@@ -90,7 +91,7 @@
       Tout recommencer
     </label>
     <span class="muted small said">
-      {#if job?.tracks}{job.tracks} titre{job.tracks > 1 ? "s" : ""} avec crédits{/if}
+      {#if job?.tracks}{counted(job.tracks, "titre")} avec crédits{/if}
     </span>
   {/if}
 </div>

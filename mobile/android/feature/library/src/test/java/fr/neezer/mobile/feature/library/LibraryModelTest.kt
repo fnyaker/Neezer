@@ -1725,7 +1725,7 @@ class LibraryModelTest {
 
         assertEquals(listOf(2_000, 2_000, 500), service.archived.map { it.size })
         assertEquals(service.archiveRefs, service.archived.flatten())
-        assertEquals("Téléchargement de 4500 titres lancé", harness.toasts.last())
+        assertEquals("Téléchargement de 4\u202F500 titres lancé", harness.toasts.last())
         assertFalse(harness.state.archiving)
     }
 

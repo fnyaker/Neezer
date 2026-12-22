@@ -3,6 +3,8 @@
   // library's tracks. Reached from a name in a track's credits when the library
   // holds no artist page for it (a songwriter, a producer); an artist the
   // library knows has the same list under the "Crédits" tab of its page.
+  import FactLine from "../components/FactLine.svelte";
+  import { counted } from "../lib/format.js";
   import GradientHeader from "../components/GradientHeader.svelte";
   import Icon from "../components/Icon.svelte";
   import PersonCredits from "../components/PersonCredits.svelte";
@@ -38,11 +40,8 @@
   <GradientHeader>
     <div class="art" aria-hidden="true"><Icon name="users" size={64} /></div>
     <div class="meta">
-      <span class="kind">Crédits</span>
+      <FactLine facts={["Crédits", count && counted(count, "titre")]} />
       <h1>{shown}</h1>
-      {#if count}
-        <span class="muted">{count} titre{count > 1 ? "s" : ""} de la bibliothèque</span>
-      {/if}
     </div>
   </GradientHeader>
   <PersonCredits {name} on:loaded={loaded} />
@@ -65,12 +64,6 @@
     flex-direction: column;
     gap: 8px;
     min-width: 0;
-  }
-  .kind {
-    font-size: 0.8rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
   }
   h1 {
     margin: 0;

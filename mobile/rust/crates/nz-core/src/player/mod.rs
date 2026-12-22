@@ -5278,8 +5278,8 @@ impl Player {
     /// `shufflePlay`, the only two that call `filterQueue`) keeps only the titles
     /// this device can play: a download, or a file of the play cache. Queuing the
     /// others only stalls and skips through them. Nothing left: « Aucun titre
-    /// disponible hors-ligne » and the queue is left as it was; some dropped:
-    /// « Hors-ligne : lecture des N titre(s) disponibles ». The tapped title
+    /// disponible hors ligne » and the queue is left as it was; some dropped:
+    /// « Hors ligne : lecture des N titres disponibles ». The tapped title
     /// keeps its place when it survives, else the first one plays (the web's
     /// `indexOf < 0 → 0`).
     ///
@@ -5342,13 +5342,16 @@ impl Player {
         let tapped = start.and_then(|at| tracks.get(at as usize).cloned());
         let kept: Vec<TrackRef> = tracks.into_iter().filter(|t| playable_here(t)).collect();
         if kept.is_empty() {
-            return Err("Aucun titre disponible hors-ligne".to_owned());
+            return Err("Aucun titre disponible hors ligne".to_owned());
         }
         if kept.len() < total {
-            self.publish_fault(format!(
-                "Hors-ligne : lecture des {} titre(s) disponibles",
-                kept.len()
-            ));
+            self.publish_fault(match kept.len() {
+                1 => "Hors ligne : lecture du seul titre disponible".to_owned(),
+                n => format!(
+                    "Hors ligne : lecture des {} titres disponibles",
+                    crate::discovery::explorer::format_thousands(n as u32)
+                ),
+            });
         }
         if shuffle {
             return Ok(Command::ShufflePlay {

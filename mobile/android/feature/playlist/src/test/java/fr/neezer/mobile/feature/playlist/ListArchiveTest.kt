@@ -30,7 +30,7 @@ class ListArchiveTest {
         val outcome = archiveInLots(ids, send = { sent += it.toList(); lot(it.size) }, cause = { "?" })
         assertEquals(listOf(2_000, 2_000, 500), sent.map { it.size })
         assertEquals("the lots keep the list's order", ids, sent.flatten())
-        assertEquals("Téléchargement de 4500 titres lancé", outcome.text)
+        assertEquals("Téléchargement de 4\u202F500 titres lancé", outcome.text)
         assertFalse(outcome.failed)
     }
 
@@ -44,7 +44,7 @@ class ListArchiveTest {
         )
         assertEquals("the next lot would be refused too: one request", 1, sent.size)
         assertEquals(
-            "Archivage : 1200 titres en file, 3300 titres refusés (file d'archivage pleine)",
+            "Archivage : 1\u202F200 titres en file, 3\u202F300 titres refusés (file d'archivage pleine)",
             outcome.text,
         )
         assertTrue(outcome.failed)
@@ -152,7 +152,7 @@ class ListArchiveTest {
             assertFalse(model.state.value.archiving)
             assertEquals(listOf(2_000, 2_000, 500), harness.service.archived.map { it.size })
             assertEquals(PlaylistFixtures.tracks(4_500).map { it.id }, harness.service.archived.flatten())
-            assertEquals(listOf("Téléchargement de 4500 titres lancé"), harness.toasts)
+            assertEquals(listOf("Téléchargement de 4\u202F500 titres lancé"), harness.toasts)
             assertEquals("a success offers nothing to retry", null, harness.retry)
         } finally {
             harness.close()

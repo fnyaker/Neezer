@@ -8,6 +8,7 @@ import fr.neezer.mobile.bridge.heartWrite
 import fr.neezer.mobile.bridge.said
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.designsystem.nzNumber
 import fr.neezer.mobile.feature.trackactions.LastChoices
 import fr.neezer.mobile.feature.trackactions.NoLastChoices
 import kotlinx.coroutines.CancellationException
@@ -844,7 +845,7 @@ class PlaylistModel(
     }
 
     private fun addedText(count: Int): String =
-        if (count > 1) "$count titres ajoutés à la playlist" else "Titre ajouté à la playlist"
+        if (count > 1) "${nzNumber(count)} titres ajoutés à la playlist" else "Titre ajouté à la playlist"
 
     // -- the recommendations ----------------------------------------------------
 

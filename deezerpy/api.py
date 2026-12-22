@@ -4,7 +4,8 @@ from time import monotonic, sleep
 import json
 from deezerpy.errors import ItemsLimitExceededException, PermissionException, InvalidTokenException, \
 WrongParameterException, MissingParameterException, InvalidQueryException, DataException, \
-IndividualAccountChangedNotAllowedException, APIError, DeezerUnavailable
+IndividualAccountChangedNotAllowedException, APIError, DeezerUnavailable, QuotaExceeded
+from deezerpy._memo import Memo
 from deezerpy._throttle import limiter
 
 # Wall-clock budget for ONE logical call, retries and back-offs included. The
@@ -17,6 +18,10 @@ from deezerpy._throttle import limiter
 NET_BUDGET = 20.0
 NET_RETRY_DELAY = 1.5
 QUOTA_RETRY_DELAY = 5.0
+# Seconds an answer of the catalogue stands for the same question (_memo.py).
+# A playlist is edited by its owner while we look: shorter.
+MEMO_TTL = 60.0
+MEMO_TTL_PLAYLIST = 20.0
 
 class SearchOrder():
     """Possible values for order parameter in search"""
@@ -37,8 +42,16 @@ class API:
         self.http_headers = headers
         self.session = session
         self.access_token = None
+        self.memo = Memo()
 
-    def api_call(self, method, args=None, _net_retries=2, _quota_retries=4):
+    def api_call(self, method, args=None):
+        if self.access_token or method.startswith("user"):
+            return self._api_call(method, args)  # somebody's own data: always asked
+        ttl = MEMO_TTL_PLAYLIST if method.startswith("playlist") else MEMO_TTL
+        key = method + " " + json.dumps(args or {}, sort_keys=True, default=str)
+        return self.memo.read(key, ttl, lambda: self._api_call(method, args))
+
+    def _api_call(self, method, args=None, _net_retries=2, _quota_retries=4):
         if args is None:
             args = {}
         if self.access_token: args['access_token'] = self.access_token
@@ -79,7 +92,7 @@ class API:
                     and result_json['error']['code'] in [4, 700]:
                 # Quota limit exceeded: back off and retry, but bounded.
                 if _quota_retries <= 0 or monotonic() + QUOTA_RETRY_DELAY >= deadline:
-                    raise APIError(json.dumps(result_json['error']))
+                    raise QuotaExceeded(json.dumps(result_json['error']))
                 _quota_retries -= 1
                 sleep(QUOTA_RETRY_DELAY)
                 continue

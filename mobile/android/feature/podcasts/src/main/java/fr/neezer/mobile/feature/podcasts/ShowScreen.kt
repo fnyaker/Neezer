@@ -43,6 +43,8 @@ import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.bridge.pollBeat
+import fr.neezer.mobile.designsystem.NzFacts
+import fr.neezer.mobile.designsystem.nzHold
 import fr.neezer.mobile.feature.playlist.ExportTarget
 import fr.neezer.mobile.feature.playlist.rememberStandaloneExport
 import fr.neezer.mobile.feature.trackactions.TrackActions
@@ -472,22 +474,19 @@ private fun ShowBody(
                 ),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
             ) {
+                val more = actions.export != null || actions.askUnsubscribe != null || isAdmin
+                val held = nzHold(onMore.takeIf { more })
                 // `GradientHeader` on a phone: the sleeve beside the words, as the
                 // album's and the playlist's bands.
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CoverImage(url = show.cover, sizeDp = 96.dp, seed = show.id)
+                    CoverImage(url = show.cover, sizeDp = 96.dp, seed = show.id, modifier = held)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-                        Text(
-                            text = if (show.local) "PODCAST · LOCAL" else "PODCAST",
-                            style = Sillon.type.labelSmall.copy(
-                                fontSize = 12.8.sp,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
-                                letterSpacing = 0.06.em,
-                            ),
-                            color = colors.tx,
+                        NzFacts(
+                            listOfNotNull("Podcast", "Local".takeIf { show.local }, PodcastsCopy.episodeCount(state.loaded))
+                                .joinToString(" · "),
                         )
                         Text(
                             text = show.title,
@@ -495,12 +494,7 @@ private fun ShowBody(
                             color = colors.tx,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { heading() },
-                        )
-                        Text(
-                            text = PodcastsCopy.episodeCount(state.loaded),
-                            style = Sillon.type.bodySmall,
-                            color = colors.dim,
+                            modifier = held.semantics { heading() },
                         )
                     }
                 }
@@ -514,7 +508,6 @@ private fun ShowBody(
                         color = colors.dim,
                     )
                 }
-                val more = actions.export != null || actions.askUnsubscribe != null || isAdmin
                 NzActionLine(
                     modifier = Modifier.padding(top = NzSpacing.xs),
                     play = {

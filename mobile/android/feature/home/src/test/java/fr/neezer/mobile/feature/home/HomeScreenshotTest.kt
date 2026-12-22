@@ -13,12 +13,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import fr.neezer.mobile.bridge.ScreenState
@@ -92,6 +94,19 @@ class HomeGoldenTest {
     @Test
     @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 2f)
     fun heroAndShelvesAt360At200Percent() = shot(360, 2f)
+
+    /** Large text on a small phone keeps what is NEW beside the title, two digits included. */
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 1.3f)
+    fun sixtyNewReleasesAreSaidAt130Percent() {
+        val home = HomeFixtures.home()
+        render(
+            defaultState().copy(screen = ScreenState.Ready(home.copy(releases = home.releases!!.copy(count = 4_209u, unseen = 60u)))),
+            1.3f,
+        )
+        rule.composeRule.onNodeWithText("60").performScrollTo().assertIsDisplayed()
+        rule.capture("home-nouveautes-60-360dp-f1.3.png")
+    }
 
     private fun shot(width: Int, scale: Float) {
         render(defaultState(), scale)

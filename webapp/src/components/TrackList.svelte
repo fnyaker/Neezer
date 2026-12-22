@@ -251,35 +251,15 @@
   .heads .h-q {
     text-align: center;
   }
+  /* One column left has nothing to tell apart: « Titre » alone over a phone's
+     titles was a row saying what the page is. */
   @media (max-width: 640px) {
-    .heads,
-    .heads.noalbum {
-      grid-template-columns: var(--track-play-col) minmax(0, 1fr) var(--track-acts-col);
-      gap: 8px;
-    }
-    .heads.over,
-    .heads.over.noalbum {
-      grid-template-columns: minmax(0, 1fr) var(--track-acts-col);
-    }
-    .h-alb,
-    .h-q,
-    .h-dur {
+    .heads {
       display: none;
     }
   }
   @container tracklist (max-width: 520px) {
-    .heads,
-    .heads.noalbum {
-      grid-template-columns: var(--track-play-col) minmax(0, 1fr) var(--track-acts-col);
-      gap: 8px;
-    }
-    .heads.over,
-    .heads.over.noalbum {
-      grid-template-columns: minmax(0, 1fr) var(--track-acts-col);
-    }
-    .h-alb,
-    .h-q,
-    .h-dur {
+    .heads {
       display: none;
     }
   }

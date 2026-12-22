@@ -2,7 +2,6 @@ package fr.neezer.mobile.feature.entity
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.text.font.FontWeight
@@ -26,9 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -38,6 +35,7 @@ import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzActionLine
+import fr.neezer.mobile.designsystem.NzFacts
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMoreRow
@@ -47,6 +45,7 @@ import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.nzHold
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberNzListPlace
 import fr.neezer.mobile.designsystem.rememberPaneEnter
@@ -256,24 +255,6 @@ fun AlbumScreen(
 /** What a reader hears on the sleeve and the title: a long press opens the album's menu. */
 internal const val ALBUM_MENU_LABEL = "Options de l'album"
 
-/**
- * A long press, and nothing on a plain tap: the sleeve and the title stay still
- * under a finger that only scrolls, and TalkBack offers the same menu as an action.
- */
-private fun albumLongPress(menu: (() -> Unit)?): Modifier =
-    if (menu == null) {
-        Modifier
-    } else {
-        Modifier
-            .pointerInput(menu) { detectTapGestures(onLongPress = { menu() }) }
-            .semantics {
-                onLongClick(label = ALBUM_MENU_LABEL) {
-                    menu()
-                    true
-                }
-            }
-    }
-
 /** The band (sleeve, facts, title, the artist link), then the actions under it. */
 @Composable
 private fun AlbumBand(
@@ -291,20 +272,17 @@ private fun AlbumBand(
             .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.l),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
-        // The facts span the whole band: beside a 96 dp sleeve they wrapped after
-        // the last separator at 360 dp (« … 12 titres · / 37:06 »), which read as
-        // a broken line rather than as one fact.
-        FactsLine(state.facts)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
         ) {
-            val held = albumLongPress(actions.menu)
+            val held = nzHold(actions.menu, ALBUM_MENU_LABEL)
             CoverImage(url = page.cover, sizeDp = 96.dp, seed = page.id, modifier = held)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
             ) {
+                NzFacts(state.facts)
                 Text(
                     text = page.title,
                     style = Sillon.type.displaySmall,

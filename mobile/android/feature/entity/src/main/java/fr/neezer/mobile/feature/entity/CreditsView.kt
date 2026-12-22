@@ -38,6 +38,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.nzCount
 import uniffi.nz_ffi.TrackRow
 
 /**
@@ -112,7 +113,7 @@ fun TrackCreditsView(
                                                         "${person.name}, ouvrir sa fiche"
                                                     } else {
                                                         "${person.name}, crédité sur " +
-                                                            "${person.credited} titres"
+                                                            nzCount(person.credited ?: 0, "titre")
                                                     }
                                             }
                                             .padding(vertical = NzSpacing.s)

@@ -596,6 +596,7 @@
   $: counts = [
     favorites === null ? null : counted(favorites.length, "titre", "titres"),
     artists === null ? null : counted(artists.length, "artiste", "artistes"),
+    albums === null ? null : counted(albums.length, "album"),
     myPlaylists === null ? null : counted(myPlaylists.length, "playlist", "playlists"),
   ]
     .filter(Boolean)
@@ -842,7 +843,9 @@
         sortName="Trier les artistes"
       />
       <span class="spacer"></span>
-      <span class="count">{artists.length} artiste{artists.length > 1 ? "s" : ""}</span>
+      {#if arQuery.trim() && shownArtists.length}
+        <span class="count" in:fadeIn>{counted(shownArtists.length, "artiste")}</span>
+      {/if}
     </div>
     {#if !shownArtists.length}
       <p class="muted hint">Aucun artiste ne correspond à « {arQuery} ».</p>
@@ -873,7 +876,9 @@
         <input use:filterField={{ clear: true }} placeholder="Rechercher un album…" bind:value={alQuery} aria-label="Rechercher un album" />
       </label>
       <span class="spacer"></span>
-      <span class="count">{albums.length} album{albums.length > 1 ? "s" : ""}</span>
+      {#if alQuery.trim() && shownAlbums.length}
+        <span class="count" in:fadeIn>{counted(shownAlbums.length, "album")}</span>
+      {/if}
     </div>
     {#if !shownAlbums.length}
       <p class="muted hint">Aucun album ne correspond à « {alQuery} ».</p>

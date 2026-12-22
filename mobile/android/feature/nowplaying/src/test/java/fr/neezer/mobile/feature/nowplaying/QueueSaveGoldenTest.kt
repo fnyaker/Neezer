@@ -64,7 +64,7 @@ class QueueSaveGoldenTest {
         val c = rule.composeRule
         c.waitForIdle()
         c.onNodeWithText("Enregistrer la file en playlist").assertExists()
-        c.onNodeWithText("4000 titres dans la file").assertExists()
+        c.onNodeWithText("4\u202F000 titres dans la file").assertExists()
         c.onNodeWithText("Créer").assertExists()
         assertEquals("no track line in the queue mode", 0, c.onAllNodesWithText("Titre 1 · Artiste 1").fetchSemanticsNodes().size)
         rule.capture("nowplaying-file-enregistrer-360dp-f1.0.png")

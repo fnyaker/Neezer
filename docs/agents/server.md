@@ -140,6 +140,20 @@ unreachable, and the parts that do need Deezer must fail *fast* and *without a v
   short-lived cache (positive *and* negative, so the next caller never re-pays a timeout), and a
   bounded set of **daemon** lookup threads — a `ThreadPoolExecutor` would be joined at interpreter
   exit and one wedged name would hang the shutdown of the worker being recycled because of it.
+- **Every request to Deezer is counted, and each action has a budget** (`tests/test_deezer_requests.py`
+  on `tests/deezer_wire.py`, a fake Deezer behind the real `deezerpy`; `NS_DEEZER_TABLE=1` prints the
+  measures). A change that adds a call fails it: raise a budget only with the reason here. What holds them:
+  - a catalogue answer serves the same question for 60 s (20 s for a playlist or a show, which somebody
+    may be editing) and concurrent identical reads share one request (`deezerpy/_memo.py`): only answers,
+    never a failure; never the session, the account or a track's own record; a caller never waits on a
+    lane less urgent than its own. Page reopened: 2 calls, now 0; search retyped (3 pauses, 2 returns):
+    25, now 15;
+  - `fetch_cover` keeps the last 12 sleeves 10 min: each track embeds the same 1000 px picture
+    (a 12-title album: 12 downloads, now 1);
+  - `ensure_archived` waits for a live first play of the same title instead of downloading the FLAC again;
+  - **a public API still over quota after its retries is Deezer NOT answering** (`QuotaExceeded`): the
+    releases watch took it as an answer and went on (30 artists: 300 calls, now 5) and marked them checked;
+  - the health probe is one for everybody asking at once (8 tabs: 8 sign-ins, now 1).
 - The `/api` blueprint has a catch-all error handler: an unforeseen failure becomes a JSON 500 with
   the traceback in the log, never an HTML page the SPA can't parse.
 - **Reaching Deezer again is the SERVER's job, never the client's.** A page only Deezer has, asked
@@ -1072,7 +1086,10 @@ Tests: `tests/test_search_affinity.py` (fails on the plain order).
   -> Compte; the shared play-count fallback is the admin's only), plus close artists of favourites; compilations
   are dropped and a single later released on an album under the same title shows once. Writes are portable
   upserts — PostgreSQL has no REPLACE, which is what the "Nouveautés" error was. `releases.py` wakes every 15 min,
-  asks only the artists due, one request a second, stopping at the first outage (never a verdict). The tables are
+  asks only the artists due: ONE round for the whole server, each artist once however many people follow it, at 4 h
+  by default (`due_before`: releases come out at midnight), for the accounts used within 30 days (`active_users`; an
+  absent one keeps its rows and is served at the first tick after it returns). Every 6 h for everybody was 1,040
+  calls a day with 5 accounts, a night's round is 260. One request a second, stopping at the first outage (never a verdict). The tables are
   keyed by the PROVIDER's ref (`artist_watch`, `artist_release`, `artist_link`, `artist_top`); catalogue
   suggestions are never downloaded to be proposed.
 

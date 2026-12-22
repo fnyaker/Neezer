@@ -21,6 +21,7 @@ import socket
 import threading
 import time
 import weakref
+from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -413,6 +414,16 @@ def looks_like_a_page(head: bytes) -> bool:
     return head.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] in (b"<", b"{")
 
 
+class _CoverFlight:
+    """One picture being fetched, and what it gave."""
+
+    __slots__ = ("done", "data")
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.data = None
+
+
 class DeezerProvider:
     def __init__(self, arl: str, archive_dir: str, default_quality: str = "FLAC"):
         self.arl = arl
@@ -454,6 +465,12 @@ class DeezerProvider:
         # A few seconds' memory of ``song.getData`` (see get_track_info).
         self._info_memo: dict[str, tuple] = {}
         self._info_memo_lock = threading.Lock()
+        # Pictures just fetched, and who is fetching which (see fetch_cover).
+        self._covers: "OrderedDict[tuple, tuple]" = OrderedDict()
+        self._covers_lock = threading.Lock()
+        self._cover_flights: dict[tuple, _CoverFlight] = {}
+        # One health probe at a time (see check_login).
+        self._check_lock = threading.Lock()
 
     @classmethod
     def from_config(cls, cfg: dict) -> "DeezerProvider | None":
@@ -603,10 +620,24 @@ class DeezerProvider:
         ``"network"``. Never raises: this is what the UI polls, and a status
         endpoint that throws is worse than useless.
         """
-        fresh = time.monotonic() - self._last_check < self._CHECK_TTL
-        if not force and self._dz is not None and fresh:
-            return {"ok": True, "reason": None, "detail": None,
-                    "account": self._dz.current_user.get("name")}
+        held = self._held_verdict() if not force else None
+        if held is not None:
+            return held
+        # One probe for everybody asking at once: every open page polls this,
+        # and after a server error they all do in the same second. Whoever
+        # waited here finds the verdict the first one just brought back.
+        with self._check_lock:
+            held = self._held_verdict() if not force else None
+            return held if held is not None else self._check_login(force)
+
+    def _held_verdict(self) -> "dict | None":
+        dz = self._dz
+        if dz is None or time.monotonic() - self._last_check >= self._CHECK_TTL:
+            return None
+        return {"ok": True, "reason": None, "detail": None,
+                "account": dz.current_user.get("name")}
+
+    def _check_login(self, force: bool) -> dict:
         if force:
             # An explicit "check now" from the admin: wipe every reason we might
             # have to answer from memory — the backoff, and the breaker's verdict
@@ -1143,10 +1174,48 @@ class DeezerProvider:
                 pass
             raise
 
+    # A picture is named by its own hash, so it never goes stale. Kept only long
+    # enough for the album being archived: every track embeds the same 1000 px
+    # sleeve, and each of the 12 used to download it again.
+    _COVER_TTL = 600.0
+    _COVER_MAX = 12
+
     def fetch_cover(self, md5_image: str, size: int = 1000) -> bytes | None:
-        # Album covers come straight from the image CDN (not rate-limited).
+        """An album's art from the image CDN (not rate-limited), or None.
+
+        Asked for by several threads at once (four download workers on one
+        album, two phones on one shelf), it is fetched once. A failure is shared
+        by those who were waiting on it and never remembered.
+        """
         if not md5_image:
             return None
+        key = (str(md5_image), int(size))
+        now = time.monotonic()
+        with self._covers_lock:
+            hit = self._covers.get(key)
+            if hit is not None and hit[0] > now:
+                self._covers.move_to_end(key)
+                return hit[1]
+            flight = self._cover_flights.get(key)
+            mine = flight is None
+            if mine:
+                flight = self._cover_flights[key] = _CoverFlight()
+        if not mine:
+            flight.done.wait(30.0)
+            return flight.data
+        try:
+            flight.data = self._download_cover(md5_image, size)
+            return flight.data
+        finally:
+            with self._covers_lock:
+                del self._cover_flights[key]
+                if flight.data:
+                    self._covers[key] = (now + self._COVER_TTL, flight.data)
+                    while len(self._covers) > self._COVER_MAX:
+                        self._covers.popitem(last=False)
+            flight.done.set()
+
+    def _download_cover(self, md5_image: str, size: int) -> bytes | None:
         try:
             resp = self.dz.session.get(
                 COVER_URL.format(md5=md5_image, w=size),

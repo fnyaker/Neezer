@@ -378,7 +378,7 @@ class ReleasesTestCase(_Library):
         self.fake.calls.clear()
         self.run_job()
         self.assertEqual(sum(self.fake.calls.values()), 0)  # nothing is due yet
-        ArtistWatch.update(checked=dbmod.now() - datetime.timedelta(hours=7)).execute()
+        ArtistWatch.update(checked=dbmod.now() - datetime.timedelta(hours=25)).execute()
         self.run_job()
         self.assertEqual(dict(self.fake.calls), {"artist_releases": 3})
 

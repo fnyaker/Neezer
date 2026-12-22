@@ -29,7 +29,7 @@
   } from "../lib/actions.js";
   import Icon from "./Icon.svelte";
   import Cover from "./Cover.svelte";
-  import { isLocalId, artistLine } from "../lib/format.js";
+  import { counted, isLocalId, artistLine } from "../lib/format.js";
 
   let q = ""; // playlist filter
   let name = ""; // create form
@@ -151,10 +151,7 @@
     return `Ma playlist ${n}`;
   }
 
-  function countOf(p) {
-    const n = p.nb_tracks || 0;
-    return `${n} titre${n > 1 ? "s" : ""}`;
-  }
+  const countOf = (p) => counted(p.nb_tracks || 0, "titre");
 
   // A shared playlist says whose it is, so the target is never ambiguous.
   function subtitleOf(p) {
@@ -281,7 +278,7 @@
       </header>
 
       {#if mode === "queue"}
-        <p class="queuecount mono">{queueRefs.length} titre{queueRefs.length > 1 ? "s" : ""} dans la file</p>
+        <p class="queuecount mono">{counted(queueRefs.length, "titre")} dans la file</p>
       {/if}
 
       {#if mode === "track" && !creating}

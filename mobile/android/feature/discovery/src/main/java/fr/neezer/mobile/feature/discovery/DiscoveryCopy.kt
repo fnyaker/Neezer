@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.discovery
 
+import fr.neezer.mobile.designsystem.nzCount
 import java.text.Normalizer
 
 /**
@@ -56,7 +57,7 @@ fun discDuration(seconds: Long): String {
 }
 
 /** "12 titres" / "1 titre" for the shelf's own facts. */
-fun discTracks(count: Int): String = "$count titre${if (count > 1) "s" else ""}"
+fun discTracks(count: Int): String = nzCount(count, "titre")
 
 /** "3 sorties" / "1 sortie". */
-fun discReleases(count: Int): String = "$count sortie${if (count > 1) "s" else ""}"
+fun discReleases(count: Int): String = nzCount(count, "sortie")

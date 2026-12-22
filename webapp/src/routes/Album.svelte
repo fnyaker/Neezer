@@ -8,6 +8,7 @@
   import { toggleEntityFavorite, entityHeart, entityMeta, downloadTracks } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu } from "../lib/trackmenu.js";
   import { counted, span } from "../lib/format.js";
+  import FactLine from "../components/FactLine.svelte";
   import Cover from "../components/Cover.svelte";
   import TrackList from "../components/TrackList.svelte";
   import Skeleton from "../components/Skeleton.svelte";
@@ -114,13 +115,11 @@
   $: facts = data?.album
     ? [
         "Album",
-        data.album.year,
+        data.album.year && String(data.album.year),
         counted(data.tracks.length, "titre"),
         span(total),
       ]
-        .filter(Boolean)
-        .join(" · ")
-    : "";
+    : [];
 </script>
 
 {#if loading}
@@ -135,7 +134,7 @@
     <header class="banner gh" data-hold on:contextmenu={bandMenu}>
       <div class="art"><Cover src={data.album.cover} alt={data.album.title} kind="album" eager /></div>
       <div class="meta">
-        <span class="kind">{facts}</span>
+        <FactLine {facts} />
         <h1>{data.album.title}</h1>
         <button class="artist" on:click={() => entityRef(data.album.artist) && push("/artist/" + entityRef(data.album.artist))}>
           {data.album.artist?.name}
@@ -199,12 +198,6 @@
     gap: 10px;
     min-width: 0;
   }
-  .kind {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    letter-spacing: 0.04em;
-    color: var(--dim);
-  }
   h1 {
     margin: 0;
     font-family: var(--font-display);
@@ -254,9 +247,6 @@
     }
     .meta {
       gap: 6px;
-    }
-    .kind {
-      line-height: 1.5;
     }
     .artist {
       font-size: 15px;

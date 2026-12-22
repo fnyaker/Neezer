@@ -8,6 +8,7 @@
   import { get } from "svelte/store";
   import { player, currentId, playing, isAdmin, toasts, seekTo, openExport, openTranscriptExport, immersiveOpen, downloads } from "../lib/stores.js";
   import { podcastProgress, setResumePoint, whereToStart } from "../lib/podcastProgress.js";
+  import FactLine from "../components/FactLine.svelte";
   import CollectionActions from "../components/CollectionActions.svelte";
   import ShowSettings from "../components/ShowSettings.svelte";
   import { episodeMarkers, loadShowMarkers, removeMarker } from "../lib/markers.js";
@@ -481,6 +482,33 @@
   // The admin's settings live behind « … »: what stays in the page is one line,
   // and only while something is on.
   $: admin = $isAdmin && CAN_ADMIN;
+  let actions;
+  // Three lines, and the rest under a tap (the phone app's own gesture).
+  // A short one has nothing to unfold: plain text, never announced as a button.
+  let descOpen = false;
+  let descLong = false;
+  $: (id, (descOpen = descLong = false));
+  function measured(el) {
+    const look = () => { if (!descOpen) descLong = el.scrollHeight > el.clientHeight + 1; };
+    const sizes = new ResizeObserver(look);
+    sizes.observe(el);
+    return { destroy: () => sizes.disconnect() };
+  }
+  async function unfold(e) {
+    const el = e.currentTarget;
+    const from = el.clientHeight;
+    descOpen = !descOpen;
+    await tick();
+    animate(el, [{ height: `${from}px` }, { height: `${el.clientHeight}px` }], { duration: DUR.base, easing: EASE_CSS.standard });
+  }
+  $: facts = data
+    ? [
+        "Podcast",
+        data.local && "Local",
+        counted(showEpisodeCount(data, episodes.length), "épisode"),
+        data.local && counted(data.archived_count, "archivé"),
+      ]
+    : [];
   $: status = !admin || !data
     ? ""
     : [
@@ -779,23 +807,24 @@
   <LoadFailed error={loadError} notFound="Podcast introuvable." on:retry={() => load(id)} />
 {:else}
   <div in:fadeIn>
-    <GradientHeader>
+    <GradientHeader onmenu={(e) => actions?.bandMenu(e)}>
       <div class="art"><Cover src={data.cover} alt={data.title} kind="podcast" fallbackId={data.id} eager /></div>
       <div class="meta">
-        <span class="kind">Podcast{#if data.local} · Local{/if}</span>
+        <FactLine {facts} />
         <h1>{data.title}</h1>
-        <div class="sub muted">
-          {showEpisodeCount(data, episodes.length)} épisode{showEpisodeCount(data, episodes.length) > 1 ? "s" : ""}
-          {#if data.local}
-            · {data.archived_count} archivé{data.archived_count > 1 ? "s" : ""} sur le serveur
+        {#if data.description}
+          {#if descLong}
+            <button class="desc" class:open={descOpen} aria-expanded={descOpen} use:measured on:click={unfold}>{data.description}</button>
+          {:else}
+            <p class="desc" use:measured>{data.description}</p>
           {/if}
-        </div>
-        {#if data.description}<p class="desc">{data.description}</p>{/if}
+        {/if}
       </div>
     </GradientHeader>
 
     <div class="acts">
       <CollectionActions
+        bind:this={actions}
         play={{ context: { kind: "podcast", id }, action: () => playFrom(start.index), label: start.resumes ? "Reprendre" : "Lire", disabled: !episodes.length }}
         download={{ state: dl, action: downloadAll, name: "Tout télécharger", label: "Tout télécharger", done: "Téléchargé", title: "Télécharger tous les épisodes sur cet appareil", disabled: !episodes.length }}
         extras={[
@@ -1162,6 +1191,8 @@
     color: var(--accent-2);
   }
   .art {
+    /* It stays where it is while the description unfolds beside it. */
+    align-self: flex-start;
     width: 200px;
     flex: none;
     box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
@@ -1174,12 +1205,6 @@
     gap: 8px;
     min-width: 0;
   }
-  .kind {
-    font-size: 0.8rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
   h1 {
     margin: 0;
     font-weight: 800;
@@ -1190,6 +1215,13 @@
     overflow-wrap: anywhere;
   }
   .desc {
+    margin: 2px 0 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+    white-space: pre-line;
     color: var(--text-dim);
     font-size: 0.9rem;
     max-width: 60ch;
@@ -1197,6 +1229,9 @@
     -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+  .desc.open {
+    -webkit-line-clamp: none;
   }
   .episodes {
     list-style: none;

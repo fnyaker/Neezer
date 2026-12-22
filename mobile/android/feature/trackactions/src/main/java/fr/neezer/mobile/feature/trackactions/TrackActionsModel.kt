@@ -5,6 +5,7 @@ import fr.neezer.mobile.bridge.NzLikes
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.designsystem.nzCount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -534,7 +535,7 @@ class TrackActionsModel(
                 if (quiet) {
                     // The undo: nothing to say.
                 } else if (hint != null) {
-                    toast("${hint.count} titres de ${hint.name} que tu n'aimes pas", "Ne plus le recommander") {
+                    toast("${nzCount(hint.count, "titre")} de ${hint.name} que tu n'aimes pas", "Ne plus le recommander") {
                         artists.set(hint.id, hint.name, on = true)
                     }
                 } else if (on) {
@@ -718,7 +719,7 @@ class TrackActionsModel(
         writes.launch {
             try {
                 withContext(io) { service.createPlaylist(name, keys) }
-                val count = "${keys.size} titre" + if (keys.size > 1) "s" else ""
+                val count = nzCount(keys.size, "titre")
                 toast("File enregistrée dans « $name » · $count", null, null)
                 close()
             } catch (e: CancellationException) {

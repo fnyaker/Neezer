@@ -15,7 +15,7 @@
   // with the track page.
   import { onDestroy, onMount, tick } from "svelte";
   import { api } from "../lib/api.js";
-  import { duration as fmtDuration } from "../lib/format.js";
+  import { counted, duration as fmtDuration } from "../lib/format.js";
   import Icon from "../components/Icon.svelte";
   import Cover from "../components/Cover.svelte";
   import { fadeIn } from "../lib/motion.js";
@@ -86,7 +86,7 @@
   $: currentTitle = current ? current.title : "";
   $: currentArtist = current ? current.display_artist || current.artist?.name || "" : "";
   $: canDownload = !!data?.download;
-  $: nbLabel = data ? `${data.playlist.nb_tracks} titre${data.playlist.nb_tracks > 1 ? "s" : ""}` : "";
+  $: nbLabel = data ? counted(data.playlist.nb_tracks, "titre") : "";
   $: totalLabel = data ? listLength(data.tracks) : "";
   $: volPct = Math.round((muted ? 0 : volume) * 100);
   $: if (data?.playlist?.cover) readGround(data.playlist.cover);

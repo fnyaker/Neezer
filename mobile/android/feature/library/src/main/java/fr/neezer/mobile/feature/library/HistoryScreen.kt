@@ -60,6 +60,7 @@ import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.nzNumber
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.nzSideScroll
 import fr.neezer.mobile.designsystem.rememberPaneEnter
@@ -334,30 +335,24 @@ private fun SummaryCard(
                 color = colors.tx,
                 modifier = Modifier.semantics { heading() },
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(text = "TON ÉCOUTE", style = Sillon.type.labelMono, color = colors.dim)
-                NzButton(
-                    text = "Mon récap",
-                    onClick = actions.openRecap,
-                    kind = NzButtonKind.Secondary,
-                )
-            }
+            NzButton(
+                text = "Mon récap",
+                onClick = actions.openRecap,
+                kind = NzButtonKind.Secondary,
+            )
         }
         val largeText = LocalDensity.current.fontScale >= LARGE_TEXT_SCALE
         if (largeText) {
             Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-                Stat("${summary.listens}", if (summary.listens > 1u) "écoutes" else "écoute", Modifier.fillMaxWidth())
-                Stat("${summary.skips}", if (summary.skips > 1u) "sauts" else "saut", Modifier.fillMaxWidth())
-                Stat("${summary.minutes}", if (summary.minutes > 1u) "minutes" else "minute", Modifier.fillMaxWidth())
+                Stat(nzNumber(summary.listens.toLong()), if (summary.listens > 1u) "écoutes" else "écoute", Modifier.fillMaxWidth())
+                Stat(nzNumber(summary.skips.toLong()), if (summary.skips > 1u) "sauts" else "saut", Modifier.fillMaxWidth())
+                Stat(nzNumber(summary.minutes.toLong()), if (summary.minutes > 1u) "minutes" else "minute", Modifier.fillMaxWidth())
             }
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Stat("${summary.listens}", if (summary.listens > 1u) "écoutes" else "écoute", Modifier.weight(1f))
-                Stat("${summary.skips}", if (summary.skips > 1u) "sauts" else "saut", Modifier.weight(1f))
-                Stat("${summary.minutes}", if (summary.minutes > 1u) "minutes" else "minute", Modifier.weight(1f))
+                Stat(nzNumber(summary.listens.toLong()), if (summary.listens > 1u) "écoutes" else "écoute", Modifier.weight(1f))
+                Stat(nzNumber(summary.skips.toLong()), if (summary.skips > 1u) "sauts" else "saut", Modifier.weight(1f))
+                Stat(nzNumber(summary.minutes.toLong()), if (summary.minutes > 1u) "minutes" else "minute", Modifier.weight(1f))
             }
         }
         if (summary.topArtists.isNotEmpty()) {

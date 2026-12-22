@@ -25,7 +25,7 @@
   import { online } from "../lib/net.js";
   import { signOut, failureCause } from "../lib/api.js";
   import { userPlaylists, playlistsError, runDeezerSync, deleteFolder, flushPlaylistFolderOrders, isSharedPlaylist } from "../lib/actions.js";
-  import { counted, isLocalId } from "../lib/format.js";
+  import { counted, formatCount, isLocalId } from "../lib/format.js";
   import { grooveTint } from "../lib/sillon.js";
   import { groupPlaylists } from "../lib/playlistfolders.js";
   // The folio's motion (docs/agents/transitions.md S4–S7): colour on the
@@ -315,7 +315,7 @@
               <span class="chev" class:open={openSet.has(String(f.id))} aria-hidden="true"><Icon name="chevronRight" size={14} /></span>
               <span class="folder-ico" aria-hidden="true"><Icon name="folder" size={18} /></span>
               <span class="pl-name">{f.title}</span>
-              <span class="pl-n mono">{f.count}</span>
+              <span class="pl-n mono">{formatCount(f.count)}</span>
             </button>
             <button
               class="pl-more"
@@ -423,7 +423,7 @@
             aria-controls={deezerOpen ? "deezer-playlists" : undefined}
           >
             <span class="chev" class:open={deezerOpen} aria-hidden="true"><Icon name="chevronRight" size={14} /></span>
-            <span class="pl-name">Deezer · {auto.length} playlist{auto.length > 1 ? "s" : ""} auto</span>
+            <span class="pl-name">Deezer · {counted(auto.length, "playlist")} auto</span>
           </button>
           {#if deezerOpen}
             {#if collapseOk(auto)}

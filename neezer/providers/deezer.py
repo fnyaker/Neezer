@@ -394,6 +394,13 @@ class DeezerAdapter(base.Provider):
             "tracks": [hit_from_gw(t) for t in tracks],
         }
 
+    def album_tracks(self, ref):
+        """The full tracklist alone: one call where ``get_album`` makes two."""
+        ref = _ref(ref)
+        with self._translated(ref):
+            tracks = self._p().get_album_tracks(ref)
+        return [hit_from_gw(t) for t in tracks]
+
     def get_artist(self, ref):
         ref = _ref(ref)
         with self._translated(ref):

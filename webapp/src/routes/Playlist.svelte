@@ -60,6 +60,7 @@
   import { createLedger, refusalPlan } from "../lib/playlistledger.js";
   import { setDownloads, setKey, setState } from "../lib/setdownload.js";
   import { grooveTint, initialsOf } from "../lib/sillon.js";
+  import FactLine from "../components/FactLine.svelte";
   import Cover from "../components/Cover.svelte";
   import TrackBrowser from "../components/TrackBrowser.svelte";
   import TrackList from "../components/TrackList.svelte";
@@ -907,8 +908,7 @@
   // three faces at most, then a count.
   $: stack = (members || []).slice(0, 3);
   $: extraFaces = Math.max(0, memberCount - stack.length);
-  // The facts line, assembled as ONE string: separators written around an
-  // {#if} get their surrounding whitespace trimmed by the compiler.
+  let actions;
   $: facts = data?.playlist
     ? [
         "Playlist",
@@ -918,9 +918,7 @@
         span(total),
         !editable && (role === "viewer" || role === "public") ? "Lecture seule" : null,
       ]
-        .filter(Boolean)
-        .join(" · ")
-    : "";
+    : [];
   $: editedBy = data?.playlist?.last_edited_by || "";
   $: editedWhen = data?.playlist?.last_edited_at ? editMoment(data.playlist.last_edited_at) : "";
   $: editedTitle = editedBy
@@ -1021,7 +1019,7 @@
   <LoadFailed error={loadError} notFound="Playlist introuvable." on:retry={() => load(id)} />
 {:else}
   <div in:fadeIn>
-    <header class="banner gh">
+    <header class="banner gh" data-hold on:contextmenu={(e) => actions?.bandMenu(e)}>
       <div class="art"><Cover src={data.playlist.cover} alt={data.playlist.title} kind="playlist" fallbackId={isLocalId(id) ? id : null} eager /></div>
       <div class="meta">
         {#if editingMeta}
@@ -1032,7 +1030,7 @@
             <button class="btn btn-ghost btn-sm" on:click={() => (editingMeta = false)}>Annuler</button>
           </div>
         {:else}
-          <span class="kind">{facts}</span>
+          <FactLine {facts} />
           {#if canManage}
             <!-- The name of a list the person manages renames it (Spotify's « Modifier les
                  infos » opens on the title too); a reader gets plain text. -->
@@ -1069,6 +1067,7 @@
 
     <div class="acts">
       <CollectionActions
+        bind:this={actions}
         play={{ context: { kind: "playlist", id }, action: playAll }}
         second={{ label: "Mélanger", icon: "shuffle", action: shufflePlay }}
         download={REMOTE ? null : { state: dl, action: downloadAll, name: "Télécharger la playlist", title: "Télécharger sur l'appareil (hors ligne)" }}
@@ -1236,12 +1235,6 @@
     gap: 10px;
     min-width: 0;
     max-width: 62ch;
-  }
-  .kind {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    letter-spacing: 0.04em;
-    color: var(--dim);
   }
   h1 {
     margin: 0;
@@ -1526,9 +1519,6 @@
     }
     .meta {
       gap: 6px;
-    }
-    .kind {
-      line-height: 1.5;
     }
     .acts > :global(.actions) {
       width: 100%;

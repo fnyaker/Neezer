@@ -122,7 +122,7 @@ internal object VizCopy {
     const val FLASH_REVERSIBLE =
         "Réversible à tout moment ici, et coupé d'office si l'appareil demande de réduire les animations."
     const val FLASH_REDUCED =
-        "Votre appareil demande actuellement de réduire les animations : tant que ce réglage " +
+        "Ton appareil demande actuellement de réduire les animations : tant que ce réglage " +
             "système est actif, aucun flash ne sera affiché."
     const val FLASH_AGREE = "Je ne suis pas photosensible, et j'accepte ce risque pour cet appareil."
     const val FLASH_CANCEL = "Annuler"

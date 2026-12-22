@@ -91,7 +91,7 @@ cd webapp && node test/theme/run.mjs                 # the sleeve change is a 60
                                                      # uncovered ground on one or two skips, reduced-motion;
                                                      # DIST=<dir> serves a build made elsewhere so it never replaces neezer/webui/dist
 cd webapp && node test/swipe/run.mjs                # touch events with the finger's own clock: sheet, cover strip, row « lire ensuite », recap
-cd webapp && node test/align/run.mjs                # left edges (panel, player, track table), a leaving notice, Papier's job cards
+cd webapp && node test/align/run.mjs                # left edges (panel, player, track table), counts said once, wrapped facts, toasts, a leaving notice, Papier's job cards
 cd webapp && node test/glass/run.mjs                # the ONE glass ladder (3 tiers): contrast >= 4.5:1 on 57 surfaces, one
                                                      # backdrop-filter at a time, zero in eco/reduced transparency, cost per surface
 cd webapp && node test/lyrics/run.mjs               # the lyrics view in its two shapes: the wide player's separated column is NOT a

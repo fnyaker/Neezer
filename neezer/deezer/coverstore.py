@@ -274,12 +274,14 @@ def fetch_for(provider, kind, row, eid=None) -> bytes | None:
     transport failure), so an outage costs a missing cover today and the same
     attempt tomorrow — nothing is recorded against the entity.
     """
-    from .archive import cover_md5
+    from .archive import cover_md5, remember_no_art, said_no_art
 
     if kind == "album":
         raw = str(row.cover_md5 or "").strip()
         md5 = raw if raw and set(raw) != {"0"} else None
         via_track = _track_for(eid) if eid is not None else None
+        if not md5 and said_no_art(row.id):
+            return None
         if not md5 and via_track is not None and via_track.deezer_id:
             # The track that asked is the cheapest way to its sleeve, and it is
             # the call the track route has always made. It also repairs a row
@@ -295,6 +297,8 @@ def fetch_for(provider, kind, row, eid=None) -> bytes | None:
                 if covered_md5 and set(covered_md5) != {"0"} and not row.cover_md5:
                     row.cover_md5 = covered_md5
                     row.save(only=[Album.cover_md5])
+                elif payload and not covered_md5:
+                    remember_no_art(row.id)
         if not md5 and via_track is None:
             # An album asked for by its own id, with no hash yet: its page is
             # the one call that can repair the row.

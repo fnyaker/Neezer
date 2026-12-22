@@ -49,6 +49,7 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzBleed
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzIsPlaying
 import fr.neezer.mobile.designsystem.nzSideScroll
@@ -124,19 +125,6 @@ internal fun SectionTitle(text: String, modifier: Modifier = Modifier) {
         style = Sillon.type.title,
         color = Sillon.colors.tx,
         modifier = modifier.padding(top = NzSpacing.pageY, bottom = NzSpacing.s),
-    )
-}
-
-/** A mono facts line: « Album · 1998 · 12 titres · 43:12 ». */
-@Composable
-internal fun FactsLine(text: String, modifier: Modifier = Modifier) {
-    // `.kind` (Album, Artist, Playlist): mono 12, 0.04em, dim, line-height 1.5
-    // on a phone — written as it is, not in capitals.
-    Text(
-        text = text,
-        style = Sillon.type.mono.copy(fontSize = 12.sp, lineHeight = 18.sp, letterSpacing = 0.04.em),
-        color = Sillon.colors.dim,
-        modifier = modifier,
     )
 }
 
@@ -441,4 +429,4 @@ internal fun EntityTrackRow(
 }
 
 /** « 1 titre », « 3 titres »: the French agreement, in one place (MOBILEKT03-E3). */
-internal fun titresLabel(count: Int): String = "$count titre" + if (count > 1) "s" else ""
+internal fun titresLabel(count: Int): String = nzCount(count, "titre")
