@@ -492,6 +492,23 @@ class SearchModelTest {
         assertEquals("the core call is the plan, not a request", 1, bench.service.radioCalls)
     }
 
+    /** A result tapped while the radio is asked keeps playing. */
+    @Test
+    fun aLateRadioNeverReplacesTheResultChosenSince() = bench { bench ->
+        bench.model.onQuery("patate")
+        advanceUntilIdle()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        bench.service.radioGate = gate
+        bench.model.launchRadio()
+        advanceUntilIdle()
+        assertTrue(bench.model.state.value.radioBusy)
+        bench.player.play(emptyList(), "radio", "track:chosen")
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("track:chosen"), bench.player.presses.map { it.id })
+        assertTrue(bench.toasts.isEmpty())
+    }
+
     /** A radio with nothing to play says so, and plays nothing. */
     @Test
     fun aRadioWithNothingToPlaySaysSo() = bench { bench ->

@@ -1214,6 +1214,7 @@ class ShowModel(
     fun play(index: Int) {
         val state = _state.value
         val card = state.cards[index] ?: return
+        val chosen = player.atTap()
         scope.launch {
             withContext(io) {
                 val current = player.snapshot()?.current
@@ -1223,7 +1224,7 @@ class ShowModel(
                 }
                 val episodes = service.episodeCards(state.id, 0, state.loaded.coerceAtLeast(index + 1))
                 if (episodes.isEmpty()) return@withContext
-                player.play(episodes.map { it.row }, index, state.id)
+                chosen.play(episodes.map { it.row }, index, state.id)
             }
         }
     }
@@ -1237,6 +1238,7 @@ class ShowModel(
     fun playAll() {
         val state = _state.value
         if (state.loaded == 0) return
+        val player = player.atTap()
         scope.launch {
             withContext(io) {
                 val start = service.showStart(state.id).index.toInt()
@@ -1266,6 +1268,7 @@ class ShowModel(
         val index = indexOf(state, episodeId)
         if (index < 0) return
         val card = state.cards[index] ?: return
+        val player = player.atTap()
         scope.launch {
             withContext(io) {
                 if (player.snapshot()?.current?.key == card.id) {

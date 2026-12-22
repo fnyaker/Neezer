@@ -27,13 +27,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.bridge.LatePlayer
+import fr.neezer.mobile.bridge.LateStart
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.NzPlayChoice
 import fr.neezer.mobile.bridge.NzWrites
+import fr.neezer.mobile.bridge.chosenNow
 import fr.neezer.mobile.bridge.heart
 import fr.neezer.mobile.bridge.heartWrite
 import fr.neezer.mobile.bridge.said
+import fr.neezer.mobile.bridge.send
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzGlyph
@@ -153,7 +158,7 @@ internal fun showHeld(target: EntityTarget): Boolean =
     target.id.isNotBlank() && target.id != target.deezerId
 
 /** What a card's menu does, behind a port so a JVM test counts the calls. */
-interface EntityActionsPort {
+interface EntityActionsPort : LatePlayer<EntityActionsPort> {
     fun play(kind: String, id: String)
 
     /**
@@ -181,7 +186,17 @@ interface EntityActionsPort {
 }
 
 /** The real one: the app's player, the core's offline store and its favourite write. */
-class NzEntityActionsPort(private val core: NzCore) : EntityActionsPort {
+class NzEntityActionsPort(
+    private val core: NzCore,
+    private val choice: NzPlayChoice? = null,
+) : EntityActionsPort {
+    override fun atTap(): EntityActionsPort =
+        NzEntityActionsPort(core, TrackActionsPlayerHolder.api()?.chosenNow())
+
+    override fun stillChosen(): Boolean = choice?.stands() ?: true
+
+    override fun tappedAgain(): Boolean = choice?.stands(again = true) ?: true
+
     private val downloads = NzTrackDownloads(core)
 
     override fun play(kind: String, id: String) {
@@ -206,7 +221,8 @@ class NzEntityActionsPort(private val core: NzCore) : EntityActionsPort {
         }
         if (episodes.isEmpty()) return false
         val player = TrackActionsPlayerHolder.api() ?: return false
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.PlayQueue(
                 tracks = episodes.map { queueRef(it.row).copy(episode = true) },
                 start = start.coerceAtMost(episodes.lastIndex.toUInt()),
@@ -281,19 +297,16 @@ class EntityMenuRunner(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val toast: (String) -> Unit,
 ) {
+    private val shows = LateStart<EntityActionsPort>(writes)
+
     fun run(entry: EntityEntry, target: EntityTarget, nav: NzNavigator) {
         when (entry) {
             EntityEntry.Play -> if (target.kind != "show") {
                 port.play(target.kind, target.id)
             } else {
-                writes.launch {
-                    try {
-                        if (!withContext(io) { port.playShow(target.id) }) toast("Rien à lire ici")
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        toast("Lecture impossible : ${NzErrors.text(e)}")
-                    }
+                shows.begin(target.id, port, { toast("Lecture impossible : ${NzErrors.text(it)}") }) { port ->
+                    val found = withContext(io) { port.playShow(target.id) }
+                    if (!found && port.stillChosen()) toast("Rien à lire ici")
                 }
             }
             EntityEntry.PlayNext, EntityEntry.AddToQueue -> writes.launch {

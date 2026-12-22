@@ -1,7 +1,11 @@
 package fr.neezer.mobile.feature.discovery
 
+import fr.neezer.mobile.bridge.LatePlayer
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzPlayChoice
+import fr.neezer.mobile.bridge.chosenNow
 import fr.neezer.mobile.bridge.heart
+import fr.neezer.mobile.bridge.send
 import uniffi.nz_ffi.ExplorerDiscoverData
 import uniffi.nz_ffi.ExplorerSettingsData
 import uniffi.nz_ffi.ExplorerStylesData
@@ -13,8 +17,8 @@ import uniffi.nz_ffi.PlayerApi
 import uniffi.nz_ffi.PlayerCommand
 import uniffi.nz_ffi.RecapData
 import uniffi.nz_ffi.RecapYearsData
-import uniffi.nz_ffi.ReleaseSettingsData
 import uniffi.nz_ffi.ReleaseRowData
+import uniffi.nz_ffi.ReleaseSettingsData
 import uniffi.nz_ffi.ReleasesData
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.StationRowData
@@ -382,7 +386,7 @@ class NzDiscoveryService(private val screens: Screens) : DiscoveryService {
  * depends on `:bridge` and `:designsystem`, never on another feature module, so
  * a JVM test asserts the COMMAND a tap sends with a fake.
  */
-interface PlayPort {
+interface PlayPort : LatePlayer<PlayPort> {
     /** Replaces the queue with the rows of [rows], starting at [start]. */
     fun play(rows: DiscoveryRows, start: Int, kind: String, id: String)
 
@@ -412,14 +416,24 @@ object NoPlay : PlayPort {
 }
 
 /** The real port: `PlayerCommand`, on the player's own worker. */
-class NzPlayPort(private val player: PlayerApi) : PlayPort {
+class NzPlayPort(
+    private val player: PlayerApi,
+    private val choice: NzPlayChoice? = null,
+) : PlayPort {
+    override fun atTap(): PlayPort = NzPlayPort(player, player.chosenNow())
+
+    override fun stillChosen(): Boolean = choice?.stands() ?: true
+
+    override fun tappedAgain(): Boolean = choice?.stands(again = true) ?: true
+
     override fun play(rows: DiscoveryRows, start: Int, kind: String, id: String) {
         playList(rows.all(), start, kind, id)
     }
 
     override fun playList(rows: List<TrackRow>, start: Int, kind: String, id: String) {
         if (rows.isEmpty()) return
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.PlayQueue(
                 tracks = rows.map(::ref),
                 start = start.coerceIn(0, rows.lastIndex).toUInt(),
@@ -434,7 +448,8 @@ class NzPlayPort(private val player: PlayerApi) : PlayPort {
 
     override fun shuffleList(rows: List<TrackRow>, kind: String, id: String) {
         if (rows.isEmpty()) return
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.ShufflePlay(
                 tracks = rows.map(::ref),
                 context = PlayContext(kind = kind, id = id),
@@ -448,7 +463,7 @@ class NzPlayPort(private val player: PlayerApi) : PlayPort {
     }
 
     override fun playNext(row: TrackRow) {
-        player.command(PlayerCommand.PlayNext(tracks = listOf(ref(row))), 0uL)
+        player.send(choice, PlayerCommand.PlayNext(tracks = listOf(ref(row))), 0uL)
     }
 
     private fun ref(row: TrackRow): TrackRef = TrackRef(

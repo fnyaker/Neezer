@@ -1,10 +1,10 @@
 package fr.neezer.mobile.app
 
-import kotlinx.coroutines.CancellationException
+import fr.neezer.mobile.bridge.LateStart
+import fr.neezer.mobile.feature.search.SearchPlayer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.TrackRow
 
@@ -20,7 +20,7 @@ import uniffi.nz_ffi.TrackRow
  * text). Then, in this order:
  *
  * 1. a YouTube video: [fetch] (`GET /api/youtube/video?url=<id>`, ONE request on
- *    the `User` lane) gives one playable row, [play] starts it NOW and
+ *    the `User` lane) gives one playable row, [player] starts it NOW and
  *    [openPlayer] opens the full-screen player. A toast says it is on its way
  *    (the server asks YouTube first: rule 2, nothing silent for a second);
  * 2. another link the app opens (a Deezer or Spotify playlist, a party, an
@@ -40,7 +40,7 @@ internal class SharedLinks(
     private val openLink: (String) -> Unit,
     private val blocked: () -> String?,
     private val fetch: suspend (String) -> TrackRow,
-    private val play: (TrackRow) -> Unit,
+    private val player: () -> SearchPlayer,
     private val openPlayer: () -> Unit,
     private val toast: (String) -> Unit,
     private val describe: (Throwable) -> String,
@@ -66,19 +66,18 @@ internal class SharedLinks(
             return Outcome.Blocked
         }
         toast(LOADING)
-        scope.launch {
-            try {
-                val row = withContext(io) { fetch(id) }
-                play(row)
-                openPlayer()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast(describe(e))
-            }
+        starts.begin(id, player(), { toast(describe(it)) }) { player ->
+            val row = withContext(io) { fetch(id) }
+            if (!player.stillChosen()) return@begin
+            // The search's own tap (`SearchEntry`'s `playTrack`): the row alone,
+            // then the player's refill — one queue rule for one kind of row.
+            player.play(listOf(row), "radio", "track:${row.id}")
+            openPlayer()
         }
         return Outcome.Video
     }
+
+    private val starts = LateStart<SearchPlayer>(scope)
 
     companion object {
         /** The owner's own sentence (`nz_core::search::NOT_A_VIDEO`). */

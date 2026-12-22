@@ -1,7 +1,11 @@
 package fr.neezer.mobile.feature.playlist
 
+import fr.neezer.mobile.bridge.LatePlayer
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzPlayChoice
+import fr.neezer.mobile.bridge.chosenNow
 import fr.neezer.mobile.bridge.heart
+import fr.neezer.mobile.bridge.send
 import fr.neezer.mobile.designsystem.NzRowSource
 import fr.neezer.mobile.designsystem.asRowSource
 import uniffi.nz_ffi.ArchiveLot
@@ -10,6 +14,8 @@ import uniffi.nz_ffi.HeartState
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.Normalization
 import uniffi.nz_ffi.PlayContext
+import uniffi.nz_ffi.PlayerApi
+import uniffi.nz_ffi.PlayerCommand
 import uniffi.nz_ffi.PlaylistConflict
 import uniffi.nz_ffi.PlaylistData
 import uniffi.nz_ffi.PlaylistExportFormats
@@ -26,8 +32,6 @@ import uniffi.nz_ffi.PlaylistShareLink
 import uniffi.nz_ffi.PlaylistSharedData
 import uniffi.nz_ffi.PlaylistVersionProbe
 import uniffi.nz_ffi.PlaylistWrite
-import uniffi.nz_ffi.PlayerApi
-import uniffi.nz_ffi.PlayerCommand
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.SearchScope
 import uniffi.nz_ffi.SharedChoices
@@ -417,7 +421,7 @@ class NZPlaylistService(private val screens: Screens) : PlaylistService {
  * seam, so a JVM test asserts the COMMAND a press sends with a fake, and the real
  * one is this one thin file.
  */
-interface PlaylistPlayer {
+interface PlaylistPlayer : LatePlayer<PlaylistPlayer> {
     /** Replaces the queue with [tracks] under a context the player keeps. */
     fun play(tracks: List<TrackRow>, contextKind: String, contextId: String, start: Int = 0)
 
@@ -439,10 +443,20 @@ object NoPlaylistPlayer : PlaylistPlayer {
 }
 
 /** The real port: `PlayerCommand.PlayQueue`, on the player's own worker. */
-class NZPlaylistPlayer(private val player: PlayerApi) : PlaylistPlayer {
+class NZPlaylistPlayer(
+    private val player: PlayerApi,
+    private val choice: NzPlayChoice? = null,
+) : PlaylistPlayer {
+    override fun atTap(): PlaylistPlayer = NZPlaylistPlayer(player, player.chosenNow())
+
+    override fun stillChosen(): Boolean = choice?.stands() ?: true
+
+    override fun tappedAgain(): Boolean = choice?.stands(again = true) ?: true
+
     override fun play(tracks: List<TrackRow>, contextKind: String, contextId: String, start: Int) {
         if (tracks.isEmpty()) return
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.PlayQueue(
                 tracks = tracks.map(::ref),
                 start = start.coerceAtLeast(0).toUInt(),
@@ -457,7 +471,8 @@ class NZPlaylistPlayer(private val player: PlayerApi) : PlaylistPlayer {
         // `stores.js#shufflePlay`, the player's own: the whole list shuffled from
         // its first row, the playlist's order kept for when shuffle is turned
         // off. « Play in order, then shuffle on » always began with row 1.
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.ShufflePlay(
                 tracks = tracks.map(::ref),
                 context = PlayContext(kind = contextKind, id = contextId),
@@ -469,7 +484,7 @@ class NZPlaylistPlayer(private val player: PlayerApi) : PlaylistPlayer {
     override fun queue(tracks: List<TrackRow>, next: Boolean) {
         if (tracks.isEmpty()) return
         val refs = tracks.map(::ref)
-        player.command(if (next) PlayerCommand.PlayNext(tracks = refs) else PlayerCommand.AddToQueue(tracks = refs), 0uL)
+        player.send(choice, if (next) PlayerCommand.PlayNext(tracks = refs) else PlayerCommand.AddToQueue(tracks = refs), 0uL)
     }
 
     private fun ref(row: TrackRow): TrackRef = TrackRef(

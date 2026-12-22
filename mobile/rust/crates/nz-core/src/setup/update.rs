@@ -142,8 +142,13 @@ impl Core {
     }
 
     /// Fetches the server's NATIVE APK into `destination` (a directory this app
-    /// owns, `cacheDir/update`), on the `Bulk` lane.
-    pub async fn fetch_update(&self, destination: &Path) -> Result<UpdateFile, CoreError> {
+    /// owns, `cacheDir/update`), on the `Bulk` lane. `progress` hears each new
+    /// whole percent of the APK, never the server's « en préparation » body.
+    pub async fn fetch_update(
+        &self,
+        destination: &Path,
+        progress: impl Fn(u32) + Send + Sync,
+    ) -> Result<UpdateFile, CoreError> {
         let api = self.api()?;
         // The channel check FIRST: an old server's `/android/apk` is the WebView
         // app, and downloading 10 MB of another package before refusing it is
@@ -172,14 +177,23 @@ impl Core {
             let _ = std::fs::remove_file(&path);
             let cancel = std::sync::atomic::AtomicBool::new(false);
             let mut announced: Option<u64> = None;
+            let mut said = None;
             let report = api
                 .download_to(
                     nz_api::Lane::Bulk,
                     &route,
                     &path,
-                    |_written, total| {
+                    |written, total| {
                         if total.is_some() {
                             announced = total;
+                        }
+                        if let Some(total) = total
+                            && total >= MIN_APK_BYTES
+                        {
+                            let percent = (written.min(total) * 100 / total) as u32;
+                            if said.replace(percent) != Some(percent) {
+                                progress(percent);
+                            }
                         }
                     },
                     &cancel,
@@ -397,7 +411,28 @@ mod tests {
         // One `GET /api/version` (the script's first hop) and nothing else: the
         // origin is what the fetch needs.
         core.set_server(base).await.expect("the version probe");
-        core.fetch_update(&dir.path().join("update")).await
+        core.fetch_update(&dir.path().join("update"), |_| {}).await
+    }
+
+    /// The percent the card draws: it climbs with the bytes, once per value, and
+    /// the « en préparation » body is not an application at 100 %.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_fetch_says_how_far_it_is() {
+        let (base, _seen, server) = server(vec![version(), version(), preparing(), apk(3_000_000)]);
+        let dir = TempDir::new("update-progress");
+        let core = dir.core("test");
+        core.set_server(&base).await.expect("the version probe");
+        let said = std::sync::Mutex::new(Vec::new());
+        core.fetch_update(&dir.path().join("update"), |percent| {
+            said.lock().unwrap().push(percent);
+        })
+        .await
+        .expect("the APK");
+        server.join().expect("the server thread");
+        let said = said.into_inner().unwrap();
+        assert_eq!(said.last(), Some(&100), "{said:?}");
+        assert!(said.len() > 5, "0 then 100 is no progress: {said:?}");
+        assert!(said.windows(2).all(|two| two[0] < two[1]), "{said:?}");
     }
 
     #[test]

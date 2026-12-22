@@ -113,6 +113,95 @@ async fn two_refusals_go_back_to_the_servers_word() {
     assert!(lit(&core), "the server never let it go out");
 }
 
+/// The kinds whose page this server has, and the heart it holds.
+async fn first_page(core: &Core, kind: &str) -> bool {
+    match kind {
+        "artist" => core.artist("42").await.expect("the page").favorite,
+        _ => core.album("501").await.expect("the page").favorite,
+    }
+}
+
+/// A heart tapped on a CARD while its page is read for the very first time:
+/// nothing is kept yet, the page still opens with the tap, landed or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_very_first_page_keeps_a_heart_tapped_on_its_card() {
+    for (kind, id) in [("artist", "42"), ("album", "501")] {
+        for taken_first in [true, false] {
+            let (served, _other_dir, other) = testing::configured().await;
+            let before = first_page(&other, kind).await;
+            drop(served);
+
+            let (server, _dir, core) = testing::configured().await;
+            let core = Arc::new(core);
+            let mut page = gate::hold(&server.base(), &format!("GET /api/{kind}/{id}"));
+            let mut write = gate::hold(&server.base(), &format!("POST /api/favorite/{kind}"));
+            let reading = {
+                let (core, kind) = (Arc::clone(&core), kind.to_owned());
+                tokio::spawn(async move { first_page(&core, &kind).await })
+            };
+            page.arrived().await;
+            let tap = {
+                let (core, kind, id) = (Arc::clone(&core), kind.to_owned(), id.to_owned());
+                tokio::spawn(async move {
+                    core.set_favorite(&kind, &id, !before, serde_json::json!({}))
+                        .await
+                })
+            };
+            write.arrived().await;
+            let shown = if taken_first {
+                write.release();
+                tap.await.expect("no panic");
+                page.release();
+                reading.await.expect("no panic")
+            } else {
+                page.release();
+                let shown = reading.await.expect("no panic");
+                write.release();
+                tap.await.expect("no panic");
+                shown
+            };
+            assert_eq!(shown, !before, "{kind}, write taken first: {taken_first}");
+            let kept = match kind {
+                "artist" => core.cached_artist(id).expect("kept").favorite,
+                _ => core.cached_album(id).expect("kept").favorite,
+            };
+            assert_eq!(kept, !before, "{kind}: the next visit");
+        }
+    }
+}
+
+/// The same tap, refused: the heart is the page's own word. The card did not
+/// know it (it offered to follow somebody already followed).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_card_heart_leaves_the_first_page_its_word() {
+    for refused_first in [true, false] {
+        let (server, _dir, core) = testing::configured().await;
+        let core = Arc::new(core);
+        server.break_route(ROUTE, 500);
+        let mut page = gate::hold(&server.base(), "GET /api/artist/42");
+        let mut write = gate::hold(&server.base(), POST);
+        let reading = {
+            let core = Arc::clone(&core);
+            tokio::spawn(async move { first_page(&core, "artist").await })
+        };
+        page.arrived().await;
+        let refused = tap(&core, true).await;
+        write.arrived().await;
+        if refused_first {
+            write.release();
+            refused.await.expect("no panic");
+            page.release();
+            reading.await.expect("no panic");
+        } else {
+            page.release();
+            reading.await.expect("no panic");
+            write.release();
+            refused.await.expect("no panic");
+        }
+        assert!(lit(&core), "refused first: {refused_first}");
+    }
+}
+
 // -- a playlist the server is still importing ---------------------------------
 
 const PENDING: &str = "/api/favorites/pending";

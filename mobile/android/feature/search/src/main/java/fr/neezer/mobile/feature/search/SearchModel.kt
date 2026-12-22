@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.search
 
+import fr.neezer.mobile.bridge.LateStart
 import fr.neezer.mobile.bridge.NzErrors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -537,27 +538,19 @@ class SearchModel(
      * at a time. Two presses in one burst are one launch.
      */
     fun launchRadio() {
-        if (_state.value.radioBusy) return
         val term = _state.value.term
         if (term.length < service.minTerm) return
-        _state.update { it.copy(radioBusy = true) }
-        scope.launch {
-            try {
-                val plan = withContext(io) { service.searchAsRadio(term) }
-                if (plan.tracks.isEmpty() || plan.contextId.isEmpty()) {
-                    toast("La radio n'a rien à jouer pour cette recherche.")
-                } else {
-                    player.play(plan.tracks, plan.contextKind, plan.contextId)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast("La radio n'a pas pu démarrer : ${NzErrors.text(e)}. Réessayer.")
-            } finally {
-                _state.update { it.copy(radioBusy = false) }
+        radio.begin(term, player, { toast("La radio n'a pas pu démarrer : ${NzErrors.text(it)}. Réessayer.") }) { player ->
+            val plan = withContext(io) { service.searchAsRadio(term) }
+            if (plan.tracks.isNotEmpty() && plan.contextId.isNotEmpty()) {
+                player.play(plan.tracks, plan.contextKind, plan.contextId)
+            } else if (player.stillChosen()) {
+                toast("La radio n'a rien à jouer pour cette recherche.")
             }
         }
     }
+
+    private val radio = LateStart<SearchPlayer>(scope) { term -> _state.update { it.copy(radioBusy = term != null) } }
 
     /**
      * A show card or the best result's « + » (`PodcastCard.svelte#add`): a show

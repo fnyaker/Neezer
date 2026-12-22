@@ -64,8 +64,7 @@ impl Core {
         let ticket = self
             .write_lanes()
             .ticket(Flag::Entity, &format!("{kind}:{id}"));
-        // Nothing known here (a card, a release): the opposite of the tap.
-        ticket.found(self.star_of(body, id).unwrap_or(!on));
+        ticket.found(self.star_of(body, id));
         let _edit = self.edits().begin(body, id);
         let visit = self.pending_hearts().visit();
         let leaving = Leaving {
@@ -114,7 +113,8 @@ impl Core {
             },
             Err(cause) => HeartAnswer {
                 state: HeartState::Refused,
-                on: owed.unwrap_or(!on),
+                // Nothing ever said it (a card, a release): the opposite.
+                on: owed.flatten().unwrap_or(!on),
                 cause: Some(cause),
             },
         }
@@ -144,6 +144,7 @@ impl Core {
     }
 
     fn write_star(&self, body: &str, id: &str, on: bool) {
+        self.edits().leave(body, id, Some(on));
         if body == PLAYLIST_STAR {
             crate::playlist::write_star(&self.config().data_dir, id, on);
             return;
@@ -157,8 +158,22 @@ impl Core {
         }
     }
 
-    /// A page read while its heart was tapped: the tap's state, not the one the
-    /// server had before it.
+    /// The heart to draw on a page that says `served`, when it was tapped (from
+    /// this page or from a card) while the page flew; `None`: the page's own.
+    pub(crate) fn tapped_star(
+        &self,
+        mark: &crate::core::edits::Mark,
+        kind: &str,
+        id: &str,
+        served: bool,
+    ) -> Option<bool> {
+        let left = self.edits().left_since(mark)?;
+        self.write_lanes()
+            .served(Flag::Entity, &format!("{kind}:{id}"), served);
+        Some(left)
+    }
+
+    /// A kept page read beside its heart ([`Core::tapped_star`]).
     pub(super) fn with_tapped_star(
         &self,
         mark: &crate::core::edits::Mark,
@@ -169,10 +184,10 @@ impl Core {
         if self.edits().settled(mark) {
             return fresh;
         }
-        let Some(star) = self.star_of(body, id) else {
+        let Ok(mut page) = serde_json::from_str::<serde_json::Value>(&fresh) else {
             return fresh;
         };
-        let Ok(mut page) = serde_json::from_str::<serde_json::Value>(&fresh) else {
+        let Some(star) = self.tapped_star(mark, section(body), id, star_in(&page, body)) else {
             return fresh;
         };
         page[section(body)]["is_favorite"] = star.into();
@@ -209,9 +224,13 @@ impl Drop for Leaving<'_> {
     fn drop(&mut self) {
         // The pages of whoever signed in meanwhile are not this heart's.
         if store::owner(self.core) == self.owner
-            && let Some(on) = self.ticket.owed()
+            && let Some(word) = self.ticket.owed()
         {
-            self.core.write_star(self.body, self.id, on);
+            match word {
+                Some(on) => self.core.write_star(self.body, self.id, on),
+                // Refused, and no page was read: the next one says it.
+                None => self.core.edits().leave(self.body, self.id, None),
+            }
         }
     }
 }

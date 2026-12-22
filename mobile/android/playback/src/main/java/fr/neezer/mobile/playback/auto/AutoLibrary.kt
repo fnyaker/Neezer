@@ -25,6 +25,8 @@ import androidx.media3.session.MediaSession
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.chosenNow
+import fr.neezer.mobile.bridge.send
 import fr.neezer.mobile.playback.LibraryTrees
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -105,13 +107,15 @@ object AutoLibrary {
             answer.setException(IllegalStateException("Arbre Auto non installé"))
             return answer
         }
+        val choice = player?.chosenNow()
         scope.launch {
             try {
                 when (val plan = client.autoPlay(mediaId)) {
                     is AutoPlay.Queue ->
                         answer.set(
                             MediaSession.MediaItemsWithStartPosition(
-                                plan.tracks.map(AutoItems::mediaItem),
+                                // Something else chosen since: "set nothing", as below.
+                                if (choice?.stands() == false) emptyList() else plan.tracks.map(AutoItems::mediaItem),
                                 0,
                                 IDLE_POSITION_MS,
                             ),
@@ -121,7 +125,8 @@ object AutoLibrary {
                         // "Media3, set nothing" (`NzPlayer.handleSetMediaItems`
                         // ignores an empty list), and `PlayEntity` fills the real
                         // one on the player's own thread.
-                        player?.command(
+                        player?.send(
+                            choice,
                             PlayerCommand.PlayEntity(plan.kind, plan.id, false),
                             System.nanoTime().toULong(),
                         )

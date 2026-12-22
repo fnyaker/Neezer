@@ -16,6 +16,7 @@ import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
+import fr.neezer.mobile.designsystem.NzBackHandler
 import fr.neezer.mobile.feature.discovery.rememberExplorerModel
 import fr.neezer.mobile.feature.trackactions.EntityActions
 import fr.neezer.mobile.feature.trackactions.EntityTarget
@@ -85,6 +86,8 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
     }
 
     val state by model.state.collectAsState()
+    // Back empties what was typed here first; the term of a link is the page itself.
+    NzBackHandler(enabled = state.query.isNotEmpty() && state.query != q) { model.onQuery("") }
     LaunchedEffect(state.openShow) {
         state.openShow?.let { id ->
             model.consumeOpenShow()

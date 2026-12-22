@@ -115,6 +115,8 @@ fun NzSheet(
     val own = remember { MutableTransitionState(false) }
     if (presence == null) own.targetState = visible
     val transition = rememberTransition(presence?.state ?: own, label = "nz-sheet")
+    // Shown is the target: a sheet already leaving lets the back through.
+    val pull = rememberSheetBack(shown = presence?.state?.targetState ?: visible, onDismiss = onDismiss)
     Box(modifier = modifier.fillMaxSize()) {
         transition.AnimatedVisibility(
             visible = { it },
@@ -144,6 +146,10 @@ fun NzSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 120.dp, max = 640.dp)
+                    .layout { measurable, constraints ->
+                        val pane = measurable.measure(constraints)
+                        layout(pane.width, pane.height) { pane.place(0, pull.offset(pane.height)) }
+                    }
                     .clip(shape),
             ) {
                 // What the glass frosts. The web's sheet is tier 3: 78 % over a
@@ -211,7 +217,8 @@ fun NzSheetWindow(
     presence.state.targetState = visible
     if (presence.gone) return
     androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
+        // The window outlives the sheet by its exit: a back then is not a second close.
+        onDismissRequest = { if (visible) onDismiss() },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Box(Modifier.fillMaxSize()) {

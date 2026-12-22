@@ -421,6 +421,32 @@ impl PlayerApi {
         player.command(core_command(cmd), tap_ns);
     }
 
+    /// A tap that chooses what plays, whose titles the screen still has to ask:
+    /// the ticket its answer is presented with (`command_chosen`).
+    pub fn choose(&self) -> u64 {
+        self.player().map_or(0, |player| player.choose())
+    }
+
+    /// The same ticket, nothing chosen: for an answer that only follows what plays.
+    pub fn current_choice(&self) -> u64 {
+        self.player().map_or(0, |player| player.current_choice())
+    }
+
+    /// Whether nothing was chosen since `choice`; `again`: its button was tapped
+    /// again while the answer is awaited, which lifts a pause said since.
+    pub fn choice_stands(&self, choice: u64, again: bool) -> bool {
+        self.player()
+            .is_some_and(|player| player.choice_stands(choice, again))
+    }
+
+    /// `cmd`, unless the person chose something else since `choice`: `null`, and
+    /// nothing moved. After a pause its queue is there, paused. Else the choice
+    /// that stands now, for the commands that go with this one.
+    pub fn command_chosen(&self, cmd: PlayerCommand, tap_ns: u64, choice: u64) -> Option<u64> {
+        self.player()?
+            .command_chosen(core_command(cmd), tap_ns, choice)
+    }
+
     /// The whole picture, cheap to copy.
     pub fn snapshot(&self) -> PlayerSnapshot {
         match self.player() {

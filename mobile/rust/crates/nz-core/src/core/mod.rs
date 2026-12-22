@@ -642,6 +642,7 @@ impl Core {
         // The same moments end the person's playlist list: a logout, another
         // server, a launch whose cookie died (`library/life.rs`).
         self.playlist_list.reset();
+        self.edits.forget_left();
     }
 
     /// A person was confirmed (`set_me`): the hearts held for ANOTHER person —
@@ -658,6 +659,7 @@ impl Core {
                 };
                 // Another person signed in: their playlists are not these.
                 self.playlist_list.reset();
+                self.edits.forget_left();
             }
             None => guard.owner = Some(owner.to_owned()),
         }

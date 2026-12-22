@@ -220,6 +220,37 @@ class ExplorerModelTest {
         assertNull(model.state.value.stationBusy)
     }
 
+    /** Two tiles, the first one's answer last: the second one plays, and only it. */
+    @Test
+    fun theLastStationTappedIsTheOneThatPlays() = runTest {
+        val player = FakePlayPort()
+        val (model, service, _) = harness(player = player)
+        model.load()
+        advanceUntilIdle()
+        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.stationGates["House"] = slow
+
+        model.startStation("House")
+        advanceUntilIdle()
+        assertEquals("House", model.state.value.stationBusy)
+        model.startStation("Techno")
+        advanceUntilIdle()
+        slow.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("Techno"), player.played.map { it.id })
+
+        // And a title chosen elsewhere while a station is asked.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.stationGates["House"] = gate
+        model.startStation("House")
+        advanceUntilIdle()
+        player.playList(emptyList(), 0, "album", "chosen")
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("Techno", "chosen"), player.played.map { it.id })
+        assertNull(model.state.value.stationBusy)
+    }
+
     /** An empty station says so and queues nothing (the SPA's own toast). */
     @Test
     fun anEmptyStationSaysSoAndQueuesNothing() = runTest {

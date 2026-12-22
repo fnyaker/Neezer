@@ -945,7 +945,9 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
 - **`entity/heart.rs`**: writes leave one at a time per heart, in tap order, on the title hearts'
   own `WriteLanes`; a tap a newer one overtook is not sent (3 taps while one is in flight:
   2 requests) and answers `Superseded`: draw nothing, say nothing. A refusal goes back to the
-  server's last KNOWN value, kept in the lane. A page read beside a tap keeps it (`core/edits.rs`).
+  server's last KNOWN value, kept in the lane. A page read beside a tap keeps it (`core/edits.rs`). So does the very
+  first read of a page tapped from its card, with nothing kept yet (`Edits::leave`); a refusal
+  there shows the page's own word, not the opposite of the tap.
 - **A pending heart** (`entity/pending.rs`, the web's `lib/pendinghearts.js`): remembered per
   account in `kv`, asked 3, 5, 8, 14, 25, 42 then 60 s apart, on the `Bulk` lane, only while
   something is remembered, the app is shown, online and signed in. The app shown again, the
@@ -959,6 +961,10 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
 - **A server job is first read one beat (1 s) AFTER its write** (`lib/jobpoll.js`
   `followJobToEnd`: `later(every)`), then failed reads back off `min(15 s, 1 s·2^n)`,
   6 misses or 40 reads end it, 401/403/404 at once (`ServerJobs.kt#followJobToEnd`, one loop for the track menu and the library).
+- **A screen that reads before it plays takes the TAP first**: `player.atTap()` (or `LateStart`, for a button with a
+  spinner), then plays through what it got: the core drops an answer older than a later choice. A bare `PlayQueue` after a read is a bug.
+- **Back closes the topmost thing only**: `NzSheet` does it itself; any other open state (edit mode, selection, filter, pane) is
+  `NzBackHandler(enabled)`, never a bare `BackHandler`: composed only while open, so the last opened closes first, and off in a hidden tab.
   An immediate read put `/replace/status` before the first `/me/playlists` and the
   two refreshes merged: 5 requests instead of the web's 6.
 - **A wire contract records body KEYS, not values.** A value that matters (replace's

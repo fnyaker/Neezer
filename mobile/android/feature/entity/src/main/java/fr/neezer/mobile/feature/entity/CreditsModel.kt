@@ -255,6 +255,7 @@ class PersonModel(
         val tap = System.nanoTime()
         val source = _state.value.tracks ?: return
         val name = _state.value.name
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { source.allRows() }
             if (rows.isNotEmpty()) player.play(rows, 0, CONTEXT_CREDITS, name, tap)
@@ -270,6 +271,7 @@ class PersonModel(
         val tap = System.nanoTime()
         val source = _state.value.tracks ?: return
         val name = _state.value.name
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { source.allRows() }
             if (rows.isNotEmpty()) player.playShuffled(rows, CONTEXT_CREDITS, name, tap)
@@ -281,6 +283,7 @@ class PersonModel(
         val tap = System.nanoTime()
         val source = _state.value.tracks ?: return
         val name = _state.value.name
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { source.allRows() }
             if (rows.isEmpty()) return@launch

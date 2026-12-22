@@ -1,5 +1,7 @@
 package fr.neezer.mobile.feature.discovery
 
+import fr.neezer.mobile.bridge.LateStart
+import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.heartWrite
@@ -143,7 +145,7 @@ class ReleasesModel(
     fun playAll() {
         val count = _state.value.data?.trackCount?.toInt() ?: 0
         if (count == 0) return
-        scope.launch {
+        starts.begin(CONTEXT_RELEASES, player, ::notStarted) { player ->
             val rows = withContext(io) { service.releasesTracks() }
             // `rows.all()` pages through FFI: off the main thread, like the read.
             player.playList(withContext(io) { rows.all() }, 0, CONTEXT_RELEASES, "")
@@ -172,15 +174,19 @@ class ReleasesModel(
 
     /** A row of an open group: the same queue, started at that title. */
     fun playGroupAt(group: ReleaseGroupData, start: Int) {
-        scope.launch {
+        starts.begin("${group.release.key}:$start", player, ::notStarted) { player ->
             val rows = withContext(io) { service.releaseGroupTracks(group.release.key) }
             if (rows.len() == 0) {
-                toast("Cette sortie n'a pas encore ses titres.")
-                return@launch
+                if (player.stillChosen()) toast("Cette sortie n'a pas encore ses titres.")
+                return@begin
             }
             player.playList(withContext(io) { rows.all() }, start, CONTEXT_ALBUM, group.release.key)
         }
     }
+
+    private val starts = LateStart<PlayPort>(scope)
+
+    private fun notStarted(cause: Exception) = toast("La lecture n'a pas pu démarrer : ${NzErrors.text(cause)}")
 
     companion object {
         const val CONTEXT_RELEASES = "releases"
@@ -306,6 +312,7 @@ class ReleaseShelfModel(
     private fun playShelf(from: TrackRow?, shuffled: Boolean) {
         val page = _state.value.page ?: return
         if (_state.value.rowCount == 0) return
+        val player = player.atTap()
         scope.launch {
             // Under the lock: never a page read halfway through a re-filter.
             val rows = handleLock.withLock { withContext(io) { page.rows.all() } }

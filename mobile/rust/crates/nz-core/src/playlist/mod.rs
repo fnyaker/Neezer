@@ -1521,9 +1521,10 @@ async fn read_data(core: &Core, id: &str) -> Result<Data, CoreError> {
     let star = core.edits().mark(PLAYLIST_STAR, id);
     let page = wire::read_page(core, id).await.map_err(cause_of)?;
     let mut data = wire::data(page);
-    data.meta.is_favorite = star_of(&core.config().data_dir, id)
-        .filter(|_| !core.edits().settled(&star))
-        .unwrap_or(data.meta.is_favorite || core.heart_pending(id));
+    let served = data.meta.is_favorite;
+    data.meta.is_favorite = core
+        .tapped_star(&star, "playlist", id, served)
+        .unwrap_or(served || core.heart_pending(id));
     Ok(data)
 }
 
@@ -3258,6 +3259,31 @@ mod tests {
         held.release();
         let page = reading.await.expect("no panic").expect("the page");
         assert!(page.meta.is_favorite, "the older page erased the tap");
+        tap.await;
+        assert!(core.cached_playlist(&id).expect("kept").meta.is_favorite);
+    }
+
+    /// The same on the very first read of the page, the heart tapped on a card.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_very_first_page_keeps_a_heart_tapped_on_its_card() {
+        let server = PlaylistServer::start(4);
+        let core = Arc::new(server.core("card-heart").await);
+        let id = server.id().to_owned();
+        let route = format!("GET {}", server.path());
+        let mut held = crate::core::gate::hold(&server.base(), &route);
+        let reading = {
+            let core = Arc::clone(&core);
+            let id = id.clone();
+            tokio::spawn(async move { core.playlist(&id).await })
+        };
+        held.arrived().await;
+        let mut tap = Box::pin(core.set_favorite("playlist", &id, true, serde_json::json!({})));
+        let sent = std::future::poll_fn(|cx| std::task::Poll::Ready(tap.as_mut().poll(cx))).await;
+        assert!(sent.is_pending(), "the write is on its way");
+        // This server answers one request at a time.
+        held.release();
+        let page = reading.await.expect("no panic").expect("the page");
+        assert!(page.meta.is_favorite, "the first page erased the tap");
         tap.await;
         assert!(core.cached_playlist(&id).expect("kept").meta.is_favorite);
     }

@@ -569,6 +569,35 @@ class LibraryModelTest {
         assertTrue(!model.state.value.deadConfirming)
     }
 
+    /** The system's back on « Indisponibles »: the question, the selection, then the page. */
+    @Test
+    fun aBackLeavesTheQuestionThenTheSelectionThenTheFilter() {
+        val dead = LibraryFixtures.rows(3).map { it.copy(unavailable = true) }
+        val model = LibraryModel(
+            service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead)),
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = {},
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.filterFavorites("été")
+        assertEquals(Opened.Filter, model.state.value.opened)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        assertEquals("another leaf's filter is not this one's", null, model.state.value.opened)
+        model.toggleAllDead()
+        model.deleteDead()
+        val closed = mutableListOf<Opened?>()
+        repeat(3) {
+            closed += model.state.value.opened
+            model.closeOpened()
+        }
+        assertEquals(listOf(Opened.Confirming, Opened.Selection, null), closed)
+        model.selectLeaf(LibraryLeaf.Favorites)
+        model.closeOpened()
+        assertEquals("", model.state.value.favoriteFilter)
+    }
+
     /**
      * « Indisponibles » on a wide screen (`UnavailableList.svelte`, desktop): a
      * row that reaches the screen asks ITS safest stand-ins, `?best=2`, two rows

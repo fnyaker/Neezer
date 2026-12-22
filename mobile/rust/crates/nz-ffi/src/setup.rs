@@ -265,6 +265,12 @@ impl From<MigrationStatus> for MigrationStatusRecord {
 
 // --- the updater -------------------------------------------------------------
 
+/// How far the APK is, in whole percent, on the runtime's worker.
+#[uniffi::export(callback_interface)]
+pub trait UpdateListener: Send + Sync {
+    fn progress(&self, percent: u32);
+}
+
 /// The APK the server served, on this device's own disk.
 #[derive(uniffi::Record, Debug, Clone)]
 pub struct UpdateFileRecord {
@@ -397,10 +403,16 @@ impl Screens {
     ///
     /// Kotlin checks package, `versionCode` and signing lineage BEFORE handing
     /// it to Android (`Updater.kt`, `ApkArchive.kt`).
-    pub async fn fetch_update(&self, destination: String) -> Result<UpdateFileRecord, NzError> {
+    pub async fn fetch_update(
+        &self,
+        destination: String,
+        listener: Box<dyn UpdateListener>,
+    ) -> Result<UpdateFileRecord, NzError> {
         let file = self
             .core()
-            .fetch_update(std::path::Path::new(&destination))
+            .fetch_update(std::path::Path::new(&destination), |percent| {
+                listener.progress(percent)
+            })
             .await?;
         Ok(UpdateFileRecord {
             path: file.path.display().to_string(),

@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.discovery
 
+import fr.neezer.mobile.bridge.LateStart
 import fr.neezer.mobile.bridge.NzErrors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -249,16 +250,18 @@ class RecapModel(
     /** « Lire ces 5 titres »: the year's own top, in its order. */
     fun playTop() {
         val data = _state.value.data ?: return
-        scope.launch {
+        topStart.begin(CONTEXT_RECAP, player, { toast("La lecture n'a pas pu démarrer : ${NzErrors.text(it)}") }) { player ->
             val top = withContext(io) { service.recapTop(data.year) }
             val rows: List<TrackRow> = withContext(io) { top.window(0, minOf(top.len(), 5)) }
-            if (rows.isEmpty()) {
+            if (rows.isNotEmpty()) {
+                player.playList(rows, 0, CONTEXT_RECAP, data.year.toString())
+            } else if (player.stillChosen()) {
                 toast("Cette année n'a pas de titre à lire.")
-                return@launch
             }
-            player.playList(rows, 0, CONTEXT_RECAP, data.year.toString())
         }
     }
+
+    private val topStart = LateStart<PlayPort>(scope)
 
     companion object {
         /** `RecapStory.svelte#AUTO_MS`: the phone's seven seconds per card. */

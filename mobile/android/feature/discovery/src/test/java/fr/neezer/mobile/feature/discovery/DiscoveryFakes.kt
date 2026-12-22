@@ -521,10 +521,13 @@ class FakeDiscoveryService(
         return stationRows ?: emptyList()
     }
 
+    val stationGates = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
+
     override suspend fun genreStation(style: String): Station {
         stationPosts++
+        stationGates[style]?.await()
         failure?.let { throw it() }
-        return station
+        return station.copy(id = style)
     }
 
     override suspend fun muteArtist(provider: String, id: String) {
@@ -552,7 +555,27 @@ class FakePlayPort : PlayPort {
         played += Played(rows.all(), start, kind, id)
     }
 
+    private var choice = 0
+
+    /** The core's ticket: a later tap or play makes this one's answer late. */
+    override fun atTap(): PlayPort {
+        var mine = ++choice
+        val fake = this
+        return object : PlayPort by fake {
+            override fun playList(rows: List<TrackRow>, start: Int, kind: String, id: String) {
+                if (mine != choice) return
+                fake.playList(rows, start, kind, id)
+                mine = choice
+            }
+
+            override fun stillChosen(): Boolean = mine == choice
+
+            override fun tappedAgain(): Boolean = mine == choice
+        }
+    }
+
     override fun playList(rows: List<TrackRow>, start: Int, kind: String, id: String) {
+        choice++
         played += Played(rows, start, kind, id)
     }
 

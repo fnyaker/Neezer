@@ -125,8 +125,11 @@ class FakeSearchService(
 
     override suspend fun searchAsRadio(term: String): RadioPlan {
         radioCalls += 1
+        radioGate?.await()
         return plan
     }
+
+    var radioGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     override fun recentSearches(): List<String> = recents.toList()
 
@@ -203,7 +206,27 @@ class FakeSearchPlayer : SearchPlayer {
     val presses = mutableListOf<Press>()
     val entities = mutableListOf<Pair<String, String>>()
 
+    private var choice = 0
+
+    /** The core's ticket: a later tap or play makes this one's answer late. */
+    override fun atTap(): SearchPlayer {
+        var mine = ++choice
+        val fake = this
+        return object : SearchPlayer by fake {
+            override fun play(tracks: List<TrackRow>, contextKind: String, contextId: String) {
+                if (mine != choice) return
+                fake.play(tracks, contextKind, contextId)
+                mine = choice
+            }
+
+            override fun stillChosen(): Boolean = mine == choice
+
+            override fun tappedAgain(): Boolean = mine == choice
+        }
+    }
+
     override fun play(tracks: List<TrackRow>, contextKind: String, contextId: String) {
+        choice++
         presses += Press(tracks, contextKind, contextId)
     }
 

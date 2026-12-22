@@ -31,7 +31,7 @@ struct Lane {
     /// Taps not yet finished; the lane is dropped at zero (the map stays small).
     pending: u32,
     /// What the server is known to hold while taps are pending: what the first
-    /// of them found, then each accepted write.
+    /// of them found (or a page that lands beside them), then each accepted write.
     server: Option<bool>,
 }
 
@@ -65,6 +65,14 @@ impl WriteLanes {
         }
     }
 
+    /// A page says what the server holds, for taps that found nothing to know it.
+    pub(crate) fn served(&self, flag: Flag, key: &str, on: bool) {
+        let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lane) = lanes.get_mut(&(flag, key.to_owned())) {
+            lane.server.get_or_insert(on);
+        }
+    }
+
     fn latest(&self, id: &(Flag, String)) -> u64 {
         let lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
         lanes.get(id).map_or(0, |lane| lane.latest)
@@ -87,12 +95,11 @@ impl Ticket<'_> {
         self.lanes.latest(&self.id) == self.number
     }
 
-    /// What the flag was before this tap; an earlier tap still pending knows
-    /// better (what is on screen is then its own optimism).
-    pub(crate) fn found(&self, on: bool) {
-        self.with_lane(|lane| {
-            lane.server.get_or_insert(on);
-        });
+    /// What the flag was before this tap, if anything here says it; an earlier
+    /// tap still pending knows better (what is on screen is then its own
+    /// optimism).
+    pub(crate) fn found(&self, on: Option<bool>) {
+        self.with_lane(|lane| lane.server = lane.server.or(on));
     }
 
     /// The server took this write.
@@ -100,15 +107,13 @@ impl Ticket<'_> {
         self.with_lane(|lane| lane.server = Some(on));
     }
 
-    /// What the flag must show as this tap leaves: the server's word. `None`
-    /// while a newer tap owns it.
-    pub(crate) fn owed(&self) -> Option<bool> {
+    /// What the flag must show as this tap leaves: the server's word, `None`
+    /// inside when nothing here ever said it. `None` while a newer tap owns it.
+    pub(crate) fn owed(&self) -> Option<Option<bool>> {
         let lanes = self.lanes.lanes.lock().unwrap_or_else(|e| e.into_inner());
         let lane = lanes.get(&self.id)?;
         // Alone: the newer tap was cancelled before it was sent.
-        (lane.latest == self.number || lane.pending == 1)
-            .then_some(lane.server)
-            .flatten()
+        (lane.latest == self.number || lane.pending == 1).then_some(lane.server)
     }
 
     fn with_lane(&self, change: impl FnOnce(&mut Lane)) {

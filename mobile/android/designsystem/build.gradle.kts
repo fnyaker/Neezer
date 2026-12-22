@@ -74,6 +74,8 @@ dependencies {
     api(libs.androidx.compose.ui.tooling.preview)
     debugImplementation(libs.androidx.compose.ui.tooling)
     api(libs.androidx.annotation)
+    // The system's back (`Back.kt`): the sheet closes itself.
+    implementation(libs.androidx.activity.compose)
     // The rows the design system draws are UniFFI records; the types are the
     // bridge's, so a component never re-declares a `TrackRow`.
     api(project(":bridge"))

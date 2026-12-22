@@ -1,5 +1,7 @@
 package fr.neezer.mobile.app
 
+import fr.neezer.mobile.feature.search.SearchPlayer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -7,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.TrackRow
+import uniffi.nz_ffi.TranscriptHit
 
 /**
  * The share sheet's door, on the JVM: what a shared text becomes, and how many
@@ -28,6 +31,24 @@ class SharedLinksTest {
         val links = mutableListOf<String>()
         val toasts = mutableListOf<String>()
         var playerOpened = 0
+        var gate: CompletableDeferred<Unit>? = null
+
+        /** Something else was tapped while the video is asked. */
+        var overtaken = false
+        /** The core's: only a play that took its tap's ticket gives way to a later choice. */
+        private inner class Player(private val ticket: Boolean) : SearchPlayer {
+            override fun atTap(): SearchPlayer = Player(ticket = true)
+
+            override fun stillChosen(): Boolean = !(ticket && overtaken)
+
+            override fun play(tracks: List<TrackRow>, contextKind: String, contextId: String) {
+                if (stillChosen()) played += tracks
+            }
+
+            override fun playEntity(kind: String, id: String) = Unit
+
+            override fun playEpisodeAt(hit: TranscriptHit, seconds: Double) = Unit
+        }
 
         val door = SharedLinks(
             // Unconfined: the launched fetch runs to its end inside `handle`.
@@ -41,10 +62,11 @@ class SharedLinksTest {
             blocked = { blockedBy },
             fetch = { id ->
                 fetched += id
+                gate?.await()
                 failure?.let { throw it }
                 row(id)
             },
-            play = { played += it },
+            player = { Player(ticket = false) },
             openPlayer = { playerOpened += 1 },
             toast = { toasts += it },
             describe = { it.message ?: "?" },
@@ -62,6 +84,19 @@ class SharedLinksTest {
         assertEquals("the full-screen player opens", 1, bench.playerOpened)
         assertEquals("it says it is on its way", listOf(SharedLinks.LOADING), bench.toasts)
         assertTrue(bench.links.isEmpty())
+    }
+
+    /** A title tapped while the shared video is asked: neither it nor the player's screen moves. */
+    @Test
+    fun aLateVideoNeverReplacesWhatWasChosenSince() {
+        val bench = Bench()
+        bench.gate = CompletableDeferred()
+        bench.door.handle("https://youtu.be/dQw4w9WgXcQ")
+        bench.overtaken = true
+        bench.gate!!.complete(Unit)
+        assertTrue(bench.played.isEmpty())
+        assertEquals(0, bench.playerOpened)
+        assertEquals(listOf(SharedLinks.LOADING), bench.toasts)
     }
 
     @Test

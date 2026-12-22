@@ -102,8 +102,11 @@ class EntityModelTest {
 
         override suspend fun artistRadio(id: String): List<TrackRow> {
             radioCalls++
+            radioGate?.await()
             return radio
         }
+
+        var radioGate: CompletableDeferred<Unit>? = null
 
         override suspend fun setFavorite(
             kind: String,
@@ -212,6 +215,31 @@ class EntityModelTest {
         val shuffled = mutableListOf<Play>()
         val queued = mutableListOf<String>()
 
+        private var choice = 0
+
+        /** The core's ticket: a later tap or play makes this one's answer late. */
+        override fun atTap(): EntityPlayer {
+            var mine = ++choice
+            val fake = this
+            return object : EntityPlayer by fake {
+                override fun play(
+                    tracks: List<TrackRow>,
+                    start: Int,
+                    contextKind: String,
+                    contextId: String,
+                    tapNs: Long,
+                ) {
+                    if (mine != choice) return
+                    fake.play(tracks, start, contextKind, contextId, tapNs)
+                    mine = choice
+                }
+
+                override fun stillChosen(): Boolean = mine == choice
+
+                override fun tappedAgain(): Boolean = mine == choice
+            }
+        }
+
         override fun play(
             tracks: List<TrackRow>,
             start: Int,
@@ -219,6 +247,7 @@ class EntityModelTest {
             contextId: String,
             tapNs: Long,
         ) {
+            choice++
             plays += Play(tracks.map { it.key }, start, contextKind, contextId)
         }
 
@@ -522,6 +551,23 @@ class EntityModelTest {
             "artist:${EntityFixtures.ARTIST_DEEZER}",
             play.id,
         )
+    }
+
+    /** « Radio », then a title: the radio's late answer does not take its place. */
+    @Test
+    fun aLateRadioNeverReplacesTheTitleChosenSince() {
+        val service = FakeArtist()
+        service.radioGate = CompletableDeferred()
+        val harness = ArtistHarness(service)
+        val model = harness.loaded()
+
+        model.startRadio()
+        assertTrue(model.state.value.radioBusy)
+        harness.player.play(emptyList(), 0, "album", "chosen", 0L)
+        service.radioGate!!.complete(Unit)
+        assertEquals(listOf("chosen"), harness.player.plays.map { it.id })
+        assertTrue(harness.toasts.isEmpty())
+        assertFalse(model.state.value.radioBusy)
     }
 
     // -- the album page --------------------------------------------------------

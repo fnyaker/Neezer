@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.home
 
+import fr.neezer.mobile.bridge.LateStart
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
@@ -321,30 +322,27 @@ class HomeModel(
      * for one more at the end of each row).
      */
     fun launchFlow() {
-        if (_state.value.starting || _state.value.launching) return
-        _state.update { it.copy(starting = !it.flowPanel, launching = it.flowPanel) }
-        scope.launch {
-            try {
-                val start = withContext(io) { service.startFlow() }
-                if (start.tracks.isEmpty()) {
-                    toast("Rien à proposer pour l'instant")
-                } else {
-                    player.play(start.tracks, 0, CONTEXT_FLOW, start.sid)
-                    _state.update { it.copy(flowPanel = false) }
-                }
-                publishFlow()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast("Le Flow ne répond pas, réessayez : ${NzErrors.text(e)}")
-            } finally {
-                _state.update { it.copy(starting = false, launching = false) }
+        flowStart.begin("flow", player, { toast("Le Flow ne répond pas, réessayez : ${NzErrors.text(it)}") }) { player ->
+            val start = withContext(io) { service.startFlow() }
+            if (!player.stillChosen()) return@begin
+            if (start.tracks.isEmpty()) {
+                toast("Rien à proposer pour l'instant")
+            } else {
+                player.play(start.tracks, 0, CONTEXT_FLOW, start.sid)
+                _state.update { it.copy(flowPanel = false) }
             }
+            publishFlow()
         }
+    }
+
+    private val flowStart = LateStart<PlayerPort>(scope) { key ->
+        _state.update { it.copy(starting = key != null && !it.flowPanel, launching = key != null && it.flowPanel) }
     }
 
     /** « Plus comme ça » / « Moins comme ça » (the Flow's controls). */
     fun pressFlow(press: FlowPress) {
+        // « Moins » is a skip, a choice; the two others only follow what plays.
+        val player = if (press == FlowPress.LESS) player.atTap() else player.following()
         scope.launch {
             try {
                 val next = withContext(io) { service.flowFeedback(press) }
@@ -446,25 +444,17 @@ class HomeModel(
      * false`, which the player already does for a context it does not top up).
      */
     fun playMood(id: String) {
-        if (_state.value.moodBusy == id) return
-        _state.update { it.copy(moodBusy = id) }
-        scope.launch {
-            try {
-                val tracks = withContext(io) { service.moodTracks(id) }
-                if (tracks.isEmpty()) {
-                    toast("Ce mix est vide pour l'instant.")
-                } else {
-                    player.play(tracks, 0, CONTEXT_MOOD, id)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast("Impossible de lancer ce mix : ${NzErrors.text(e)}. Réessaie.")
-            } finally {
-                _state.update { it.copy(moodBusy = null) }
+        moodStart.begin(id, player, { toast("Impossible de lancer ce mix : ${NzErrors.text(it)}. Réessaie.") }) { player ->
+            val tracks = withContext(io) { service.moodTracks(id) }
+            if (tracks.isNotEmpty()) {
+                player.play(tracks, 0, CONTEXT_MOOD, id)
+            } else if (player.stillChosen()) {
+                toast("Ce mix est vide pour l'instant.")
             }
         }
     }
+
+    private val moodStart = LateStart<PlayerPort>(scope) { id -> _state.update { it.copy(moodBusy = id) } }
 
     // -- internals -------------------------------------------------------------
 

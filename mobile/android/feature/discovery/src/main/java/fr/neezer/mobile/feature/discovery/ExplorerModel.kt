@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.discovery
 
+import fr.neezer.mobile.bridge.LateStart
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.keptAfterFailure
@@ -194,26 +195,20 @@ class ExplorerModel(
 
     /** A tile's disc: one request, then the queue plays at once. */
     fun startStation(name: String, fromSheet: Boolean = false) {
-        if (_state.value.stationBusy != null) return
-        _state.update { it.copy(stationBusy = name) }
-        scope.launch {
-            try {
-                val station = withContext(io) { service.genreStation(name) }
-                if (station.trackCount == 0) {
-                    toast("Cette station n'a encore rien à jouer.")
-                } else {
-                    player.playList(withContext(io) { station.rows.all() }, 0, station.kind, station.id)
-                    if (fromSheet) closeStations()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast("La station n'a pas pu démarrer (${NzErrors.text(e)})")
-            } finally {
-                _state.update { it.copy(stationBusy = null) }
+        stationStart.begin(name, player, { toast("La station n'a pas pu démarrer (${NzErrors.text(it)})") }) { player ->
+            val station = withContext(io) { service.genreStation(name) }
+            val rows = withContext(io) { station.rows.all() }
+            if (!player.stillChosen()) return@begin
+            if (station.trackCount == 0) {
+                toast("Cette station n'a encore rien à jouer.")
+            } else {
+                player.playList(rows, 0, station.kind, station.id)
+                if (fromSheet) closeStations()
             }
         }
     }
+
+    private val stationStart = LateStart<PlayPort>(scope) { name -> _state.update { it.copy(stationBusy = name) } }
 
     /** The tile's card: the sheet opens on its remembered answer, if any. */
     fun chooseStyle(tile: StyleTileData) {
@@ -383,6 +378,7 @@ class ExplorerModel(
             toast("Cette playlist n'a pas de titre vérifié.")
             return
         }
+        val player = player.atTap()
         scope.launch {
             player.playList(withContext(io) { playlist.rows.all() }, 0, CONTEXT_PLAYLIST, playlist.id)
             close()

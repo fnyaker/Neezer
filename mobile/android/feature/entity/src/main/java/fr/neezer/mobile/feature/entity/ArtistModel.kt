@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.entity
 
+import fr.neezer.mobile.bridge.LateStart
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
@@ -329,6 +330,7 @@ class ArtistModel(
         val tap = System.nanoTime()
         val source = _state.value.trackSource ?: return
         val id = _state.value.id
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { source.allRows() }
             if (rows.isNotEmpty()) player.play(rows, 0, CONTEXT_ARTIST, id, tap)
@@ -344,6 +346,7 @@ class ArtistModel(
         val tap = System.nanoTime()
         val source = _state.value.trackSource ?: return
         val id = _state.value.id
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { source.allRows() }
             if (rows.isNotEmpty()) player.playShuffled(rows, CONTEXT_ARTIST, id, tap)
@@ -355,6 +358,7 @@ class ArtistModel(
         val tap = System.nanoTime()
         val source = _state.value.trackSource ?: return
         val id = _state.value.id
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { source.allRows() }
             if (rows.isEmpty()) return@launch
@@ -375,31 +379,25 @@ class ArtistModel(
     fun startRadio() {
         val tap = System.nanoTime()
         val id = _state.value.id
-        if (id.isBlank() || _state.value.radioBusy) return
-        _state.update { it.copy(radioBusy = true) }
-        scope.launch {
-            try {
-                val rows = withContext(io) { service.artistRadio(id) }
-                if (rows.isEmpty()) {
-                    toast("Rien à proposer pour cette radio.")
-                } else {
-                    player.play(rows, 0, CONTEXT_RADIO, "$CONTEXT_ARTIST:$id", tap)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast("La radio n'a pas pu démarrer : ${NzErrors.text(e)}. Réessayer.")
-            } finally {
-                _state.update { it.copy(radioBusy = false) }
+        if (id.isBlank()) return
+        radio.begin(id, player, { toast("La radio n'a pas pu démarrer : ${NzErrors.text(it)}. Réessayer.") }) { player ->
+            val rows = withContext(io) { service.artistRadio(id) }
+            if (rows.isNotEmpty()) {
+                player.play(rows, 0, CONTEXT_RADIO, "$CONTEXT_ARTIST:$id", tap)
+            } else if (player.stillChosen()) {
+                toast("Rien à proposer pour cette radio.")
             }
         }
     }
+
+    private val radio = LateStart<EntityPlayer>(scope) { id -> _state.update { it.copy(radioBusy = id != null) } }
 
     /** A play of the credits tab's list: the titles it shows, from the first. */
     fun playCredits() {
         val tap = System.nanoTime()
         val source = _state.value.creditsSource ?: return
         val name = _state.value.data?.name.orEmpty()
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { source.allRows() }
             if (rows.isNotEmpty()) player.play(rows, 0, CONTEXT_CREDITS, name, tap)
@@ -411,6 +409,7 @@ class ArtistModel(
         val tap = System.nanoTime()
         val source = _state.value.creditsSource ?: return
         val name = _state.value.data?.name.orEmpty()
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { source.allRows() }
             if (rows.isNotEmpty()) player.playShuffled(rows, CONTEXT_CREDITS, name, tap)
@@ -422,6 +421,7 @@ class ArtistModel(
         val tap = System.nanoTime()
         val source = _state.value.creditsSource ?: return
         val name = _state.value.data?.name.orEmpty()
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { source.allRows() }
             if (rows.isEmpty()) return@launch
