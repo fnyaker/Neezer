@@ -34,6 +34,7 @@
   import { isMobile, onMobileChange } from "../lib/viewport.js";
   import Cover from "./Cover.svelte";
   import TimeEnd from "./TimeEnd.svelte";
+  import { wheelVolume } from "../lib/wheelvolume.js";
   import Icon from "./Icon.svelte";
   import ChapterTicks from "./ChapterTicks.svelte";
   import ImmersivePlayer from "./ImmersivePlayer.svelte";
@@ -344,7 +345,7 @@
     <button class="sm vol-ic" on:click={() => player.toggleMute()} aria-label={$player.muted || $player.volume === 0 ? "Rétablir le son" : "Couper le son"}>
       <Icon name={$player.muted || $player.volume === 0 ? "mute" : "volume"} size={18} />
     </button>
-    <div class="vol-wrap" style={`--p:${($player.muted ? 0 : $player.volume).toFixed(3)}`}>
+    <div class="vol-wrap" use:wheelVolume style={`--p:${($player.muted ? 0 : $player.volume).toFixed(3)}`}>
       <span class="vol-track" aria-hidden="true"><span class="vol-fill"></span></span>
       <span class="vol-thumb" aria-hidden="true"></span>
       <span class="vol-val" aria-hidden="true">{volPct} %</span>

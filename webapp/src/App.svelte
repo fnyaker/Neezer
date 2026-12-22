@@ -2,6 +2,7 @@
   import Router, { replace } from "svelte-spa-router";
   import { wrap } from "svelte-spa-router/wrap";
   import { onMount, onDestroy } from "svelte";
+  import { followTitle } from "./lib/pagetitle.js";
   import { onboardingTarget, stepFor, stepFromPath } from "./lib/onboarding.js";
   import { get } from "svelte/store";
   import { user, authChecked, nowPlayingOpen, player, seekTo } from "./lib/stores.js";
@@ -13,7 +14,7 @@
   import LoadFailed from "./components/LoadFailed.svelte";
   import ChunkFailed from "./routes/ChunkFailed.svelte";
   import NotFound from "./routes/NotFound.svelte";
-  import { switchAccount } from "./lib/account.js";
+  import { switchAccount, purgedAtBoot } from "./lib/account.js";
   import { cachePurgeOwner } from "./lib/apicache.js";
   import { initConnectivity, online } from "./lib/net.js";
   import { loadOfflineIndex, loadCoverCache, moveDownloadsToApp } from "./lib/offline.js";
@@ -285,13 +286,15 @@
     if (target) replace(target);
   }
 
-  let purgeRun = Promise.resolve();
+  onDestroy(followTitle());
+
+  let purgeRun = REMOTE ? Promise.resolve() : cachePurgeOwner(purgedAtBoot());
   let switching = false;
   function adoptAccount(u) {
     const change = switchAccount(u);
     if (!change || !change.action) return;
-    if (change.prev)
-      purgeRun = Promise.all([purgeRun, cachePurgeOwner(change.prev)]).catch(() => {});
+    if (change.purged)
+      purgeRun = Promise.all([purgeRun, cachePurgeOwner(change.purged)]).catch(() => {});
     if (change.action !== "reload") return;
     switching = true;
     const ready = purgeRun;

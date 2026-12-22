@@ -272,7 +272,7 @@ export const actions = [
   {
     // [4] Réglages → Compte → « Déconnexion »: ONE `POST /logout`, no body.
     name: "logout",
-    web: "webapp/src/routes/Settings.svelte:724 logout → api.logout",
+    web: "webapp/src/routes/Settings.svelte:748 logout → api.js signOut",
     setup: openAccount,
     async run({ page }) {
       const sent = answered(page, "POST", "/api/logout");

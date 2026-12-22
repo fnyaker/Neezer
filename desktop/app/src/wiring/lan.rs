@@ -35,6 +35,7 @@
 //! carried — and « En lecture » prints it.
 
 use std::collections::VecDeque;
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -473,7 +474,10 @@ impl StreamOpener for LanOpener {
         lane: Lane,
     ) -> Result<Box<dyn ByteStream>, SourceError> {
         let Some((adapter, lan)) = self.adapter() else {
-            return self.inner.open(id, quality, start, from_byte, lane);
+            return self
+                .inner
+                .open(id, quality, start, from_byte, lane)
+                .map(metered);
         };
         // The decision is what the opener is about to do, read in memory before
         // the body exists: it is what « En lecture » prints (LN11's correction:
@@ -492,7 +496,7 @@ impl StreamOpener for LanOpener {
             let served = body.quality().map(api_quality).unwrap_or(wanted);
             record_served(id, peer, served);
         }
-        opened
+        opened.map(metered)
     }
 
     fn ready(&self, id: &str, quality: nz_audio::Quality) -> Result<StreamReady, SourceError> {
@@ -514,6 +518,46 @@ impl StreamOpener for LanOpener {
         // stopped later, by `shutdown_process`, after `nz-bulk` and the engine
         // have joined their own threads.
         self.inner.shutdown();
+    }
+}
+
+/// A body the engine reads, counted for the Bulk cap (rule 1: a download takes at
+/// most 25 % of what the player's streams read).
+///
+/// It is put HERE and nowhere below, on the outermost opener: the server's body,
+/// a peer's, and the server taking a stalled peer over are then counted once
+/// each. The next track's preload counts too: it comes before a download.
+struct Metered {
+    body: Box<dyn ByteStream>,
+    note: fn(u64),
+}
+
+fn metered(body: Box<dyn ByteStream>) -> Box<dyn ByteStream> {
+    Box::new(Metered {
+        body,
+        note: nz_offline::note_stream_bytes,
+    })
+}
+
+impl Read for Metered {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let read = self.body.read(out)?;
+        (self.note)(read as u64);
+        Ok(read)
+    }
+}
+
+impl ByteStream for Metered {
+    fn len_hint(&self) -> Option<u64> {
+        self.body.len_hint()
+    }
+
+    fn start_offset_s(&self) -> f64 {
+        self.body.start_offset_s()
+    }
+
+    fn quality(&self) -> Option<nz_audio::Quality> {
+        self.body.quality()
     }
 }
 
@@ -1016,6 +1060,92 @@ mod tests {
         }
         let api = api_for(&server, &store, scratch);
         (server, api)
+    }
+
+    // --- the Bulk cap (rule 1) ----------------------------------------------
+
+    /// Every byte the engine reads is counted ONCE for the Bulk cap, and the body
+    /// keeps what it says of itself (a wrapper that lost `quality` would file a
+    /// peer's FLAC under the wrong name).
+    #[test]
+    fn a_metered_body_counts_each_byte_once_and_changes_nothing_else() {
+        static NOTED: AtomicU64 = AtomicU64::new(0);
+        struct Body(io::Cursor<Vec<u8>>);
+        impl Read for Body {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.0.read(out)
+            }
+        }
+        impl ByteStream for Body {
+            fn len_hint(&self) -> Option<u64> {
+                Some(100_000)
+            }
+            fn start_offset_s(&self) -> f64 {
+                12.5
+            }
+            fn quality(&self) -> Option<nz_audio::Quality> {
+                Some(nz_audio::Quality::Flac)
+            }
+        }
+        let mut body = Metered {
+            body: Box::new(Body(io::Cursor::new(vec![7; 100_000]))),
+            note: |bytes| {
+                NOTED.fetch_add(bytes, Ordering::Relaxed);
+            },
+        };
+        assert_eq!(body.len_hint(), Some(100_000));
+        assert_eq!(body.start_offset_s(), 12.5);
+        assert_eq!(body.quality(), Some(nz_audio::Quality::Flac));
+        let mut read = Vec::new();
+        body.read_to_end(&mut read).expect("the body");
+        assert_eq!(read, vec![7; 100_000]);
+        assert_eq!(NOTED.load(Ordering::Relaxed), 100_000);
+    }
+
+    /// The app's own opener arms the cap on the gates its downloads take: nothing
+    /// fed the meter before, so a download was never paced under a track.
+    #[test]
+    fn a_track_the_engine_reads_caps_the_downloads() {
+        crate::wiring::offline::tests::in_its_own_process(
+            "wiring::lan::tests::the_cap_bench_in_its_own_process",
+        );
+    }
+
+    #[test]
+    #[ignore = "run by its parent, a process of its own (the downloads service is process-wide)"]
+    fn the_cap_bench_in_its_own_process() {
+        let scratch = Scratch::new("lan-cap");
+        let store = scratch.store();
+        let bodies = HashMap::from([(
+            "tapped".to_owned(),
+            crate::wiring::offline::tests::filler(2 * 1024 * 1024, 3),
+        )]);
+        let server = TestServer::start(Link::new(Some(1_000_000.0)), bodies);
+        let runtime = Arc::new(runtime());
+        let api = api_for(&server, &store, &scratch);
+        let service =
+            nz_offline::Offline::ensure(Arc::clone(&api), store.clone(), runtime.handle().clone());
+        let opener = opener(Arc::new(crate::wiring::engine::NetOpener::new(
+            Arc::clone(&api),
+            runtime.handle().clone(),
+            store.clone(),
+        )));
+        let gates = api.gates();
+        assert_eq!(gates.bulk_cap(), None, "no stream, no cap");
+
+        let mut body = opener
+            .open("tapped", nz_audio::Quality::Flac, None, None, Lane::User)
+            .expect("the tapped track");
+        let mut buffer = vec![0u8; 16 * 1024];
+        let mut read = 0usize;
+        while gates.bulk_cap().is_none() {
+            let got = body.read(&mut buffer).expect("the body");
+            assert_ne!(got, 0, "{read} bytes read and the downloads are not capped");
+            read += got;
+        }
+        println!("cap {:?} after {read} bytes", gates.bulk_cap());
+        drop(body);
+        service.shutdown();
     }
 
     // --- older server -------------------------------------------------------

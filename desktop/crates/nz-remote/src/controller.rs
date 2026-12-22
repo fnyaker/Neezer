@@ -689,13 +689,21 @@ impl Controller {
                 if read.anchor.is_some() {
                     *lock(&self.shared.anchor) = read.anchor;
                 }
-                let shape = read.shape();
+                let mut shape = read.shape();
+                let held = read.qv == *lock(&self.shared.held_qv);
+                if !held {
+                    // The download of that queue failed. The view made without it
+                    // is not the last word: the shape differs once the rows land,
+                    // or a one-title queue stayed until the owner touched
+                    // something.
+                    shape.qv.clear();
+                }
                 let stale = shape != *lock(&self.shared.shape);
                 if stale && let Some(state_snapshot) = read.state.clone() {
                     *lock(&self.shared.shape) = shape;
                     let mut snapshot = state_snapshot;
                     let queue = lock(&self.shared.queue);
-                    if !queue.is_empty() && read.qv == *lock(&self.shared.held_qv) {
+                    if held && !queue.is_empty() {
                         // The rows came from `/remote/queue`: the playing row is
                         // one of them, named by the owner's own index.
                         snapshot.queue = queue.clone();
@@ -704,6 +712,19 @@ impl Controller {
                         } else {
                             read.index.min(snapshot.queue.len() as i64 - 1)
                         };
+                    } else if !held
+                        && let Ok(at) = usize::try_from(read.index)
+                        && let Some(row) = player.queue().get(at)
+                        && snapshot
+                            .queue
+                            .first()
+                            .is_some_and(|playing| playing.key() == row.key())
+                    {
+                        // Until then, the rows on screen stay when they still name
+                        // the playing title (`controller.js#applyState`).
+                        snapshot.queue =
+                            player.queue().iter().map(|row| Entry::clone(row)).collect();
+                        snapshot.index = read.index;
                     }
                     let playing = read.anchor.map(|anchor| anchor.playing).unwrap_or(false);
                     adopt(player, snapshot, playing, now_ms);
@@ -1710,6 +1731,45 @@ mod tests {
             assert_eq!(controller.read_once(&friend).await, ReadStep::Read);
             assert_eq!(controller.status().faults, 2);
         });
+    }
+
+    /// The state arrives and its queue does not (a long queue on a bad link): the
+    /// title shows alone, and the rows are adopted when a later read brings them,
+    /// though nothing else moved. A queue on screen that still names the title is
+    /// not thrown away for it.
+    #[test]
+    fn a_queue_that_failed_to_load_is_adopted_when_it_lands() {
+        let controller = detached(RemoteLevel::Read);
+        let mut player = PlayerState::new();
+        let read = |player: &mut PlayerState, qv: &str| {
+            *lock(&controller.shared.read) = Some(Read::parse(&json!({
+                "online": true, "qv": qv, "now": 1_000,
+                "state": {
+                    "index": 2, "playing": true, "p": 1.0, "duration": 100.0,
+                    "track": {"id": "c", "title": "C", "duration": 100}
+                }
+            })));
+            controller.take_read(player, 0).adopted
+        };
+        let land = |qv: &str, ids: &[&str]| {
+            let rows: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+            *lock(&controller.shared.queue) = parse_queue(&json!({"queue": rows}));
+            *lock(&controller.shared.held_qv) = qv.to_owned();
+        };
+        assert!(read(&mut player, "q.1"));
+        assert_eq!((player.len(), player.index()), (1, 0), "the title alone");
+        assert!(!read(&mut player, "q.1"), "nothing new: nothing rebuilt");
+
+        land("q.1", &["a", "b", "c", "d"]);
+        assert!(read(&mut player, "q.1"), "the rows landed");
+        assert_eq!((player.len(), player.index()), (4, 2));
+
+        // The owner adds a title and that download fails: the four rows stay.
+        read(&mut player, "q.2");
+        assert_eq!((player.len(), player.index()), (4, 2));
+        land("q.2", &["a", "b", "c", "d", "e"]);
+        assert!(read(&mut player, "q.2"));
+        assert_eq!((player.len(), player.index()), (5, 2));
     }
 
     /// Two quick « Suivant » on the remote: the first POST answers, and the owner

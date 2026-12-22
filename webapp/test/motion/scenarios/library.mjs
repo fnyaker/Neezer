@@ -257,6 +257,8 @@ async function settleTree(page, limit = 8000) {
 
 const LIBRARY = "#/library/favorites";
 
+const GROUP = ".pl-section:last-of-type .sec-toggle";
+
 export const scenarios = [
   {
     // I3 — the segmented control: one accent pill moved by `transform` (200 ms,
@@ -299,21 +301,24 @@ export const scenarios = [
     // I4 — a group of playlists. A folder's grid is taller than M10 allows, so
     // the body takes I4's other branch: it appears with `fadeIn` (no height
     // walk, no layout per frame), and the chevron ROTATES (200 ms) instead of
-    // swapping glyphs. The bench library has no folders, so the first group is
-    // « Sans dossier » — the same component, the same toggle.
+    // swapping glyphs. « Sans dossier » is a heading only beside a folder, so
+    // the bench makes one; it is the last group, the one with a grid to open.
     name: "bibliothèque · groupe",
     async setup(page) {
-      await boot(page);
+      await page.evaluate(async () => {
+        await fetch("/api/playlist-folders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "Dossier" }) });
+      });
+      await boot(page); // the reload that reads it
       await page.evaluate(() => (location.hash = "#/library/playlists"));
-      await page.waitForSelector(".pl-section .sec-toggle", { timeout: 30000 });
+      await page.waitForSelector(GROUP, { timeout: 30000 });
       // Closed before the measurement, so the click OPENS it.
-      if ((await page.getAttribute(".pl-section .sec-toggle", "aria-expanded")) === "true") {
-        await page.evaluate(() => document.querySelector(".pl-section .sec-toggle").click());
+      if ((await page.getAttribute(GROUP, "aria-expanded")) === "true") {
+        await page.evaluate((sel) => document.querySelector(sel).click(), GROUP);
         await settleTree(page);
       }
       await mark(page);
     },
-    act: (page) => act(page, { selector: ".pl-section .sec-toggle" }),
+    act: (page) => act(page, { selector: GROUP }),
     async settle(page) {
       await report(page, "groupe fermé → ouvert");
       await settleTree(page);

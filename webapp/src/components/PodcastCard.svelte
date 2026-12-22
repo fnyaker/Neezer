@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from "svelte";
   import { push } from "svelte-spa-router";
   import { subscribeToPodcast, buildPodcastMenu } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
@@ -9,13 +10,15 @@
   export let item;
 
   let busy = false;
+  let alive = true; // whoever left while the show was read stays where they are
+  onDestroy(() => (alive = false));
 
   async function add() {
     if (busy) return;
     busy = true;
     try {
       const c = await subscribeToPodcast(item.deezer_id);
-      if (c?.id) push("/podcast/" + c.id);
+      if (c?.id && alive) push("/podcast/" + c.id);
     } finally {
       busy = false;
     }

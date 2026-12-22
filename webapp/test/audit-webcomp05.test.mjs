@@ -167,7 +167,10 @@ test("a row's double-click plays only from its empty parts", () => {
   const src = read("components/TrackRow.svelte");
   assert.match(src, /on:dblclick=\{onDblClick\}/);
   assert.match(script(src), /closest\?\.\("button, a, input, \.titles"\)\) return;/);
-  assert.match(src, /\.track,\s*\.track\.noalb \{\s*--play-col: 44px;\s*--acts-col: 92px;/);
+  // The widths under a finger are the table's (app.css), and no row rule sets
+  // them back to the mouse's: two 44 px targets and their gap need 92.
+  assert.match(read("app.css"), /\(pointer: coarse\) \{\s*:root \{\s*--track-play-col: 44px;\s*--track-acts-col: 92px;/);
+  assert.doesNotMatch(src, /--(track-)?(play|acts)-col:/);
 });
 
 test("the replace sheet says a failed search with its cause and never stays armed to delete", () => {

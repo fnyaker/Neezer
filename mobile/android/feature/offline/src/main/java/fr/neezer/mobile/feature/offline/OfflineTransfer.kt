@@ -17,6 +17,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import fr.neezer.mobile.designsystem.nzCount
+import fr.neezer.mobile.designsystem.nzNumber
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -218,12 +220,12 @@ object TransferNotes {
         val total = sets.sumOf { it.total.toInt() }
         val failures = sets.flatMap { it.failures }
         val title = if (failures.isEmpty()) {
-            "$done titre(s) téléchargé(s)"
+            nzCount(done, "titre téléchargé", "titres téléchargés")
         } else {
-            "$done/$total téléchargé(s), ${failures.size} échec(s)"
+            "${nzNumber(done)}/${nzCount(total, "téléchargé")}, ${nzCount(failures.size, "échec")}"
         }
         return Summary(title, failures.take(MAX_LINES) + listOfNotNull(
-            (failures.size - MAX_LINES).takeIf { it > 0 }?.let { "et $it autre(s) échec(s)" },
+            (failures.size - MAX_LINES).takeIf { it > 0 }?.let { "et ${nzCount(it, "autre échec", "autres échecs")}" },
         ))
     }
 

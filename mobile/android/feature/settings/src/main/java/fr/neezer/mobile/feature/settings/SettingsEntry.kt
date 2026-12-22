@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzGlyph
@@ -89,7 +90,7 @@ fun SettingsEntry(
     playback: PlaybackAudio? = androidx.compose.runtime.remember { AppSettings.playback() },
 ) {
     val scope = rememberCoroutineScope()
-    val model = remember(service, playback) { service?.let { SettingsModel(it, scope, playback = playback) } }
+    val model = remember(service, playback) { service?.let { SettingsModel(it, scope, playback = playback, writes = NzWrites.scope) } }
 
     // The section comes from the ROUTE (a tap navigates, back pops): one source
     // of truth, so a deep link and a tap land on the same page.

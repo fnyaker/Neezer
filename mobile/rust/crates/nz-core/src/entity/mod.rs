@@ -315,8 +315,10 @@ impl Core {
     pub async fn artist(&self, id: &str) -> Result<ArtistData, CoreError> {
         let api = self.api()?.with_tag(TAG_ENTITY);
         let before = totals(&api);
+        let mark = self.edits().mark(store::ARTIST, id);
         let answer = async {
             let body = wire::fetch_artist(&api, id).await?;
+            let body = self.with_tapped_star(&mark, store::ARTIST, id, body);
             let page = wire::artist(id, &body)?;
             self.keep(store::ARTIST, id, &body);
             Ok(page)
@@ -360,25 +362,31 @@ impl Core {
         // device's copy: a copy that could not be written (cache emptied, disk
         // full) must not turn a good answer into an empty page (MOBILERS02-07).
         let answer = async {
-            let mut discography = self.cached_discography(id).unwrap_or_default();
-            match kind {
+            // Read AFTER the answer: the other half may land while this one flies.
+            let held = || self.cached_discography(id).unwrap_or_default();
+            let discography = match kind {
                 DiscographyKind::Groups => {
                     let body = wire::fetch_discography(&api, id).await?;
                     let fresh = wire::discography(id, &body)?;
                     self.keep(store::DISCOGRAPHY, id, &body);
-                    discography = Discography {
-                        on_deezer: std::mem::take(&mut discography.on_deezer),
-                        on_deezer_loaded: discography.on_deezer_loaded,
+                    let held = held();
+                    Discography {
+                        on_deezer: held.on_deezer,
+                        on_deezer_loaded: held.on_deezer_loaded,
                         ..fresh
-                    };
+                    }
                 }
                 DiscographyKind::OnDeezer => {
                     let body = wire::fetch_artist_on_deezer(&api, id).await?;
-                    discography.on_deezer = wire::album_cards(&body)?;
-                    discography.on_deezer_loaded = true;
+                    let on_deezer = wire::album_cards(&body)?;
                     self.keep(store::ARTIST_ON_DEEZER, id, &body);
+                    Discography {
+                        on_deezer,
+                        on_deezer_loaded: true,
+                        ..held()
+                    }
                 }
-            }
+            };
             Ok::<Discography, CoreError>(discography)
         }
         .await;
@@ -440,8 +448,10 @@ impl Core {
     pub async fn album(&self, id: &str) -> Result<AlbumData, CoreError> {
         let api = self.api()?.with_tag(TAG_ENTITY);
         let before = totals(&api);
+        let mark = self.edits().mark(store::ALBUM, id);
         let answer = async {
             let body = wire::fetch_album(&api, id).await?;
+            let body = self.with_tapped_star(&mark, store::ALBUM, id, body);
             let page = wire::album(id, &body)?;
             self.keep(store::ALBUM, id, &body);
             Ok(page)
@@ -565,21 +575,19 @@ impl Core {
                 });
             }
         };
-        let before = store::read(self, store_kind, id);
+        let _edit = self.edits().begin(store_kind, id);
         // Armed before the copy flips: every way out but a yes puts it back —
         // a refusal, no session (`api()?`), and the future dropped mid-flight.
         let mut restore = RestoreCopy {
             core: self,
             kind: store_kind,
+            section,
             id,
             before: None,
         };
-        if let Some(body) = before
-            && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&body)
-        {
-            value[section]["is_favorite"] = serde_json::Value::Bool(on);
-            let _ = store::write(self, store_kind, id, &value.to_string());
-            restore.before = Some(body);
+        if let Some(star) = self.star_of(store_kind, section, id) {
+            self.write_star(store_kind, section, id, serde_json::Value::Bool(on));
+            restore.before = Some(star);
         }
         let api = self.api()?.with_tag(TAG_ENTITY);
         let before_traffic = totals(&api);
@@ -591,6 +599,51 @@ impl Core {
         // On `Err`, `restore` drops here: the star did not move, and the copy
         // the next visit paints says so.
         answer
+    }
+
+    /// `is_favorite` as the kept page says it (`Null` when it says nothing);
+    /// `None` without a page.
+    fn star_of(&self, kind: &str, section: &str, id: &str) -> Option<serde_json::Value> {
+        let body = store::read(self, kind, id)?;
+        let page: serde_json::Value = serde_json::from_str(&body).ok()?;
+        Some(page[section]["is_favorite"].clone())
+    }
+
+    fn write_star(&self, kind: &str, section: &str, id: &str, star: serde_json::Value) {
+        if let Some(body) = store::read(self, kind, id)
+            && let Ok(mut page) = serde_json::from_str::<serde_json::Value>(&body)
+        {
+            page[section]["is_favorite"] = star;
+            let _ = store::write(self, kind, id, &page.to_string());
+        }
+    }
+
+    /// A page read while its heart was tapped: the tap's state, not the one the
+    /// server had before it.
+    fn with_tapped_star(
+        &self,
+        mark: &crate::core::edits::Mark,
+        kind: &str,
+        id: &str,
+        body: String,
+    ) -> String {
+        if self.edits().settled(mark) {
+            return body;
+        }
+        // The page's own section is named after its kind.
+        let section = if kind == store::ARTIST {
+            "artist"
+        } else {
+            "album"
+        };
+        let Some(star) = self.star_of(kind, section, id) else {
+            return body;
+        };
+        let Ok(mut page) = serde_json::from_str::<serde_json::Value>(&body) else {
+            return body;
+        };
+        page[section]["is_favorite"] = star;
+        page.to_string()
     }
 
     /// The heart, when the screen has the request's `meta` at hand.
@@ -658,14 +711,16 @@ impl Core {
     }
 }
 
-/// Puts an entity's kept body back when dropped, unless [`RestoreCopy::keep`]
+/// Puts the star of an entity's kept page back when dropped (the star alone: a
+/// fresher page may have landed meanwhile), unless [`RestoreCopy::keep`]
 /// said the write was accepted ([`Core::set_favorite`]).
 struct RestoreCopy<'a> {
     core: &'a Core,
     kind: &'static str,
+    section: &'static str,
     id: &'a str,
-    /// The body before the optimistic flip; `None` when nothing was flipped.
-    before: Option<String>,
+    /// The star before the optimistic flip; `None` when nothing was flipped.
+    before: Option<serde_json::Value>,
 }
 
 impl RestoreCopy<'_> {
@@ -677,8 +732,8 @@ impl RestoreCopy<'_> {
 
 impl Drop for RestoreCopy<'_> {
     fn drop(&mut self) {
-        if let Some(body) = self.before.take() {
-            let _ = store::write(self.core, self.kind, self.id, &body);
+        if let Some(star) = self.before.take() {
+            self.core.write_star(self.kind, self.section, self.id, star);
         }
     }
 }
@@ -1189,5 +1244,27 @@ mod lot_tests {
             core.cached_artist("42").expect("the copy").favorite,
             "the dropped call put the copy back"
         );
+    }
+
+    /// A heart tapped while its page is read again: the page the server made
+    /// before the tap keeps the tapped star, on screen and on the device.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_page_in_flight_keeps_the_star_just_tapped() {
+        let (server, _dir, core) = testing::configured().await;
+        let core = std::sync::Arc::new(core);
+        core.artist("42").await.expect("the page");
+        let mut held = crate::core::gate::hold(&server.base(), "GET /api/artist/42");
+        let reading = tokio::spawn({
+            let core = std::sync::Arc::clone(&core);
+            async move { core.artist("42").await }
+        });
+        held.arrived().await;
+        core.set_favorite("artist", "42", false, serde_json::json!({}))
+            .await
+            .expect("unstarred");
+        held.release();
+        let page = reading.await.expect("no panic").expect("the page");
+        assert!(!page.favorite, "what the screen paints");
+        assert!(!core.cached_artist("42").expect("the copy").favorite);
     }
 }

@@ -64,6 +64,7 @@ import fr.neezer.mobile.designsystem.NzTrackListHeads
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.SwipeRow
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.nzPaneEnter
@@ -361,7 +362,7 @@ internal fun factsLine(state: PlaylistModel.State): String {
     parts += "Playlist"
     if (state.ownerName.isNotEmpty()) parts += state.ownerName
     val count = state.trackCount
-    parts += "$count titre" + if (count > 1) "s" else ""
+    parts += nzCount(count, "titre")
     val members = state.page?.members?.size ?: 0
     if (members > 1) parts += "$members collaborateurs"
     if (state.readOnlyNote) parts += "Lecture seule"

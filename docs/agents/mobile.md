@@ -11207,3 +11207,21 @@ such a field takes `NzSearchKeyboard` and `nzKeyboardActions()`.
 
 The web's `podcastProgress.js#whereToStart` is the same rule: change both. `episode_cards` answers
 200 rows at most, so a whole show is queued page by page.
+
+## Une lecture en vol, une écriture et l'écran (2026-12-22)
+
+- **A read takes a mark, a write holds an edit** (`nz-core/src/core/edits.rs`): an answer that left before a tap never replaces what the tap painted; the read adopts it only if `settled`, else keeps the copy or asks once more. Any new cached snapshot that a write also paints uses it. Test with `core/gate.rs` (`gate::hold` keeps one route's answer in flight), 9 cases, all red before.
+- **« Réessayer » names the row (its key and which copy of it), never its index**: the list was re-read meanwhile (`PlaylistModel`). A retried append first counts what the server already took.
+- **The type of an error decides, never the words of its sentence**: only a 404 says a link is dead (`RemoteModel.claimPhase`), only `NzException.Invalid` ends an import. No `contains(` on an error text.
+- **What is painted is sent**: a second write on the same row or list is queued (one lane per key, only the latest value sent, the rollback is the server's last row), never dropped by a busy flag (`LanModel`, `SettingsModel.saveSourceOrder`).
+- **A write runs on `writes` (`NzWrites.scope`), a read or a poll on the screen's `scope`**: every model takes both; leaving the screen must not cancel a request, nor its failure toast.
+
+## A row's edge, a count's noun (2026-12-22)
+
+- **An unnumbered row starts on the page's margin.** `LibraryTrackRow` in a full-bleed list pads 20 dp at its start
+  (« Téléchargés » drew its sleeves at 8 dp under tools at 20); in a section that is already padded the row takes
+  `Modifier.nzBleed(NzSpacing.s)` (Search, credits), so the sleeve stands under the title and only the press goes past
+  it. A numbered row keeps its 8 dp: `NzTrackListHeads` lines up on it.
+- **`nzCount(n, "titre")` and `nzSpan(seconds)`** (`Words.kt`, the twins of `format.js#counted` / `#span`): never
+  « titre(s) » in a screen (`WordsTest` reads every module's sources). A UI test reads the narrow no-break space
+  U+202F in « 8 000 » and U+00A0 before « min ».

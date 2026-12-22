@@ -117,10 +117,17 @@ impl Core {
     /// `GET /api/sources` — the order, the places and why a source rests.
     pub async fn settings_sources(&self) -> Result<Sources, CoreError> {
         let api = self.settings_api()?;
+        let mark = self.edits().mark("settings.sources", "");
         let before = wire::totals(&api);
         let answer = wire::fetch_sources(&api).await;
         self.note_settings_traffic(&api, before);
         let sources = answer?;
+        // Changed while this read flew: the answer is older than the change.
+        if !self.edits().settled(&mark)
+            && let Some(kept) = self.cached_settings_sources()
+        {
+            return Ok(kept);
+        }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.sources = Some(sources.clone());
         });
@@ -130,6 +137,7 @@ impl Core {
     /// `PUT /api/sources` — the admin's order and switches, then the server's
     /// own answer (never a guess: a refused order puts the old one back).
     pub async fn save_sources(&self, change: Value) -> Result<Sources, CoreError> {
+        let _edit = self.edits().begin("settings.sources", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = wire::save_sources(&api, &change).await;
@@ -150,10 +158,17 @@ impl Core {
     /// `GET /api/me/accounts` — the person's own accounts and their imports.
     pub async fn settings_accounts(&self) -> Result<MyAccounts, CoreError> {
         let api = self.settings_api()?;
+        let mark = self.edits().mark("settings.accounts", "");
         let before = wire::totals(&api);
         let answer = wire::fetch_accounts(&api).await;
         self.note_settings_traffic(&api, before);
         let accounts = answer?;
+        // Changed while this read flew: the answer is older than the change.
+        if !self.edits().settled(&mark)
+            && let Some(kept) = self.cached_settings_accounts()
+        {
+            return Ok(kept);
+        }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.accounts = Some(accounts.clone());
         });
@@ -166,6 +181,7 @@ impl Core {
         arl: &str,
         mode: Option<&str>,
     ) -> Result<MyAccounts, CoreError> {
+        let _edit = self.edits().begin("settings.accounts", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         // The SPA always names the mode (`MyAccounts.svelte#link(mode = "arl")`):
@@ -177,6 +193,7 @@ impl Core {
 
     /// `DELETE /api/me/accounts/<id>` — unlink (the imported library stays).
     pub async fn unlink_account(&self, id: &str) -> Result<MyAccounts, CoreError> {
+        let _edit = self.edits().begin("settings.accounts", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         api.unlink_account(id).await?;
@@ -191,6 +208,7 @@ impl Core {
         kinds: Vec<String>,
         on: bool,
     ) -> Result<MyAccounts, CoreError> {
+        let _edit = self.edits().begin("settings.accounts", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = api.set_account_auto(id, &kinds, on).await;
@@ -202,6 +220,7 @@ impl Core {
     /// SPA's "Aucune" (`{account: null}`), which `set_default_account`'s typed
     /// form cannot spell.
     pub async fn set_default_account(&self, id: Option<&str>) -> Result<MyAccounts, CoreError> {
+        let _edit = self.edits().begin("settings.accounts", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let body = serde_json::json!({ "account": id });
@@ -230,6 +249,7 @@ impl Core {
         id: &str,
         kinds: Option<Vec<String>>,
     ) -> Result<MyAccounts, CoreError> {
+        let _edit = self.edits().begin("settings.accounts", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = api.import_account(id, kinds.as_deref()).await;
@@ -545,10 +565,17 @@ impl Core {
     /// `GET /api/services` — the export targets and the list formats.
     pub async fn settings_services(&self) -> Result<Services, CoreError> {
         let api = self.settings_api()?;
+        let mark = self.edits().mark("settings.services", "");
         let before = wire::totals(&api);
         let answer = wire::fetch_services(&api).await;
         self.note_settings_traffic(&api, before);
         let services = answer?;
+        // Changed while this read flew: the answer is older than the change.
+        if !self.edits().settled(&mark)
+            && let Some(kept) = self.cached_settings_services()
+        {
+            return Ok(kept);
+        }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.services = Some(services.clone());
         });
@@ -558,6 +585,7 @@ impl Core {
     /// `DELETE /api/services/<id>` — unlink a service. It cannot touch the
     /// archive (nothing here ever does).
     pub async fn disconnect_service(&self, id: &str) -> Result<Services, CoreError> {
+        let _edit = self.edits().begin("settings.services", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         api.disconnect_service(id).await?;
@@ -571,6 +599,7 @@ impl Core {
 
     /// `PUT /api/services/spotify/app` — the operator's own Spotify app.
     pub async fn set_spotify_app(&self, client_id: &str) -> Result<Services, CoreError> {
+        let _edit = self.edits().begin("settings.services", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         api.set_spotify_app(client_id).await?;
@@ -598,6 +627,8 @@ impl Core {
                 detail: "Collez les en-têtes de la requête.".to_owned(),
             });
         }
+        let _edit = self.edits().begin("settings.services", "");
+        let _edit = self.edits().begin("settings.accounts", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         api.connect_youtube(&Value::String(headers.to_owned()))
@@ -637,10 +668,17 @@ impl Core {
     /// draws no card.
     pub async fn settings_server(&self) -> Result<ServerSettings, CoreError> {
         let api = self.settings_api()?;
+        let mark = self.edits().mark("settings.server", "");
         let before = wire::totals(&api);
         let answer = wire::fetch_server_settings(&api).await;
         self.note_settings_traffic(&api, before);
         let server = answer?;
+        // Changed while this read flew: the answer is older than the change.
+        if !self.edits().settled(&mark)
+            && let Some(kept) = self.cached_settings_server()
+        {
+            return Ok(kept);
+        }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.server = Some(server.clone());
         });
@@ -651,6 +689,7 @@ impl Core {
     /// server before it is stored; it never comes back, and never touches this
     /// device (CLAUDE.md, *Config & secrets*).
     pub async fn save_server_settings(&self, fields: Value) -> Result<ServerSettings, CoreError> {
+        let _edit = self.edits().begin("settings.server", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = wire::save_server_settings(&api, &fields).await;
@@ -712,10 +751,17 @@ impl Core {
     /// `GET /api/me/dislikes` — the titles the person said they do not like.
     pub async fn disliked_tracks(&self) -> Result<Vec<Row>, CoreError> {
         let api = self.settings_api()?;
+        let mark = self.edits().mark("settings.dislikes", "");
         let before = wire::totals(&api);
         let answer = wire::fetch_dislikes(&api).await;
         self.note_settings_traffic(&api, before);
         let tracks = answer?;
+        // Changed while this read flew: the answer is older than the change.
+        if !self.edits().settled(&mark)
+            && let Some(kept) = self.cached_disliked_tracks()
+        {
+            return Ok(kept);
+        }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.dislikes = Some(tracks.clone());
         });
@@ -728,6 +774,7 @@ impl Core {
 
     /// `POST /api/dislike` with `on = false` — the row comes back into the Flow.
     pub async fn set_disliked(&self, id: &str, on: bool) -> Result<(), CoreError> {
+        let _edit = self.edits().begin("settings.dislikes", "");
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let answer = api.dislike(id, on).await;
@@ -1373,6 +1420,44 @@ mod tests {
             server.last_body("/api/dislike").as_deref(),
             Some(r#"{"id":"22222222-2222-4222-8222-111111111111","on":false}"#),
             "the SPA's own body (`api.dislike(trackRef(t), false)`)"
+        );
+    }
+    /// F18: the screen's read leaves first and lands last. The order the admin
+    /// just saved, and the title just taken back, are what stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_in_flight_never_undoes_a_saved_setting() {
+        let (server, _dir, core) = testing::configured().await;
+        let core = std::sync::Arc::new(core);
+        core.settings_sources().await.expect("the copy");
+        let mut held = crate::core::gate::hold(&server.base(), "GET /api/sources");
+        let reading = tokio::spawn({
+            let core = std::sync::Arc::clone(&core);
+            async move { core.settings_sources().await }
+        });
+        held.arrived().await;
+        core.save_sources(serde_json::json!({ "main": "youtube" }))
+            .await
+            .expect("saved");
+        held.release();
+        let painted = reading.await.expect("no panic").expect("the sources");
+        assert_eq!(painted.main.as_deref(), Some("youtube"));
+        let kept = core.cached_settings_sources().expect("the copy");
+        assert_eq!(kept.main.as_deref(), Some("youtube"));
+
+        let rows = core.disliked_tracks().await.expect("the list");
+        let mut held = crate::core::gate::hold(&server.base(), "GET /api/me/dislikes");
+        let reading = tokio::spawn({
+            let core = std::sync::Arc::clone(&core);
+            async move { core.disliked_tracks().await }
+        });
+        held.arrived().await;
+        core.set_disliked(&rows[0].id, false).await.expect("undone");
+        held.release();
+        let painted = reading.await.expect("no panic").expect("the list");
+        assert_eq!(painted.len(), rows.len() - 1);
+        assert_eq!(
+            core.cached_disliked_tracks().expect("the copy").len(),
+            rows.len() - 1
         );
     }
 }

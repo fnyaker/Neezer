@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -93,7 +94,7 @@ fun ImportEntry(url: String?, nav: NzNavigator, modifier: Modifier = Modifier) {
     }
     val scope = rememberCoroutineScope()
     val model = remember(service, player, scope) {
-        service?.let { ImportModel(it, player, scope) }
+        service?.let { ImportModel(it, player, scope, writes = NzWrites.scope) }
     }
 
     if (model == null) {
@@ -595,6 +596,8 @@ class ImportModel(
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val toast: (String) -> Unit = { fr.neezer.mobile.designsystem.NzToasts.show(it) },
+    /** Where a write runs: it must end even if the screen is gone (the app passes `NzWrites.scope`). */
+    private val writes: CoroutineScope = scope,
 ) {
     data class State(
         val link: String = "",
@@ -616,6 +619,7 @@ class ImportModel(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
+    private var startJob: kotlinx.coroutines.Job? = null
     private var pollJob: Job? = null
 
     /** The screen is seen (`!document.hidden`): only then does a poll leave. */
@@ -645,6 +649,8 @@ class ImportModel(
     }
 
     fun clear() {
+        // A link still being sent would come back over the emptied screen.
+        startJob?.cancel()
         pollJob?.cancel()
         pollFailures = 0
         _state.value = State()
@@ -676,7 +682,7 @@ class ImportModel(
         if (url.isEmpty() || state.starting) return
         _state.update { it.copy(starting = true, failure = null, job = null, keeping = false, pollCause = null) }
         pollFailures = 0
-        scope.launch {
+        startJob = scope.launch {
             try {
                 val job = withContext(io) { service.importStart(url) }
                 _state.update {
@@ -762,7 +768,7 @@ class ImportModel(
         val title = state.title.trim()
         if (title.isEmpty() || state.saving || job.state == "saving") return
         _state.update { it.copy(saving = true) }
-        scope.launch {
+        writes.launch {
             try {
                 val saved = withContext(io) { service.importSave(job.id, title, emptyList()) }
                 _state.update { it.copy(job = keepItems(saved, it.job), keeping = false) }
@@ -802,7 +808,7 @@ class ImportModel(
         if (state.archiving) return
         val rows = job.tracks()
         _state.update { it.copy(archiving = true) }
-        scope.launch {
+        writes.launch {
             try {
                 val ids = withContext(io) { service.archiveRefsOf(rows) }
                 val outcome = archiveInLots(

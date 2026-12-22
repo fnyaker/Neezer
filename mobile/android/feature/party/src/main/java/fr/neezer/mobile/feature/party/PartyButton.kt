@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.Sillon
@@ -52,7 +53,7 @@ fun PartyButton(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val bound = model ?: remember {
-        PartyCore.service()?.let { service -> PartyModel(service, scope, AndroidPartyShare(context)) }
+        PartyCore.service()?.let { service -> PartyModel(service, scope, AndroidPartyShare(context), writes = NzWrites.scope) }
     } ?: return
     val state by bound.state.collectAsStateWithLifecycle()
 

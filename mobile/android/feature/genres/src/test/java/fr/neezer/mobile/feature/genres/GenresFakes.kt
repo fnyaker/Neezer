@@ -196,8 +196,11 @@ class FakeGenresService(
         return GenreTrackSheet(reference = reference, tag = tag, ranked = emptyList())
     }
 
+    var gateLabel: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun label(reference: String, tag: Long?) {
         calls += "POST /genre/label"
+        gateLabel?.await()
         fail("label")
         labels += reference to tag
     }

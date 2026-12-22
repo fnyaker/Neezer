@@ -37,6 +37,9 @@
 
 :root,
 [data-theme="encre"] {
+  /* Text that refuses and text that warns, readable on the theme's grounds. */
+  --danger: #ff6b6b;
+  --warn: #ffb547;
   --bg: #0c0c0b;
   --s1: #151513;
   --s2: #1e1e1b;
@@ -88,6 +91,9 @@
   --btn: #14130f;
   --onbtn: #f3f0e8;
   --hrt: #14130f;
+  /* The dark themes' coral and amber are 2.2:1 and 1.4:1 on --s2 here. */
+  --danger: #b3261e;
+  --warn: #7a4a00;
   --cover-ac: #ff6b4a;
   /* A light surface is lit from the outside: the hairline is nearly white and
      the lower rim is a breath of ink, never a black line on cream. */
@@ -135,10 +141,32 @@
 /* Aliases for the screens that have not been through the rebrand yet. Declared
    once: the theme variables live on <html>, so these resolve against whichever
    theme is on. */
+/* The track table's fixed columns (number, + and heart), shared by the header
+   (TrackList) and the rows (TrackRow): written twice they drifted, and every
+   heading sat 4 to 10 px off the column it names. Two 44 px targets and their
+   gap need 92 px under a finger. */
+:root {
+  --track-play-col: 40px;
+  --track-acts-col: 82px;
+}
+@media (pointer: coarse) {
+  :root {
+    --track-play-col: 44px;
+    --track-acts-col: 92px;
+  }
+}
+
 :root {
   --text: var(--tx);
   --text-dim: var(--dim);
+  --text-muted: var(--dim);
+  /* The old names of the surfaces and the hairline, for every screen: defined on
+     the studio's page alone they left Réglages on the dark literals written as
+     fallbacks (ink text on #1b1d21 with Papier). test/cssvars.test.mjs. */
+  --surface: var(--s1);
   --surface-2: var(--s2);
+  --border: var(--ln);
+  --surface-3: color-mix(in srgb, var(--tx) 14%, var(--s2));
   /* The legacy alias is the accent used as ink/mark, not the lemon surface:
      on Papier that is the ink, so old panels stop drawing lemon text on cream
      (1.16:1) while their solid accent buttons stay readable with white text. */

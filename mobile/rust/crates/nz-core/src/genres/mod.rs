@@ -87,6 +87,8 @@ use nz_analysis::{Control, current_nice, lower_priority};
 /// The tag every request of the studio is counted under (`NzCore::stats`).
 pub const TAG_GENRES: &str = "genres";
 
+/// The kind of a tag's [`crate::core::edits::Edit`], by track reference.
+const LABEL_EDIT: &str = "genres.label";
 /// One page of candidates — the SPA's 40 (`Genres.svelte#loadCandidates`).
 pub const CANDIDATES_PAGE: u32 = 40;
 /// How many references' scores are kept for the ranker (a page of candidates and
@@ -403,9 +405,19 @@ impl Studio {
         let sort = order(sort);
         let api = self.inner.core.genres_api()?;
         let before = wire::totals(&api);
+        let marks = self.inner.core.edits().marks(LABEL_EDIT);
         let answer = wire::candidates(&api, CANDIDATES_PAGE, sort.wire(), last).await;
         self.inner.core.note_genre_traffic(&api, before);
-        let page = answer?;
+        let mut page = answer?;
+        // A title tagged while this page flew is no candidate any more.
+        page.candidates.retain(|row| {
+            nz_model::decode::from_value::<wire::CandidateWire>(row.clone()).map_or(true, |row| {
+                self.inner
+                    .core
+                    .edits()
+                    .settled_among(&marks, &row.reference())
+            })
+        });
         let rows: Vec<wire::CandidateWire> = page
             .candidates
             .iter()
@@ -527,6 +539,9 @@ impl Studio {
     /// request; the screen has already moved its own state (optimistic write,
     /// `Genres.svelte#label`), and a refusal is the caller's to roll back.
     pub async fn label(&self, reference: &str, tag: Option<i64>) -> Result<(), CoreError> {
+        let _edit = tag
+            .is_some()
+            .then(|| self.inner.core.edits().begin(LABEL_EDIT, reference));
         let api = self.inner.core.genres_api()?;
         let before = wire::totals(&api);
         let answer = wire::label(&api, reference, tag).await;

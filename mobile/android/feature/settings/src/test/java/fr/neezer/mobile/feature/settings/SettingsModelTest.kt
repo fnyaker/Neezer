@@ -1157,6 +1157,83 @@ class SettingsModelTest {
         advanceTimeBy(60_000)
         assertEquals("no read once the pass ended", 4, releases.calls.size)
     }
+
+    /** G8: the order painted last is the one the server ends with, whatever the taps. */
+    @Test
+    fun a_second_order_during_the_first_is_sent_too() = runTest {
+        val service = FakeSettingsService()
+        val model = model(service)
+        model.open("sources")
+        val gate = CompletableDeferred<Unit>()
+        service.orderGate = gate
+
+        model.saveSourceOrder(listOf("youtube", "deezer", "qobuz"))
+        model.saveSourceOrder(listOf("youtube", "qobuz", "deezer"))
+        model.saveSourceOrder(listOf("qobuz", "youtube", "deezer"))
+        assertEquals("qobuz", model.state.sources.data?.main)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(
+            "the first, already on its way, then the last",
+            listOf(listOf("youtube", "deezer", "qobuz"), listOf("qobuz", "youtube", "deezer")),
+            service.orders,
+        )
+        assertEquals("qobuz", model.state.sources.data?.main)
+        assertEquals(false, model.state.busy)
+    }
+
+    /** G8: refused, the card goes back to what the server holds, not to the tap before. */
+    @Test
+    fun refused_orders_put_the_servers_order_back() = runTest {
+        val service = FakeSettingsService()
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.open("sources")
+        val before = model.state.sources.data
+        val gate = CompletableDeferred<Unit>()
+        service.orderGate = gate
+        service.orderFailures += listOf(IllegalStateException("non"), IllegalStateException("non"))
+        model.saveSourceOrder(listOf("youtube", "deezer", "qobuz"))
+        model.saveSourceOrder(listOf("qobuz", "youtube", "deezer"))
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(before, model.state.sources.data)
+        assertEquals(2, toasts.size)
+    }
+
+    /** G7: closing the sheet, or the screen, never takes a tick's request back. */
+    @Test
+    fun a_write_outlives_the_sheet_and_the_screen() = runTest {
+        val service = FakeSettingsService()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val screen = CoroutineScope(Job(backgroundScope.coroutineContext[Job]) + dispatcher)
+        val process = CoroutineScope(Job(backgroundScope.coroutineContext[Job]) + dispatcher)
+        val toasts = mutableListOf<String>()
+        val model = SettingsModel(
+            service = service,
+            scope = screen,
+            io = dispatcher,
+            toast = { toasts += it },
+            writes = process,
+        )
+        model.openPicker(SettingsFixtures.account())
+        val picker = model.state.picker!!
+        picker.start()
+        service.writeGate = CompletableDeferred()
+        picker.toggle(picker.state.all.first { it.reference == "75" })
+        val order = CompletableDeferred<Unit>()
+        service.orderGate = order
+        service.orderFailures += IllegalStateException("disque plein")
+        model.saveSourceOrder(listOf("youtube", "deezer", "qobuz"))
+        model.closePicker()
+        screen.cancel()
+        service.writeGate!!.complete(Unit)
+        order.complete(Unit)
+        advanceUntilIdle()
+        assertTrue("the tick was answered", picker.state.pending.isEmpty())
+        assertEquals("a refusal is still said", 1, toasts.size)
+    }
 }
 
 /** A releases status as `neezer/releases.py#status` answers it. */

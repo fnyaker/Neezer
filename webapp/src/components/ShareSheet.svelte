@@ -1586,7 +1586,7 @@
     padding: 8px 14px;
     border: 1px solid rgba(255, 120, 100, 0.4);
     border-radius: 999px;
-    color: #ffb4a8;
+    color: var(--danger);
     font-size: 0.85rem;
     font-weight: 700;
   }

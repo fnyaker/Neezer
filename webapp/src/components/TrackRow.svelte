@@ -445,10 +445,8 @@
      album · quality · + and heart · duration. Without an album the column is
      dropped rather than left empty (its `1fr` used to swallow the heart). */
   .track {
-    --play-col: 40px;
-    --acts-col: 82px;
     display: grid;
-    grid-template-columns: var(--play-col) minmax(0, 1fr) minmax(0, 0.8fr) 64px var(--acts-col) 56px;
+    grid-template-columns: var(--track-play-col) minmax(0, 1fr) minmax(0, 0.8fr) 64px var(--track-acts-col) 56px;
     align-items: center;
     gap: 12px;
     padding: 6px 8px;
@@ -457,16 +455,16 @@
     position: relative;
   }
   .track.noalb {
-    grid-template-columns: var(--play-col) minmax(0, 1fr) 64px var(--acts-col) 56px;
+    grid-template-columns: var(--track-play-col) minmax(0, 1fr) 64px var(--track-acts-col) 56px;
   }
   /* No track number but a cover: the play glyph (and the playing indicator)
      sits ON the cover instead of in a column of its own — the list then starts
      at the cover, as Spotify's and Apple Music's do. */
   .track.over {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) 64px var(--acts-col) 56px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) 64px var(--track-acts-col) 56px;
   }
   .track.over.noalb {
-    grid-template-columns: minmax(0, 1fr) 64px var(--acts-col) 56px;
+    grid-template-columns: minmax(0, 1fr) 64px var(--track-acts-col) 56px;
   }
   .track:hover {
     background: var(--s2);
@@ -606,6 +604,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     max-width: 100%;
+    padding: 0;
     font-size: 13px;
     color: var(--dim);
   }
@@ -799,13 +798,12 @@
   @media (max-width: 640px) {
     .track,
     .track.noalb {
-      --acts-col: 82px;
-      grid-template-columns: var(--play-col) minmax(0, 1fr) var(--acts-col);
+      grid-template-columns: var(--track-play-col) minmax(0, 1fr) var(--track-acts-col);
       gap: 8px;
     }
     .track.over,
     .track.over.noalb {
-      grid-template-columns: minmax(0, 1fr) var(--acts-col);
+      grid-template-columns: minmax(0, 1fr) var(--track-acts-col);
     }
     .alb,
     .qcell,
@@ -827,13 +825,12 @@
   @container trackrow (max-width: 520px) {
     .track,
     .track.noalb {
-      --acts-col: 82px;
-      grid-template-columns: var(--play-col) minmax(0, 1fr) var(--acts-col);
+      grid-template-columns: var(--track-play-col) minmax(0, 1fr) var(--track-acts-col);
       gap: 8px;
     }
     .track.over,
     .track.over.noalb {
-      grid-template-columns: minmax(0, 1fr) var(--acts-col);
+      grid-template-columns: minmax(0, 1fr) var(--track-acts-col);
     }
     .acts {
       gap: 0;
@@ -859,13 +856,6 @@
   /* §10: 44 px under a finger. The glyphs keep their size, the hit areas grow
      (and the two columns that hold them widen with them). */
   @media (pointer: coarse) {
-    /* `.track.noalb` too: the narrow rules above set 82 px on it with a higher
-       specificity, and two 44 px targets + their gap need 90. */
-    .track,
-    .track.noalb {
-      --play-col: 44px;
-      --acts-col: 92px;
-    }
     .play,
     .add,
     .fav {

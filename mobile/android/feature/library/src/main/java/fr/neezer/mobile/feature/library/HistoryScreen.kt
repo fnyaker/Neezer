@@ -206,7 +206,7 @@ fun rememberHistoryItems(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = NzSpacing.pageX, end = NzSpacing.pageX, top = NzSpacing.pageY),
+                    .padding(start = NzSpacing.pageX, end = NzSpacing.pageX, top = NzSpacing.pageY, bottom = NzSpacing.m),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
             ) {
                 Text(

@@ -1711,7 +1711,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 10px 18px 0;
+    padding: 10px 18px 0 24px; /* the seek bar and the strip start at 24 */
   }
   .txt {
     flex: 1;
@@ -1721,6 +1721,7 @@
     gap: 2px;
   }
   .t {
+    padding: 0;
     font-family: var(--font-display);
     font-size: 1.875rem;
     font-weight: 800;

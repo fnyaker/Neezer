@@ -75,7 +75,7 @@ await page.waitForTimeout(2500);
 await cdp.send("Emulation.setCPUThrottlingRate", { rate: THROTTLE });
 const now = () => page.evaluate(() => performance.now());
 const longSum = async (t0) => page.evaluate((t0) => window.__long.filter((e) => e.at >= t0).reduce((a, e) => a + e.d, 0), t0);
-const has4000 = () => page.waitForFunction(() => document.body.innerText.includes("4000 titres"), null, { timeout: 60000, polling: 100 });
+const has4000 = () => page.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText), null, { timeout: 60000, polling: 100 });
 const med = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1]; };
 const res = { fav: [], type: [], sort: [], pl: [] };
 for (let k = 0; k < (SHIFT_ONLY ? 0 : N); k++) {
@@ -159,7 +159,7 @@ for (const [w, h] of [[412, 915], [360, 640]]) {
   await p.reload();
   await p.waitForTimeout(1500);
   await p.goto(base + "/app/#/playlist/" + ready.ids.big);
-  await p.waitForFunction(() => document.body.innerText.includes("4000 titres"), null, { timeout: 60000 });
+  await p.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText), null, { timeout: 60000 });
   // A notice hangs over the page instead of entering its flow: dismissing one
   // the perf server always raises (its Deezer proxy is off) must not move the
   // page at all. In flow it used to drop the whole screen by the card's

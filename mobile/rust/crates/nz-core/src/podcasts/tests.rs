@@ -1031,3 +1031,54 @@ async fn a_scrolled_show_reads_its_copy_from_disk_once() {
     assert!(core.episode_cards(BIG_SHOW, 0, 64).is_empty());
     assert!(core.cached_show(BIG_SHOW).is_none());
 }
+
+/// F11: the archive switch moved while « Charger plus » flies: the page's older
+/// header does not flip it back, and its rows are kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_in_flight_never_flips_the_archive_switch_back() {
+    let (server, _dir, core) = configured("page-in-flight").await;
+    let core = std::sync::Arc::new(core);
+    let first = core.show(BIG_SHOW).await.expect("the show");
+    assert!(first.show.auto_archive);
+    let mut held = crate::core::gate::hold(&server.base(), &format!("GET /api/podcast/{BIG_SHOW}"));
+    let more = tokio::spawn({
+        let core = std::sync::Arc::clone(&core);
+        async move { core.show_more(BIG_SHOW).await }
+    });
+    held.arrived().await;
+    core.auto_archive(BIG_SHOW, false).await.expect("off");
+    held.release();
+    let page = more.await.expect("no panic").expect("the page");
+    assert!(!page.show.auto_archive, "what the screen paints");
+    assert_eq!(page.episodes.len(), PAGE * 2);
+    let kept = core.cached_show(BIG_SHOW).expect("the copy");
+    assert!(!kept.show.auto_archive);
+    assert_eq!(kept.episodes.len(), PAGE * 2);
+}
+
+/// F11, the other way: a page landed while the switch's own request flies is
+/// still there after its answer, and after its refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_archive_switch_never_cuts_a_page_that_landed_meanwhile() {
+    for refused in [false, true] {
+        let (server, _dir, core) = configured("switch-in-flight").await;
+        let core = std::sync::Arc::new(core);
+        core.show(BIG_SHOW).await.expect("the show");
+        let route = format!("/api/podcast/{BIG_SHOW}/auto_archive");
+        if refused {
+            server.break_route(&route, 500);
+        }
+        let mut held = crate::core::gate::hold(&server.base(), &format!("POST {route}"));
+        let switch = tokio::spawn({
+            let core = std::sync::Arc::clone(&core);
+            async move { core.auto_archive(BIG_SHOW, false).await }
+        });
+        held.arrived().await;
+        core.show_more(BIG_SHOW).await.expect("page 2");
+        held.release();
+        assert_eq!(switch.await.expect("no panic").is_err(), refused);
+        let kept = core.cached_show(BIG_SHOW).expect("the copy");
+        assert_eq!(kept.episodes.len(), PAGE * 2, "refused={refused}");
+        assert_eq!(kept.show.auto_archive, refused);
+    }
+}

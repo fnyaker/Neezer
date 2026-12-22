@@ -628,7 +628,19 @@ impl Client {
                     "l'audio de l'épisode dépasse 1 Gio".to_owned(),
                 ));
             }
-            let mut written = write_body(response, dest, append, offset, &stopped).await?;
+            let mut written = match write_body(response, dest, append, offset, &stopped).await {
+                Ok(written) => written,
+                // The link dropped in the middle: what landed is on disk, and the
+                // next request asks for the rest (`worker.download_audio`).
+                Err(BodyError::Cut(cause)) => {
+                    if requests >= self.retry.attempts {
+                        return Err(Failure::Audio(cause));
+                    }
+                    sleep(self.retry.delay(requests, None)).await;
+                    continue;
+                }
+                Err(BodyError::Fatal(failure)) => return Err(failure),
+            };
             if let Some(total) = total {
                 if written > total {
                     return Err(Failure::Audio("audio plus long qu'annoncé".to_owned()));
@@ -865,8 +877,22 @@ fn content_range(headers: &reqwest::header::HeaderMap) -> (Option<u64>, Option<u
     )
 }
 
-/// Write the body of `response` into `dest`, counting the bytes it actually
-/// received.
+/// Why a body was not written whole: a cut link is asked again, the rest is not.
+#[cfg(feature = "worker")]
+enum BodyError {
+    Cut(String),
+    Fatal(Failure),
+}
+
+#[cfg(feature = "worker")]
+impl From<Failure> for BodyError {
+    fn from(failure: Failure) -> Self {
+        BodyError::Fatal(failure)
+    }
+}
+
+/// Write the body of `response` into `dest`, and answer the length of the file:
+/// a whole answer (`append` false) starts it over, whatever `offset` was asked.
 #[cfg(feature = "worker")]
 async fn write_body(
     mut response: reqwest::Response,
@@ -874,7 +900,7 @@ async fn write_body(
     append: bool,
     offset: u64,
     stopped: &(impl Fn() -> bool + Send + Sync),
-) -> Result<u64, Failure> {
+) -> Result<u64, BodyError> {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
@@ -883,23 +909,21 @@ async fn write_body(
         .truncate(!append)
         .open(dest)
         .map_err(|error| Failure::Audio(format!("écriture impossible ({})", error.kind())))?;
-    let mut written = offset;
+    let mut written = if append { offset } else { 0 };
     loop {
         if stopped() {
-            return Err(Failure::Cancelled);
+            return Err(Failure::Cancelled.into());
         }
         let block = response
             .chunk()
             .await
-            .map_err(|error| Failure::Audio(format!("corps interrompu ({})", error)))?;
+            .map_err(|error| BodyError::Cut(format!("corps interrompu ({})", short(&error))))?;
         let Some(block) = block else { break };
         file.write_all(&block)
             .map_err(|error| Failure::Audio(format!("écriture impossible ({})", error.kind())))?;
         written += block.len() as u64;
         if written > MAX_AUDIO_BYTES {
-            return Err(Failure::Audio(
-                "l'audio de l'épisode dépasse 1 Gio".to_owned(),
-            ));
+            return Err(Failure::Audio("l'audio de l'épisode dépasse 1 Gio".to_owned()).into());
         }
     }
     file.flush()

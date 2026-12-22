@@ -36,7 +36,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -566,13 +566,6 @@ impl Governor {
             }
         }
     }
-
-    /// Forget the pause (a new job starts unpaused).
-    pub fn reset(&mut self) {
-        self.paused = None;
-        self.quiet_since = None;
-        self.last = None;
-    }
 }
 
 // --- the child's command line ------------------------------------------------
@@ -780,6 +773,15 @@ struct Shared {
     battery: AtomicBool,
     /// The download in flight, so « Annuler » can reach it.
     cancel: Mutex<Arc<AtomicBool>>,
+    /// What the governor last decided. Held while its command is written, and
+    /// while a new child is told: a child hears the pause it was born under, and
+    /// never an older word after a newer one.
+    governed: Mutex<Option<PauseReason>>,
+    /// The audio being fetched for the job: what « Arrêter » raises while there
+    /// is no child to tell. Emptied under this lock when the child takes over.
+    fetching: Mutex<Option<Arc<AtomicBool>>>,
+    /// The file fetched for the job in progress, deleted with it.
+    fetched: Mutex<Option<PathBuf>>,
     /// The child and its stdin, the one place both live.
     child: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
@@ -807,9 +809,25 @@ impl Shared {
     }
 
     fn publish(&self, change: impl FnOnce(&mut Snapshot)) {
-        let mut snapshot = self.lock();
-        change(&mut snapshot);
-        snapshot.version = snapshot.version.wrapping_add(1);
+        let over = {
+            let mut snapshot = self.lock();
+            change(&mut snapshot);
+            snapshot.version = snapshot.version.wrapping_add(1);
+            snapshot.job.is_none()
+        };
+        // Every way a job ends (done, failed, stopped, a child that died) is a
+        // change published here: its audio goes with it, or each episode left
+        // 55 MB an hour in the cache for ever.
+        if over {
+            let fetched = self
+                .fetched
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            if let Some(path) = fetched {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
     fn cancel_flag(&self) -> Arc<AtomicBool> {
@@ -1008,6 +1026,9 @@ impl Service {
                 frame: Mutex::new(None),
                 battery: AtomicBool::new(false),
                 cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+                governed: Mutex::new(None),
+                fetching: Mutex::new(None),
+                fetched: Mutex::new(None),
                 child: Mutex::new(None),
                 stdin: Mutex::new(None),
                 program: Mutex::new(None),
@@ -1057,6 +1078,9 @@ impl Service {
             snapshot.worker.name = hostname();
         });
         self.publish_models();
+        let _ = std::thread::Builder::new()
+            .name("nz-transcribe-sweep".to_owned())
+            .spawn(|| sweep_audio(&work_dir()));
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -1169,10 +1193,12 @@ impl Service {
                         on_battery: shared.battery.load(Ordering::Relaxed),
                     };
                     if let Some(command) = governor.step(now, signals, &settings) {
-                        let paused = governor.paused;
+                        let mut governed =
+                            shared.governed.lock().unwrap_or_else(|e| e.into_inner());
+                        *governed = governor.paused;
                         shared.publish(|snapshot| {
                             if let Some(job) = snapshot.job.as_mut() {
-                                job.paused = paused;
+                                job.paused = *governed;
                             }
                         });
                         send_via(&shared, command);
@@ -1251,12 +1277,12 @@ impl Service {
     /// `audio` is a local file when the caller already has one (an offline
     /// download); anything else is streamed to the cache at Opus 128 on
     /// `Lane::Bulk`. Everything after the first line is async work on `nz-net`.
-    pub fn start_local(&self, episode: &str, title: Option<String>, duration_ms: u64) {
+    pub fn start_local(self: &Arc<Self>, episode: &str, title: Option<String>, duration_ms: u64) {
         self.start_with(episode, title, duration_ms, None);
     }
 
     fn start_with(
-        &self,
+        self: &Arc<Self>,
         episode: &str,
         title: Option<String>,
         duration_ms: u64,
@@ -1325,19 +1351,33 @@ impl Service {
             });
         });
 
+        self.fetch_and_run(episode, audio, model);
+    }
+
+    /// Bring the audio of the job just published, then start the engine on it.
+    fn fetch_and_run(self: &Arc<Self>, episode: &str, audio: Option<PathBuf>, model: PathBuf) {
         let Some(runtime) = self.shared.runtime.lock().ok().and_then(|rt| rt.clone()) else {
             warn!("aucun runtime : la transcription locale ne peut pas démarrer");
             return;
         };
         let shared = self.shared.clone();
-        let service = SERVICE.get().cloned();
+        let service = self.clone();
         let episode = episode.to_owned();
+        let cancel = Arc::new(AtomicBool::new(false));
+        *shared.fetching.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
         runtime.spawn(async move {
             let file = match audio {
-                Some(path) => path,
-                None => match stream_audio(&shared, &episode).await {
-                    Ok(path) => path,
+                Some(path) => Audio::Kept(path),
+                None => match stream_audio(&shared, &episode, &cancel).await {
+                    Ok(audio) => audio,
                     Err(cause) => {
+                        let mut fetching =
+                            shared.fetching.lock().unwrap_or_else(|e| e.into_inner());
+                        // « Arrêter » has already said so and freed the card.
+                        if cancel.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        *fetching = None;
                         shared.publish(|snapshot| {
                             snapshot.job = None;
                             snapshot.failures.push(Failure {
@@ -1351,16 +1391,59 @@ impl Service {
                     }
                 },
             };
-            let Some(service) = service else {
-                return;
-            };
-            service.start_supervisor(&episode, &file, &shared, &model);
+            service.hand_to_supervisor(&episode, file, &cancel, &model);
         });
+    }
+
+    /// The audio is there: start the engine on it, unless the person stopped the
+    /// job meanwhile. The lock is held until the child has its orders, so a stop
+    /// lands on the fetch or on the child, never between the two.
+    fn hand_to_supervisor(&self, episode: &str, audio: Audio, cancel: &AtomicBool, model: &Path) {
+        let mut fetching = self
+            .shared
+            .fetching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cancel.load(Ordering::SeqCst) {
+            if let Audio::Fetched(path) = audio {
+                let _ = std::fs::remove_file(path);
+            }
+            return;
+        }
+        *fetching = None;
+        let path = match audio {
+            Audio::Kept(path) => path,
+            Audio::Fetched(path) => {
+                *self
+                    .shared
+                    .fetched
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+                path
+            }
+        };
+        self.start_supervisor(episode, &path, &self.shared, model);
     }
 
     /// Stop the job: the supervisor gives its lease back, keeps the `.partial`
     /// file, and the next start resumes from the last chunk.
     pub fn stop_local(&self) {
+        let fetching = self
+            .shared
+            .fetching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(cancel) = fetching {
+            // The audio is still coming: no child has this job, and one that
+            // waits for the server's work keeps waiting for it.
+            cancel.store(true, Ordering::SeqCst);
+            self.shared.publish(|snapshot| {
+                snapshot.job = None;
+                snapshot.note = Some("Transcription arrêtée avant la fin de l’audio.".to_owned());
+            });
+            return;
+        }
         self.shared.stopping.store(true, Ordering::SeqCst);
         self.send(Control::Stop);
         self.shared.publish(|snapshot| {
@@ -1396,10 +1479,12 @@ impl Service {
             audio: audio.display().to_string(),
             language: Some(settings.language.clone()),
         });
+        // A job that starts under a pause says so, like one paused in progress.
+        let governed = shared.governed.lock().unwrap_or_else(|e| e.into_inner());
         shared.publish(|snapshot| {
             if let Some(job) = snapshot.job.as_mut() {
                 job.phase = Phase::Transcribing;
-                job.paused = None;
+                job.paused = *governed;
             }
         });
     }
@@ -1469,6 +1554,17 @@ impl Service {
                     Some(stderr.to_path_buf());
                 let stdout = spawned.stdout.take();
                 *child = Some(spawned);
+                // The governor only speaks when its mind changes, and said this
+                // to nobody: a pause older than the child is told now.
+                let governed = self
+                    .shared
+                    .governed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if governed.is_some() {
+                    self.send(Control::Pause);
+                }
+                drop(governed);
                 if let Some(stdout) = stdout {
                     self.start_reader(stdout);
                 }
@@ -2345,29 +2441,86 @@ pub enum AudioPlan {
 pub fn audio_plan(offline: Option<PathBuf>, episode: &str) -> AudioPlan {
     match offline {
         Some(path) if path.is_file() => AudioPlan::Local(path),
-        _ => AudioPlan::Stream(work_dir().join(format!("{episode}.opus"))),
+        _ => AudioPlan::Stream(work_dir().join(fetched_name(episode))),
     }
+}
+
+/// `<episode>.<pid>-<n>.opus`: one file per job, so a stopped fetch that is still
+/// ending cannot delete the file of the job started after it.
+fn fetched_name(episode: &str) -> String {
+    static JOB: AtomicU64 = AtomicU64::new(0);
+    let job = JOB.fetch_add(1, Ordering::Relaxed);
+    format!("{episode}.{}-{job}.opus", std::process::id())
+}
+
+/// Whether `name` is an episode's audio this app fetched and nobody uses any
+/// more: this version's names once their process is gone, and `<episode>.opus`,
+/// which older versions left behind for good. A `.part` is the same file, cut.
+fn is_left_audio(name: &str, alive: impl Fn(u32) -> bool) -> bool {
+    let name = name.strip_suffix(".part").unwrap_or(name);
+    let Some(stem) = name.strip_suffix(".opus") else {
+        return false;
+    };
+    let (episode, job) = match stem.split_once('.') {
+        Some((episode, job)) => (episode, Some(job)),
+        None => (stem, None),
+    };
+    // Stricter than `is_episode_id`: what is deleted is named by a UUID.
+    if !is_episode_id(episode) || episode.len() != 36 {
+        return false;
+    }
+    let Some(job) = job else { return true };
+    let Some((pid, count)) = job.split_once('-') else {
+        return false;
+    };
+    count.parse::<u64>().is_ok() && pid.parse::<u32>().is_ok_and(|pid| !alive(pid))
+}
+
+/// Delete what a crash, a kill or an older version left in the transcription
+/// cache. Only this app's own names, only files, only directly in `dir`.
+fn sweep_audio(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let alive = |pid: u32| Path::new(&format!("/proc/{pid}")).exists();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && name.to_str().is_some_and(|name| is_left_audio(name, alive))
+            && let Err(error) = std::fs::remove_file(entry.path())
+        {
+            warn!(%error, "audio de transcription non supprimé");
+        }
+    }
+}
+
+/// The audio of one job.
+enum Audio {
+    /// The person's own file (a download): never ours to delete.
+    Kept(PathBuf),
+    /// Fetched for this job, and deleted with it.
+    Fetched(PathBuf),
 }
 
 /// Fetch one episode's audio on `Lane::Bulk`: the plan's lane for a
 /// transcription's bytes, so the request waits for a quiet second, sends
 /// `X-NS-Background: 1` and is paced by the token bucket — the tapped track is
 /// never slowed by a text nobody is waiting on. Its progress is on the job card
-/// (rule 2), and the download is one bounded Opus 128 body, kept for a retry.
-async fn stream_audio(shared: &Arc<Shared>, episode: &str) -> Result<PathBuf, String> {
+/// (rule 2), and the download is one bounded Opus 128 body, given up when
+/// `cancel` rises (« Arrêter »).
+async fn stream_audio(
+    shared: &Arc<Shared>,
+    episode: &str,
+    cancel: &AtomicBool,
+) -> Result<Audio, String> {
     let offline = crate::wiring::offline::local_path(episode);
     let plan = audio_plan(offline, episode);
     if let AudioPlan::Local(path) = plan {
-        return Ok(path);
+        return Ok(Audio::Kept(path));
     }
     let AudioPlan::Stream(destination) = plan else {
         unreachable!()
     };
-    if let Ok(metadata) = std::fs::metadata(&destination)
-        && metadata.len() > 1024
-    {
-        return Ok(destination);
-    }
     let api = shared
         .api
         .lock()
@@ -2376,7 +2529,6 @@ async fn stream_audio(shared: &Arc<Shared>, episode: &str) -> Result<PathBuf, St
         .ok_or_else(|| {
             "Connectez-vous pour transcrire cet épisode sur cet ordinateur.".to_owned()
         })?;
-    let cancel = Arc::new(AtomicBool::new(false));
     let progress_shared = shared.clone();
     let name = episode.to_owned();
     let progress = move |done: u64, total: Option<u64>| {
@@ -2390,10 +2542,10 @@ async fn stream_audio(shared: &Arc<Shared>, episode: &str) -> Result<PathBuf, St
     };
     let quality = Quality::Opus128.wire().unwrap_or("OPUS_128");
     let path = format!("/stream/{episode}?q={quality}");
-    api.download_to(Lane::Bulk, &path, &destination, progress, &cancel)
+    api.download_to(Lane::Bulk, &path, &destination, progress, cancel)
         .await
         .map_err(|error| error.cause_fr().to_owned())?;
-    Ok(destination)
+    Ok(Audio::Fetched(destination))
 }
 
 /// Write the device token with mode 0600 (a full-account-grade credential is
@@ -2967,7 +3119,7 @@ mod tests {
         std::fs::write(&file, b"audio").expect("write");
         assert_eq!(audio_plan(Some(file.clone()), "e"), AudioPlan::Local(file));
         match audio_plan(Some(dir.join("missing")), "e") {
-            AudioPlan::Stream(path) => assert!(path.ends_with("e.opus")),
+            AudioPlan::Stream(path) => assert_eq!(path.parent(), Some(work_dir().as_path())),
             other => panic!("unexpected: {other:?}"),
         }
         assert!(matches!(audio_plan(None, "e"), AudioPlan::Stream(_)));
@@ -3174,6 +3326,240 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+    const EPISODE: &str = "11111111-2222-3333-4444-555555555555";
+
+    /// A supervisor that writes every command it hears to `heard`, answers a
+    /// `local` with `reply`, and ends at `stop` or at the end of its input.
+    fn listening(dir: &Path, reply: &str) -> Arc<Service> {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("listening.sh");
+        let heard = dir.join("heard").display().to_string();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 while read line; do\n\
+                 echo \"$line\" >> {heard}\n\
+                 case \"$line\" in\n\
+                 *stop*) exit 0;;\n\
+                 *local*) echo '{reply}';;\n\
+                 esac\n\
+                 done\n"
+            ),
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let service = Arc::new(Service::new());
+        service.set_program(script);
+        service
+    }
+
+    fn heard(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("heard"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn until(what: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + crate::testwait::WAIT;
+        while !ready() {
+            assert!(Instant::now() < deadline, "never happened: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn publish_job(service: &Service) {
+        service.shared.publish(|snapshot| {
+            snapshot.job = Some(Job {
+                episode: EPISODE.to_owned(),
+                phase: Phase::Audio {
+                    done: 0,
+                    total: None,
+                },
+                done_ms: 0,
+                duration_ms: 0,
+                backend: None,
+                device: None,
+                paused: None,
+                title: None,
+            });
+        });
+    }
+
+    /// The governor speaks when its mind changes, and on battery that was before
+    /// the engine existed: the child hears the pause before its first job.
+    #[test]
+    fn a_child_started_under_a_pause_hears_it_before_its_job() {
+        let dir = scratch("born-paused");
+        let service = listening(&dir, "");
+        service.shared.battery.store(true, Ordering::Relaxed);
+        *service.shared.governed.lock().unwrap() = Some(PauseReason::Battery);
+        publish_job(&service);
+        let audio = dir.join("kept.opus");
+        service.start_supervisor(EPISODE, &audio, &service.shared, &dir.join(models::BASE));
+        until("two commands", || heard(&dir).len() >= 2);
+        let lines = heard(&dir);
+        assert!(lines[0].contains("pause"), "{lines:?}");
+        assert!(lines[1].contains("local"), "{lines:?}");
+        assert_eq!(
+            service.snapshot().job.and_then(|job| job.paused),
+            Some(PauseReason::Battery),
+            "the card says why nothing moves"
+        );
+        service.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audio fetched for a job goes with the job, however it ends; the person's
+    /// own download never does.
+    #[test]
+    fn the_fetched_audio_goes_with_its_job_and_a_download_stays() {
+        let done = format!("{{\"event\":\"done\",\"episode_id\":\"{EPISODE}\",\"segments\":[]}}");
+        let failed = format!(
+            "{{\"event\":\"error\",\"episode_id\":\"{EPISODE}\",\"code\":\"x\",\"message\":\"y\"}}"
+        );
+        for (reply, stop, kept) in [
+            (done.as_str(), false, false),
+            (failed.as_str(), false, false),
+            ("", true, false),
+            (done.as_str(), false, true),
+        ] {
+            let dir = scratch("fetched");
+            let service = listening(&dir, reply);
+            let file = dir.join("audio.opus");
+            std::fs::write(&file, b"audio").expect("write");
+            publish_job(&service);
+            let audio = if kept {
+                Audio::Kept(file.clone())
+            } else {
+                Audio::Fetched(file.clone())
+            };
+            let go = AtomicBool::new(false);
+            service.hand_to_supervisor(EPISODE, audio, &go, &dir.join(models::BASE));
+            until("the job reaches the engine", || !heard(&dir).is_empty());
+            if stop {
+                assert!(file.exists(), "a job in progress keeps its audio");
+                service.stop_local();
+            }
+            until("the job ends", || service.snapshot().job.is_none());
+            // The deletion follows the publication on the same thread.
+            if kept {
+                service.shutdown();
+                assert!(file.exists(), "the person's own file was deleted");
+            } else {
+                until("the audio is deleted", || !file.exists());
+                service.shutdown();
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// « Arrêter » while the audio comes: the card is free at once, the body is
+    /// given up, and no engine starts for a job nobody wants.
+    #[test]
+    fn a_stop_during_the_audio_starts_no_engine() {
+        use std::io::Read as _;
+        let dir = scratch("stop-audio");
+        let service = listening(&dir, "");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("address"));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the audio request");
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nContent-Length: 4000\r\n\r\n",
+            );
+            let _ = stream.write_all(&[7u8; 2000]);
+            // The rest comes once the person has stopped the job.
+            let _ = wait.recv();
+            let _ = stream.write_all(&[7u8; 2000]);
+        });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        *service.shared.runtime.lock().unwrap() = Some(runtime.handle().clone());
+        *service.shared.api.lock().unwrap() = Some(Arc::new(Api::new(&base).expect("client")));
+        publish_job(&service);
+        service.fetch_and_run(EPISODE, None, dir.join(models::BASE));
+        until("half of the audio", || {
+            matches!(
+                service.snapshot().job.map(|job| job.phase),
+                Some(Phase::Audio { done: 2000, .. })
+            )
+        });
+        service.stop_local();
+        assert!(service.snapshot().job.is_none(), "the card still runs");
+        go.send(()).expect("the server waits");
+        server.join().expect("server");
+        // The fetch holds one reference to the service until it is over: that is
+        // the event, whatever it decided.
+        until("the fetch ends", || Arc::strong_count(&service) == 1);
+        let ended = service.snapshot();
+        assert!(service.shared.child.lock().unwrap().is_none(), "an engine");
+        assert!(heard(&dir).is_empty(), "{:?}", heard(&dir));
+        assert!(ended.failures.is_empty(), "a stop is not a failure");
+        // Stopped between the last byte and the engine: same answer.
+        let file = dir.join("late.opus");
+        std::fs::write(&file, b"audio").expect("write");
+        let stopped = AtomicBool::new(true);
+        service.hand_to_supervisor(
+            EPISODE,
+            Audio::Fetched(file.clone()),
+            &stopped,
+            &dir.join(models::BASE),
+        );
+        assert!(service.shared.child.lock().unwrap().is_none(), "an engine");
+        assert!(!file.exists());
+        service.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The sweep deletes what this app left and nothing else in the folder.
+    #[test]
+    fn the_sweep_takes_only_our_own_left_audio() {
+        let dir = scratch("sweep");
+        // No process has a pid past the kernel's maximum (2^22).
+        let gone = [
+            format!("{EPISODE}.opus"),
+            format!("{EPISODE}.opus.part"),
+            format!("{EPISODE}.99999999-3.opus"),
+            format!("{EPISODE}.99999999-3.opus.part"),
+        ];
+        let kept = [
+            format!("{EPISODE}.{}-0.opus", std::process::id()),
+            format!("{EPISODE}.partial.json"),
+            format!("{EPISODE}.note.opus"),
+            "supervisor.err".to_owned(),
+            "musique.opus".to_owned(),
+            "deadbeef.opus".to_owned(),
+        ];
+        for name in gone.iter().chain(&kept) {
+            std::fs::write(dir.join(name), b"x").expect("write");
+        }
+        // The supervisor's own job directory, and a folder with our name.
+        std::fs::create_dir(dir.join("11111111-4242")).expect("dir");
+        std::fs::create_dir(dir.join("22222222-2222-3333-4444-555555555555.opus")).expect("dir");
+        sweep_audio(&dir);
+        for name in &gone {
+            assert!(!dir.join(name).exists(), "left: {name}");
+        }
+        for name in &kept {
+            assert!(dir.join(name).exists(), "deleted: {name}");
+        }
+        assert!(dir.join("11111111-4242").is_dir());
+        assert!(
+            dir.join("22222222-2222-3333-4444-555555555555.opus")
+                .is_dir()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A local opener for the offline engine: the file is already on this
     /// machine, so the engine's `local()` seam answers and no body is opened.
     struct LocalOpener(PathBuf);

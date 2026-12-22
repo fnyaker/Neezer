@@ -868,6 +868,10 @@ impl RemoteHost {
     /// Start the service for this session, once: the client, the runtime and a
     /// fresh wire session (a launch is always "new" to the server, so a restart
     /// republishes everything).
+    ///
+    /// Asked again while the loops answer (a second link made here), the wire
+    /// session stays: a new one has seen no command, and the server replays what
+    /// is younger than 8 s to a player that has seen none — a skip ran twice.
     pub fn ensure(
         api: Arc<Api>,
         cache: Cache,
@@ -877,11 +881,20 @@ impl RemoteHost {
         let service = SERVICE.get_or_init(|| RemoteHost {
             shared: Arc::new(Shared::default()),
         });
-        *lock(&service.shared.api) = Some(api);
-        *lock(&service.shared.runtime) = Some(runtime);
-        *lock(&service.shared.cache) = Some(cache);
-        *lock(&service.shared.session) = Some(Session::new(device, page_id()));
+        service.wire(api, cache, device, runtime);
         service.clone()
+    }
+
+    fn wire(&self, api: Arc<Api>, cache: Cache, device: String, runtime: tokio::runtime::Handle) {
+        *lock(&self.shared.api) = Some(api);
+        *lock(&self.shared.runtime) = Some(runtime);
+        *lock(&self.shared.cache) = Some(cache);
+        let running = self.running();
+        let mut session = lock(&self.shared.session);
+        let live = running && session.as_ref().is_some_and(|live| live.device == device);
+        if !live {
+            *session = Some(Session::new(device, page_id()));
+        }
     }
 
     /// This device's id, for the sheet's create call.
@@ -2123,6 +2136,50 @@ mod tests {
         assert_eq!(host.status().applied, 0);
         drop(runtime);
         drop(scratch);
+    }
+
+    /// A second link made while this player is driven: the commands it has run are
+    /// not run again. The server replays the recent ones to a session that names
+    /// no channel, so the cursor and the channel must survive.
+    #[test]
+    fn a_second_link_does_not_replay_the_commands_already_run() {
+        let scratch = Scratch::new("second-link");
+        let runtime = runtime();
+        let api = Arc::new(Api::new("http://127.0.0.1:9").expect("a client"));
+        let host = RemoteHost {
+            shared: Arc::new(Shared::default()),
+        };
+        let wire = |device: &str| {
+            host.wire(
+                Arc::clone(&api),
+                scratch.cache(),
+                device.to_owned(),
+                runtime.handle().clone(),
+            );
+        };
+        let poll = || {
+            let mut session = lock(&host.shared.session);
+            let session = session.as_mut().expect("a session");
+            // The server's rule (`remote_host_poll`): another channel, or none,
+            // is a reset, and a reset replays.
+            let reset = session.chan != "boot1";
+            let polled = session.absorb_poll(&json!({
+                "active": true, "chan": "boot1", "reset": reset, "has_state": true,
+                "cmds": [{"seq": 1, "op": "next", "args": {}}],
+            }));
+            polled.commands.len()
+        };
+        wire("deskdev1");
+        *lock(&host.shared.looping) = true;
+        assert_eq!(poll(), 1, "the skip");
+        wire("deskdev1");
+        assert_eq!(poll(), 0, "the same skip, run twice");
+        // Another device, or loops that stopped: a new session, as ever.
+        wire("deskdev2");
+        assert_eq!(poll(), 1);
+        *lock(&host.shared.looping) = false;
+        wire("deskdev2");
+        assert_eq!(poll(), 1);
     }
 
     /// **The lot's acceptance (SC5), the controlled half**: a `pause` posted by

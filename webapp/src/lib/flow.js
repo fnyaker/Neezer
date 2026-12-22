@@ -154,7 +154,9 @@ export function flowAimShort(styles = [], level = 0) {
   return `${label} · ${diversityStep(level).name}`;
 }
 
+let energyChosen = false; // same rule as discovery.js `chosen`
 export function setStartEnergy(v) {
+  energyChosen = true;
   startEnergy.set(v);
   try {
     localStorage.setItem("flow.energy", String(v));
@@ -165,7 +167,7 @@ export function setStartEnergy(v) {
 }
 
 export function adoptPrefs(prefs) {
-  if (!prefs || !("energy" in prefs)) return;
+  if (energyChosen || !prefs || !("energy" in prefs)) return;
   startEnergy.set(prefs.energy ?? null);
   try {
     localStorage.setItem("flow.energy", String(prefs.energy ?? null));

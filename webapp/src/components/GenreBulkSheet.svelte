@@ -120,10 +120,11 @@
       picked = next;
       onlyDisagree = false;
     } catch (e) {
+      if (mine !== $genreBulkSheet) return;
       toasts.push(e?.message || "Aperçu impossible", "error");
       step = "pick";
     } finally {
-      loadingPreview = false;
+      if (mine === $genreBulkSheet) loadingPreview = false;
     }
   }
 
@@ -141,13 +142,15 @@
   async function apply() {
     if (applying || !selected.length || !tag) return;
     applying = true;
+    const mine = scope;
+    const { id, name } = tag;
     try {
-      const res = await api.genreBulk(selected.map(key), tag.id);
-      toasts.push(`${res.applied} titre${res.applied > 1 ? "s" : ""} étiqueté${res.applied > 1 ? "s" : ""} ${tag.name}`);
-      closeGenreBulk();
+      const res = await api.genreBulk(selected.map(key), id);
+      toasts.push(`${res.applied} titre${res.applied > 1 ? "s" : ""} étiqueté${res.applied > 1 ? "s" : ""} ${name}`);
+      if (mine === $genreBulkSheet) closeGenreBulk();
     } catch (e) {
       toasts.push(e?.message || "Étiquetage impossible", "error");
-      applying = false;
+      if (mine === $genreBulkSheet) applying = false;
     }
   }
 
@@ -406,7 +409,7 @@
     font-size: 0.8rem;
   }
   .warn {
-    color: var(--warn, #f5b041);
+    color: var(--warn);
     font-weight: 600;
   }
   .tools {

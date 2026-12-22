@@ -2,7 +2,7 @@
   import { push } from "svelte-spa-router";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
   import { onMount, onDestroy } from "svelte";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { isAdmin, toasts } from "../lib/stores.js";
   import { subscribeToPodcast, buildPodcastMenu } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
@@ -30,7 +30,11 @@
   let seq = 0;
 
   onMount(load);
-  onDestroy(() => clearTimeout(timer));
+  let alive = true;
+  onDestroy(() => {
+    alive = false;
+    clearTimeout(timer);
+  });
 
   async function load() {
     loading = true;
@@ -48,6 +52,8 @@
     if (keepNativeMenu(e)) return;
     openMenuAt(e, buildPodcastMenu(show, push, { subscribed: true }), e.currentTarget);
   }
+
+  const isShowLink = (term) => /deezer\.com\/.*(show|episode)\//.test(term);
 
   function onInput() {
     clearTimeout(timer);
@@ -80,17 +86,29 @@
   }
 
   // Allow pasting a direct Deezer show URL and pressing Enter to add it.
+  // The server reads the whole show first (seconds): the field says it is at
+  // work, a second Enter asks nothing, and whoever left meanwhile stays where
+  // they are.
+  let adding = false;
   async function onSubmit() {
     const term = q.trim();
-    if (!term || !/deezer\.com\/.*(show|episode)\//.test(term)) return;
+    if (adding || !isShowLink(term)) return;
+    adding = true;
+    clearTimeout(timer); // a link is added, not searched for
+    seq++;
+    searching = false;
     try {
       const c = await api.subscribePodcast(term);
       toasts.push("Podcast ajouté");
+      if (!alive) return;
       q = "";
       searchResults = [];
       if (c?.id) push("/podcast/" + c.id);
     } catch (e) {
-      toasts.push(e?.message || "Échec de l'ajout", "error");
+      const cause = failureCause(e);
+      toasts.push(`Le podcast n'a pas pu être ajouté${cause ? ` : ${cause}` : ""}.`, "error");
+    } finally {
+      adding = false;
     }
   }
 </script>
@@ -103,16 +121,22 @@
   {/if}
 
   {#if $isAdmin && CAN_KEEP}
-    <form class="search" on:submit|preventDefault={onSubmit}>
+    <form class="search" on:submit|preventDefault={onSubmit} aria-busy={adding}>
       <input
         placeholder="Nom du podcast ou lien Deezer…"
         bind:value={q}
+        readonly={adding}
         on:input={onInput}
       />
+      {#if adding}
+        <span class="adding" role="status" transition:fadeIn>
+          <span class="spin" data-motion="status" aria-hidden="true"></span>Ajout…
+        </span>
+      {/if}
     </form>
 
     {#if q.trim()}
-      {#if searching}
+      {#if searching || adding}
         <Skeleton kind="list" />
       {:else if searchError}
         <LoadFailed error={searchError} inline on:retry={() => runSearch(searchedFor || q.trim())} />
@@ -180,7 +204,34 @@
     display: none;
   }
   .search {
+    position: relative;
     margin-bottom: 6px;
+  }
+  .search[aria-busy="true"] input {
+    padding-right: 104px;
+  }
+  .adding {
+    position: absolute;
+    inset: 0 14px 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-dim);
+    font-size: 0.85rem;
+    pointer-events: none;
+  }
+  .spin {
+    width: 14px;
+    height: 14px;
+    border: 2px solid color-mix(in srgb, currentColor 35%, transparent);
+    border-top-color: currentColor;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .search input {
     width: 100%;

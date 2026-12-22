@@ -80,6 +80,9 @@ interface LanPort {
     /** The session's `/api/me` says administrator (memory, zero request). */
     fun isAdmin(): Boolean
 
+    /** Whose devices and friends these are; `null` when nobody is signed in. */
+    fun account(): String? = null
+
     suspend fun serverSettings(): LanServerFfi
 
     suspend fun setServerEnabled(on: Boolean): LanServerFfi
@@ -145,6 +148,8 @@ internal class FfiLanPort : LanPort {
         api().setFriendScope(userId, all, playlists)
 
     override suspend fun removeFriend(userId: String) = api().removeFriend(userId)
+
+    override fun account(): String? = NzBridge.core?.me()?.id
 
     override fun isAdmin(): Boolean = runCatching { api().isAdmin() }.getOrDefault(false)
 

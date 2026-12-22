@@ -36,7 +36,7 @@
   color: #05171b;
 }
 .st-btn.danger:hover {
-  color: #f87171;
+  color: var(--danger);
 }
 .st-btn:disabled {
   opacity: 0.45;

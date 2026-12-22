@@ -945,14 +945,32 @@ the person had left.
   is `origin + "/id:" + user.id` (`/api/me`, `/api/login` and the invitation redeem all carry the
   stable id; a saved account from an older build falls back to its name until the next boot), every personal key is
   `neezer:<origin>/<name>:<key>`, and the IndexedDB store is keyed by `(owner, path)`. Without a
-  known owner nothing is read or written; a 401/403/404 deletes the entry; a logout/account switch
-  purges that owner's rows and keys (then reloads, which clears module caches). Queue, position,
+  known owner nothing is read or written; a 401/403/404 deletes the entry; « Déconnexion » or another
+  account purges that owner's rows and keys (then reloads, which clears module caches). **An
+  EXPIRED session is not a logout**: a 401 hides the account but leaves its queue, position, recents and
+  podcast progress on the device (`auth.last`), given back when the same account signs in, purged before the
+  first frame of another. **« Déconnexion » holds without a network** (`auth.left`): nothing is asked in that
+  account's name until `POST /logout` got through, and since every signed answer (scripts and covers too)
+  renews the cookie, a `/me` that still names somebody is told to sign out again (`api.js#whoAmI`; without it
+  1 launch in 3 came back signed in). `test/session-end.test.mjs`, `test/late/run.mjs --only session`. Queue, position,
   recents, last playlist, podcast progress/speeds are scoped; `search.recent`, `flow.*` and the
   discovery levels are purged; device settings (theme, volume, quality, output, viz, EQ) stay
   global. Downloads carry `meta.owner` and are listed/played/deleted only for their account —
   another account's bytes are never removed, only hidden. A v1 cache without an owner is dropped
   once, and old personal keys are adopted by the remembered account; a name-keyed owner from an
   older build migrates to the id form on the first boot (one reload, then stable).
+- **A late answer belongs to what it was asked for.** Components survive a change of `params` or of target:
+  read the subject into a `const` BEFORE the `await` (the confirm dialog is one), compare it after, and roll back
+  only the field, the row or the playlist concerned, never a whole saved object or list. Navigate after an
+  `await` only if the person is still there; stop a poll, a loop or a training on an `alive` flag checked after
+  each `await` (a destroyed component's `$:` no longer runs: the import poll went on for ever, 3 requests in 5 s).
+  Hearts of an album, an artist, a playlist: `actions.js#toggleEntityFavorite` + `entityHeart`, nowhere else.
+  A playlist the server must import first answers `pending: true`: its heart stays lit, kept in `hearts.pending`
+  (per account), and `lib/pendinghearts.js` asks `GET /favorites/pending` only while one is kept: 3 s after the
+  tap, the launch, the page shown again or the link back, then x1.7 up to 60 s (15 requests at most in 10 min).
+  Gone from the answer = done; `failed` = out, said once with its cause and « Réessayer ».
+  Workers: `lib/workerjobs.js`, which throws a failed one away (posted to, it never answers).
+  `node test/late/run.mjs` holds each answer until the person has moved on.
 - **A 5xx is not a logout.** At boot only a 401 clears `auth.user`; a 5xx/network error keeps the
   remembered session, paints the shell with « Le serveur ne répond pas » + « Réessayer » (or a
   retry screen without a remembered session) and never shows the login form. `revalidate()` follows
@@ -1353,3 +1371,23 @@ start again from the careful default.
 - **`LoadFailed` asks again by itself when the link is back** (`net.js#recoveredAt`, at most one per 15 s).
 - **A token used outside the file that defines it is declared in `app.css`, with no literal fallback**:
   the fallback is a dark colour, invisible until somebody uses Papier (1.10:1).
+
+## One left edge, one name per token, real plurals (2026-12-22)
+
+- **A `<button>` that is a TITLE writes `padding: 0`.** The global `button` rule resets everything but the
+  padding, so the browser's 1 px/6 px stays: the title stood 6 px right of its artist line in the side panel and
+  in the phone's full player. `test/align/run.mjs` compares the edges of the TEXT, not of the boxes.
+- **The track table's fixed columns are `--track-play-col` / `--track-acts-col` (app.css)**, read by the header and
+  the rows. Written twice, they had drifted (36/40, 76/82): « Titre » and « Album » sat 4-5 px off.
+- **A list without numbers nor headings is `.flush`** (`margin-inline: -8px`): its covers stand under the
+  section's title and only the hover ground goes past it.
+- **A colour token is defined in app.css, or in the component that reads it** (`test/cssvars.test.mjs`). `--surface-2`
+  was set by the studio's page alone: Réglages' job cards fell back to `#1b1d21`, 1.1:1 on Papier (14.6 now). A refusal
+  is `--danger`, a warning `--warn`: the raw `#ff6b6b` / `#ffb547` are 2.2:1 and 1.4:1 on Papier.
+- **A leaving card of a strip hung by its BOTTOM needs its own place**: `animate:` makes it `absolute`, the strip
+  collapses, and the phone's notice jumped 120 px down over the player and the tabs. `Notices.svelte` writes each card's
+  `bottom` (or `top`) ahead; it counts only once the card is absolute.
+- **`counted(n, "titre")`** (`format.js`) for a count and its noun, never « titre(s) »; **`span(sec)`** for how long
+  a LIST lasts (« 1 h 05 », « 286 h »); a track keeps `duration`. Native: `nzCount`, `nzSpan` (`Words.kt`).
+- The tab's title says what plays (`lib/pagetitle.js`, « Neezer » on a pause); the wheel over the volume is 5 % a
+  notch (`lib/wheelvolume.js`); « Sans dossier » is a heading only beside a folder.

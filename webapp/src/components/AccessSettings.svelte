@@ -527,8 +527,8 @@
     border-color: var(--text-dim);
   }
   .ghost-btn.danger {
-    color: #ff6b6b;
-    border-color: #ff6b6b;
+    color: var(--danger);
+    border-color: var(--danger);
   }
   .icon-btn {
     flex: none;

@@ -80,6 +80,7 @@ cd webapp && node test/queue/run.mjs [--phone]       # the queue's editing in he
 cd webapp && node test/theme/run.mjs                 # the sleeve change is a 600 ms walk, not a cut: accent at 60 Hz, no
                                                      # uncovered ground on one or two skips, reduced-motion;
                                                      # DIST=<dir> serves a build made elsewhere so it never replaces neezer/webui/dist
+cd webapp && node test/align/run.mjs                # left edges (panel, player, track table), a leaving notice, Papier's job cards
 cd webapp && node test/glass/run.mjs                # the ONE glass ladder (3 tiers): contrast >= 4.5:1 on 57 surfaces, one
                                                      # backdrop-filter at a time, zero in eco/reduced transparency, cost per surface
 cd webapp && node test/lyrics/run.mjs               # the lyrics view in its two shapes: the wide player's separated column is NOT a
@@ -187,6 +188,7 @@ cd webapp && node test/onboarding/run.mjs            # invitation -> public page
 cd webapp && node test/admin/run.mjs                 # Réglages → Utilisateurs on 200 accounts and 20 invites: 1 users + 1 invites GET,
                                                      # 1 GET per search/page, 1 POST/PATCH/DELETE per mutation, the once-shown link,
                                                      # the last-admin 409, the member's 0 request + 403, 390/641/1280 geometry
+cd webapp && node test/late/run.mjs [--only name]     # answers held until the person moved on: replace, radio, session, show, hearts, pending, podcasts, studio, training, worker, onboarding
 cd webapp && node test/podcast/run.mjs               # a show with chapters and transcripts: 0/1/0 chapter requests, 1 panel GET,
                                                      # 0 per segment, 200 lines, a hit seek, 1 poll per 10 s, the 100-chapter sheet,
                                                      # 390/641/1440 and the admin mark/progress card

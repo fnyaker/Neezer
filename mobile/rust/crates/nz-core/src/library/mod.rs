@@ -665,6 +665,7 @@ impl Core {
         }
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
+        let _writing = self.playlist_list().writing();
         let id = new_folder_id();
         let position = tree
             .folders
@@ -706,6 +707,7 @@ impl Core {
         }
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
+        let _writing = self.playlist_list().writing();
         let folder = tree
             .folders
             .iter_mut()
@@ -741,6 +743,7 @@ impl Core {
     pub async fn delete_folder(&self, id: &str) -> Result<FolderDeleted, CoreError> {
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
+        let _writing = self.playlist_list().writing();
         let Some(folder) = tree.folders.iter().find(|folder| folder.id == id).cloned() else {
             return Err(CoreError::Invalid {
                 detail: "Ce dossier n'existe plus".to_owned(),
@@ -796,6 +799,7 @@ impl Core {
     ) -> Result<LibraryTree, CoreError> {
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
+        let _writing = self.playlist_list().writing();
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
         let created = api.create_playlist_folder(title, Some(id)).await;
@@ -852,6 +856,7 @@ impl Core {
         }
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
+        let _writing = self.playlist_list().writing();
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
         let created = api.create_playlist(title, &[], folder).await;
@@ -903,6 +908,7 @@ impl Core {
     pub async fn reorder_folders(&self, ids: &[String]) -> Result<LibraryTree, CoreError> {
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
+        let _writing = self.playlist_list().writing();
         tree.folders = order_folders(&tree.folders, ids);
         tree.regroup();
         self.keep_tree(&tree);
@@ -926,6 +932,7 @@ impl Core {
     ) -> Result<LibraryTree, CoreError> {
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
+        let _writing = self.playlist_list().writing();
         // The same guard as `move_playlist_to`: a folder that is gone is a
         // cause, not a request the server can only refuse.
         if let Some(folder) = folder
@@ -958,6 +965,7 @@ impl Core {
     ) -> Result<LibraryTree, CoreError> {
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
+        let _writing = self.playlist_list().writing();
         if let Some(folder) = folder
             && tree.folder(folder).is_none()
         {
@@ -1211,10 +1219,19 @@ impl Core {
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
         let answer = async {
-            let body = wire::fetch_dislikes(&api).await?;
-            let rows = wire::parse_tracks("/me/dislikes", &body)?;
-            keep(self, store::DISLIKES, "", &body);
-            Ok::<_, CoreError>(rows)
+            // A title removed while the list flew is still in the answer: asked
+            // once more, then the device's copy (which lost it) speaks.
+            let mut rows = Vec::new();
+            for _ in 0..2 {
+                let mark = self.edits().mark(store::DISLIKES, "");
+                let body = wire::fetch_dislikes(&api).await?;
+                rows = wire::parse_tracks("/me/dislikes", &body)?;
+                if self.edits().settled(&mark) {
+                    keep(self, store::DISLIKES, "", &body);
+                    return Ok(rows);
+                }
+            }
+            Ok::<_, CoreError>(self.cached_dislikes().unwrap_or(rows))
         }
         .await;
         note_traffic(self, &api, before);
@@ -1227,6 +1244,7 @@ impl Core {
     /// instead of the list being asked again, so the next visit paints without
     /// it, with or without a link.
     pub async fn remove_dislike(&self, key: &str) -> Result<(), CoreError> {
+        let _edit = self.edits().begin(store::DISLIKES, "");
         self.set_track_dislike(key, false).await?;
         if let Some(body) = store::read(self, store::DISLIKES, "") {
             match wire::without_track(&body, crate::actions::reference_of(key)) {
@@ -1390,10 +1408,12 @@ impl Core {
                 return;
             }
         };
-        keep(self, store::PLAYLISTS, "", &body);
         // The SPA's folder writes patch its `playlists`/`playlistFolders` stores
         // and refetch nothing: the list in memory says what the person did.
+        // Memory first: from here a read in flight no longer writes the file.
         self.patch_playlist_list(answer);
+        self.playlist_list()
+            .on_disk(|| keep(self, store::PLAYLISTS, "", &body));
     }
 }
 
@@ -1451,10 +1471,12 @@ impl Drop for RestoreTree<'_> {
             return;
         }
         self.core.restore_playlist_list(self.memo.take());
-        match self.previous.as_deref() {
-            Some(body) => keep(self.core, store::PLAYLISTS, "", body),
-            None => store::forget(self.core, store::PLAYLISTS, ""),
-        }
+        self.core
+            .playlist_list()
+            .on_disk(|| match self.previous.as_deref() {
+                Some(body) => keep(self.core, store::PLAYLISTS, "", body),
+                None => store::forget(self.core, store::PLAYLISTS, ""),
+            });
     }
 }
 

@@ -23,11 +23,13 @@
 
 use std::io::SeekFrom;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncSeekExt, ReadBuf};
+use tokio::time::Instant;
 use tracing::debug;
 
 use crate::index::Index;
@@ -45,6 +47,13 @@ pub const BUSY_RETRY_MS: u32 = 2_000;
 
 /// How much one read of a served file takes (the note's 64 KiB).
 pub const CHUNK_BYTES: usize = 64 * 1024;
+
+/// How long a `Bulk` serve stays silent after a `Play` serve read its file.
+///
+/// Both leave by the same link, disk and thread. A tapped track is asked for in
+/// one burst, then a chunk every half second or more once the player is ahead: the
+/// download waits out the burst and fits in the gaps (rule 1).
+const PLAY_QUIET: Duration = Duration::from_millis(100);
 
 /// How many transfers one device serves at once, per urgency.
 ///
@@ -74,6 +83,8 @@ struct Counts {
     play: AtomicUsize,
     prefetch: AtomicUsize,
     bulk: AtomicUsize,
+    /// When a `Play` serve last read its file.
+    played_at: Mutex<Option<Instant>>,
 }
 
 impl Counts {
@@ -112,6 +123,19 @@ impl Counts {
             Urgency::Bulk => &self.bulk,
         };
         counter.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn played(&self) {
+        *self.played_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    /// When a `Bulk` serve may go on: `None` when no `Play` serve is moving.
+    fn quiet_at(&self) -> Option<Instant> {
+        if self.play.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let played = (*self.played_at.lock().unwrap_or_else(|e| e.into_inner()))?;
+        Some(played + PLAY_QUIET).filter(|quiet| *quiet > Instant::now())
     }
 
     fn read(&self) -> (usize, usize, usize) {
@@ -211,12 +235,18 @@ impl Server {
     /// peer may not see answers the same `NotFound` an absent file does.
     pub async fn handle(&self, scope: &Scope, incoming: Incoming) -> Result<u64, LanError> {
         let request = incoming.request.clone();
+        // A `Bulk` answer can wait long for this device's own person, holding the
+        // one Bulk slot: a peer that gave up meanwhile frees it at once, or its
+        // next request would be told `Busy` because of the one it abandoned.
         let Answer {
             head,
             body,
             slot,
             lane,
-        } = self.answer(scope, &request).await;
+        } = tokio::select! {
+            answer = self.answer(scope, &request) => answer,
+            () = incoming.abandoned() => return Err(LanError::PeerGone),
+        };
         let written = incoming.respond(head, body).await;
         // The permits live until the bytes are written, and not one statement
         // longer: a peer that hangs up frees its slot here too.
@@ -365,6 +395,9 @@ impl Server {
             file,
             remaining: local.len - from,
             gates: matches!(urgency, Urgency::Bulk).then(|| Arc::clone(&self.gates)),
+            tapped: matches!(urgency, Urgency::Play),
+            counts: Arc::clone(&self.counts),
+            paid: 0,
             wait: None,
         };
         Answer {
@@ -392,10 +425,20 @@ struct ServedBody {
     /// `Some` for a `Bulk` serve, `None` for a `Play`/`Prefetch` one: a tapped
     /// track is never paced.
     gates: Option<Arc<nz_api::lanes::Gates>>,
-    /// The throttle future a chunk is waiting on, so a `Poll::Pending` is never
-    /// forgotten.
-    wait: Option<Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+    /// A `Play` serve: its reads hold the `Bulk` ones back ([`PLAY_QUIET`]).
+    tapped: bool,
+    counts: Arc<Counts>,
+    /// Bytes already paid to the bucket and not read yet. A share is paid ONCE:
+    /// the wait that ends, or a file read that is not ready, comes back to this
+    /// credit instead of paying again (a second payment is a second wait, and a
+    /// serve that never sent its second chunk).
+    paid: usize,
+    /// The share being waited for, and how many bytes it pays.
+    wait: Option<(usize, Throttle)>,
 }
+
+/// One wait on the Bulk bucket.
+type Throttle = Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 impl AsyncRead for ServedBody {
     fn poll_read(
@@ -407,30 +450,33 @@ impl AsyncRead for ServedBody {
         if this.remaining == 0 || buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-        if let Some(mut wait) = this.wait.take() {
-            match wait.as_mut().poll(cx) {
-                Poll::Pending => {
-                    this.wait = Some(wait);
-                    return Poll::Pending;
-                }
-                Poll::Ready(()) => {}
-            }
-        }
-        let want = buf
+        let mut want = buf
             .remaining()
             .min(CHUNK_BYTES)
             .min(usize::try_from(this.remaining).unwrap_or(usize::MAX));
         if let Some(gates) = &this.gates {
-            let gates = Arc::clone(gates);
-            let mut wait: Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
-                Box::pin(async move { gates.throttle(want as u64).await });
-            match wait.as_mut().poll(cx) {
-                Poll::Pending => {
-                    this.wait = Some(wait);
+            if this.paid == 0 {
+                let (share, wait) = this.wait.get_or_insert_with(|| {
+                    let gates = Arc::clone(gates);
+                    let counts = Arc::clone(&this.counts);
+                    let pay = async move {
+                        while let Some(quiet) = counts.quiet_at() {
+                            tokio::time::sleep_until(quiet).await;
+                        }
+                        gates.throttle(want as u64).await;
+                    };
+                    (want, Box::pin(pay))
+                });
+                if wait.as_mut().poll(cx).is_pending() {
                     return Poll::Pending;
                 }
-                Poll::Ready(()) => {}
+                this.paid = *share;
+                this.wait = None;
             }
+            want = want.min(this.paid);
+        }
+        if this.tapped {
+            this.counts.played();
         }
         let read = {
             let unfilled = buf.initialize_unfilled();
@@ -444,6 +490,7 @@ impl AsyncRead for ServedBody {
         };
         buf.advance(read);
         this.remaining -= read as u64;
+        this.paid = this.paid.saturating_sub(read);
         Poll::Ready(Ok(()))
     }
 }

@@ -140,12 +140,21 @@ impl Core {
     /// reachable).
     pub async fn podcasts(&self) -> Result<Vec<ShowCard>, CoreError> {
         let api = self.podcasts_api()?;
-        let before = wire::totals(&api);
-        let answer = wire::fetch_shows(&api).await;
-        self.note_podcasts_traffic(&api, before);
-        let shows: Vec<ShowCard> = answer?.podcasts.iter().map(ShowCard::from).collect();
-        write_shows(self, &shows);
-        Ok(shows)
+        // A show subscribed to while the list flew is not in the answer: asked
+        // once more, then the device's copy (which has it) speaks.
+        let mut shows = Vec::new();
+        for _ in 0..2 {
+            let mark = self.edits().mark(store::SHOWS, "");
+            let before = wire::totals(&api);
+            let answer = wire::fetch_shows(&api).await;
+            self.note_podcasts_traffic(&api, before);
+            shows = answer?.podcasts.iter().map(ShowCard::from).collect();
+            if self.edits().settled(&mark) {
+                write_shows(self, &shows);
+                return Ok(shows);
+            }
+        }
+        Ok(self.cached_podcasts().unwrap_or(shows))
     }
 
     /// `GET /api/search/podcasts?q=` — the provider's catalogue, one request.
@@ -180,6 +189,7 @@ impl Core {
             });
         }
         let api = self.podcasts_api()?;
+        let _edit = self.edits().begin(store::SHOWS, "");
         let before = wire::totals(&api);
         let answer = wire::subscribe(&api, url).await;
         self.note_podcasts_traffic(&api, before);
@@ -200,6 +210,7 @@ impl Core {
     /// instead of assuming the row is gone.
     pub async fn unsubscribe_podcast(&self, id: &str) -> Result<(), CoreError> {
         let api = self.podcasts_api()?;
+        let _edit = self.edits().begin(store::SHOWS, "");
         let before = wire::totals(&api);
         let answer = wire::unsubscribe(&api, id).await;
         self.note_podcasts_traffic(&api, before);
@@ -239,6 +250,7 @@ impl Core {
     pub async fn show(&self, id: &str) -> Result<ShowPage, CoreError> {
         let api = self.podcasts_api()?;
         let before = wire::totals(&api);
+        let mark = self.edits().mark(store::SHOW, id);
         let answer = wire::fetch_show(&api, id, EPISODE_PAGE, None).await;
         let answer = match answer {
             Ok(answer) => answer,
@@ -260,9 +272,21 @@ impl Core {
             }
             markers::merge_show(self, grouped);
         }
-        let page = self.with_positions(page);
+        let mut page = self.with_positions(page);
+        if let Some(header) = self.changed_header(&mark, id) {
+            page.show = header;
+        }
         store_page(self, &page);
         Ok(page)
+    }
+
+    /// The show's header as the person's switch left it, when they moved one
+    /// while the read of `mark` flew: the answer's is older than the switch.
+    fn changed_header(&self, mark: &crate::core::edits::Mark, id: &str) -> Option<ShowCard> {
+        if self.edits().settled(mark) {
+            return None;
+        }
+        pages::read(self, id).map(|page| page.show.clone())
     }
 
     /// `GET /api/podcast/<id>?cursor=…` — the NEXT page, appended to what the
@@ -271,21 +295,29 @@ impl Core {
     /// A show with no cursor left answers the page it already has, so a screen
     /// that asks twice pays nothing extra.
     pub async fn show_more(&self, id: &str) -> Result<ShowPage, CoreError> {
-        let Some(mut page) = self.cached_show(id) else {
+        let Some(held) = self.cached_show(id) else {
             return self.show(id).await;
         };
-        let Some(cursor) = page.next.clone() else {
-            return Ok(page);
+        let Some(cursor) = held.next.clone() else {
+            return Ok(held);
         };
         let api = self.podcasts_api()?;
+        let mark = self.edits().mark(store::SHOW, id);
         let before = wire::totals(&api);
         let answer = wire::fetch_show(&api, id, EPISODE_PAGE, Some(&cursor)).await;
         self.note_podcasts_traffic(&api, before);
-        let next = build_page(self, &answer?);
-        append_page(&mut page, next);
-        let page = self.with_positions(page);
-        store_page(self, &page);
-        Ok(page)
+        let mut next = build_page(self, &answer?);
+        if let Some(header) = self.changed_header(&mark, id) {
+            next.show = header;
+        }
+        let page = pages::update(self, id, |page| {
+            // The page this answer continues, still (a refresh may have started
+            // the list over while it flew: its own cursor asks again).
+            if page.next.as_ref() == Some(&cursor) {
+                append_page(page, next);
+            }
+        });
+        Ok(self.with_positions(page.unwrap_or(held)))
     }
 
     /// The episodes `start..start+count` this device holds, for the rows a
@@ -384,16 +416,19 @@ impl Core {
     /// One request (the old poll, `show`, cost two: the page and the markers).
     pub async fn show_status(&self, id: &str) -> Result<ShowCard, CoreError> {
         let api = self.podcasts_api()?;
+        let mark = self.edits().mark(store::SHOW, id);
         let before = wire::totals(&api);
         let answer = wire::fetch_show(&api, id, EPISODE_PAGE, None).await;
         self.note_podcasts_traffic(&api, before);
-        let fresh = build_page(self, &answer?);
+        let mut fresh = build_page(self, &answer?);
+        if let Some(header) = self.changed_header(&mark, id) {
+            fresh.show = header;
+        }
         let header = fresh.show.clone();
-        let merged = match pages::read(self, &fresh.show.id) {
-            Some(held) => merge_status(ShowPage::clone(&held), fresh),
-            None => fresh,
-        };
-        pages::write(self, &merged);
+        let held = pages::update(self, &header.id, |page| merge_status(page, &fresh));
+        if held.is_none() {
+            pages::write(self, &fresh);
+        }
         Ok(header)
     }
 
@@ -402,11 +437,11 @@ impl Core {
     /// refusal puts it back.
     pub async fn auto_archive(&self, id: &str, on: bool) -> Result<ShowArchiveAnswer, CoreError> {
         let api = self.podcasts_api()?;
-        let previous = self.cached_show(id);
-        if let Some(mut page) = previous.clone() {
-            page.show.auto_archive = on;
-            store_page(self, &page);
-        }
+        let _edit = self.edits().begin(store::SHOW, id);
+        let mut was = !on;
+        let previous = pages::update(self, id, |page| {
+            was = std::mem::replace(&mut page.show.auto_archive, on);
+        });
         let before = wire::totals(&api);
         let answer = wire::auto_archive(&api, id, on).await;
         self.note_podcasts_traffic(&api, before);
@@ -425,23 +460,20 @@ impl Core {
                         .unwrap_or_default()
                 });
                 let mut card = card;
-                // The answer is the channel WITHOUT episodes: the loaded rows,
-                // the cursor and the transcription counters stay this device's.
-                if let Some(page) = previous {
+                // The answer is the channel WITHOUT episodes: the loaded rows
+                // (a page may have landed meanwhile), the cursor and the
+                // transcription counters stay this device's.
+                pages::update(self, id, |page| {
                     card.transcribed_count = page.show.transcribed_count;
-                    let mut page = page;
                     page.show = card.clone();
-                    store_page(self, &page);
-                }
+                });
                 Ok(ShowArchiveAnswer {
                     show: card,
                     queued: answer.queued,
                 })
             }
             Err(cause) => {
-                if let Some(page) = previous {
-                    store_page(self, &page);
-                }
+                pages::update(self, id, |page| page.show.auto_archive = was);
                 Err(cause)
             }
         }
@@ -484,6 +516,7 @@ impl Core {
             );
         }
         let api = self.podcasts_api()?;
+        let _edit = self.edits().begin(store::SHOW, id);
         let before = wire::totals(&api);
         let answer = wire::set_show_transcribe(&api, id, &serde_json::Value::Object(payload)).await;
         self.note_podcasts_traffic(&api, before);
@@ -493,14 +526,11 @@ impl Core {
             .map(|show| ShowCard::from(&show));
         // The answer is the channel alone: what the DEVICE knew about the page
         // (the transcription counter, the loaded rows) stays.
-        if let Some(cached) = self.cached_show(id) {
-            let mut page = cached;
-            if let Some(fresh) = card.clone() {
-                let mut merged = fresh;
+        if let Some(mut merged) = card.clone() {
+            pages::update(self, id, |page| {
                 merged.transcribed_count = page.show.transcribed_count;
                 page.show = merged;
-                store_page(self, &page);
-            }
+            });
         }
         let skipped = answer.get("skipped").and_then(|value| match value {
             serde_json::Value::Number(number) => number.as_u64(),
@@ -1321,20 +1351,19 @@ fn resume_position(positions: &BTreeMap<String, Position>, episode: &str) -> Opt
 /// The archive poll's merge: the fresh header, the first page's rows updated
 /// where the device already holds them, everything else (further pages, the
 /// cursor, the order) as it was.
-fn merge_status(mut held: ShowPage, fresh: ShowPage) -> ShowPage {
+fn merge_status(held: &mut ShowPage, fresh: &ShowPage) {
     let at: std::collections::HashMap<String, usize> = held
         .episodes
         .iter()
         .enumerate()
         .map(|(index, episode)| (episode.id.clone(), index))
         .collect();
-    for episode in fresh.episodes {
+    for episode in &fresh.episodes {
         if let Some(&index) = at.get(&episode.id) {
-            held.episodes[index] = episode;
+            held.episodes[index] = episode.clone();
         }
     }
-    held.show = fresh.show;
-    held
+    held.show = fresh.show.clone();
 }
 
 fn write_progress(core: &Core, progress: &StoredProgress) {

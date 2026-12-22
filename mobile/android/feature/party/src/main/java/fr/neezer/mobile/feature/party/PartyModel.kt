@@ -54,6 +54,8 @@ class PartyModel(
      * library is not loaded there (MB13's rule for a testable model).
      */
     private val errorText: (Throwable) -> String = { NzErrors.text(it) },
+    /** Where a write runs: it must end even if the screen is gone (the app passes `NzWrites.scope`). */
+    private val writes: CoroutineScope = scope,
 ) {
     data class State(
         val open: Boolean = false,
@@ -144,7 +146,7 @@ class PartyModel(
     fun start() {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, message = null) }
-        scope.launch {
+        writes.launch {
             try {
                 service.host()
                 val now = service.state()
@@ -176,7 +178,7 @@ class PartyModel(
             return
         }
         _state.update { it.copy(busy = true) }
-        scope.launch {
+        writes.launch {
             try {
                 service.leave()
                 val now = service.state()

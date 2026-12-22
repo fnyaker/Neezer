@@ -76,6 +76,8 @@ class GenresModel(
     private val sharePollMs: Long = 1_000,
     /** `saveExplorer` attend 300 ms après le dernier geste. */
     private val explorerDebounceMs: Long = 300,
+    /** Where a write runs: it must end even if the screen is gone (the app passes `NzWrites.scope`). */
+    private val writes: CoroutineScope = scope,
 ) {
     /** Un écran, ses quatre états (règle 3). */
     data class Section<T>(
@@ -257,6 +259,14 @@ class GenresModel(
 
     private var opened = false
     private var candidatesJob: Job? = null
+
+    /**
+     * What was tagged (`null`) or given back (the row) since the page now being
+     * read left: its answer may be older, and would undo the tap. A tag still on
+     * its way counts for the next page too.
+     */
+    private val sinceRead = LinkedHashMap<String, uniffi.nz_ffi.GenreCandidate?>()
+    private val tagging = HashSet<String>()
     private var relabelJob: Job? = null
     private var embedJob: Job? = null
     private var extractorJob: Job? = null
@@ -343,6 +353,7 @@ class GenresModel(
 
     private fun loadCandidates(manual: Boolean) {
         candidatesJob?.cancel()
+        sinceRead.keys.retainAll(tagging)
         candidatesJob = scope.launch {
             screenFlow(
                 cached = { withContext(io) { service.cachedCandidates(state.sort) } },
@@ -362,14 +373,17 @@ class GenresModel(
                     // Ranked for the title of the NEW page (`reranked` reads the
                     // state after the copy): computed inside `copy(...)`, it
                     // ranked the old page's title — or nothing, after `Loading`.
-                    is ScreenState.Ready -> state.copy(
-                        candidates = Section(
-                            data = incoming.data,
-                            stale = incoming.stale,
-                            loading = manual && incoming.refreshing,
-                        ),
-                        cursor = state.cursor.coerceIn(0, (incoming.data.rows.size - 1).coerceAtLeast(0)),
-                    ).reranked()
+                    is ScreenState.Ready -> {
+                        val page = incoming.data.sinceRead()
+                        state.copy(
+                            candidates = Section(
+                                data = page,
+                                stale = incoming.stale,
+                                loading = manual && incoming.refreshing,
+                            ),
+                            cursor = state.cursor.coerceIn(0, (page.rows.size - 1).coerceAtLeast(0)),
+                        ).reranked()
+                    }
                     is ScreenState.Failed -> state.copy(
                         candidates = Section(failure = incoming.cause),
                     )
@@ -381,6 +395,13 @@ class GenresModel(
                 }
             }
         }
+    }
+
+    /** The page as it stands after what was tapped while it was on its way. */
+    private fun GenreCandidates.sinceRead(): GenreCandidates {
+        if (sinceRead.isEmpty()) return this
+        val back = sinceRead.values.filterNotNull().filter { row -> rows.none { it.reference == row.reference } }
+        return copy(rows = back + rows.filterNot { it.reference in sinceRead && sinceRead[it.reference] == null })
     }
 
     /**
@@ -433,9 +454,12 @@ class GenresModel(
             ),
         )
         state = state.reranked("")
-        scope.launch {
+        sinceRead[candidate.reference] = null
+        tagging += candidate.reference
+        writes.launch {
             try {
                 withContext(io) { service.label(candidate.reference, tag.id) }
+                tagging -= candidate.reference
                 bump(tag.name, +1, !rewritten)
                 state = state.copy(busy = false, actionError = null)
                 if (state.candidates.data?.rows.isNullOrEmpty()) loadCandidates()
@@ -443,6 +467,8 @@ class GenresModel(
                 throw e
             } catch (e: Exception) {
                 // Le refus remet la ligne où elle était, et dit pourquoi.
+                tagging -= candidate.reference
+                sinceRead[candidate.reference] = candidate
                 restore(candidate, at)
                 state = state.copy(busy = false, actionError = causeText(e), last = null)
                 toast(causeText(e))
@@ -459,7 +485,8 @@ class GenresModel(
         state = state.copy(last = null, busy = true)
         bump(last.tagName, -1, !last.rewritten)
         restore(last.candidate, last.at)
-        scope.launch {
+        sinceRead[last.candidate.reference] = last.candidate
+        writes.launch {
             try {
                 withContext(io) { service.label(last.candidate.reference, null) }
                 state = state.copy(busy = false, actionError = null)
@@ -549,7 +576,7 @@ class GenresModel(
     private fun write(action: suspend () -> GenreStudio) {
         if (state.busy) return
         state = state.copy(busy = true)
-        scope.launch {
+        writes.launch {
             try {
                 val studio = withContext(io) { action() }
                 state = state.copy(
@@ -748,7 +775,7 @@ class GenresModel(
         state = state.copy(busy = true)
         // A re-read in flight would paint the tree from before this write.
         treeJob?.cancel()
-        scope.launch {
+        writes.launch {
             try {
                 val tree = withContext(io) { action() }
                 state = state.copy(tree = Section(data = tree), busy = false, actionError = null)
@@ -816,7 +843,7 @@ class GenresModel(
     /** Le lancement rend la main : la progression arrive par le fil d'entraînement. */
     fun train() {
         if (state.training.running) return
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.trainStart(state.mode, state.selfTrain) }
                 state = state.copy(training = runCatching { service.training() }.getOrDefault(state.training))
@@ -941,7 +968,7 @@ class GenresModel(
     }
 
     private fun sendHeadNow() {
-        scope.launch {
+        writes.launch {
             try {
                 val sent = withContext(io) { service.sendHead() }
                 state = state.copy(
@@ -964,7 +991,7 @@ class GenresModel(
     }
 
     private fun disableHead() {
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.disableHead() }
                 watchRelabel()
@@ -1097,7 +1124,7 @@ class GenresModel(
 
     /** La mesure locale : le noyau la conduit et dit chaque pas ([onMeasure]). */
     fun startMeasure() {
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.measureStart() }
                 state = state.copy(measure = service.measure())
@@ -1156,7 +1183,7 @@ class GenresModel(
         if (sheetWriting) return
         sheetWriting = true
         state = state.copy(sheetTagId = tagId)
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.sheetLabel(reference, tagId) }
                 state = state.copy(
@@ -1313,7 +1340,7 @@ class GenresModel(
         if (state.bulkApplying || state.bulkTicked.isEmpty()) return
         val tracks = state.bulkTicked.toList()
         state = state.copy(bulkApplying = true)
-        scope.launch {
+        writes.launch {
             try {
                 val applied = withContext(io) { service.bulkApply(tracks, tag) }
                 state = state.copy(
@@ -1469,7 +1496,7 @@ class GenresModel(
         val head = state.shareHead
         val tags = state.shareTags
         state = state.copy(shareBusy = true)
-        scope.launch {
+        writes.launch {
             try {
                 val res = withContext(io) { service.shareImport(path, head, tags) }
                 if (res.head) {
@@ -1537,7 +1564,7 @@ class GenresModel(
     fun uploadExtractor(files: GenreFiles, ref: String) {
         if (state.extractorUploading) return
         state = state.copy(extractorUploading = true)
-        scope.launch {
+        writes.launch {
             var picked: String? = null
             try {
                 val name = withContext(io) { files.name(ref) }
@@ -1578,7 +1605,7 @@ class GenresModel(
         if (!state.extractorConfirm || state.extractorRemoving) return
         extractorJob?.cancel()
         state = state.copy(extractorConfirm = false, extractorRemoving = true, extractorTest = null)
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.extractorDelete() }
                 toast(GenreFilesCopy.EXTRACTOR_REMOVED)
@@ -1627,7 +1654,7 @@ class GenresModel(
     /** `saveExplorer` : l'interrupteur bouge tout de suite, UNE écriture 300 ms après le dernier geste. */
     private fun saveExplorer() {
         explorerSave?.cancel()
-        explorerSave = scope.launch {
+        explorerSave = writes.launch {
             delay(explorerDebounceMs)
             val wanted = state.explorer ?: return@launch
             try {

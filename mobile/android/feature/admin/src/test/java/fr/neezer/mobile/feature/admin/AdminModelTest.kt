@@ -459,7 +459,7 @@ class AdminModelTest {
         // two reads after `runCleanup` (`Promise.all([loadCleanup, loadStorage])`).
         assertEquals(listOf("runCleanup", "cleanup", "storage"), service.calls)
         assertEquals(0uL, model.state.cleanup.data?.neededBytes)
-        assertTrue(toasts.toString(), toasts.any { it.contains("2 fichier(s) supprimé(s)") })
+        assertTrue(toasts.toString(), toasts.any { it.contains("2 fichiers supprimés") })
     }
 
     /** Le quota est un champ, la transcription un champ : une écriture chacun. */
@@ -690,5 +690,45 @@ class AdminModelTest {
         } finally {
             NzForeground.report(true)
         }
+    }
+
+    /** G5: « Supprimer ce compte ? » counts THAT account's files, never the one opened before. */
+    @Test
+    fun a_late_detail_never_lands_on_another_account() = runTest {
+        val service = FakeAdminService()
+        val model = model(service)
+        model.open(AdminModel.SECTION_USERS)
+        runCurrent()
+        val (first, second) = service.page.users.take(2)
+        val gate = CompletableDeferred<Unit>()
+        service.userGates[first.id] = gate
+        model.openUser(first)
+        model.openUser(second)
+        runCurrent()
+        assertEquals(second.id, model.state.userDetail.data?.user?.id)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(second.id, model.state.userDetail.data?.user?.id)
+    }
+
+    /** G7: a refusal that lands after the screen left is still said. */
+    @Test
+    fun a_write_outlives_the_screen() = runTest {
+        val service = FakeAdminService()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val screen = CoroutineScope(Job(backgroundScope.coroutineContext[Job]) + dispatcher)
+        val process = CoroutineScope(Job(backgroundScope.coroutineContext[Job]) + dispatcher)
+        val model = AdminModel(service = service, scope = screen, io = dispatcher, toast = {}, clock = { 0L }, writes = process)
+        model.open(AdminModel.SECTION_USERS)
+        runCurrent()
+        val user = service.page.users.first { !it.admin }
+        val gate = CompletableDeferred<Unit>()
+        service.writeGate = gate
+        model.setRole(user, true)
+        screen.cancel()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals("answered", false, model.state.busy)
+        assertTrue(model.state.rows.users().first { it.id == user.id }.admin)
     }
 }

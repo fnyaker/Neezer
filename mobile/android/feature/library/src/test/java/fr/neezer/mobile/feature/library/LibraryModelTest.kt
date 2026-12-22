@@ -504,7 +504,7 @@ class LibraryModelTest {
         assertEquals(8_000, rows!!.len())
         assertEquals("the other leaves are not opened", 0, service.artistCalls)
         assertEquals(0, service.treeCalls)
-        assertTrue(harness.state.counts, harness.state.counts.startsWith("8000 titres"))
+        assertTrue(harness.state.counts, harness.state.counts.startsWith("8\u202F000 titres"))
     }
 
     /**

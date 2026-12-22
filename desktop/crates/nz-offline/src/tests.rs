@@ -641,6 +641,73 @@ fn the_account_bench_in_its_own_process() {
         "a session change must not panic the worker"
     );
 }
+/// The gates get 25 % of the stream's rate, not 25 % of 25 %: the client takes the
+/// share, so the meter hands it the rate. And a stream that ended gives the link
+/// back even when the queue is paused (a LAN serve is Bulk work too).
+#[test]
+fn the_gates_cap_is_a_quarter_of_the_stream_and_ends_with_it() {
+    let scratch = Scratch::new("cap-once");
+    let store = scratch.store();
+    let server = TestServer::start(Link::new(None), body_map(&[], 0));
+    let runtime = runtime();
+    let api = api_for(&server, &store, &scratch);
+    let service = Offline::start(store.clone());
+    service.configure(api.clone(), runtime.handle().clone());
+    service.pause();
+
+    // A rate far above the 64 kB/s floor, whatever this machine is doing.
+    service.note_stream(1);
+    std::thread::sleep(Duration::from_millis(260));
+    service.note_stream(400_000_000);
+    let rate = service.stream_rate_for_test();
+    assert!(rate > 4 * nz_api::lanes::BULK_MIN_BYTES_PER_S);
+    assert_eq!(api.gates().bulk_cap(), Some(rate * 25 / 100));
+
+    service.age_stream_for_test(Duration::from_secs(5));
+    assert!(
+        wait_for(Duration::from_secs(10), || api.gates().bulk_cap().is_none()),
+        "a finished stream still caps a paused queue: {:?}",
+        api.gates().bulk_cap()
+    );
+    service.shutdown();
+}
+
+/// The stream ends while a title is coming down at the cap: the cap goes with the
+/// stream, not with the title (30 MB at 64 kB/s is eight minutes).
+#[test]
+fn a_title_in_progress_drops_the_cap_of_a_stream_that_ended() {
+    let scratch = Scratch::new("cap-mid-title");
+    let store = scratch.store();
+    // 8 MiB at the 64 kB/s floor is two minutes: it only ends if the cap goes.
+    let server = TestServer::start(Link::new(None), body_map(&["long"], 8 * 1024 * 1024));
+    let runtime = runtime();
+    let api = api_for(&server, &store, &scratch);
+    let service = Offline::start(store.clone());
+    service.configure(api.clone(), runtime.handle().clone());
+    service.note_stream(1);
+    std::thread::sleep(Duration::from_millis(260));
+    service.note_stream(1);
+    assert_eq!(
+        api.gates().bulk_cap(),
+        Some(nz_api::lanes::BULK_MIN_BYTES_PER_S)
+    );
+    service.choose("track", "long", "Long", choices(&["long"]));
+    assert!(
+        wait_for(Duration::from_secs(20), || service
+            .snapshot()
+            .running
+            .is_some_and(|running| running.bytes > 0)),
+        "the title is coming down"
+    );
+    service.age_stream_for_test(Duration::from_secs(5));
+    assert!(
+        wait_for(Duration::from_secs(20), || service.is_downloaded("long")),
+        "the rest came at full speed: {:?}",
+        service.snapshot().running
+    );
+    service.shutdown();
+}
+
 // --- the acceptance ----------------------------------------------------
 
 /// **Rule 1, measured.** A 200-track playlist is downloaded through
@@ -698,9 +765,7 @@ fn the_share_bench_in_its_own_process() {
 
     // The mechanism, on its own: the cap the meter armed is a quarter of the
     // stream it measured, never under 64 kB/s.
-    let cap = service
-        .bulk_cap_for_test()
-        .expect("the meter armed the cap");
+    let cap = api.gates().bulk_cap().expect("the meter armed the cap");
     let quarter = (alone / 4.0) as u64;
     println!(
         "bulk cap armed at {cap} B/s for a stream measured at {alone:.0} B/s (quarter {quarter})"

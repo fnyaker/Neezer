@@ -43,6 +43,8 @@ class PodcastsModel(
     private val debounceMs: Long = 300,
     /** Where every core call runs; a test passes its own dispatcher. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Where a write runs: it must end even if the screen is gone (the app passes `NzWrites.scope`). */
+    private val writes: CoroutineScope = scope,
 ) {
     /** Everything the screen draws, in one immutable value. */
     data class State(
@@ -203,7 +205,7 @@ class PodcastsModel(
         _state.update {
             it.copy(subscribing = key, message = null, version = it.version + 1)
         }
-        scope.launch {
+        writes.launch {
             try {
                 val card = core { subscribe(url) }
                 _state.update {

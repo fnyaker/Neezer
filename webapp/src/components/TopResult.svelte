@@ -17,6 +17,7 @@
 </script>
 
 <script>
+  import { onDestroy } from "svelte";
   // The search's best result: the one artist (or show) the query plainly
   // names, large, with what it is said in a small label and its own play
   // button — the "Top result" card Spotify and YouTube Music both open their
@@ -51,13 +52,17 @@
     memory.shown = id;
   }
 
+  let alive = true;
+  onDestroy(() => (alive = false));
+
   async function open() {
     if (kind === "artist") return push("/artist/" + ref);
     if (busy) return;
     busy = true;
+    const mine = item;
     try {
-      const c = await subscribeToPodcast(item.deezer_id);
-      if (c?.id) push("/podcast/" + c.id);
+      const c = await subscribeToPodcast(mine.deezer_id);
+      if (c?.id && alive && item === mine) push("/podcast/" + c.id);
     } finally {
       busy = false;
     }

@@ -5,6 +5,8 @@ import { get } from "svelte/store";
 import { user } from "./stores.js";
 import { online, reportOnline, reportOffline } from "./net.js";
 import { isCacheable, cacheGet, cachePut, cacheDelete } from "./apicache.js";
+import { leaveAccount, signOutPending, signOutTold, signOutUndone, signedIn } from "./account.js";
+import { REMOTE } from "./remote/mode.js";
 
 const BASE = "/api";
 
@@ -110,6 +112,65 @@ function refreshInBackground(path) {
   storeWhenItLands(path, going);
 }
 
+// SIGNING OUT. The device lets go of the account at once; the server is told as
+// soon as it can be (now, when the link is back, at the next launch), because
+// only its answer drops the session cookie, which no script can touch. Until
+// then NOTHING else goes out on that cookie: `req` settles the sign-out first,
+// so the next `/me` cannot sign the person back in, and a sign-in is never
+// undone by a sign-out landing after it (the native core drops its cookie jar:
+// nz-core `core/session.rs#logout`).
+const SIGNOUT_DEADLINE_MS = 15000;
+let settling = null;
+export function settleSignOut() {
+  if (REMOTE || !signOutPending()) return Promise.resolve(true);
+  if (!settling)
+    settling = (async () => {
+      const limit = abortAfter(SIGNOUT_DEADLINE_MS);
+      try {
+        const res = await fetch(BASE + "/logout", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          signal: limit.ctl.signal,
+        });
+        reportOnline();
+        if (res.status >= 500) return false;
+        signOutTold();
+        return true;
+      } catch {
+        reportOffline();
+        return false;
+      } finally {
+        clearTimeout(limit.timer);
+        settling = null;
+      }
+    })();
+  return settling;
+}
+// Told as soon as the link is back, whatever the screen is doing.
+if (!REMOTE) online.subscribe((up) => up && settleSignOut());
+export function signOut() {
+  leaveAccount();
+  user.set(null);
+  return settleSignOut();
+}
+// Who is signed in. Every signed answer renews the session cookie, the app's own
+// scripts included: one that was on its way when the sign-out reached the server
+// hands the session back. Nobody has signed in since (`opened` would have said
+// it), so the account that left is signed out again, never shown.
+async function whoAmI() {
+  for (let i = 0; i < 3; i++) {
+    const r = await req("/me");
+    if (REMOTE || r?.remote || !signOutUndone()) return r;
+  }
+  throw { status: 401, message: "signed out" };
+}
+// A session just opened (sign-in, invitation): the last sign-out is history.
+const opened = (answer) => {
+  signedIn();
+  return answer;
+};
+
 const REFUSED = new Set([401, 403, 404]);
 const PATIENCE = Symbol("patience");
 
@@ -119,6 +180,8 @@ const PATIENCE = Symbol("patience");
 // known-offline fails fast (retrying into a dead network just burned ~12s per
 // call — one per track change for lyrics, for instance).
 async function req(path, opts = {}, attempt = 0, wasOnline = null) {
+  if (path !== "/logout" && signOutPending() && !(await settleSignOut()))
+    throw { status: 0, message: "network", offline: true };
   if (wasOnline === null) wasOnline = get(online);
   const method = (opts.method || "GET").toUpperCase();
   // Only GETs are safe to auto-retry: replaying a POST/PUT/DELETE could double
@@ -394,9 +457,9 @@ export const api = {
 
   // auth
   login: (username, password) =>
-    req("/login", { method: "POST", body: body({ username, password }) }),
+    req("/login", { method: "POST", body: body({ username, password }) }).then(opened),
   logout: () => req("/logout", { method: "POST" }),
-  me: () => req("/me"),
+  me: whoAmI,
 
   // who may use which provider (plan multi-provider §15)
   access: () => req("/access"),
@@ -847,7 +910,7 @@ export const api = {
   inviteInspect: (token) =>
     req("/invites/inspect", { method: "POST", body: body({ token }) }),
   inviteRedeem: (payload) =>
-    req("/invites/redeem", { method: "POST", body: body(payload) }),
+    req("/invites/redeem", { method: "POST", body: body(payload) }).then(opened),
 
   adminUsers: ({ q = "", after = null, limit = 50 } = {}) => {
     const qs = new URLSearchParams();
@@ -965,6 +1028,8 @@ export const api = {
       body: body({ ...meta, [/^[0-9]+$/.test(String(ref)) ? "deezer_id" : "id"]: ref, on }),
       timeout: SWITCH_MS,
     }),
+  // The hearts waiting for their playlist's import (lib/pendinghearts.js).
+  pendingFavorites: () => req("/favorites/pending", { headers: { "X-NS-Background": "1" } }),
   createPlaylist: (title, tracks, folder = null) =>
     req("/playlists", { method: "POST", body: body({ title, tracks, folder }) }),
   editPlaylist: (id, fields, version = null) =>
@@ -1086,6 +1151,8 @@ export const api = {
       method: "POST",
       credentials: "include",
       body: fd,
+    }).catch(() => {
+      throw { status: 0, message: "network", offline: true };
     });
     if (!res.ok)
       throw {

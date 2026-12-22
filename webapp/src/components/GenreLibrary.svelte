@@ -397,7 +397,7 @@
   .live p, .line, .foot { font-size: 0.84rem; margin: 8px 0 0; }
   .line { display: flex; align-items: center; gap: 7px; margin-top: 14px; }
   .pause { display: flex; align-items: center; gap: 7px; color: #fbbf24; }
-  .bad { color: #f87171; }
+  .bad { color: var(--danger); }
 
   .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
   .steps li { display: flex; gap: 14px; align-items: flex-start; }

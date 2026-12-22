@@ -36,7 +36,7 @@ await page.reload();
 await page.waitForTimeout(1500);
 
 await page.goto(base + "/app/#/playlist/" + ids.big);
-await page.waitForFunction(() => document.body.innerText.includes("4000 titres"), null, { timeout: 60000 });
+await page.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText), null, { timeout: 60000 });
 await page.waitForTimeout(500);
 
 // Play the playlist from its first row.

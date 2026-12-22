@@ -210,6 +210,8 @@ class LibraryModel(
      */
     private val writeScope: CoroutineScope? = null,
 ) {
+    private val writes: CoroutineScope = writeScope ?: scope
+
     data class State(
         val leaf: LibraryLeaf = LibraryLeaf.Favorites,
         /** The favourites: a windowed handle, and what the table's tools did. */
@@ -807,7 +809,7 @@ class LibraryModel(
     fun newPlaylist(title: String) {
         val name = title.trim()
         if (name.isEmpty()) return
-        scope.launch {
+        writes.launch {
             try {
                 val (id, tree) = withContext(io) {
                     val created = service.createPlaylist(name)
@@ -832,7 +834,7 @@ class LibraryModel(
     fun newPlaylistIn(folderId: String, title: String) {
         val name = title.trim()
         if (name.isEmpty()) return
-        scope.launch {
+        writes.launch {
             try {
                 val created = withContext(io) { service.createPlaylistIn(name, folderId) }
                 _state.update {
@@ -893,7 +895,7 @@ class LibraryModel(
         }
         if (sheet.busy) return
         _state.update { it.copy(folderSheet = sheet.copy(busy = true, error = "")) }
-        scope.launch {
+        writes.launch {
             try {
                 val next = withContext(io) {
                     if (sheet.renameOf != null) {
@@ -930,7 +932,7 @@ class LibraryModel(
         val before = _state.value.treeData ?: return
         if (_state.value.busy != null) return
         _state.update { it.copy(busy = "folder:$folderId") }
-        scope.launch {
+        writes.launch {
             try {
                 val deleted = withContext(io) { service.deleteFolder(folderId) }
                 _state.update { it.copy(tree = ScreenState.Ready(deleted.tree), busy = null) }
@@ -1098,7 +1100,7 @@ class LibraryModel(
                 moveTarget = target.copy(busy = true),
             )
         }
-        scope.launch {
+        writes.launch {
             try {
                 val next = withContext(io) { service.movePlaylistTo(target.playlistId, folderId) }
                 _state.update { it.copy(tree = ScreenState.Ready(next), moveTarget = null) }
@@ -1137,7 +1139,7 @@ class LibraryModel(
 
     /** `putOrder`: a refusal keeps the order drawn and says so, with « Réessayer » (the next gesture sends it all again). */
     private fun sendOrder(write: suspend () -> LibraryTree) {
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { write() }
             } catch (e: CancellationException) {
@@ -1369,7 +1371,7 @@ class LibraryModel(
         val key = row.key
         if (key in _state.value.deadReplacing || key in _state.value.deadDropped) return
         _state.update { it.copy(deadReplacing = it.deadReplacing + key) }
-        scope.launch {
+        writes.launch {
             try {
                 val report = withContext(io) { service.replace(key, candidate.id) }
                 toast(
@@ -1460,7 +1462,7 @@ class LibraryModel(
         _state.update { it.copy(likedOverride = it.likedOverride + (row.key to next)) }
         // Every heart of this title (the player, the other lists) follows now.
         fr.neezer.mobile.bridge.NzLikes.touch(row.key, next)
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.setLiked(row.key, next) }
             } catch (e: CancellationException) {
@@ -1492,7 +1494,7 @@ class LibraryModel(
     fun removeDislike(row: TrackRow) {
         if (!dislikesLeaving.add(row.key)) return
         _state.update { it.copy(dislikesGone = it.dislikesGone + row.key) }
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.removeDislike(row.key) }
             } catch (e: CancellationException) {
@@ -1513,7 +1515,7 @@ class LibraryModel(
     fun archiveFavorites() {
         if (_state.value.archiving) return
         _state.update { it.copy(archiving = true) }
-        scope.launch {
+        writes.launch {
             try {
                 val outcome = withContext(io) {
                     fr.neezer.mobile.feature.playlist.archiveInLots(
@@ -1576,9 +1578,9 @@ data class DeadSuggestions(
     val failed: Boolean = false,
 )
 
-/** `Library.svelte`'s `plural`: « 1 titre », « 12 titres ». */
+/** The library's counters: « 1 titre », « 12 titres », « 8 000 titres ». */
 internal fun plural(count: Int, one: String, many: String): String =
-    "$count ${if (count > 1) many else one}"
+    fr.neezer.mobile.designsystem.nzCount(count, one, many)
 
 /** `Library.svelte#cardSubtitle`: an owner and a count for a shared list. */
 internal fun cardSubtitle(row: PlaylistRow): String {

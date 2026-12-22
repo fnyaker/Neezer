@@ -11,6 +11,28 @@ export function duration(sec) {
   return m + ":" + String(s).padStart(2, "0");
 }
 
+const GROUPED = new Intl.NumberFormat("fr-FR");
+
+/** « 8 000 »: grouped the French way, which never breaks across a line. */
+export const formatCount = (n) => GROUPED.format(Number(n) || 0);
+
+/** « 1 titre », « 8 000 titres »: a count and its noun, 0 and 1 singular as
+ *  French has it. Never « titre(s) »: the app knows how many there are. */
+export const counted = (n, one, many = `${one}s`) => `${formatCount(n)} ${Math.abs(Number(n)) >= 2 ? many : one}`;
+
+/** How long a LIST lasts, in words: « 45 s », « 37 min », « 1 h 05 », « 285 h ».
+ *  `4000 titres · 285:34:27` read as a clock; nobody needs its seconds, and past
+ *  ten hours nobody needs its minutes. A track keeps `m:ss`. */
+export function span(sec) {
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  if (sec > 0 && sec < 60) return `${sec}\u00a0s`;
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min}\u00a0min`;
+  if (min >= 600) return `${formatCount(Math.round(min / 60))}\u00a0h`;
+  const rest = min % 60;
+  return `${Math.floor(min / 60)}\u00a0h${rest ? "\u00a0" + String(rest).padStart(2, "0") : ""}`;
+}
+
 /** The right end of a progress bar: the length, or `-m:ss` still to go. Whole
  *  seconds on both sides, so the two ends of the bar always add up. */
 export function timeEnd(played, total, left) {

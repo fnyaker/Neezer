@@ -237,8 +237,17 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<Strin
             "Content-Type: application/json".to_owned(),
             br#"{"error":"broken on purpose"}"#.to_vec(),
         ),
+        // A write that names its main is answered with it: the state after it.
+        None if method == "PUT" && body == r#"{"main":"youtube"}"# => (
+            200,
+            "Content-Type: application/json".to_owned(),
+            SOURCES
+                .replace(r#""main":"deezer""#, r#""main":"youtube""#)
+                .into_bytes(),
+        ),
         None => answer_for(&method, &route),
     };
+    crate::core::gate::pass(stream, &method, &route);
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\nConnection: close\r\n\r\n",
         answer.len()

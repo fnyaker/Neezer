@@ -412,7 +412,7 @@ class DownloadsModelTest {
 
         port.publish(offlineState(version = 2uL, done = 199u, failed = 1u, running = false))
         val (text, label, run) = toasts.single()
-        assertEquals("199/200 téléchargé(s) : Titre 7 — le serveur prépare ce titre", text)
+        assertEquals("199/200 téléchargés : Titre 7 — le serveur prépare ce titre", text)
         assertEquals("Réessayer", label)
         run!!.invoke()
         assertEquals("retry:playlist:42", port.calls.last { it.startsWith("retry") })
@@ -420,7 +420,7 @@ class DownloadsModelTest {
         toasts.clear()
         port.publish(offlineState(version = 3uL, done = 199u, failed = 0u, running = true))
         port.publish(offlineState(version = 4uL, done = 200u, failed = 0u, running = false))
-        assertEquals("200 titre(s) téléchargé(s)", toasts.single().first)
+        assertEquals("200 titres téléchargés", toasts.single().first)
 
         toasts.clear()
         val one = { running: Boolean, done: UInt ->

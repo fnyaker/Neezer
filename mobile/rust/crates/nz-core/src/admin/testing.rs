@@ -283,6 +283,7 @@ fn serve(
         ),
         None => answer_for(&method, &path, &body, state),
     };
+    crate::core::gate::pass(stream, &method, &route);
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\nConnection: close\r\n\r\n",
         answer.len()

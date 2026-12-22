@@ -3,7 +3,7 @@
   import { api } from "../lib/api.js";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
   import { player, isAdmin, openGenreBulk } from "../lib/stores.js";
-  import { toggleEntityFavorite, entityMeta, startArtistRadio } from "../lib/actions.js";
+  import { toggleEntityFavorite, entityHeart, entityMeta, startArtistRadio } from "../lib/actions.js";
   import Avatar from "../components/Avatar.svelte";
   import Card from "../components/Card.svelte";
   import TrackList from "../components/TrackList.svelte";
@@ -91,10 +91,11 @@
     tracksError = null;
     try {
       // Cached copy first, fresh one right after — no skeleton on a revisit.
-      await api.swr("/artist/" + artistId, (r) => {
+      const asked = Date.now();
+      await api.swr("/artist/" + artistId, (r, stale) => {
         if (mine !== loadSeq) return;
         data = r;
-        fav = !!r.artist?.is_favorite; // correct when the source reports it
+        fav = entityHeart("artist", artistId, r.artist?.is_favorite, { asked, stale }); // correct when the source reports it
         loading = false;
       });
       // After the page is on screen: what only Deezer has.
@@ -139,9 +140,11 @@
 
   const startRadio = () => startArtistRadio(id);
 
-  async function toggleFav() {
-    const next = !fav;
-    if (await toggleEntityFavorite("artist", id, next, entityMeta("artist", data?.artist || {}))) fav = next;
+  function toggleFav() {
+    const mine = id;
+    return toggleEntityFavorite("artist", id, !fav, entityMeta("artist", data?.artist || {}), (on) => {
+      if (id === mine) fav = on;
+    });
   }
 
   const TYPE_LABEL = { album: "Album", single: "Single", ep: "EP", compile: "Compilation" };
@@ -384,6 +387,12 @@
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 16px;
+  }
+  .section-title {
+    margin: 32px 0 14px;
+  }
+  .section-title:first-child {
+    margin-top: 0;
   }
   .down {
     margin: 18px 0 0;

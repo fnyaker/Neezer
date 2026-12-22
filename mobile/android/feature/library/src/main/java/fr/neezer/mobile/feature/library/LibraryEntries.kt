@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.library
 
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.feature.trackactions.SharedLastChoices
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -79,7 +80,7 @@ fun LibraryEntry(
     val context = LocalContext.current
     val prefs = remember(context) { SharedLibraryPrefs(context) }
     val model = remember(service, player, scope, prefs) {
-        service?.let { LibraryModel(it, player, scope, prefs = prefs) }
+        service?.let { LibraryModel(it, player, scope, prefs = prefs, writeScope = NzWrites.scope) }
     }
     val historyModel = remember(historyService, player, scope) {
         historyService?.let { HistoryModel(it, player, scope) }

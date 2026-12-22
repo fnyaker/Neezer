@@ -109,18 +109,22 @@ class FakeLanPort(
 
     override suspend fun revoke(id: String) {
         calls += "revoke:$id"
+        writeGate?.await()
         failRevoke?.let { throw it }
     }
 
     override suspend fun rename(id: String, name: String) {
         calls += "rename:$id:$name"
+        writeGate?.await()
         failRename?.let { throw it }
     }
 
     override suspend fun friends(): LanFriendsFfi {
         calls += "friends"
         failFriends?.let { throw it }
-        return friendsValue
+        val answer = friendsValue
+        readGate?.await()
+        return answer
     }
 
     override suspend fun addFriend(name: String) {
@@ -130,11 +134,13 @@ class FakeLanPort(
 
     override suspend fun setFriendScope(userId: String, all: Boolean?, playlists: List<String>?) {
         calls += "setFriendScope:$userId:$all:${playlists?.joinToString(",")}"
+        writeGate?.await()
         failSetScope?.let { throw it }
     }
 
     override suspend fun removeFriend(userId: String) {
         calls += "removeFriend:$userId"
+        writeGate?.await()
         failRemoveFriend?.let { throw it }
     }
 
@@ -148,6 +154,13 @@ class FakeLanPort(
 
     override fun isAdmin(): Boolean = admin
 
+    var who: String? = "lea"
+    override fun account(): String? = who
+
+    /** Holds every write (and every read of the lists) until a test lets it go. */
+    var writeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    var readGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun serverSettings(): LanServerFfi {
         calls += "serverSettings"
         failServer?.let { throw it }
@@ -156,6 +169,7 @@ class FakeLanPort(
 
     override suspend fun setServerEnabled(on: Boolean): LanServerFfi {
         calls += "setServerEnabled:$on"
+        writeGate?.await()
         failServerWrite?.let { throw it }
         serverValue = serverValue.copy(enabled = on)
         return serverValue.copy(key = null)

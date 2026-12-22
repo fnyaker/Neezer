@@ -250,6 +250,7 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<Strin
         ),
         None => answer_for(&method, &route, &path, &body),
     };
+    crate::core::gate::pass(stream, &method, &route);
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\nConnection: close\r\n\r\n",
         answer.len()

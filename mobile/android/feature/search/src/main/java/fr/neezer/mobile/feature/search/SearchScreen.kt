@@ -82,6 +82,7 @@ import fr.neezer.mobile.designsystem.NzGlassTier
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzGlass
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.nzBleed
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.discovery.ExplorerModel
 import fr.neezer.mobile.feature.discovery.ExplorerStylesSection
@@ -960,6 +961,8 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
     val colors = Sillon.colors
     Row(
         modifier = Modifier
+            // The sleeve stands under the section's title; only the press reaches past it.
+            .nzBleed(NzSpacing.s)
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(NzRadius.chip))

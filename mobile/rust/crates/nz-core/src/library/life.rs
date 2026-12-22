@@ -59,6 +59,9 @@ const FAVORITES_PATH: &str = "/me/favorites";
 #[derive(Default)]
 pub struct ListLife {
     state: Mutex<State>,
+    /// One writer of the device's copy at a time, in the order the memory took
+    /// them ([`ListLife::on_disk`]).
+    disk: Mutex<()>,
     /// Rung when a timer or a request ends ([`Core::playlists_settled`]).
     settled: Notify,
 }
@@ -75,6 +78,14 @@ struct State {
     /// Bumped by every invalidation: a request that left before the last one
     /// answers what the server had BEFORE that write.
     epoch: u64,
+    /// The folder writes under way ([`ListLife::writing`]).
+    writing: u32,
+    /// Bumped by every LOCAL change of the list and by the end of every folder
+    /// write: an answer that flew beside one is older than what the person did,
+    /// and is dropped instead of taking it back.
+    patches: u64,
+    /// An answer was dropped: ONE read owes the truth once the writes are over.
+    owed: Option<Ctx>,
     inflight: Option<Flight>,
     /// The armed refresh (its token, to know a fired timer is still the one).
     timer: Option<(u64, tokio::task::AbortHandle)>,
@@ -165,6 +176,7 @@ impl ListLife {
         let id = state.next_id;
         let generation = state.generation;
         let epoch = state.epoch;
+        let patches = state.patches;
         let (sender, answer) = watch::channel(None);
         state.inflight = Some(Flight {
             id,
@@ -174,29 +186,48 @@ impl ListLife {
         let life = Arc::clone(self);
         let job = Box::pin(async move {
             let fetched = fetch(&ctx).await;
-            life.landed(id, generation, epoch, &fetched, &ctx);
-            let _ = sender.send(Some(fetched));
+            let answer = life.landed(id, (generation, epoch, patches), fetched, &ctx);
+            // `None`: dropped with nothing held to say instead; the caller asks again.
+            if let Some(answer) = answer {
+                let _ = sender.send(Some(answer));
+            }
         });
         Launch { answer, job }
     }
 
-    /// The request `id` answered.
+    /// The request `id` answered. What its callers hear: the answer, or the list
+    /// as the person left it when they changed it meanwhile.
     fn landed(
         self: &Arc<Self>,
         id: u64,
-        generation: u64,
-        epoch: u64,
-        answer: &Result<Arc<PlaylistList>, CoreError>,
+        (generation, epoch, patches): (u64, u64, u64),
+        fetched: Result<(String, Arc<PlaylistList>), CoreError>,
         ctx: &Ctx,
-    ) {
+    ) -> Option<Result<Arc<PlaylistList>, CoreError>> {
+        // Taken before the state: the copy is written in the memory's order.
+        let _disk = self
+            .disk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut state = lock(&self.state);
         if state.generation != generation {
-            return;
+            return Some(fetched.map(|(_, list)| list));
         }
         if state.inflight.as_ref().map(|flight| flight.id) == Some(id) {
             state.inflight = None;
         }
-        if let Ok(list) = answer {
+        if fetched.is_ok() && (state.patches != patches || state.writing > 0) {
+            state.stale = true;
+            state.owed = Some(ctx.clone());
+            self.settle(&mut state);
+            let held = state.memo.clone();
+            drop(state);
+            self.settled.notify_waiters();
+            return held.map(Ok);
+        }
+        let body = fetched.as_ref().ok().map(|(body, _)| body.clone());
+        let answer = fetched.map(|(_, list)| list);
+        if let Ok(list) = &answer {
             state.memo = Some(Arc::clone(list));
             // A write landed while this request flew: its answer is older than
             // the write, and the refresh the write armed still runs.
@@ -220,7 +251,45 @@ impl ListLife {
             }
         }
         drop(state);
+        if let Some(body) = body
+            && let Err(cause) = store::write_for(&ctx.place, store::PLAYLISTS, "", &body)
+        {
+            tracing::debug!(%cause, "a library cache file was not written");
+        }
         self.settled.notify_waiters();
+        Some(answer)
+    }
+
+    /// Writes the device's copy after the memory took the same change.
+    pub(super) fn on_disk<T>(&self, write: impl FnOnce() -> T) -> T {
+        let _disk = self
+            .disk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write()
+    }
+
+    /// A folder write starts: until the guard drops, no answer replaces the list.
+    pub(super) fn writing(self: &Arc<Self>) -> Writing {
+        let mut state = lock(&self.state);
+        state.writing += 1;
+        Writing {
+            generation: state.generation,
+            life: Arc::clone(self),
+        }
+    }
+
+    /// The writes are over and an answer was dropped beside them: one read,
+    /// [`REFRESH_DELAY`] from now, unless one is armed already.
+    fn settle(self: &Arc<Self>, state: &mut State) {
+        if state.writing > 0 {
+            return;
+        }
+        if let Some(ctx) = state.owed.take()
+            && state.timer.is_none()
+        {
+            self.arm(state, ctx);
+        }
     }
 
     /// The memo, fresh or not.
@@ -232,15 +301,19 @@ impl ListLife {
     /// stores, it does not refetch): the memo follows, staleness unchanged.
     fn patch(&self, list: PlaylistList) {
         let mut state = lock(&self.state);
-        if state.memo.is_some() {
-            state.memo = Some(Arc::new(list));
+        state.patches += 1;
+        // Nothing read yet (the copy on disk was patched): the next read asks.
+        if state.memo.is_none() {
+            state.stale = true;
         }
+        state.memo = Some(Arc::new(list));
     }
 
     /// `removePlaylistLocal(id)`: a playlist found gone leaves the list now,
     /// before the refetch that follows it.
     fn remove(&self, id: &str) {
         let mut state = lock(&self.state);
+        state.patches += 1;
         if let Some(memo) = state.memo.as_ref() {
             let mut list = PlaylistList::clone(memo);
             list.playlists.retain(|playlist| playlist.id.as_str() != id);
@@ -251,6 +324,7 @@ impl ListLife {
     /// The memo before an optimistic write, put back when the write fails.
     fn restore(&self, list: Option<Arc<PlaylistList>>) {
         let mut state = lock(&self.state);
+        state.patches += 1;
         if state.memo.is_some() {
             state.memo = list;
         }
@@ -265,9 +339,16 @@ impl ListLife {
         if let Some((_, timer)) = state.timer.take() {
             timer.abort();
         }
-        let runtime = Handle::try_current().ok().or_else(|| state.runtime.clone());
-        let (Some(ctx), Some(runtime)) = (ctx, runtime) else {
-            // No client (offline) or no runtime: the next read refetches.
+        // No client (offline): the next read refetches.
+        if let Some(ctx) = ctx {
+            self.arm(&mut state, ctx);
+        }
+    }
+
+    /// ONE refetch, [`REFRESH_DELAY`] from now (without a runtime, the next
+    /// read refetches).
+    fn arm(self: &Arc<Self>, state: &mut State, ctx: Ctx) {
+        let Some(runtime) = Handle::try_current().ok().or_else(|| state.runtime.clone()) else {
             return;
         };
         if state.runtime.is_none() {
@@ -309,6 +390,26 @@ impl ListLife {
     fn idle(&self) -> bool {
         let state = lock(&self.state);
         state.timer.is_none() && state.inflight.is_none()
+    }
+}
+
+/// A folder write under way ([`ListLife::writing`]).
+#[must_use]
+pub(super) struct Writing {
+    generation: u64,
+    life: Arc<ListLife>,
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        let mut state = lock(&self.life.state);
+        if state.generation != self.generation {
+            return;
+        }
+        state.writing = state.writing.saturating_sub(1);
+        // A read that left during the write may not know of it either.
+        state.patches += 1;
+        self.life.settle(&mut state);
     }
 }
 
@@ -462,7 +563,7 @@ impl Core {
 /// `GET /api/me/playlists` on the `User` lane (the SPA's refetch is a plain
 /// request), kept on the device for the Library and the picker, counted under
 /// [`TAG_LIBRARY`].
-async fn fetch(ctx: &Ctx) -> Result<Arc<PlaylistList>, CoreError> {
+async fn fetch(ctx: &Ctx) -> Result<(String, Arc<PlaylistList>), CoreError> {
     let api = ctx.api.with_tag(TAG_LIBRARY);
     let before = totals(&api, TAG_LIBRARY);
     let answer = async {
@@ -478,10 +579,7 @@ async fn fetch(ctx: &Ctx) -> Result<Arc<PlaylistList>, CoreError> {
             tracing::debug!(%cause, "the picker's playlist copy was not kept");
         }
         let parsed = wire::parse_playlists(&body)?;
-        if let Err(cause) = store::write_for(&ctx.place, store::PLAYLISTS, "", &body) {
-            tracing::debug!(%cause, "a library cache file was not written");
-        }
-        Ok::<_, CoreError>(Arc::new(parsed))
+        Ok::<_, CoreError>((body, Arc::new(parsed)))
     }
     .await;
     book(&ctx.meter, &api, TAG_LIBRARY, before);

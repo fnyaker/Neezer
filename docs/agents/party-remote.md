@@ -295,6 +295,10 @@ correction rule are the ones above, unchanged:
   prev, jump, a new queue), on the web too.
 - **A row a remote command names is found by its KEY**, the index only confirms it: the owner's queue may have
   moved since the controller read it.
+- **A queue that failed to load is not adopted as the truth**: until its rows land the rows on screen stay if
+  they still name the playing title, else the title shows alone, and the next read adopts them (native and web;
+  native used to keep one title for ever). **A second link keeps the host's wire session**: a new session has
+  no channel, and the server replays the commands of the last 8 s to it (a skip ran twice).
 - **`party.host` carries its owner natively too, and logging out ends the session** (`party::end_session`): the
   next account on the device used to inherit the party.
 - **Read the body of a refused answer** (`clock.js`, `guest.js`): an unread 404 keeps its connection, and three of

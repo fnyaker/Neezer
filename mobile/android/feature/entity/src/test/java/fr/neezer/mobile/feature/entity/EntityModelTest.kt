@@ -539,7 +539,7 @@ class EntityModelTest {
         assertEquals("the rest of the tracklist", 1, state.onDeezer.size)
         assertEquals(
             "the facts line is the SPA's own sentence",
-            "Album · 2024 · 12 titres · 37:06",
+            "Album · 2024 · 12 titres · 37\u00A0min",
             state.facts,
         )
     }
@@ -780,13 +780,7 @@ class EntityModelTest {
     }
 
     @Test
-    fun aDurationAndACountAreWrittenLikeTheSpa() {
-        assertEquals("0:00", minutesSeconds(0))
-        assertEquals("6:20", minutesSeconds(380))
-        // Past an hour, `format.js#duration`'s `h:mm:ss` (an 18-title album).
-        assertEquals("1:00:00", minutesSeconds(3600))
-        assertEquals("1:32:05", minutesSeconds(5525))
-        assertEquals("59:59", minutesSeconds(3599))
+    fun aCountIsWrittenLikeTheSpa() {
         assertEquals("1\u202F204", frenchCount(1204))
         assertEquals("43\u202F120", frenchCount(43120))
         assertEquals("999", frenchCount(999))

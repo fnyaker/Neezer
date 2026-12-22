@@ -512,7 +512,7 @@
     display: grid;
     grid-template-columns: 34px 1fr;
     gap: 12px;
-    align-items: start;
+    align-items: center;
     text-align: left;
     padding: 14px 14px 14px 12px;
     border-radius: 14px;
@@ -564,8 +564,8 @@
   }
   .tick {
     position: absolute;
-    top: 12px;
-    right: 12px;
+    top: calc(50% - 9px);
+    right: 14px;
     width: 18px;
     height: 18px;
     display: grid;

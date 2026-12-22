@@ -575,6 +575,12 @@ of its callers.
   (GPU contention); the machine is on battery and "seulement sur secteur" is on (default on). It
   resumes after 3 s without a reason. All processes `nice 19`, `SCHED_IDLE`, idle I/O; whisper
   threads = `engine.py#threads` (min(4, cpus/2) on ≥ 16 cpus, else min(2, cpus/2)).
+  The app's pause belongs to the MACHINE, not to a job: it is sent only when it changes, so a new child is
+  told it at birth, `Halt::reset` keeps it (only the server's pause ends with its job), and a paused worker
+  claims nothing.
+- **The fetched audio lives as long as its job** (`<episode>.<pid>-<n>.opus` in the cache, ~55 MB an hour): any
+  end deletes it, a start sweeps what a crash left, a file downloaded by the person is never touched.
+  « Arrêter » during the fetch cancels it, no engine starts. In worker mode a cut body resumes with `Range`.
 - **Control channel** app ↔ supervisor: JSON lines. App → `{"cmd":"pause"}`, `{"cmd":"resume"}`,
   `{"cmd":"stop"}`, `{"cmd":"local","episode_id","audio":"<path>","language":"auto"}`. Supervisor →
   `{"event":"engine","backend":"vulkan|cpu","device","reason"}`, `{"event":"progress","episode_id",
@@ -2291,9 +2297,10 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
   asks for. With a real 60 s FLAC on the audio engine the same run renders **6.00 s of audio with 0
   underruns** and fetches **200/200** tracks. Rule 1 has a second half here: the meter. A cap of
   "25 % of the stream" needs somebody to MEASURE the stream, so `offline::note_stream_bytes` (fed by
-  the player's own reader) publishes an EWMA over 250 ms windows and sets
-  `bulk_cap_from_stream`; with no byte for 4 s the cap is released (a finished stream has no
-  throughput to yield to).
+  `wiring::lan`'s `Metered`, on the outermost opener: server or peer, each byte once) publishes an
+  EWMA over 250 ms windows and hands the RATE to `set_bulk_cap_from_stream`, which takes the 25 %;
+  with no byte for 4 s the cap is released, mid-title included. Setting the cap again never refills
+  the bucket (it gave 1 280 kB in 4 s at a 128 kB/s cap, against 576).
 - **The rule, a failure is never a verdict**: only the server's own classification (`X-NS-Error`, a
   4xx) or a full disk marks a row `failed`, with the CAUSE stored and printed one row each; a dead
   link and a `503 + Retry-After` put the row back to `pending` and the worker waits. Measured: a

@@ -1,13 +1,16 @@
 package fr.neezer.mobile.feature.genres
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzToasts
 import uniffi.nz_ffi.TrackRow
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * « Étiqueter le genre… » from wherever the track is (`trackmenu.js` →
@@ -33,7 +36,12 @@ fun GenreTagHost(
         return
     }
     val scope = rememberCoroutineScope()
-    val model = remember(service) { GenresModel(service, scope, onSheetDone = { dismiss() }) }
+    val here = remember { AtomicBoolean(true) }
+    // The write outlives the sheet; its end must not close the next one.
+    DisposableEffect(Unit) { onDispose { here.set(false) } }
+    val model = remember(service) {
+        GenresModel(service, scope, onSheetDone = { if (here.get()) dismiss() }, writes = NzWrites.scope)
+    }
     LaunchedEffect(model, track.id) { model.openSheet(track.id, track.title, track.cover) }
     val sheet = model.state.sheet as? GenresModel.Sheet.Tag ?: return
     GenreTagSheetPage(model = model, state = model.state, sheet = sheet)
@@ -64,7 +72,12 @@ fun GenreBulkHost(
         return
     }
     val scope = rememberCoroutineScope()
-    val model = remember(service) { GenresModel(service, scope, onSheetDone = { dismiss() }) }
+    val here = remember { AtomicBoolean(true) }
+    // The write outlives the sheet; its end must not close the next one.
+    DisposableEffect(Unit) { onDispose { here.set(false) } }
+    val model = remember(service) {
+        GenresModel(service, scope, onSheetDone = { if (here.get()) dismiss() }, writes = NzWrites.scope)
+    }
     LaunchedEffect(model) { model.openBulkPick(scopeLabel, title, cover, tracks, artist) }
     val sheet = model.state.sheet as? GenresModel.Sheet.Bulk ?: return
     GenreBulkSheetPage(model = model, state = model.state, sheet = sheet)

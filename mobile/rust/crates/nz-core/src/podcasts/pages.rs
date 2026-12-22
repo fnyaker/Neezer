@@ -116,6 +116,24 @@ pub(super) fn write(core: &Core, page: &ShowPage) {
     }
 }
 
+/// Changes what the device holds of show `id`, as it stands NOW: a request that
+/// read the page before leaving must not write that old page back over what
+/// landed meanwhile. `None` when the device holds nothing (nothing is written).
+pub(super) fn update(
+    core: &Core,
+    id: &str,
+    change: impl FnOnce(&mut ShowPage),
+) -> Option<ShowPage> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut page = ShowPage::clone(&*read(core, id)?);
+    change(&mut page);
+    write(core, &page);
+    Some(page)
+}
+
 /// Forgets show `id` on disk and in memory.
 pub(super) fn forget(core: &Core, id: &str) {
     store::forget(core, store::SHOW, id);

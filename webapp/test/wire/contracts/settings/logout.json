@@ -1,6 +1,6 @@
 {
   "action": "settings/logout",
-  "web": "webapp/src/routes/Settings.svelte:724 logout → api.logout",
+  "web": "webapp/src/routes/Settings.svelte:748 logout → api.js signOut",
   "seed": [
     "--tracks",
     "12",

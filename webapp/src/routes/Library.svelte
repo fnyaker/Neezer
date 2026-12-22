@@ -43,7 +43,7 @@
   import { whenClear } from "../lib/netyield.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
   import { animate, fadeIn, DUR, EASE_CSS } from "../lib/motion.js";
-  import { bytes as fmtBytes, isLocalId } from "../lib/format.js";
+  import { bytes as fmtBytes, counted, isLocalId } from "../lib/format.js";
   import { groupPlaylists, idsOf, moveItem } from "../lib/playlistfolders.js";
   import Card from "../components/Card.svelte";
   import Cover from "../components/Cover.svelte";
@@ -161,6 +161,9 @@
   $: allGrouped = groupPlaylists(myPlaylists || [], folders);
   $: filteredGrouped = groupPlaylists(shownPlaylists || [], folders);
   $: sections = buildSections(filteredGrouped, !!plQuery.trim());
+  // « Sans dossier » names a pile only beside another one: with no folder at all
+  // the playlists ARE the page, and their count is already above them.
+  $: lone = !folders.length && sections.length === 1 && sections[0].kind === "root";
   $: closedKeys = new Set(($closedSections || []).map(String));
   $: organizeRows =
     organizeContainer === "folders"
@@ -207,8 +210,8 @@
     return filtering ? out.filter((section) => section.rows.length) : out;
   }
 
-  const playlistCount = (n) => `${n} playlist${n > 1 ? "s" : ""}`;
-  const trackCount = (p) => `${p.nb_tracks ?? 0} titre${p.nb_tracks > 1 ? "s" : ""}`;
+  const playlistCount = (n) => counted(n, "playlist");
+  const trackCount = (p) => counted(p.nb_tracks, "titre");
   const cardSubtitle = (p) =>
     p.role && p.role !== "owner" && p.owner ? `${p.owner} · ${trackCount(p)}` : trackCount(p);
 
@@ -542,11 +545,11 @@
         }
         uploadDone++;
       }
-      if (count) toasts.push(`${count} fichier(s) importé(s)`);
+      if (count) toasts.push(counted(count, "fichier importé", "fichiers importés"));
       if (quota)
         toasts.push("Quota d'upload atteint : certains fichiers ont été refusés.", "error");
       else if (skipped.length)
-        toasts.push(`${skipped.length} ignoré(s) (format non géré)`, "error");
+        toasts.push(`${counted(skipped.length, "ignoré")} (format non géré)`, "error");
       for (const line of failed) toasts.push(`Échec de l'import de ${line}`, "error", 6000);
       if (count) {
         await loadLocal(true);
@@ -586,11 +589,10 @@
   // Header counters: only what is already on the device (the favourites and the
   // playlists are loaded on mount); a count nobody fetched is left out rather
   // than asked for on every open of the library.
-  const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
   $: counts = [
-    favorites === null ? null : plural(favorites.length, "titre", "titres"),
-    artists === null ? null : plural(artists.length, "artiste", "artistes"),
-    myPlaylists === null ? null : plural(myPlaylists.length, "playlist", "playlists"),
+    favorites === null ? null : counted(favorites.length, "titre", "titres"),
+    artists === null ? null : counted(artists.length, "artiste", "artistes"),
+    myPlaylists === null ? null : counted(myPlaylists.length, "playlist", "playlists"),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -998,7 +1000,10 @@
         <input use:filterField={{ clear: true }} placeholder="Rechercher dans mes playlists…" bind:value={plQuery} aria-label="Rechercher une playlist" />
       </label>
       <span class="spacer"></span>
-      <span class="count">{myPlaylists.length} playlist{myPlaylists.length > 1 ? "s" : ""}</span>
+      <!-- The page's head already counts them all; a search says what it kept. -->
+      {#if plQuery.trim() && shownPlaylists.length}
+        <span class="count" in:fadeIn>{playlistCount(shownPlaylists.length)}</span>
+      {/if}
     </div>
     {#if plQuery.trim() && !shownPlaylists.length}
       <p class="muted hint">Aucune playlist ne correspond à « {plQuery} ».</p>
@@ -1006,6 +1011,7 @@
       <div class="pl-sections">
         {#each sections.slice(0, sectionLimit) as s (s.key)}
           <section class="pl-section">
+            {#if !lone}
             <div class="sec-head">
               <h2 class="section-title">
                 <button
@@ -1032,7 +1038,8 @@
                 ><Icon name="more" size={18} /></button>
               {/if}
             </div>
-            {#if !closedKeys.has(String(s.key))}
+            {/if}
+            {#if lone || !closedKeys.has(String(s.key))}
               <div class="pl-sec-body" id={"pl-sec-" + s.key} in:fadeIn>
                 {#if s.rows.length}
                   <div class="pl-grid">
@@ -1145,6 +1152,7 @@
     justify-content: space-between;
     gap: 12px 20px;
     flex-wrap: wrap;
+    margin-bottom: 12px;
   }
   .head .page-title {
     margin: 0;

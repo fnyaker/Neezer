@@ -286,8 +286,16 @@ class FakeSettingsService(
     }
 
     /** The server's own re-placing (`sourcesapi.py#sources_put` + a re-read). */
+    /** The orders as they travelled, what holds them, and the refusals to come. */
+    val orders: MutableList<List<String>> = java.util.concurrent.CopyOnWriteArrayList()
+    var orderGate: CompletableDeferred<Unit>? = null
+    val orderFailures = ArrayDeque<Exception>()
+
     override suspend fun saveSourcesOrder(order: List<String>): SourcesData {
         record("saveSourcesOrder")
+        orders += order
+        orderGate?.await()
+        orderFailures.removeFirstOrNull()?.let { throw it }
         val ranked = order.withIndex().associate { (index, id) -> id to index }
         sources = sources.copy(
             main = order.firstOrNull(),

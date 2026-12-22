@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -83,7 +84,7 @@ fun PodcastsEntry(
 ) {
     val scope = rememberCoroutineScope()
     val model = remember(service, scope) {
-        service?.let { PodcastsModel(it, scope) }
+        service?.let { PodcastsModel(it, scope, writes = NzWrites.scope) }
     }
     LoadWhenShown(visible, model) { model?.start() }
     // Back on the tab: re-read the shows if one was followed or left elsewhere.

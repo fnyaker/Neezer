@@ -104,15 +104,6 @@ pub(super) async fn put_discovery_level(api: &Api, level: f64) -> Result<(), Cor
     Ok(())
 }
 
-/// The account's copy of the two Flow settings, as the home adopts them
-/// (`discovery.js#loadDiscovery`, `flow.js#adoptPrefs`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct AdoptedPrefs {
-    pub level: f64,
-    /// `None` is a real answer ("Libre"), not "unknown".
-    pub energy: Option<f64>,
-}
-
 /// One genre of `/flow/styles`, as the picker draws it (a family and its
 /// sub-genres).
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -63,6 +63,7 @@
     name = t.title || "";
     link = null;
     linkLoading = false;
+    linkBusy = false;
     confirmRevoke = false;
     if (!job || !job.running) resetJob();
     if (t.kind === "podcast") mode = "audio";
@@ -83,12 +84,15 @@
   };
 
   async function loadLink() {
-    if (!target || target.kind !== "playlist" || !target.canManage) return;
+    const t = target;
+    if (!t || t.kind !== "playlist" || !t.canManage) return;
     linkLoading = true;
     try {
-      const r = await api.playlistShare(target.id);
+      const r = await api.playlistShare(t.id);
+      if (target !== t) return; // never one playlist's public link under another's name
       link = r.link || null;
     } catch (e) {
+      if (target !== t) return;
       link = null;
       toasts.push(linkFailure(e));
     }
@@ -101,16 +105,17 @@
   }
 
   async function createLink() {
-    if (!target || linkBusy || !target.canManage) return;
+    const t = target;
+    if (!t || linkBusy || !t.canManage) return;
     linkBusy = true;
     try {
-      const r = await api.createPlaylistShare(target.id);
-      link = r.link;
+      const r = await api.createPlaylistShare(t.id);
+      if (target === t) link = r.link;
       toasts.push("Lien public créé");
     } catch (e) {
       toasts.push(linkFailure(e));
     }
-    linkBusy = false;
+    if (target === t) linkBusy = false;
   }
 
   async function copyLink() {
@@ -119,17 +124,20 @@
   }
 
   async function revokeLink() {
-    if (!target || linkBusy || !target.canManage) return;
+    const t = target;
+    if (!t || linkBusy || !t.canManage) return;
     linkBusy = true;
     try {
-      await api.revokePlaylistShare(target.id);
-      link = null;
-      confirmRevoke = false;
+      await api.revokePlaylistShare(t.id);
+      if (target === t) {
+        link = null;
+        confirmRevoke = false;
+      }
       toasts.push("Lien révoqué");
     } catch (e) {
       toasts.push(linkFailure(e));
     }
-    linkBusy = false;
+    if (target === t) linkBusy = false;
   }
 
   function linkExpiry(expires) {
@@ -807,7 +815,7 @@
     color: var(--accent);
   }
   .result.err :global(svg) {
-    color: #ff6b6b;
+    color: var(--danger);
   }
   .open {
     align-self: flex-start;

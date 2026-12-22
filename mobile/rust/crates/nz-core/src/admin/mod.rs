@@ -134,7 +134,12 @@ impl Core {
         let limit = limit.clamp(1, USERS_MAX_ROWS);
         let api = self.admin_api()?;
         let before = wire::totals(&api);
-        let answer = wire::fetch_users(&api, q, after, limit).await;
+        let mark = self.edits().mark("admin.users", "");
+        let mut answer = wire::fetch_users(&api, q, after, limit).await;
+        // A row changed while this read flew: the answer is older, asked again.
+        if answer.is_ok() && !self.edits().settled(&mark) {
+            answer = wire::fetch_users(&api, q, after, limit).await;
+        }
         self.note_admin_traffic(&api, before);
         let page = answer?;
         wire::Snapshot::write(self, |snapshot| {
@@ -203,6 +208,7 @@ impl Core {
         payload: serde_json::Value,
         patch: impl FnOnce(&mut AdminUser) + Copy,
     ) -> Result<UserView, CoreError> {
+        let _edit = self.edits().begin("admin.users", "");
         let previous = wire::Snapshot::read(self).users;
         patch_copy_users(self, id, patch);
         let api = self.admin_api()?;
@@ -242,6 +248,7 @@ impl Core {
         id: &str,
         name: &str,
     ) -> Result<DeleteResultView, CoreError> {
+        let _edit = self.edits().begin("admin.users", "");
         let previous = wire::Snapshot::read(self).users;
         drop_copy_user(self, id);
         let api = self.admin_api()?;
@@ -275,7 +282,12 @@ impl Core {
     pub async fn admin_invites(&self, state: Option<&str>) -> Result<Vec<InviteView>, CoreError> {
         let api = self.admin_api()?;
         let before = wire::totals(&api);
-        let answer = wire::fetch_invites(&api, state, INVITES_LIMIT, None, None).await;
+        let mark = self.edits().mark("admin.invites", "");
+        let mut answer = wire::fetch_invites(&api, state, INVITES_LIMIT, None, None).await;
+        // A row changed while this read flew: the answer is older, asked again.
+        if answer.is_ok() && !self.edits().settled(&mark) {
+            answer = wire::fetch_invites(&api, state, INVITES_LIMIT, None, None).await;
+        }
         self.note_admin_traffic(&api, before);
         let page = answer?;
         wire::Snapshot::write(self, |snapshot| {
@@ -296,6 +308,7 @@ impl Core {
         expires_in: u32,
     ) -> Result<InviteIssuedView, CoreError> {
         let expires_in = expires_in.clamp(3_600, 2_592_000);
+        let _edit = self.edits().begin("admin.invites", "");
         let api = self.admin_api()?;
         let before = wire::totals(&api);
         let answer = wire::create_invite(&api, note, expires_in).await;
@@ -309,6 +322,7 @@ impl Core {
     /// `POST /api/admin/invites/<id>/renew` — revoke the old link and mint one
     /// with the same duration. The list replaces the row it names.
     pub async fn admin_renew_invite(&self, id: &str) -> Result<InviteIssuedView, CoreError> {
+        let _edit = self.edits().begin("admin.invites", "");
         let api = self.admin_api()?;
         let before = wire::totals(&api);
         let answer = wire::renew_invite(&api, id).await;
@@ -325,6 +339,7 @@ impl Core {
     /// copy loses the row at once (`invite_used`/`invite_not_found` still mean
     /// the row is gone, and the caller re-reads).
     pub async fn admin_revoke_invite(&self, id: &str) -> Result<(), CoreError> {
+        let _edit = self.edits().begin("admin.invites", "");
         let previous = wire::Snapshot::read(self).invites;
         drop_copy_invite(self, id);
         let api = self.admin_api()?;
@@ -483,10 +498,17 @@ impl Core {
     /// the cleanup policy, with the vocabulary each picker draws.
     pub async fn admin_rules(&self) -> Result<RulesView, CoreError> {
         let api = self.admin_api()?;
+        let mark = self.edits().mark("admin.rules", "");
         let before = wire::totals(&api);
         let answer = wire::fetch_rules(&api).await;
         self.note_admin_traffic(&api, before);
         let rules = answer?;
+        // Changed while this read flew: the answer is older than the change.
+        if !self.edits().settled(&mark)
+            && let Some(kept) = self.cached_admin_rules()
+        {
+            return Ok(kept);
+        }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.rules = Some(rules.clone());
         });
@@ -509,6 +531,7 @@ impl Core {
             nz_model::decode::from_str(value).map_err(|error| CoreError::Invalid {
                 detail: format!("{field} : {error}"),
             })?;
+        let _edit = self.edits().begin("admin.rules", "");
         let api = self.admin_api()?;
         let before = wire::totals(&api);
         let kept = wire::Snapshot::read(self).rules;
@@ -648,10 +671,17 @@ impl Core {
     /// nightly window.
     pub async fn admin_plan(&self) -> Result<PlanView, CoreError> {
         let api = self.admin_api()?;
+        let mark = self.edits().mark("admin.plan", "");
         let before = wire::totals(&api);
         let answer = wire::fetch_plan(&api).await;
         self.note_admin_traffic(&api, before);
         let plan = answer?;
+        // Changed while this read flew: the answer is older than the change.
+        if !self.edits().settled(&mark)
+            && let Some(kept) = self.cached_admin_plan()
+        {
+            return Ok(kept);
+        }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.plan = Some(plan.clone());
         });
@@ -669,10 +699,17 @@ impl Core {
     /// got and the CAUSE of every failure.
     pub async fn admin_analysis(&self) -> Result<AnalysisJobView, CoreError> {
         let api = self.admin_api()?;
+        let mark = self.edits().mark("admin.analysis", "");
         let before = wire::totals(&api);
         let answer = wire::fetch_analysis(&api).await;
         self.note_admin_traffic(&api, before);
         let job = answer?;
+        // Changed while this read flew: the answer is older than the change.
+        if !self.edits().settled(&mark)
+            && let Some(kept) = self.cached_admin_analysis()
+        {
+            return Ok(kept);
+        }
         wire::Snapshot::write(self, |snapshot| {
             snapshot.analysis = Some(job.clone());
         });
@@ -689,6 +726,7 @@ impl Core {
         force: bool,
         workers: u32,
     ) -> Result<AnalysisJobView, CoreError> {
+        let _edit = self.edits().begin("admin.analysis", "");
         let api = self.admin_api()?;
         let before = wire::totals(&api);
         let answer = wire::start_analysis(&api, force, workers.min(64)).await;
@@ -703,6 +741,7 @@ impl Core {
     /// `POST /api/analysis/backfill/stop` — stop after the track in hand; the
     /// next run resumes from the checkpoint.
     pub async fn admin_stop_analysis(&self) -> Result<AnalysisJobView, CoreError> {
+        let _edit = self.edits().begin("admin.analysis", "");
         let api = self.admin_api()?;
         let before = wire::totals(&api);
         let answer = wire::stop_analysis(&api).await;
@@ -727,6 +766,7 @@ impl Core {
                 detail: format!("heure attendue HH:MM, reçu « {at} »"),
             });
         }
+        let _edit = self.edits().begin("admin.plan", "");
         let api = self.admin_api()?;
         let before = wire::totals(&api);
         let answer = wire::save_schedule(&api, enabled, at, hours.clamp(1, 24)).await;
@@ -747,6 +787,7 @@ impl Core {
                 detail: format!("lieu d'analyse inconnu : {place}"),
             });
         }
+        let _edit = self.edits().begin("admin.plan", "");
         let api = self.admin_api()?;
         let before = wire::totals(&api);
         let answer = wire::save_where(&api, place).await;
@@ -1573,6 +1614,24 @@ mod tests {
 
         let stopped = core.admin_stop_analysis().await.expect("stopped");
         assert!(!stopped.running);
+    }
+
+    /// A poll that left before « Arrêter » does not start the job again on the card.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_poll_in_flight_never_undoes_a_stop() {
+        let (server, _dir, core) = testing::configured().await;
+        let core = std::sync::Arc::new(core);
+        assert!(core.admin_analysis().await.expect("the job").running);
+        let mut held = crate::core::gate::hold(&server.base(), "GET /api/analysis/backfill");
+        let poll = tokio::spawn({
+            let core = std::sync::Arc::clone(&core);
+            async move { core.admin_analysis().await }
+        });
+        held.arrived().await;
+        assert!(!core.admin_stop_analysis().await.expect("stopped").running);
+        held.release();
+        assert!(!poll.await.expect("no panic").expect("the job").running);
+        assert!(!core.cached_admin_analysis().expect("the copy").running);
     }
 
     /// The analysis job's `paused` is a WORD on the wire and a boolean in the

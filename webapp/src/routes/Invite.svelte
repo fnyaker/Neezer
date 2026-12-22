@@ -3,6 +3,7 @@
   import { replace } from "svelte-spa-router";
   import { user } from "../lib/stores.js";
   import { api } from "../lib/api.js";
+  import { leaveAccount } from "../lib/account.js";
   import { online } from "../lib/net.js";
   import Icon from "../components/Icon.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
@@ -267,6 +268,7 @@
         "La déconnexion a échoué : vérifiez la connexion, puis réessayez. Votre session actuelle reste ouverte.";
       return;
     }
+    leaveAccount({ told: true }); // the person's own choice, not an expiry
     user.set(null);
     account = null;
     leaving = false;

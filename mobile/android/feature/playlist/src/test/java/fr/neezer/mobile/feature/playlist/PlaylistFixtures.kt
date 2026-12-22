@@ -412,6 +412,12 @@ class FakePlaylistService(
     var cuts = 0
         private set
 
+    /** The indexes of the last removal, and the titles of the last append. */
+    var lastCut: List<Int> = emptyList()
+        private set
+    var lastAppend: List<String> = emptyList()
+        private set
+
     private fun note(call: String) {
         calls += call
     }
@@ -461,6 +467,7 @@ class FakePlaylistService(
     override suspend fun append(id: String, tracks: List<TrackRow>): PlaylistReordered {
         note("append")
         appends += 1
+        lastAppend = tracks.map { it.key }
         val rows = page?.rows as? FakeRows ?: FakeRows(emptyList())
         rows.replace(rows.all + tracks)
         return PlaylistReordered(rows, version = 1L, conflict = null)
@@ -480,6 +487,7 @@ class FakePlaylistService(
     override suspend fun cut(id: String, indexes: List<Int>): PlaylistReordered {
         note("cut")
         cuts += 1
+        lastCut = indexes
         val rows = page?.rows as? FakeRows ?: FakeRows(emptyList())
         val kept = rows.all.filterIndexed { index, _ -> index !in indexes }
         rows.replace(kept)
@@ -611,8 +619,11 @@ class FakePlaylistService(
         return searchHits
     }
 
+    var importStartGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun importStart(url: String): String {
         note("importStart")
+        importStartGate?.await()
         return "job-import"
     }
 

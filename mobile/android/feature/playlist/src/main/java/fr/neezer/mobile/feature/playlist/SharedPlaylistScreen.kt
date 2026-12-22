@@ -54,6 +54,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.trackactions.ListContext
 import fr.neezer.mobile.feature.trackactions.ListPlayback
@@ -724,7 +725,7 @@ internal fun sharedByline(data: PlaylistSharedData): String {
     val count = data.header.nbTracks.toInt()
     val parts = mutableListOf<String>()
     if (data.header.owner.isNotEmpty()) parts += data.header.owner
-    parts += "$count titre${if (count > 1) "s" else ""}"
+    parts += nzCount(count, "titre")
     if (data.rows.isNotEmpty()) parts += listLength(data.rows.sumOf { it.row.durationS.toLong() })
     return parts.joinToString(" · ")
 }

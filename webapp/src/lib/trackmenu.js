@@ -366,8 +366,9 @@ export function createTrackMenus(ops) {
         label: "S'abonner et ouvrir",
         icon: "plus",
         action: () => {
+          const page = globalThis.location?.hash;
           ops.subscribeToPodcast(item.deezer_id).then((c) => {
-            if (c?.id) nav("/podcast/" + c.id);
+            if (c?.id && globalThis.location?.hash === page) nav("/podcast/" + c.id);
           });
         },
       },

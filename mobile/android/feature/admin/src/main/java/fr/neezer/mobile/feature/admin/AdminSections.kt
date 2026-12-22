@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.admin
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzDur
 import androidx.compose.animation.fadeOut
@@ -76,6 +77,7 @@ import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzSearchActions
 import uniffi.nz_ffi.AdminCleanup
 import uniffi.nz_ffi.AdminCredits
@@ -116,7 +118,7 @@ fun AdminSections(
     service: AdminService? = androidx.compose.runtime.remember { AppAdmin.service() },
 ) {
     val scope = rememberCoroutineScope()
-    val model = remember(service) { service?.let { AdminModel(it, scope) } }
+    val model = remember(service) { service?.let { AdminModel(it, scope, writes = NzWrites.scope) } }
     LaunchedEffect(section, service) {
         model?.open(section)
     }
@@ -688,7 +690,7 @@ private fun UserSheet(model: AdminModel, state: AdminModel.State, user: AdminUse
                 val detail = state.userDetail.data
                 if (detail != null && detail.user.id == user.id) {
                     Text(
-                        text = "${detail.uploads} fichier(s) importé(s) · ${detail.playlists} playlist(s)",
+                        text = "${nzCount(detail.uploads, "fichier importé", "fichiers importés")} · ${nzCount(detail.playlists, "playlist")}",
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
@@ -917,10 +919,10 @@ private fun ConfirmSheet(model: AdminModel, state: AdminModel.State, sheet: Admi
         },
     ) {
         if (sheet.action == ConfirmAction.Delete) {
-            state.userDetail.data?.let { detail ->
+            state.userDetail.data?.takeIf { it.user.id == sheet.user.id }?.let { detail ->
                 AdminHint(
-                    "${detail.uploads} fichier(s) importé(s), attribués à votre compte, aucun fichier supprimé · " +
-                        "${detail.playlists} playlist(s).",
+                    "${nzCount(detail.uploads, "fichier importé", "fichiers importés")}, attribués à votre compte, aucun fichier supprimé · " +
+                        "${nzCount(detail.playlists, "playlist")}.",
                 )
             }
             AdminField(
@@ -1016,8 +1018,8 @@ private fun ArchiveCard(model: AdminModel, state: AdminModel.State) {
                 AdminGauge(
                     fraction = if (status.total == 0u) 0f else status.done.toFloat() / status.total.toFloat(),
                     label = "Archivage en cours… ${status.done} / ${status.total}",
-                    detail = "${status.archived} archivé(s)" +
-                        (if (status.unavailable > 0u) " · ${status.unavailable} indisponible(s)" else ""),
+                    detail = nzCount(status.archived, "archivé") +
+                        (if (status.unavailable > 0u) " · ${nzCount(status.unavailable, "indisponible")}" else ""),
                 )
                 AdminHint("Le serveur continue.")
             } else {
@@ -1033,9 +1035,9 @@ private fun ArchiveCard(model: AdminModel, state: AdminModel.State) {
                 }
                 if (status.total > 0u) {
                     AdminHint(
-                        "Dernier passage : ${status.archived} archivé(s)" +
-                            (if (status.unavailable > 0u) ", ${status.unavailable} indisponible(s)" else "") +
-                            (if (status.failed > 0u) ", ${status.failed} échec(s)" else "") + ".",
+                        "Dernier passage : ${nzCount(status.archived, "archivé")}" +
+                            (if (status.unavailable > 0u) ", ${nzCount(status.unavailable, "indisponible")}" else "") +
+                            (if (status.failed > 0u) ", ${nzCount(status.failed, "échec")}" else "") + ".",
                     )
                 }
             }
@@ -1063,9 +1065,9 @@ private fun MigrateBody(model: AdminModel, migrate: AdminMigrate) {
     if (migrate.running) {
         AdminGauge(
             fraction = 0f,
-            label = "Mise à niveau en cours… ${migrate.done} fichier(s)",
-            detail = (migrate.counts.firstOrNull { it.name == "tags" }?.count ?: 0u).toString() + " étiquette(s) · " +
-                (migrate.counts.firstOrNull { it.name == "bpm" }?.count ?: 0u).toString() + " tempo(s) appris",
+            label = "Mise à niveau en cours… ${nzCount(migrate.done, "fichier")}",
+            detail = nzCount(migrate.counts.firstOrNull { it.name == "tags" }?.count ?: 0u, "étiquette") + " · " +
+                nzCount(migrate.counts.firstOrNull { it.name == "bpm" }?.count ?: 0u, "tempo appris", "tempos appris"),
             indeterminate = true,
         )
     } else {
@@ -1077,8 +1079,8 @@ private fun MigrateBody(model: AdminModel, migrate: AdminMigrate) {
         )
         if (migrate.done > 0u || migrate.failed > 0u) {
             AdminHint(
-                "Dernier passage : ${migrate.done} fichier(s)" +
-                    (if (migrate.failed > 0u) ", ${migrate.failed} échec(s)" else "") + ".",
+                "Dernier passage : ${nzCount(migrate.done, "fichier")}" +
+                    (if (migrate.failed > 0u) ", ${nzCount(migrate.failed, "échec")}" else "") + ".",
             )
         }
     }
@@ -1103,7 +1105,7 @@ private fun EnrichBody(model: AdminModel, enrich: AdminEnrich) {
         AdminGauge(
             fraction = if (enrich.tried + enrich.untried == 0u) 0f else
                 enrich.tried.toFloat() / (enrich.tried + enrich.untried).toFloat(),
-            label = "${enrich.tried} titre(s) essayé(s)",
+            label = nzCount(enrich.tried, "titre essayé", "titres essayés"),
             indeterminate = true,
         )
     } else {
@@ -1127,13 +1129,13 @@ private fun EnrichBody(model: AdminModel, enrich: AdminEnrich) {
             !enrich.enabled -> AdminHint("Désactivé dans la configuration ([enrich] enabled).")
             enrich.tried > 0u -> AdminHint(
                 buildString {
-                    append("$found titre(s) complété(s)")
+                    append(nzCount(found, "titre complété", "titres complétés"))
                     if (enrich.found.isNotEmpty()) {
                         append(" (")
                         append(enrich.found.joinToString(", ") { "${it.count} par ${AdminCopy.ENRICH_METHODS[it.name] ?: it.name}" })
                         append(")")
                     }
-                    append(", ${enrich.untried} pas encore essayé(s).")
+                    append(", ${nzCount(enrich.untried, "pas encore essayé", "pas encore essayés")}.")
                 },
             )
         }
@@ -1177,7 +1179,7 @@ private fun CreditsBody(model: AdminModel, credits: AdminCredits) {
             )
         }
         if (credits.tracks > 0u) {
-            AdminHint("${credits.tracks} titre(s) avec crédits")
+            AdminHint("${nzCount(credits.tracks, "titre")} avec crédits")
         }
     }
     credits.error?.let { AdminHint(it, warn = true) }
@@ -1323,9 +1325,9 @@ private fun CleanupPreview(model: AdminModel, cleanup: AdminCleanup?) {
     if (cleanup == null) return
     AdminHint(
         if (cleanup.neededBytes > 0uL) {
-            "Il manque ${AdminCopy.bytes(cleanup.neededBytes)} pour revenir au seuil ; ${cleanup.tracks.size} titre(s) partiraient, soit ${AdminCopy.bytes(cleanup.wouldFree)}."
+            "Il manque ${AdminCopy.bytes(cleanup.neededBytes)} pour revenir au seuil ; ${nzCount(cleanup.tracks.size, "titre partirait", "titres partiraient")}, soit ${AdminCopy.bytes(cleanup.wouldFree)}."
         } else {
-            "Le disque est au-dessus du seuil : rien ne sera supprimé. ${cleanup.eligible} titre(s) seraient éligibles si nécessaire."
+            "Le disque est au-dessus du seuil : rien ne sera supprimé. ${nzCount(cleanup.eligible, "titre serait éligible", "titres seraient éligibles")} si nécessaire."
         },
     )
     cleanup.tracks.take(12).forEach { track ->
@@ -1494,7 +1496,7 @@ private fun AnalysisBody(model: AdminModel, job: uniffi.nz_ffi.AdminAnalysisJob)
         )
     } else {
         job.error?.let { AdminHint(it, warn = true) }
-        AdminHint("${job.workersSetting} titre(s) en parallèle (0 = auto · ${job.workersAuto} sur cette machine).")
+        AdminHint("${nzCount(job.workersSetting, "titre")} en parallèle (0 = auto · ${job.workersAuto} sur cette machine).")
     }
     JobFailuresBlock(job.failures, "analyse")
 }
@@ -1529,7 +1531,7 @@ private fun SimilarBody(model: AdminModel, similar: AdminSimilar) {
                 kind = NzButtonKind.Secondary,
             )
         }
-        if (similar.tracks > 0u) AdminHint("${similar.tracks} titre(s) ont leurs voisins.")
+        if (similar.tracks > 0u) AdminHint("${nzCount(similar.tracks, "titre a ses voisins", "titres ont leurs voisins")}.")
     }
 }
 
@@ -1564,7 +1566,7 @@ private fun AutomatchBody(model: AdminModel, status: uniffi.nz_ffi.AdminAutomatc
         AdminGauge(
             fraction = if ((status.total ?: 0u) == 0u) 0f else status.done.toFloat() / (status.total ?: 1u).toFloat(),
             label = if (status.total == null) "Préparation…" else "Écoute… ${status.done} / ${status.total}",
-            detail = if (status.matched > 0u) "${status.matched} remplacé(s)" else null,
+            detail = if (status.matched > 0u) nzCount(status.matched, "remplacé") else null,
             indeterminate = status.total == null,
         )
         NzButton(

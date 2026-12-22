@@ -10,8 +10,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.LanDeviceFfi
 import uniffi.nz_ffi.LanFriendFfi
@@ -69,7 +72,7 @@ class LanModel(
         val settings: LanSettingsFfi? = null,
         val devices: ScreenState<List<LanDeviceFfi>> = ScreenState.Loading,
         val friends: ScreenState<LanFriendsFfi> = ScreenState.Loading,
-        /** The key of the row whose request is in flight (a second tap is ignored). */
+        /** The key of the last write still on its way. */
         val busy: String? = null,
         /** A refusal's cause, with its retry, on the row that failed. */
         val notice: String? = null,
@@ -111,8 +114,27 @@ class LanModel(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private var started = false
+    private var subscribed = false
     private var hintJob: Job? = null
+
+    /** Whose lists the state holds ([LanPort.account]). */
+    private var account: String? = null
+
+    /** One row's writes leave in the order they were made: the last tap is the last word. */
+    private val lanes = HashMap<String, Mutex>()
+
+    /** How many writes each row was given, to know its last one. */
+    private val rowWrites = HashMap<String, Int>()
+
+    /** How many writes were made, and how many are not answered yet. */
+    private var edits = 0
+    private val pending = MutableStateFlow(0)
+
+    /** The rows as the server has them, for each row with a write on its way. */
+    private val confirmed = HashMap<String, () -> Unit>()
+
+    /** The « Serveur » card as the server last answered it. */
+    private var serverSaved: LanServerFfi? = null
 
     /**
      * Reads what is already in memory, then starts the node in the background.
@@ -123,21 +145,35 @@ class LanModel(
      * lands later, on a change.
      */
     fun start() {
-        if (started) return
-        started = true
+        // This model lives as long as the process: the next account starts blank.
+        val who = person()
+        if (who != account) {
+            account = who
+            hintJob?.cancel()
+            hintJob = null
+            confirmed.clear()
+            serverSaved = null
+            _state.value = State()
+        }
+        val settings = runCatching { port.settings() }.getOrNull()
         _state.update {
             it.copy(
                 snapshot = runCatching { port.snapshot() }.getOrNull(),
-                settings = runCatching { port.settings() }.getOrNull(),
-                portDraft = runCatching { port.settings() }.getOrNull()?.port?.toString().orEmpty(),
+                settings = settings,
+                portDraft = settings?.port?.toString().orEmpty(),
             )
         }
-        runCatching { port.subscribe(LanFeed.listener) }
-        scope.launch {
-            LanFeed.version.collect { publish() }
+        if (!subscribed) {
+            subscribed = true
+            runCatching { port.subscribe(LanFeed.listener) }
+            scope.launch {
+                LanFeed.version.collect { publish() }
+            }
         }
+        // Every visit reads the lists again: a friend may have been added on the
+        // web, a device revoked. What is drawn stays until the answer.
         refresh()
-        if (port.isAdmin()) loadServer()
+        if (port.isAdmin()) loadServer() else _state.update { it.copy(server = null) }
         scope.launch {
             runCatching { port.start() }
             publish()
@@ -148,18 +184,57 @@ class LanModel(
 
     /** Its own card: a refusal there never blanks the lists, which are everybody's. */
     fun loadServer() {
-        _state.update { it.copy(server = ScreenState.Loading, serverError = null, serverAgain = null) }
+        _state.update {
+            it.copy(server = it.server as? ScreenState.Ready ?: ScreenState.Loading, serverError = null, serverAgain = null)
+        }
+        val who = account
         scope.launch {
             val result: ScreenState<LanServerFfi> = try {
-                val got = withContext(io) { port.serverSettings() }
+                val got = settledRead { port.serverSettings() }
+                if (who != account) return@launch
+                serverSaved = got
                 _state.update { it.copy(daysDraft = got.credentialDays.toString()) }
                 ScreenState.Ready(got)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
+                if (who != account) return@launch
                 ScreenState.Failed(NzErrors.text(e)) { loadServer() }
             }
             _state.update { it.copy(server = result) }
         }
+    }
+
+    /**
+     * A server write: the card is painted already, the requests leave one after
+     * the other, and only the LAST one's answer (or refusal) paints it again.
+     */
+    private fun writeServer(again: () -> Unit, block: suspend () -> LanServerFfi) {
+        send(
+            key = "server",
+            block = {
+                val saved = block()
+                serverSaved = saved.copy(key = saved.key ?: serverSaved?.key)
+            },
+            landed = { last ->
+                val saved = serverSaved
+                if (last && saved != null) {
+                    _state.update { it.copy(server = ScreenState.Ready(saved), daysDraft = saved.credentialDays.toString()) }
+                }
+            },
+            refused = { cause, last ->
+                val saved = serverSaved
+                if (last && saved != null) {
+                    _state.update {
+                        it.copy(
+                            server = ScreenState.Ready(saved),
+                            daysDraft = saved.credentialDays.toString(),
+                            serverError = cause,
+                            serverAgain = again,
+                        )
+                    }
+                }
+            },
+        )
     }
 
     private fun serverNow(): LanServerFfi? = (_state.value.server as? ScreenState.Ready)?.data
@@ -167,19 +242,13 @@ class LanModel(
     /** The switch moves at once; a refusal puts it back with its cause. */
     fun toggleServer() {
         val before = serverNow() ?: return
-        val next = !before.enabled
-        _state.update { it.copy(server = ScreenState.Ready(before.copy(enabled = next)), serverError = null, serverAgain = null) }
-        scope.launch {
-            try {
-                val saved = withContext(io) { port.setServerEnabled(next) }
-                _state.update { it.copy(server = ScreenState.Ready(saved.copy(key = saved.key ?: before.key))) }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                _state.update {
-                    it.copy(server = ScreenState.Ready(before), serverError = NzErrors.text(e), serverAgain = ::toggleServer)
-                }
-            }
-        }
+        setServer(!before.enabled)
+    }
+
+    private fun setServer(on: Boolean) {
+        val before = serverNow() ?: return
+        _state.update { it.copy(server = ScreenState.Ready(before.copy(enabled = on)), serverError = null, serverAgain = null) }
+        writeServer(again = { setServer(on) }) { port.setServerEnabled(on) }
     }
 
     fun setDaysDraft(text: String) {
@@ -195,30 +264,20 @@ class LanModel(
             return
         }
         if (value == before.credentialDays.toInt()) return
+        setDays(value)
+    }
+
+    private fun setDays(value: Int) {
+        val before = serverNow() ?: return
         _state.update {
-            it.copy(server = ScreenState.Ready(before.copy(credentialDays = value.toUInt())), daysError = null, serverError = null)
+            it.copy(
+                server = ScreenState.Ready(before.copy(credentialDays = value.toUInt())),
+                daysError = null,
+                serverError = null,
+                serverAgain = null,
+            )
         }
-        scope.launch {
-            try {
-                val saved = withContext(io) { port.setCredentialDays(value) }
-                _state.update {
-                    it.copy(
-                        server = ScreenState.Ready(saved.copy(key = saved.key ?: before.key)),
-                        daysDraft = saved.credentialDays.toString(),
-                    )
-                }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                _state.update {
-                    it.copy(
-                        server = ScreenState.Ready(before),
-                        daysDraft = before.credentialDays.toString(),
-                        serverError = NzErrors.text(e),
-                        serverAgain = ::saveDays,
-                    )
-                }
-            }
-        }
+        writeServer(again = { setDays(value) }) { port.setCredentialDays(value) }
     }
 
     fun askRenew(on: Boolean) {
@@ -229,13 +288,9 @@ class LanModel(
     fun renewKey() {
         if (_state.value.rotating) return
         _state.update { it.copy(rotating = true, confirmingRenew = false, serverError = null, serverAgain = null) }
-        scope.launch {
+        writeServer(again = ::renewKey) {
             try {
-                val saved = withContext(io) { port.rotateKey() }
-                _state.update { it.copy(server = ScreenState.Ready(saved), daysDraft = saved.credentialDays.toString()) }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                _state.update { it.copy(serverError = NzErrors.text(e), serverAgain = ::renewKey) }
+                port.rotateKey()
             } finally {
                 _state.update { it.copy(rotating = false) }
             }
@@ -254,27 +309,47 @@ class LanModel(
         choreographHint(snapshot)
     }
 
-    private suspend fun loadDevices() {
-        _state.update { it.copy(devices = ScreenState.Loading) }
-        val result: ScreenState<List<LanDeviceFfi>> = try {
-            ScreenState.Ready(withContext(io) { port.devices() })
+    private suspend fun loadDevices() = load(
+        now = { it.devices },
+        read = { port.devices() },
+        draw = { state, devices -> state.copy(devices = devices) },
+    ).also { _state.value.snapshot?.let(::choreographHint) }
+
+    private suspend fun loadFriends() = load(
+        now = { it.friends },
+        read = { port.friends() },
+        draw = { state, friends -> state.copy(friends = friends) },
+    )
+
+    /** One of the account's two lists; the one drawn stays until the answer. */
+    private suspend fun <T> load(
+        now: (State) -> ScreenState<T>,
+        read: suspend () -> T,
+        draw: (State, ScreenState<T>) -> State,
+    ) {
+        val who = account
+        _state.update { draw(it, now(it) as? ScreenState.Ready ?: ScreenState.Loading) }
+        val result: ScreenState<T> = try {
+            ScreenState.Ready(settledRead(read))
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             ScreenState.Failed(NzErrors.text(e)) { refresh() }
         }
-        _state.update { it.copy(devices = result) }
-        _state.value.snapshot?.let(::choreographHint)
+        if (who == account) _state.update { draw(it, result) }
     }
 
-    private suspend fun loadFriends() {
-        _state.update { it.copy(friends = ScreenState.Loading) }
-        val result: ScreenState<LanFriendsFfi> = try {
-            ScreenState.Ready(withContext(io) { port.friends() })
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            ScreenState.Failed(NzErrors.text(e)) { refresh() }
+    /**
+     * A read the person's writes do not outrun: an answer made before one of them
+     * would paint the old row again, so it is asked once more after the last.
+     */
+    private suspend fun <T> settledRead(read: suspend () -> T): T {
+        while (true) {
+            val seen = edits
+            val busy = pending.value > 0
+            val answer = withContext(io) { read() }
+            if (!busy && seen == edits) return answer
+            pending.first { it == 0 }
         }
-        _state.update { it.copy(friends = result) }
     }
 
     // -- the two switches, and the tolerated rungs --------------------------
@@ -336,18 +411,29 @@ class LanModel(
         if (trimmed.isEmpty()) return
         val before = _state.value.devicesSeen
         if (before.firstOrNull { it.id == id }?.name == trimmed) return
+        keepDevice(id)
         optimisticDevices(before.map { if (it.id == id) it.copy(name = trimmed) else it })
-        mutate("device:$id", onFailure = { optimisticDevices(before) }) {
+        mutate("device:$id") {
             port.rename(id, trimmed)
         }
     }
 
     /** « Révoquer »: the row leaves at once; every peer refuses it at its next sync. */
     fun revokeDevice(id: String) {
-        val before = _state.value.devicesSeen
-        optimisticDevices(before.filterNot { it.id == id })
-        mutate("device:$id", onFailure = { optimisticDevices(before) }) {
+        keepDevice(id)
+        optimisticDevices(_state.value.devicesSeen.filterNot { it.id == id })
+        mutate("device:$id") {
             port.revoke(id)
+        }
+    }
+
+    /** What a refusal puts back: this device's row, whatever the others became. */
+    private fun keepDevice(id: String) {
+        val rows = _state.value.devicesSeen
+        val at = rows.indexOfFirst { it.id == id }
+        val row = rows.getOrNull(at) ?: return
+        confirmed.getOrPut("device:$id") {
+            { optimisticDevices(_state.value.devicesSeen.withRow(row, at) { it.id == id }) }
         }
     }
 
@@ -360,10 +446,10 @@ class LanModel(
     fun addFriend(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        mutate("friend:$trimmed") {
-            port.addFriend(trimmed)
-            loadFriendsNow()
-        }
+        // The same name twice is one friend; nothing was painted for it.
+        val key = "add:$trimmed"
+        if (_state.value.busy == key) return
+        mutate(key, landed = { scope.launch { loadFriends() } }) { port.addFriend(trimmed) }
     }
 
     fun openPicker(userId: String) {
@@ -382,16 +468,14 @@ class LanModel(
     /** « Tout partager » for one friend; off keeps only the picked playlists. */
     fun setFriendAll(userId: String, all: Boolean) {
         friendOf(userId) ?: return
+        keepFriend(userId)
         val rows = friendsRows()
         optimisticFriends(
             rows.map {
                 if (it.userId == userId) it.copy(all = all, playlists = if (all) emptyList() else it.playlists) else it
             },
         )
-        mutate(
-            "friend:$userId",
-            onFailure = { optimisticFriends(rows) },
-        ) {
+        mutate("friend:$userId") {
             // `{"all": …}` alone, as the web sends it: the server drops the
             // playlists itself when « Tout partager » is on.
             port.setFriendScope(userId, all, null)
@@ -409,25 +493,36 @@ class LanModel(
             friend.playlists + LanPlaylistFfi(id = playlistId, title = title)
         }
         val updated = friend.copy(all = false, playlists = next)
+        keepFriend(userId)
         optimisticFriends(rows.map { if (it.userId == userId) updated else it })
-        mutate(
-            "friend:$userId",
-            onFailure = { optimisticFriends(rows) },
-        ) {
+        mutate("friend:$userId") {
             port.setFriendScope(userId, null, next.map(LanPlaylistFfi::id))
         }
     }
 
     /** « Retirer »: the friend leaves both lists at once. */
     fun removeFriend(userId: String) {
-        val before = _state.value.friends
-        val friend = friendOf(userId) ?: return
+        friendOf(userId) ?: return
+        keepFriend(userId)
         optimisticFriends(friendsRows().filterNot { it.userId == userId }, trustedBy = trustedByRows().filterNot { it.userId == userId })
-        mutate(
-            "friend:$userId",
-            onFailure = { _state.update { state -> state.copy(friends = before) } },
-        ) {
+        mutate("friend:$userId") {
             port.removeFriend(userId)
+        }
+    }
+
+    /** What a refusal puts back: this friend's rows, in both lists. */
+    private fun keepFriend(userId: String) {
+        val shares = friendsRows()
+        val trusted = trustedByRows()
+        val shareAt = shares.indexOfFirst { it.userId == userId }
+        val trustedAt = trusted.indexOfFirst { it.userId == userId }
+        confirmed.getOrPut("friend:$userId") {
+            {
+                optimisticFriends(
+                    friendsRows().withRow(shares.getOrNull(shareAt), shareAt) { it.userId == userId },
+                    trustedByRows().withRow(trusted.getOrNull(trustedAt), trustedAt) { it.userId == userId },
+                )
+            }
         }
     }
 
@@ -447,34 +542,67 @@ class LanModel(
         }
     }
 
-    private suspend fun loadFriendsNow() {
-        loadFriends()
-    }
-
-    // -- the one mutation wrapper ------------------------------------------
+    // -- the writes ---------------------------------------------------------
 
     /**
-     * One request at a time per row (`busy`), its cause on the row, and a
-     * `Réessayer` closure that runs the same lambda again. Nothing retries by
-     * itself (`docs/agents/mobile.md`: mutations are never retried).
+     * One row's write: already painted by the caller, sent behind the ones made
+     * before it and never dropped (a switch drawn « off » while the server keeps
+     * sharing is the worst thing this page can do). A refusal puts back the row
+     * the server has, unless a later write of the same row is still to come.
+     * Nothing retries by itself (`docs/agents/mobile.md`).
      */
-    private fun mutate(key: String, onFailure: () -> Unit = {}, block: suspend () -> Unit) {
-        if (_state.value.busy == key) return
+    private fun mutate(key: String, landed: () -> Unit = {}, block: suspend () -> Unit) {
         _state.update { it.copy(busy = key, notice = null) }
-        scope.launch {
-            try {
-                withContext(io) { block() }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                onFailure()
-                val cause = NzErrors.text(e)
+        send(
+            key = key,
+            block = block,
+            landed = { last ->
+                // The server now holds this write: a later refusal cannot go back
+                // past it, so the row is read again instead.
+                if (last) confirmed.remove(key) else confirmed[key] = { refresh() }
+                landed()
+            },
+            refused = { cause, last ->
+                if (last) confirmed.remove(key)?.invoke()
                 _state.update { it.copy(notice = cause) }
                 toast(cause)
+            },
+        )
+    }
+
+    /** [landed] and [refused] hear whether no other write of [key] followed this one. */
+    private fun send(
+        key: String,
+        block: suspend () -> Unit,
+        landed: (Boolean) -> Unit,
+        refused: (String, Boolean) -> Unit,
+    ) {
+        val who = account
+        val mine = (rowWrites[key] ?: 0) + 1
+        rowWrites[key] = mine
+        edits += 1
+        pending.update { it + 1 }
+        scope.launch {
+            try {
+                lanes.getOrPut(key, ::Mutex).withLock {
+                    // Queued by somebody who left: never sent as the next account.
+                    if (who != person()) return@withLock
+                    try {
+                        withContext(io) { block() }
+                        if (who == account) landed(rowWrites[key] == mine)
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        if (who == account) refused(NzErrors.text(e), rowWrites[key] == mine)
+                    }
+                }
             } finally {
-                _state.update { it.copy(busy = null) }
+                pending.update { it - 1 }
+                if (pending.value == 0) _state.update { it.copy(busy = null) }
             }
         }
     }
+
+    private fun person(): String? = runCatching { port.account() }.getOrNull()
 
     // -- the hotel line ----------------------------------------------------
 
@@ -506,4 +634,13 @@ class LanModel(
     fun dismissNotice() {
         _state.update { it.copy(notice = null) }
     }
+}
+
+/** The list with [row] back at [at] in place of what [same] finds; `null` takes it out. */
+private fun <T> List<T>.withRow(row: T?, at: Int, same: (T) -> Boolean): List<T> {
+    val here = indexOfFirst(same)
+    val rest = filterNot(same)
+    if (row == null) return rest
+    val place = (if (here >= 0) here else at).coerceIn(0, rest.size)
+    return rest.take(place) + row + rest.drop(place)
 }

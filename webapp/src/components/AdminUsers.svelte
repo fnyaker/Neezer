@@ -981,7 +981,7 @@
                     <th scope="col">Nom</th>
                     <th scope="col">Rôle</th>
                     <th scope="col">État</th>
-                    <th scope="col">Connexion / expiration</th>
+                    <th scope="col">Connexion</th>
                     <th scope="col" aria-label="Actions"></th>
                   </tr>
                 </thead>

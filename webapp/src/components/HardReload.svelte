@@ -68,7 +68,7 @@
     width: 34px;
     height: 34px;
     border-radius: 50%;
-    color: #ffb020;
+    color: var(--warn);
     background: color-mix(in srgb, #ffb020 14%, transparent);
   }
   .txt {

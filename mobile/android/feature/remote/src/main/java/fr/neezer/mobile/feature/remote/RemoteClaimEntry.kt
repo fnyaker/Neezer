@@ -78,7 +78,6 @@ fun RemoteClaimEntry(
                 phase = state.claim,
                 owner = state.grant?.owner,
                 level = state.grant?.levelLabel,
-                cause = state.claimCause,
                 onRetry = { model.claim(token) },
                 onHome = { nav.back() },
             )
@@ -91,7 +90,6 @@ private fun ClaimCard(
     phase: ClaimPhase,
     owner: String?,
     level: String?    ,
-    cause: String?,
     onRetry: () -> Unit,
     onHome: () -> Unit,
 ) {
@@ -132,6 +130,17 @@ private fun ClaimCard(
                 NzButton(text = "Réessayer", glyph = NzGlyph.Refresh, onClick = onRetry)
             }
 
+            ClaimPhase.Busy -> {
+                Text("Trop de tentatives", style = Sillon.type.title, color = colors.tx)
+                Text(
+                    "Réessayez dans un instant.",
+                    style = Sillon.type.body,
+                    color = colors.dim,
+                    textAlign = TextAlign.Center,
+                )
+                NzButton(text = "Réessayer", glyph = NzGlyph.Refresh, onClick = onRetry)
+            }
+
             ClaimPhase.Invalid -> {
                 Text("Ce lien n'est plus valide", style = Sillon.type.title, color = colors.tx)
                 Text(
@@ -140,12 +149,6 @@ private fun ClaimCard(
                     color = colors.dim,
                     textAlign = TextAlign.Center,
                 )
-                // The CAUSE the core named, never a guess: a link that failed
-                // because the phone has no server yet reads differently from one
-                // that expired, and both are true sentences.
-                if (!cause.isNullOrBlank()) {
-                    Text(cause, style = Sillon.type.bodySmall, color = colors.dim, textAlign = TextAlign.Center)
-                }
                 NzButton(
                     text = "Ouvrir l'app",
                     kind = NzButtonKind.Secondary,

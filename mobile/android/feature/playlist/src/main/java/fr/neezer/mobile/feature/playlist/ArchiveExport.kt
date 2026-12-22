@@ -207,11 +207,18 @@ class ArchiveExporter(
                 ?.takeIf { it.isNotBlank() } ?: pending.fileName
             toast("$name enregistré", null)
         } catch (e: CancellationException) {
-            withContext(NonCancellable + io) { runCatching { destination.discard(to) } }
+            discard(to)
             throw e
         } catch (e: Exception) {
+            // The document is empty or cut short: it goes, unless « Réessayer »,
+            // which writes it again, is tapped while its toast is there.
+            val leftover = scope.launch {
+                delay(DISCARD_AFTER_MS)
+                discard(to)
+            }
             toast("Le ZIP n'a pas pu être enregistré : ${NzErrors.text(e)}") {
-                start(pending.target, pending.fmt, to, fetch)
+                leftover.cancel()
+                if (!start(pending.target, pending.fmt, to, fetch)) scope.launch { discard(to) }
             }
         } finally {
             path?.let { scratchPath ->
@@ -224,7 +231,13 @@ class ArchiveExporter(
         }
     }
 
+    private suspend fun discard(to: String) =
+        withContext(NonCancellable + io) { runCatching { destination.discard(to) } }
+
     companion object {
+        /** Longer than a toast stays ([NzToasts.LingerMs]), queue included. */
+        const val DISCARD_AFTER_MS = 10_000L
+
         /** How often the `.part` size is read for the progress line. */
         const val POLL_MS = 500L
     }

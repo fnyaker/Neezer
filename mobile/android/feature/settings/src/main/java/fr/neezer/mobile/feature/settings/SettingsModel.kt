@@ -19,6 +19,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AccessData
 import uniffi.nz_ffi.AccountData
@@ -81,6 +83,8 @@ class SettingsModel(
     private val releasesAdmin: ReleasesAdmin? = AppSettings.releases(),
     /** « Liens partagés »; `null` without a core. */
     private val sharedLinks: SharedLinks? = AppSettings.sharedLinks(),
+    /** Where a write runs: it must end even if the screen is gone (the app passes `NzWrites.scope`). */
+    private val writes: CoroutineScope = scope,
 ) {
     /** One card's four states (rule 3): the copy, the fresh answer, the cause. */
     data class Section<T>(
@@ -361,18 +365,29 @@ class SettingsModel(
      * its cause.
      */
     fun saveSourceOrder(order: List<String>) {
-        val before = state.sources
-        state = state.copy(sources = before.previews(order))
-        serverWrite {
+        if (orders == ordersDone) sourcesSaved = state.sources
+        val mine = ++orders
+        state = state.copy(sources = state.sources.previews(order))
+        serverWrite(queued = true) {
             try {
+                // A later tap carries the whole order too: only the last one is sent.
+                if (mine != orders) return@serverWrite
                 val answered = Section(service.saveSourcesOrder(order))
-                state = state.copy(sources = answered)
+                sourcesSaved = answered
+                if (mine == orders) state = state.copy(sources = answered)
             } catch (e: Exception) {
-                state = state.copy(sources = before)
+                if (mine == orders) state = state.copy(sources = sourcesSaved)
                 throw e
+            } finally {
+                ordersDone = mine
             }
         }
     }
+
+    /** The orders asked, those answered, and the sources as the server last gave them. */
+    private var orders = 0
+    private var ordersDone = 0
+    private var sourcesSaved: Section<SourcesData> = Section()
 
     fun setSourceEnabled(id: String, on: Boolean) = serverWrite {
         val before = state.sources
@@ -539,7 +554,7 @@ class SettingsModel(
     /** « Choisir les artistes… »: the sheet over this account's listing. */
     fun openPicker(account: AccountData) {
         if (account.status in setOf("auth", "broken")) return
-        state = state.copy(picker = AccountPickerModel(account, service, scope, io, toast))
+        state = state.copy(picker = AccountPickerModel(account, service, scope, io, toast, writes))
     }
 
     /**
@@ -697,7 +712,7 @@ class SettingsModel(
         val port = sharedLinks ?: return
         if (state.revoking != null) return
         state = state.copy(revoking = id)
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { port.revoke(id) }
                 val left = state.links.data.orEmpty().filterNot { it.id == id }
@@ -776,7 +791,7 @@ class SettingsModel(
             return
         }
         state = state.copy(youtubeBusy = true, youtubeError = null)
-        scope.launch {
+        writes.launch {
             try {
                 val linked = withContext(io) { service.connectYoutube(headers) }
                 state = state.copy(
@@ -914,7 +929,7 @@ class SettingsModel(
         val port = releasesAdmin ?: return
         if (state.releasesSaving) return
         state = state.copy(releasesSaving = true, releases = state.releases?.let { applyReleases(it, change) })
-        scope.launch {
+        writes.launch {
             try {
                 val answered = withContext(io) { port.save(change) }
                 state = state.copy(releases = answered)
@@ -995,7 +1010,7 @@ class SettingsModel(
         val clamped = level.coerceIn(0.0, 1.0)
         state = state.copy(discoveryLevel = clamped, discoveryPending = clamped)
         discoveryJob?.cancel()
-        discoveryJob = scope.launch {
+        discoveryJob = writes.launch {
             kotlinx.coroutines.delay(SETTLE_MS)
             val pending = state.discoveryPending ?: return@launch
             val prefs = discovery
@@ -1100,7 +1115,7 @@ class SettingsModel(
         }
         state = state.copy(settings = next)
         NzAppearance.apply(next)
-        scope.launch {
+        writes.launch {
             val written = withContext(io) { runCatching { service.set(key, value) } }
             if (written.isFailure) {
                 state = state.copy(settings = before)
@@ -1128,22 +1143,30 @@ class SettingsModel(
 
     // --- the plumbing -----------------------------------------------------
 
-    /** One server write: [block] sends it, and a failure is a toast with its cause. */
-    private fun serverWrite(block: suspend () -> Unit) {
-        if (state.busy) return
+    /**
+     * One server write at a time: [block] sends it, and a failure is a toast with
+     * its cause. A tap while one runs is ignored (its button says so), unless it
+     * is [queued]: what is already painted is always sent.
+     */
+    private fun serverWrite(queued: Boolean = false, block: suspend () -> Unit) {
+        if (state.busy && !queued) return
+        serverWrites++
         state = state.copy(busy = true)
-        scope.launch {
+        writes.launch {
             try {
-                block()
+                serverLane.withLock { block() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 toast(NzErrors.text(e))
             } finally {
-                state = state.copy(busy = false)
+                if (--serverWrites == 0) state = state.copy(busy = false)
             }
         }
     }
+
+    private val serverLane = Mutex()
+    private var serverWrites = 0
 
     /** `screenFlow`'s answer, as one card's [Section]. */
     private fun <T> ScreenState<T>.asSection(): Section<T> = when (this) {

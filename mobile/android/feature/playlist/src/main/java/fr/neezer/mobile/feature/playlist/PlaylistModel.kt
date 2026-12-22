@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.PlaylistConflict
 import uniffi.nz_ffi.PlaylistMember
@@ -664,20 +665,64 @@ class PlaylistModel(
         }
     }
 
+    /**
+     * One row, by what it is and never by its index: the [nth] row of [key] when
+     * the list held [count] of them (a playlist may hold a title twice).
+     */
+    private data class RowName(val key: String, val nth: Int, val count: Int)
+
+    /** Two « Retirer » in a row: the second finds its row in the list the first left. */
+    private val cutting = Mutex()
+
+    /** The rows' keys in the list's own order, as the core holds them now (0 requests). */
+    private suspend fun naturalKeys(id: String): List<String> = withContext(io) {
+        val rows = service.rows(id) ?: return@withContext emptyList()
+        rows.handle?.keys() ?: buildList {
+            while (size < rows.len()) {
+                val page = rows.source.window(size, LIST_PAGE)
+                if (page.isEmpty()) break
+                page.forEach { add(it.key) }
+            }
+        }
+    }
+
     /** « Retirer »: the row leaves at once, one `DELETE` follows. */
     fun removeAt(index: Int) {
         val state = _state.value
         if (!state.editable || index < 0) return
-        val key = keyAt(index)
+        val key = keyAt(index) ?: return
         writeScope.launch {
-            var at = index
-            if (freshen(state.id)) {
-                // The rows were read again: the row the person tapped, where it is now.
-                at = indexOf(key)
-                if (at < 0) return@launch
+            freshen(state.id)
+            cutting.withLock {
+                // The row the person tapped, where it is now (the rows may have
+                // been read again, or an earlier « Retirer » moved them up).
+                val places = naturalKeys(state.id).places(key)
+                val at = places.minByOrNull { abs(it - index) } ?: return@launch
+                cut(state.id, at, RowName(key, places.indexOf(at), places.size))
             }
-            val order = runCatching { withContext(io) { service.cut(state.id, listOf(at)) } }
-                .getOrNull() ?: return@launch
+        }
+    }
+
+    /**
+     * « Réessayer » a removal. The list was read again since, so an index would
+     * name another title; and a request that timed out may have landed: with one
+     * row of it less than before, the title is already gone.
+     */
+    private fun removeAgain(id: String, row: RowName) {
+        writeScope.launch {
+            if (_state.value.id == id) freshen(id)
+            cutting.withLock {
+                val places = naturalKeys(id).places(row.key)
+                if (places.size < row.count) return@launch
+                cut(id, places.getOrNull(row.nth) ?: return@launch, row.copy(count = places.size))
+            }
+        }
+    }
+
+    private suspend fun cut(id: String, at: Int, row: RowName) {
+        val order = runCatching { withContext(io) { service.cut(id, listOf(at)) } }
+            .getOrNull() ?: return
+        if (_state.value.id == id) {
             _state.update { it.copy(rows = order.rows, wake = it.wake + 1) }
             // `Playlist.svelte#removeAt` → `queueOrder()`: the core's cut took the
             // order a drag left unsent, and `saveCut` sends it BEFORE the `DELETE`
@@ -686,21 +731,98 @@ class PlaylistModel(
             orderJob?.cancel()
             orderJob = null
             orderPending = false
-            enqueue { saveCut(at) }
         }
+        enqueue { saveCut(id, at, row) }
     }
 
-    private suspend fun saveCut(index: Int) {
-        val id = _state.value.id
+    private suspend fun saveCut(id: String, index: Int, row: RowName) {
         try {
             val write = withContext(io) { service.saveCut(id, listOf(index)) }
-            adopt(write.page)
+            adopt(id, write.page)
             if (write.conflict != null) conflicted(write.conflict)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            refreshRows()
-            toast("Le titre n'a pas pu être retiré : ${NzErrors.text(e)}") { removeAt(index) }
+            refreshRows(id)
+            toast("Le titre n'a pas pu être retiré : ${NzErrors.text(e)}") { removeAgain(id, row) }
+        }
+    }
+
+    /**
+     * Rows on their way into playlist [id]. [held] is set on a « Réessayer »:
+     * how many rows of each title the list held before the attempt that failed.
+     */
+    private data class Adding(
+        val id: String,
+        val tracks: List<TrackRow>,
+        val added: String,
+        val failed: String,
+        val held: Map<String, Int>? = null,
+        /** From the suggestions' section: these rows leave it, and a refusal reads it again. */
+        val suggested: Boolean = false,
+        val done: (Boolean) -> Unit = {},
+    )
+
+    /**
+     * The one way rows are added: in the list at once, one request behind it. A
+     * failed request may have landed (the answer was lost), so « Réessayer » only
+     * sends the titles the list does not hold already.
+     */
+    private fun append(adding: Adding, taken: (Boolean) -> Unit = {}) {
+        writeScope.launch {
+            val id = adding.id
+            if (_state.value.id == id) freshen(id)
+            val now = naturalKeys(id).groupingBy { it }.eachCount()
+            val tracks = adding.missing(now)
+            if (tracks.isEmpty()) {
+                taken(true)
+                adding.done(true)
+                toast(adding.added, null)
+                return@launch
+            }
+            val again = adding.copy(tracks = tracks, held = now)
+            val order = runCatching { withContext(io) { service.append(id, tracks) } }.getOrNull()
+            taken(order != null)
+            if (order == null) {
+                adding.done(false)
+                toast("${adding.failed}.") { append(again) }
+                return@launch
+            }
+            if (_state.value.id == id) {
+                if (adding.suggested) leaveSection(adding.tracks) else dropRecommendations()
+                showRows(order.rows)
+            }
+            enqueue {
+                try {
+                    val write = withContext(io) { service.saveAppend(id) }
+                    adopt(id, write.page)
+                    adding.done(write.conflict == null)
+                    if (write.conflict != null) {
+                        // A `409`: nothing was applied, the page was read again.
+                        conflicted(write.conflict)
+                        if (adding.suggested && _state.value.id == id) retryRecommendations()
+                    } else {
+                        toast(adding.added, null)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    adding.done(false)
+                    refreshRows(id)
+                    if (adding.suggested && _state.value.id == id) retryRecommendations()
+                    toast("${adding.failed} : ${NzErrors.text(e)}") { append(again) }
+                }
+            }
+        }
+    }
+
+    private fun Adding.missing(now: Map<String, Int>): List<TrackRow> {
+        if (held == null) return tracks
+        val landed = now.mapValuesTo(HashMap()) { (key, count) -> count - (held[key] ?: 0) }
+        return tracks.filter { track ->
+            val there = landed[track.key] ?: 0
+            if (there > 0) landed[track.key] = there - 1
+            there <= 0
         }
     }
 
@@ -715,41 +837,11 @@ class PlaylistModel(
             done(false)
             return
         }
-        writeScope.launch {
-            freshen(state.id)
-            val order = runCatching { withContext(io) { service.append(state.id, tracks) } }
-                .getOrNull()
-            if (order == null) {
-                done(false)
-                toast("L'ajout a échoué.") { addTracks(tracks) }
-                return@launch
-            }
-            showRows(order.rows)
-            dropRecommendations()
-            enqueue {
-                try {
-                    val write = withContext(io) { service.saveAppend(state.id) }
-                    adopt(write.page)
-                    done(write.conflict == null)
-                    if (write.conflict != null) {
-                        conflicted(write.conflict)
-                    } else {
-                        toast(
-                            if (tracks.size > 1) "${tracks.size} titres ajoutés à la playlist"
-                            else "Titre ajouté à la playlist",
-                            null,
-                        )
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    done(false)
-                    refreshRows()
-                    toast("L'ajout a échoué : ${NzErrors.text(e)}") { addTracks(tracks) }
-                }
-            }
-        }
+        append(Adding(state.id, tracks, addedText(tracks.size), "L'ajout a échoué", done = done))
     }
+
+    private fun addedText(count: Int): String =
+        if (count > 1) "$count titres ajoutés à la playlist" else "Titre ajouté à la playlist"
 
     // -- the recommendations ----------------------------------------------------
 
@@ -790,43 +882,19 @@ class PlaylistModel(
         val state = _state.value
         if (state.recsBusy || track.key in state.pendingRecs) return
         val recs = state.recs
-        _state.update {
-            it.copy(
-                pendingRecs = it.pendingRecs + track.key,
-                recs = when (recs) {
-                    is RecsUi.Ready -> RecsUi.Ready(recs.tracks.filterNot { row -> row.key == track.key })
-                    else -> recs
-                },
-            )
-        }
-        writeScope.launch {
-            freshen(state.id)
-            val order = runCatching { withContext(io) { service.append(state.id, listOf(track)) } }
-                .getOrNull()
-            _state.update { it.copy(pendingRecs = it.pendingRecs - track.key) }
-            if (order == null) {
-                // The row comes back where it was, and the section says why.
-                _state.update { it.copy(recs = recs) }
-                toast("L'ajout a échoué.") { addRecommendation(track) }
-                return@launch
-            }
-            showRows(order.rows)
-            enqueue {
-                try {
-                    val write = withContext(io) { service.saveAppend(state.id) }
-                    adopt(write.page)
-                    if (write.conflict != null) {
-                        conflicted(write.conflict)
-                    } else {
-                        toast("« ${track.title} » ajouté à la playlist", null)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    refreshRows()
-                    retryRecommendations()
-                    toast("L'ajout a échoué : ${NzErrors.text(e)}") { addRecommendation(track) }
-                }
+        _state.update { it.copy(pendingRecs = it.pendingRecs + track.key) }
+        leaveSection(listOf(track))
+        val adding = Adding(
+            id = state.id,
+            tracks = listOf(track),
+            added = "« ${track.title} » ajouté à la playlist",
+            failed = "L'ajout a échoué",
+            suggested = true,
+        )
+        append(adding) { taken ->
+            _state.update {
+                // Refused at once: the row comes back where it was, and a toast says why.
+                it.copy(pendingRecs = it.pendingRecs - track.key, recs = if (taken) it.recs else recs)
             }
         }
     }
@@ -838,39 +906,23 @@ class PlaylistModel(
         if (state.recsBusy || recs !is RecsUi.Ready || recs.tracks.isEmpty()) return
         val batch = recs.tracks
         _state.update { it.copy(recsBusy = true) }
-        writeScope.launch {
-            freshen(state.id)
-            val order = runCatching { withContext(io) { service.append(state.id, batch) } }
-                .getOrNull()
-            _state.update { it.copy(recsBusy = false) }
-            if (order == null) {
-                toast("L'ajout des suggestions a échoué.") { addAllRecommendations() }
-                return@launch
-            }
-            _state.update { it.copy(recs = RecsUi.Ready(emptyList())) }
-            showRows(order.rows)
-            enqueue {
-                try {
-                    val write = withContext(io) { service.saveAppend(state.id) }
-                    adopt(write.page)
-                    if (write.conflict != null) {
-                        // A `409`: nothing was applied, the page was read again.
-                        conflicted(write.conflict)
-                        retryRecommendations()
-                    } else {
-                        toast(
-                            if (batch.size > 1) "${batch.size} titres ajoutés à la playlist"
-                            else "Titre ajouté à la playlist",
-                            null,
-                        )
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    refreshRows()
-                    retryRecommendations()
-                    toast("L'ajout des suggestions a échoué : ${NzErrors.text(e)}") { addAllRecommendations() }
-                }
+        val adding = Adding(
+            id = state.id,
+            tracks = batch,
+            added = addedText(batch.size),
+            failed = "L'ajout des suggestions a échoué",
+            suggested = true,
+        )
+        append(adding) { _state.update { it.copy(recsBusy = false) } }
+    }
+
+    /** These rows leave the suggestions' section (it holds what is not in the list). */
+    private fun leaveSection(tracks: List<TrackRow>) {
+        val gone = tracks.mapTo(HashSet()) { it.key }
+        _state.update {
+            when (val recs = it.recs) {
+                is RecsUi.Ready -> it.copy(recs = RecsUi.Ready(recs.tracks.filterNot { row -> row.key in gone }))
+                else -> it
             }
         }
     }
@@ -1174,7 +1226,7 @@ class PlaylistModel(
         val sheet = _state.value.add ?: return
         if (row.key in sheet.existing || row.key in sheet.added) return
         tick(row.key, on = true)
-        addTracks(listOf(row)) { ok -> if (!ok) tick(row.key, on = false) }
+        addTracks(listOf(row)) { ok -> tick(row.key, on = ok) }
     }
 
     private fun tick(key: String, on: Boolean) = _state.update { current ->
@@ -1341,11 +1393,16 @@ class PlaylistModel(
         toast("La playlist a changé entre-temps : $what ont été rechargés.", null)
     }
 
+    /** A write's fresh page, unless the person opened another playlist meanwhile. */
+    private fun adopt(id: String, page: PlaylistPage) {
+        if (_state.value.id == id) adopt(page)
+    }
+
     /** Re-reads the rows the core holds now (`0 requests`), after a failed write. */
-    private fun refreshRows() {
-        val id = _state.value.id
+    private fun refreshRows(id: String = _state.value.id) {
         scope.launch {
             val rows = withContext(io) { service.rows(id) } ?: return@launch
+            if (_state.value.id != id) return@launch
             showRows(rows)
         }
     }
@@ -1477,6 +1534,9 @@ class PlaylistModel(
         const val ADD_DEBOUNCE_MS = 280L
     }
 }
+
+/** Every index [key] is at. */
+private fun List<String>.places(key: String): List<Int> = indices.filter { this[it] == key }
 
 /** `ListHandle::index_of` is not on the port; a page sweep is enough here. */
 internal fun PlaylistRows.indexOfKey(key: String): Int {

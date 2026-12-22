@@ -434,8 +434,9 @@ console.log("\n-- 390x844: the under panel, its tabs, the segment and its close"
   const ov = await overflow(page);
   check(ov.doc <= ov.width + 1, `390: the under panel does not overflow (${ov.doc}/${ov.width})`);
   await page.locator('.under button[aria-label="Fermer"]').click();
+  // Hidden while it slides away, then unmounted (`{#if panelShown}`): both are closed.
   await page.waitForTimeout(300);
-  check((await page.locator(".under").getAttribute("aria-hidden")) === "true", "390: closing the panel hides it");
+  check((await page.locator('.under:not([aria-hidden="true"])').count()) === 0, "390: closing the panel hides it");
   await page.locator('.m button[aria-label="Réduire"]').click();
   await ctx.close();
 }

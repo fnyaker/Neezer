@@ -4,9 +4,9 @@
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
   import { api } from "../lib/api.js";
   import { player, toasts, isAdmin, openExport, openGenreBulk } from "../lib/stores.js";
-  import { toggleEntityFavorite, entityMeta, downloadTracks } from "../lib/actions.js";
+  import { toggleEntityFavorite, entityHeart, entityMeta, downloadTracks } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu } from "../lib/trackmenu.js";
-  import { duration as fmtDuration } from "../lib/format.js";
+  import { counted, span } from "../lib/format.js";
   import Cover from "../components/Cover.svelte";
   import TrackList from "../components/TrackList.svelte";
   import Skeleton from "../components/Skeleton.svelte";
@@ -45,10 +45,11 @@
     try {
       // Stale-while-revalidate: an album you've opened before paints straight
       // from disk instead of showing a skeleton for the length of a round-trip.
-      await api.swr("/album/" + albumId, (r) => {
+      const asked = Date.now();
+      await api.swr("/album/" + albumId, (r, stale) => {
         if (mine !== loadSeq) return;
         data = r;
-        fav = !!r.album?.is_favorite; // correct heart state on open
+        fav = entityHeart("album", albumId, r.album?.is_favorite, { asked, stale }); // correct heart state on open
         loading = false;
       });
       // After the page is on screen: the rest of the tracklist.
@@ -84,9 +85,11 @@
     if (data?.tracks?.length) player.shufflePlay(data.tracks, { kind: "album", id });
   }
 
-  async function toggleFav() {
-    const next = !fav;
-    if (await toggleEntityFavorite("album", id, next, entityMeta("album", data?.album || {}))) fav = next;
+  function toggleFav() {
+    const mine = id;
+    return toggleEntityFavorite("album", id, !fav, entityMeta("album", data?.album || {}), (on) => {
+      if (id === mine) fav = on;
+    });
   }
 
   let dlBusy = false;
@@ -117,8 +120,8 @@
     ? [
         "Album",
         data.album.year,
-        `${data.tracks.length} titre${data.tracks.length > 1 ? "s" : ""}`,
-        fmtDuration(total),
+        counted(data.tracks.length, "titre"),
+        span(total),
       ]
         .filter(Boolean)
         .join(" · ")

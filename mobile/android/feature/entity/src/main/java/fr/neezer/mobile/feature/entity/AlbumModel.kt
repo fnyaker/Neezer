@@ -6,6 +6,8 @@ import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.designsystem.nzCount
+import fr.neezer.mobile.designsystem.nzSpan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -71,8 +73,8 @@ class AlbumModel(
                 val page = data ?: return ""
                 val parts = mutableListOf("Album")
                 page.year?.takeIf { it.isNotBlank() }?.let(parts::add)
-                parts += "${page.nbTracks} titre" + if (page.nbTracks > 1) "s" else ""
-                parts += minutesSeconds(page.totalS)
+                parts += nzCount(page.nbTracks, "titre")
+                parts += nzSpan(page.totalS)
                 return parts.joinToString(" · ")
             }
     }

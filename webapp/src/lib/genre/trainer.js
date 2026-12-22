@@ -4,37 +4,19 @@
 // a module graph and a WebAssembly compile, and the studio trains repeatedly
 // (that is the whole workflow — tag a few more, retrain, look at the numbers).
 
-let worker = null;
-let seq = 0;
-const pending = new Map();
+import { createWorkerJobs } from "../workerjobs.js";
 
-function ensure() {
-  if (worker) return worker;
-  worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
-  worker.onmessage = (ev) => {
-    const msg = ev.data || {};
-    const job = pending.get(msg.id);
-    if (!job) return;
-    if (msg.type === "progress") job.onProgress?.(msg.stage, msg.pct);
-    else if (msg.type === "done") {
-      pending.delete(msg.id);
-      job.resolve(msg.head);
-    } else if (msg.type === "error") {
-      pending.delete(msg.id);
-      job.reject(new Error(msg.message));
-    }
-  };
-  worker.onerror = (ev) => {
-    // A worker that failed to start (a blocked module URL, a hostile CSP) must
-    // not leave the studio spinning for ever.
-    const err = new Error(ev.message || "training worker failed");
-    for (const [, job] of pending) job.reject(err);
-    pending.clear();
-    worker.terminate();
-    worker = null;
-  };
-  return worker;
-}
+const jobs = createWorkerJobs(() => new Worker(new URL("./worker.js", import.meta.url), { type: "module" }), {
+  read: (msg) =>
+    msg.type === "progress"
+      ? { progress: [msg.stage, msg.pct] }
+      : msg.type === "done"
+        ? { value: msg.head }
+        : msg.type === "error"
+          ? { error: msg.message }
+          : null,
+  lost: "training worker failed",
+});
 
 /**
  * Train a head off the main thread.
@@ -45,39 +27,17 @@ function ensure() {
  * @param {"linear"|"deep"} mode
  */
 export function train(data, mode = "linear", onProgress = null, options = {}) {
-  const w = ensure();
-  const id = ++seq;
   // The caller's arrays are transferred, so they are detached here afterwards —
   // the studio rebuilds its matrix per run, which is cheap next to training.
   const X = data.X.buffer;
   const y = data.y.buffer;
   const groups = data.groups ? data.groups.buffer : null;
-  const transfer = groups ? [X, y, groups] : [X, y];
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject, onProgress });
-    w.postMessage(
-      {
-        type: "train",
-        id,
-        mode,
-        X,
-        y,
-        groups,
-        n: data.n,
-        dim: data.d,
-        labels: data.labels,
-        options,
-      },
-      transfer
-    );
-  });
+  return jobs.run(
+    { type: "train", mode, X, y, groups, n: data.n, dim: data.d, labels: data.labels, options },
+    groups ? [X, y, groups] : [X, y],
+    onProgress
+  );
 }
 
 /** Drop the worker (the studio does this when its page unmounts). */
-export function release() {
-  if (!worker) return;
-  worker.terminate();
-  worker = null;
-  for (const [, job] of pending) job.reject(new Error("cancelled"));
-  pending.clear();
-}
+export const release = () => jobs.release();

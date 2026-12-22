@@ -37,6 +37,16 @@
     const watch = new ResizeObserver(() => {
       const height = strip.offsetHeight;
       root.setProperty("--notices-h", height ? `${height + 8}px` : "0px");
+      // A leaving card is taken out of the flow (`animate:`) and fell to the
+      // strip's collapsed edge: 120 px lower on a phone, over the player and the
+      // tabs. Its place from the edge the strip hangs on is written ahead; it
+      // counts only once the card is `absolute`.
+      const phone = isMobile();
+      for (const card of strip.children) {
+        if (getComputedStyle(card).position === "absolute") continue;
+        card.style.top = phone ? "auto" : `${card.offsetTop}px`;
+        card.style.bottom = phone ? `${height - card.offsetTop - card.offsetHeight}px` : "auto";
+      }
     });
     watch.observe(strip);
     return {

@@ -219,6 +219,9 @@ object AdminCopy {
         return code.takeIf { it.isNotEmpty() && REFUSALS.containsKey(it) }
     }
 
+    /** Whether the server says the row is not there to act on any more (`404`, `409`). */
+    fun gone(e: Throwable): Boolean = e is NzException.Conflict || statusOf(e) == 404
+
     private fun statusOf(e: Throwable): Int? = (e as? NzException.Server)?.status?.toInt()
 
     // --- les dates ---------------------------------------------------------

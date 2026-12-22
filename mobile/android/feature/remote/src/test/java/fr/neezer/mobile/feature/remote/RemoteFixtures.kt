@@ -26,7 +26,7 @@ class FakeRemoteService(
     var links: MutableList<RemoteLink> = mutableListOf(),
     var failLinks: String? = null,
     var failCreate: String? = null,
-    var failClaim: String? = null,
+    var failClaim: Exception? = null,
     var failSend: String? = null,
 ) : RemoteService {
     val calls = mutableListOf<String>()
@@ -114,7 +114,7 @@ class FakeRemoteService(
     override suspend fun claim(token: String): RemoteGrant {
         record("claim:$token")
         claimedWith = token
-        failClaim?.let { throw IllegalStateException(it) }
+        failClaim?.let { throw it }
         val held = grant ?: error("aucun prêt")
         status = status.copy(role = "controller", grant = held, phase = RemotePhase.LIVE, online = true)
         return held
