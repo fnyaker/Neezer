@@ -19,6 +19,7 @@ use gpui_kit::{
 use gpui_omarchy::{ButtonVariant, IconName, button, icon};
 
 use crate::app::RootView;
+use crate::dislikes::{Person, Subject};
 use crate::theme;
 
 /// What a toast is about.
@@ -42,6 +43,32 @@ pub enum Retry {
     Play,
 }
 
+/// What a toast's own button does (`actions.js`: « Annuler » for six seconds,
+/// the artist's offer for eight).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Take the dislike back, with the follow it ended.
+    Undo { subject: Subject, follow: bool },
+    /// The third disliked title of one artist: stop recommending them.
+    DislikeArtist(Person),
+}
+
+impl Action {
+    fn label(&self) -> &'static str {
+        match self {
+            Action::Undo { .. } => "Annuler",
+            Action::DislikeArtist(_) => "Ne plus le recommander",
+        }
+    }
+
+    fn life(&self) -> Duration {
+        Duration::from_secs(match self {
+            Action::Undo { .. } => 6,
+            Action::DislikeArtist(_) => 8,
+        })
+    }
+}
+
 /// One message.
 #[derive(Clone, Debug)]
 pub struct Toast {
@@ -49,6 +76,7 @@ pub struct Toast {
     pub kind: ToastKind,
     pub message: SharedString,
     pub retry: Option<Retry>,
+    pub action: Option<Action>,
     pub created: Instant,
     pub life: Duration,
 }
@@ -70,6 +98,19 @@ impl Toasts {
     /// Errors live longer: a cause worth reading is worth keeping on screen.
     pub fn push(&mut self, kind: ToastKind, message: impl Into<SharedString>) -> u64 {
         self.push_with(kind, message, None)
+    }
+
+    /// Information with a button. A second one replaces the first: its button
+    /// must undo the last gesture, not an older one that reads the same.
+    pub fn push_action(&mut self, message: impl Into<SharedString>, action: Action) -> u64 {
+        let message = message.into();
+        self.items.retain(|toast| toast.message != message);
+        let id = self.push_with(ToastKind::Info, message, None);
+        if let Some(toast) = self.items.iter_mut().find(|toast| toast.id == id) {
+            toast.life = action.life();
+            toast.action = Some(action);
+        }
+        id
     }
 
     pub fn push_with(
@@ -100,6 +141,7 @@ impl Toasts {
             kind,
             message,
             retry,
+            action: None,
             created: Instant::now(),
             life,
         });
@@ -156,6 +198,9 @@ pub fn render(items: &[Toast], cx: &mut Context<RootView>) -> impl IntoElement +
         let id = toast.id;
         let mut card = div()
             .id(ElementId::Name(format!("toast-{id}").into()))
+            // « Annuler » must not also press the row under the toast.
+            .occlude()
+            .max_w(px(420.))
             .flex()
             .items_center()
             .gap(rems(0.75))
@@ -175,30 +220,44 @@ pub fn render(items: &[Toast], cx: &mut Context<RootView>) -> impl IntoElement +
                 .size(rems(1.))
                 .text_color(accent),
             )
-            .child(div().flex_1().min_w_0().child(toast.message.clone()))
-            .child(
-                div()
-                    .id(ElementId::Name(format!("toast-close-{id}").into()))
-                    .cursor_pointer()
-                    .text_color(theme::secondary(cx))
-                    .hover(|style| style.text_color(theme::text(cx)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.state().update(cx, |state, cx| {
-                                state.toasts.dismiss(id);
-                                cx.notify();
-                            });
-                        }),
-                    )
-                    .child(icon(IconName::Close).size(rems(0.75))),
+            .child(div().flex_1().min_w_0().child(toast.message.clone()));
+        if let Some(action) = &toast.action {
+            card = card.child(
+                button(
+                    ("toast-action", id),
+                    action.label(),
+                    ButtonVariant::Outline,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state()
+                        .update(cx, |state, cx| state.run_toast_action(id, cx));
+                })),
             );
+        }
         if toast.retry.is_some() {
             card = card.child(
                 button(("toast-retry", id), "Réessayer", ButtonVariant::Outline, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
             );
         }
+        card = card.child(
+            div()
+                .id(ElementId::Name(format!("toast-close-{id}").into()))
+                .cursor_pointer()
+                .text_color(theme::secondary(cx))
+                .hover(|style| style.text_color(theme::text(cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.state().update(cx, |state, cx| {
+                            state.toasts.dismiss(id);
+                            cx.notify();
+                        });
+                    }),
+                )
+                .child(icon(IconName::Close).size(rems(0.75))),
+        );
         column = column.child(card);
     }
     column
@@ -230,6 +289,22 @@ mod tests {
         assert!(!toasts.prune(Instant::now()));
         assert!(toasts.prune(Instant::now() + Duration::from_secs(11)));
         assert!(toasts.is_empty());
+    }
+
+    /// Two artists in a row read the same; « Annuler » is the last one's.
+    #[test]
+    fn a_second_dislike_replaces_the_button_of_the_first() {
+        let undo = |id: &str| Action::Undo {
+            subject: Subject::Artist(Person::new([id], "").expect("an id")),
+            follow: false,
+        };
+        let mut toasts = Toasts::default();
+        let first = toasts.push_action("Cet artiste ne sera plus proposé", undo("1"));
+        let second = toasts.push_action("Cet artiste ne sera plus proposé", undo("2"));
+        assert_ne!(first, second);
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts.items()[0].action, Some(undo("2")));
+        assert_eq!(toasts.items()[0].life, Duration::from_secs(6));
     }
 
     #[test]

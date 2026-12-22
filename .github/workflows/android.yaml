@@ -19,11 +19,13 @@ on:
     paths:
       - android/**
       - webapp/rhythm/**
+      - mobile/tools/sdk-install.sh
       - .github/workflows/android.yaml
   pull_request:
     paths:
       - android/**
       - webapp/rhythm/**
+      - mobile/tools/sdk-install.sh
       - .github/workflows/android.yaml
   workflow_dispatch:
 
@@ -288,13 +290,7 @@ jobs:
       - name: Install the emulator and its system image
         run: |
           set -euo pipefail
-          sdk="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-          # `yes | sdkmanager --licenses` fails the step under `pipefail` when
-          # sdkmanager has nothing left to ask and closes the pipe first
-          # (measured on mobile.yaml's emulator job, 2026-11-17): the licences
-          # are what we want, not yes's exit status.
-          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$sdk/cmdline-tools/latest/bin/sdkmanager" \
+          mobile/tools/sdk-install.sh \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64"
 
       - name: Set up Node

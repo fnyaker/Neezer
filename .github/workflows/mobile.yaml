@@ -267,8 +267,7 @@ jobs:
       - name: Install the NDK (only when the Rust build will run)
         if: steps.native.outputs.cache-hit != 'true'
         run: |
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          mobile/tools/sdk-install.sh "ndk;$NDK_VERSION"
 
       # Idempotent on purpose: the job caches `~/.cargo/bin`, so the second run
       # finds the binary and `cargo install` refuses ("binary `cargo-ndk` already
@@ -418,8 +417,7 @@ jobs:
       # runner image change cannot move them under a build.
       - name: Install the SDK packages
         run: |
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+          mobile/tools/sdk-install.sh \
             "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
       - name: The native library and the bindings (from `native`)
@@ -711,8 +709,7 @@ jobs:
       # runner image change cannot move them under a build.
       - name: Install the SDK packages
         run: |
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+          mobile/tools/sdk-install.sh \
             "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
       - name: The native library and the bindings (from `native`)
@@ -789,8 +786,7 @@ jobs:
       # runner image change cannot move them under a build.
       - name: Install the SDK packages
         run: |
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+          mobile/tools/sdk-install.sh \
             "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
       - name: The native library and the bindings (from `native`)
@@ -885,13 +881,7 @@ jobs:
         if: steps.harness.outputs.present == 'true'
         run: |
           set -euo pipefail
-          # `yes | sdkmanager --licenses` is the documented recipe, and under
-          # `pipefail` it fails the step when sdkmanager has nothing left to ask
-          # and closes the pipe first: "yes: standard output: Broken pipe" →
-          # exit 1 (measured on the first run of this job, 2026-11-17). The
-          # licences are what we want, not yes's exit status.
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+          mobile/tools/sdk-install.sh \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64"
           # One emulator revision, not "latest stable on the day" (pin-emulator.sh).
           mobile/tools/pin-emulator.sh
@@ -1021,13 +1011,7 @@ jobs:
         if: steps.harness.outputs.present == 'true'
         run: |
           set -euo pipefail
-          # `yes | sdkmanager --licenses` is the documented recipe, and under
-          # `pipefail` it fails the step when sdkmanager has nothing left to ask
-          # and closes the pipe first: "yes: standard output: Broken pipe" →
-          # exit 1 (measured on the first run of this job, 2026-11-17). The
-          # licences are what we want, not yes's exit status.
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+          mobile/tools/sdk-install.sh \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64"
           # One emulator revision, not "latest stable on the day" (pin-emulator.sh).
           mobile/tools/pin-emulator.sh
@@ -1138,11 +1122,7 @@ jobs:
       - name: Install the SDK, the image and the AVD
         run: |
           set -euo pipefail
-          # `yes | sdkmanager --licenses` fails under `pipefail` once nothing is
-          # left to ask (the emulator job measured it): the licences are what we
-          # want, not yes's exit status.
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+          mobile/tools/sdk-install.sh \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64"
           # One emulator revision, not "latest stable on the day" (pin-emulator.sh).
           mobile/tools/pin-emulator.sh
@@ -1240,8 +1220,7 @@ jobs:
       - name: Install the SDK, the image and the AVD
         run: |
           set -euo pipefail
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+          mobile/tools/sdk-install.sh \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64" \
             "build-tools;36.0.0"
           # One emulator revision, not "latest stable on the day" (pin-emulator.sh).
@@ -1481,8 +1460,7 @@ jobs:
       - name: Install the SDK, the image and the AVD
         run: |
           set -euo pipefail
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+          mobile/tools/sdk-install.sh \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64" \
             "build-tools;36.0.0"
           # One emulator revision, not "latest stable on the day" (pin-emulator.sh).

@@ -180,9 +180,9 @@ impl PlaylistPicker {
     fn fail(&mut self, error: &ApiError, cx: &mut Context<Self>) {
         self.busy = false;
         if is_forbidden(error) {
-            self.error = Some("Vous ne pouvez pas modifier cette playlist.".into());
+            self.error = Some("Tu ne peux pas modifier cette playlist.".into());
         } else if is_gone(error) {
-            self.error = Some("Cette playlist ne vous est plus accessible.".into());
+            self.error = Some("Cette playlist ne t'est plus accessible.".into());
         } else {
             self.error = Some(error.cause_fr().into());
         }
@@ -244,7 +244,7 @@ impl PlaylistPicker {
         }
         let title = self.creating.read(cx).value().trim().to_owned();
         if title.is_empty() {
-            self.error = Some("Indiquez un nom de playlist.".into());
+            self.error = Some("Indique un nom de playlist.".into());
             cx.notify();
             return;
         }
@@ -312,10 +312,10 @@ impl Render for PlaylistPicker {
             .overflow_y_scroll()
             .min_h_0();
         match &playlists {
-            None => body = body.child(note_line("Chargement de vos playlists…", cx)),
+            None => body = body.child(note_line("Chargement des playlists…", cx)),
             Some(list) if list.is_empty() => {
                 body = body.child(note_line(
-                    "Aucune playlist pour l'instant : créez-en une ci-dessous.",
+                    "Aucune playlist pour l'instant : crées-en une ci-dessous.",
                     cx,
                 ));
             }

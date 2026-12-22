@@ -197,7 +197,7 @@ class DeezerLoginActivity : ComponentActivity() {
                 if (isEmbeddedSsoHost(request?.url?.host)) {
                     Toast.makeText(
                         this@DeezerLoginActivity,
-                        "Connectez-vous avec l'e-mail et le mot de passe Deezer",
+                        "Connecte-toi avec l'e-mail et le mot de passe Deezer",
                         Toast.LENGTH_LONG,
                     ).show()
                     return true
@@ -217,7 +217,7 @@ class DeezerLoginActivity : ComponentActivity() {
                 disposeWebView()
                 Toast.makeText(
                     this@DeezerLoginActivity,
-                    "La page de Deezer s'est arrêtée, réessayez",
+                    "La page de Deezer s'est arrêtée, réessaie",
                     Toast.LENGTH_LONG,
                 ).show()
                 cancel()

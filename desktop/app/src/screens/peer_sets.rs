@@ -1,4 +1,4 @@
-//! « Sur vos appareils » : the download sets the peers on this network expose
+//! « Sur tes appareils » : the download sets the peers on this network expose
 //! (lot LN12, `docs/agents/lan-nodes.md` → *Downloads and playlists*).
 //!
 //! A second device that already holds a playlist is the fastest way to get it on
@@ -193,7 +193,7 @@ impl Card {
                     state.toasts.push(
                         ToastKind::Info,
                         format!(
-                            "{count} ensemble{} en téléchargement depuis vos appareils.",
+                            "{count} ensemble{} en téléchargement depuis tes appareils.",
                             if count > 1 { "s" } else { "" }
                         ),
                     );
@@ -248,7 +248,7 @@ impl Render for Card {
                             .flex_1()
                             .text_size(rems(0.875))
                             .font_weight(FontWeight::BOLD)
-                            .child("Sur vos appareils"),
+                            .child("Sur tes appareils"),
                     )
                     .child(
                         button("peer-sets-take", "Télécharger", ButtonVariant::Primary, cx)
@@ -476,7 +476,7 @@ mod tests {
         });
         assert!(
             cx.debug_bounds("peer-sets").is_none(),
-            "the « Sur vos appareils » card is not painted without a node"
+            "the « Sur tes appareils » card is not painted without a node"
         );
         assert!(!available_in_this_process());
         drop(host);

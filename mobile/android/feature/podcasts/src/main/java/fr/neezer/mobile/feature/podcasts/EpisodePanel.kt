@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -651,7 +649,8 @@ internal fun InlineChapters(
     chapters: ChaptersData?,
     busy: Boolean,
     failure: String?,
-    currentSeconds: Double,
+    /** Read here only: the playhead's tick recomposes this list, not the page. */
+    currentSeconds: () -> Double,
     isCurrent: Boolean,
     onSeek: (Double) -> Unit,
     onOpenAll: () -> Unit,
@@ -692,7 +691,7 @@ internal fun InlineChapters(
         )
         else -> {
             val visible = chapters.chapters.take(4)
-            val current = if (isCurrent) chapterAt(chapters.chapters, currentSeconds)?.first ?: -1 else -1
+            val current = if (isCurrent) chapterAt(chapters.chapters, currentSeconds())?.first ?: -1 else -1
             ChapterList(cards = visible, currentIndex = current, onSeek = onSeek)
             if (chapters.chapters.size > visible.size) {
                 Row(

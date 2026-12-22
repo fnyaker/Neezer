@@ -29,9 +29,9 @@ object OnboardingCopy {
 
     /** `finishMessage`: why the step cannot end yet. */
     fun finishMessage(blocked: FinishBlock?): String = when (blocked) {
-        FinishBlock.MIN -> "Choisissez au moins un artiste pour terminer."
-        FinishBlock.OFFLINE -> "Hors ligne : reconnectez-vous pour terminer."
-        FinishBlock.PENDING -> "Enregistrement de vos choix…"
+        FinishBlock.MIN -> "Choisis au moins un artiste pour terminer."
+        FinishBlock.OFFLINE -> "Hors ligne : reconnecte-toi pour terminer."
+        FinishBlock.PENDING -> "Enregistrement de tes choix…"
         null -> ""
     }
 
@@ -90,7 +90,7 @@ object OnboardingCopy {
                 failed = false,
             )
             ImportState.SAVING -> ImportProgress(
-                "Ajout à votre bibliothèque…",
+                "Ajout à ta bibliothèque…",
                 null,
                 busy = true,
                 failed = false,
@@ -181,7 +181,7 @@ object OnboardingCopy {
             Summary("YouTube Music n'est pas installé sur ce serveur.", Tone.Error)
         !provider.available ->
             Summary("YouTube Music est désactivé sur ce serveur.", Tone.Error)
-        provider.denied -> Summary("Votre compte n'a pas accès à ce service.", Tone.Error)
+        provider.denied -> Summary("Ton compte n'a pas accès à ce service.", Tone.Error)
         else -> accountSummary(provider.account)
     }
 

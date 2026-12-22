@@ -602,7 +602,7 @@ mod tests {
             active: true,
             lost: true,
         };
-        host.error = Some("Lien changé — partagez le nouveau.".to_owned());
+        host.error = Some("Lien changé — partage le nouveau.".to_owned());
         let data = PartyStateData::of(&host);
         assert!(matches!(
             data.role,
@@ -636,7 +636,7 @@ mod tests {
         assert_eq!(data.progress, 0.0);
         assert_eq!(data.title_line, "Rien en lecture pour l'instant");
         assert_eq!(data.audience, "Personne à l'écoute");
-        assert!(data.invite_line.starts_with("Camille vous invite"));
+        assert!(data.invite_line.starts_with("Camille t'invite"));
     }
 
     /// The two dead-link pages carry their own sentences, and a live one carries

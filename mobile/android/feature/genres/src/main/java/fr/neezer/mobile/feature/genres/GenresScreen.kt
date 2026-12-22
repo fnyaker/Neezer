@@ -42,20 +42,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -65,10 +63,13 @@ import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.PageWindow
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchField
+import fr.neezer.mobile.designsystem.NzSecondAct
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
+import fr.neezer.mobile.designsystem.NzActionLine
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
@@ -218,7 +219,7 @@ private fun TagTab(model: GenresModel, state: GenresModel.State) {
                             text = GenresCopy.UNDO,
                             onClick = { model.undo() },
                             kind = NzButtonKind.Secondary,
-                            glyph = NzGlyph.Refresh,
+                            glyph = NzGlyph.Undo,
                             enabled = !state.busy,
                         )
                     }
@@ -241,7 +242,7 @@ private fun TagTab(model: GenresModel, state: GenresModel.State) {
  */
 @Composable
 private fun SortRow(model: GenresModel, state: GenresModel.State) {
-    Row(
+    androidx.compose.foundation.layout.FlowRow(
         modifier = Modifier.selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -446,33 +447,11 @@ internal fun PickRow(tag: GenreRankedTag, enabled: Boolean, onClick: () -> Unit)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GenreSearchField(query: String, onQuery: (String) -> Unit, hint: String) {
-    val focus = LocalFocusManager.current
-    OutlinedTextField(
+    NzSearchField(
         value = query,
         onValueChange = onQuery,
-        singleLine = true,
-        label = { Text(hint, style = Sillon.type.labelSmall) },
-        // `type="search"` on the web: a « × » empties the field once it holds
-        // something. It fades in and out (no pop), in a slot that is always
-        // there, so the field's width never moves under the text.
-        trailingIcon = {
-            AnimatedVisibility(
-                visible = query.isNotEmpty(),
-                enter = fadeIn(Sillon.motion.fast()),
-                exit = fadeOut(Sillon.motion.tween(NzDur.Fast, NzEase.Exit)),
-            ) {
-                fr.neezer.mobile.designsystem.NzIconButton(
-                    glyph = NzGlyph.Close,
-                    contentDescription = GenresCopy.CLEAR_SEARCH,
-                    onClick = { onQuery("") },
-                    size = 16.dp,
-                )
-            }
-        },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        // « Rechercher » on the keyboard: the list is already filtered as one
-        // types, so the key only puts the keyboard away to show it.
-        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        placeholder = hint,
+        label = hint,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("genre-search"),
@@ -744,45 +723,52 @@ private fun TreeTab(model: GenresModel, state: GenresModel.State) {
                     enabled = folding,
                 )
             }
-            androidx.compose.foundation.layout.FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-            ) {
-                NzButton(
-                    text = GenresCopy.TREE_NEW,
-                    onClick = { model.openTreeSheet(GenresModel.TreeSheet.Create) },
-                    kind = NzButtonKind.Secondary,
-                    glyph = NzGlyph.Plus,
-                    enabled = tree.data != null && !state.busy,
-                )
-                NzButton(
-                    text = GenresCopy.TREE_UNDO,
-                    onClick = { model.treeUndo() },
-                    kind = NzButtonKind.Secondary,
-                    glyph = NzGlyph.Refresh,
+            NzActionLine(
+                play = {
+                    NzButton(
+                        text = GenresCopy.TREE_NEW,
+                        onClick = { model.openTreeSheet(GenresModel.TreeSheet.Create) },
+                        kind = NzButtonKind.Secondary,
+                        glyph = NzGlyph.Plus,
+                        enabled = tree.data != null && !state.busy,
+                    )
+                },
+                second = NzSecondAct(
+                    GenresCopy.TREE_UNDO,
+                    NzGlyph.Undo,
+                    { model.treeUndo() },
                     enabled = tree.data?.canUndo == true && !state.busy,
-                )
-                NzButton(
-                    text = if (resetArmed) GenresCopy.TREE_RESET_CONFIRM else GenresCopy.TREE_RESET,
-                    onClick = {
-                        if (resetArmed) {
-                            resetArmed = false
-                            model.treeReset()
-                        } else {
-                            resetArmed = true
-                        }
-                    },
-                    kind = if (resetArmed) NzButtonKind.Danger else NzButtonKind.Ghost,
-                    enabled = tree.data?.defaultTree == false && !state.busy,
-                )
-            }
+                ),
+            )
             tree.data?.let { data ->
-                Text(
-                    text = "${data.nodes} ${GenresCopy.TREE_NODES} · ${data.edges} ${GenresCopy.TREE_EDGES}" +
-                        if (data.defaultTree) " · " + GenresCopy.TREE_DEFAULT else "",
-                    style = Sillon.type.labelSmall,
-                    color = Sillon.colors.dim,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                ) {
+                    Text(
+                        text = "${data.nodes} ${GenresCopy.TREE_NODES} · ${data.edges} ${GenresCopy.TREE_EDGES}" +
+                            if (data.defaultTree) " · " + GenresCopy.TREE_DEFAULT else "",
+                        style = Sillon.type.labelSmall,
+                        color = Sillon.colors.dim,
+                        modifier = Modifier.weight(1f),
+                    )
+                    // Only a tree that was changed can go back: no dead button.
+                    if (!data.defaultTree) {
+                        NzButton(
+                            text = if (resetArmed) GenresCopy.TREE_RESET_CONFIRM else GenresCopy.TREE_RESET,
+                            onClick = {
+                                if (resetArmed) {
+                                    resetArmed = false
+                                    model.treeReset()
+                                } else {
+                                    resetArmed = true
+                                }
+                            },
+                            kind = if (resetArmed) NzButtonKind.Danger else NzButtonKind.Ghost,
+                            enabled = !state.busy,
+                        )
+                    }
+                }
             }
         }
         TreeList(model = model, state = state)
@@ -1344,6 +1330,7 @@ internal fun GenreTagSheetPage(
                                 onClick = { model.sheetLabel(if (selected) null else tag.id) },
                                 selected = selected,
                                 glyph = if (selected) NzGlyph.Check else null,
+                                onSheet = true,
                             )
                         }
                     }
@@ -1452,7 +1439,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.bulkPick(model: Genre
                         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
                     ) {
                         shown.forEach { tag ->
-                            NzChip(text = tag.name, onClick = { model.chooseBulkTag(tag.name) })
+                            NzChip(text = tag.name, onClick = { model.chooseBulkTag(tag.name) }, onSheet = true)
                         }
                     }
                 }
@@ -1518,6 +1505,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.bulkReview(model: Gen
                     text = GenresCopy.BULK_ONLY_DISAGREE,
                     onClick = { model.setBulkOnlyDisagree(!state.bulkOnlyDisagree) },
                     selected = state.bulkOnlyDisagree,
+                    onSheet = true,
                 )
             }
         }
@@ -1547,7 +1535,7 @@ private fun BulkRow(row: uniffi.nz_ffi.GenreBulkRow, ticked: Boolean, onToggle: 
             .fillMaxWidth()
             .sizeIn(minHeight = 48.dp)
             // A title already wearing the genre is not a choice: ticked, still.
-            .then(if (row.same) Modifier else Modifier.clickable(role = Role.Checkbox, onClick = onToggle))
+            .then(if (row.same) Modifier else Modifier.toggleable(value = ticked, role = Role.Checkbox, onValueChange = { onToggle() }))
             .padding(vertical = NzSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),

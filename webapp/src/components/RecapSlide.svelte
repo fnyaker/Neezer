@@ -25,6 +25,7 @@
 
   export let payload;
   export let index = 0;
+  export let otherYears = true;
 
   const dispatch = createEventDispatcher();
 
@@ -263,9 +264,11 @@
             <button class="btn btn-ghost action" on:click|stopPropagation={() => dispatch("restart")}>
               Revoir mon récap
             </button>
-            <button class="btn btn-ghost action" on:click|stopPropagation={() => dispatch("changeyear")}>
-              Changer d'année
-            </button>
+            {#if otherYears}
+              <button class="btn btn-ghost action" on:click|stopPropagation={() => dispatch("changeyear")}>
+                Changer d'année
+              </button>
+            {/if}
           </div>
         </div>
       {/if}
@@ -350,6 +353,9 @@
     color: var(--dim);
     font-size: 13.5px;
     line-height: 1.4;
+  }
+  .period::first-letter {
+    text-transform: uppercase;
   }
   .strong {
     font-weight: 600;

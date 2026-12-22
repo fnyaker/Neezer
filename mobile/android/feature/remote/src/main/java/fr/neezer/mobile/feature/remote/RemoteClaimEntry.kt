@@ -133,7 +133,7 @@ private fun ClaimCard(
             ClaimPhase.Busy -> {
                 Text("Trop de tentatives", style = Sillon.type.title, color = colors.tx)
                 Text(
-                    "Réessayez dans un instant.",
+                    "Réessaie dans un instant.",
                     style = Sillon.type.body,
                     color = colors.dim,
                     textAlign = TextAlign.Center,
@@ -159,7 +159,7 @@ private fun ClaimCard(
 
             ClaimPhase.Connected -> {
                 Text(
-                    "Vous pilotez le lecteur de ${owner ?: "…"}",
+                    "Tu pilotes le lecteur de ${owner ?: "…"}",
                     style = Sillon.type.title,
                     color = colors.tx,
                     textAlign = TextAlign.Center,

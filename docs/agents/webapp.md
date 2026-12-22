@@ -1411,6 +1411,15 @@ start again from the careful default.
   `bottom` (or `top`) ahead; it counts only once the card is absolute.
 - **`counted(n, "titre")`** (`format.js`) for a count and its noun, never « titre(s) »; **`span(sec)`** for how long
   a LIST lasts (« 1 h 05 », « 286 h »); a track keeps `duration`. Native: `nzCount`, `nzSpan` (`Words.kt`).
+- **« À suivre · 24 titres · 1 h 35 »** (`QueueHead`, `lib/queuelength.js`): the sum of what FOLLOWS. The length is a
+  second flex item that wraps out of the one-line box: where it does not fit it goes whole, never cut (215 px of text
+  in 231 at 3 999 titles). A bench reads the number before « titre », never every digit of the line.
+- **A heading stays on one line** (home « Nouveautés 60 209 titres », web and native): what is NEW stands by the title,
+  the total after it and only where it fits whole (`.oneline`; `FlowRow(maxLines = 1)`). At 390 px the pill used to
+  wrap alone under the title (heading 55 px high, 29 now; `test/align`).
+- **A choice of one is not a choice**: the Récap's lone year chip and « Changer d'année » are drawn only when
+  another year exists, as « Sans dossier » is. A row with nothing to say (« Style — ») is left out.
+- The sleep menu says the hour each choice stops at (`aria-hidden`: the button's name stays « 5 minutes »).
 - The tab's title says what plays (`lib/pagetitle.js`, « Neezer » on a pause); the wheel over the volume is 5 % a
   notch (`lib/wheelvolume.js`); « Sans dossier » is a heading only beside a folder.
 

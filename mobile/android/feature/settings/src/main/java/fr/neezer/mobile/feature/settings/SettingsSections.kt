@@ -41,7 +41,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import fr.neezer.mobile.designsystem.CoverImage
 import androidx.compose.ui.text.style.TextOverflow
@@ -337,7 +336,7 @@ private fun AccentPicker(model: SettingsModel, settings: uniffi.nz_ffi.SettingsD
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(46.dp)
+                    .heightIn(min = 46.dp)
                     .background(colors.s1, RoundedCornerShape(NzRadius.pill))
                     .border(
                         if (bad) 2.dp else 1.dp,

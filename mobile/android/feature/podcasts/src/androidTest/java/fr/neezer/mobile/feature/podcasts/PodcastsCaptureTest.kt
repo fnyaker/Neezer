@@ -130,14 +130,14 @@ class PodcastsCaptureTest {
 
     @Test
     fun the_show_page_renders_on_the_device() {
-        capture("podcast-encre.png", NzThemeKind.Encre) { ShowScreen(deviceState(), actions(), true, null, false, 0.0) }
+        capture("podcast-encre.png", NzThemeKind.Encre) { ShowScreen(deviceState(), actions(), true, null, false, { 0.0 }) }
         rule.onNodeWithTag("capture").assertExists()
     }
 
     @Test
     fun the_show_page_renders_in_papier_at_200_percent() {
         capture("podcast-papier-200.png", NzThemeKind.Papier, fontScale = 2f) {
-            ShowScreen(deviceState(), actions(), true, null, false, 0.0)
+            ShowScreen(deviceState(), actions(), true, null, false, { 0.0 })
         }
         rule.onNodeWithTag("capture").assertExists()
     }

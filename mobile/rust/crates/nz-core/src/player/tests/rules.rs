@@ -2527,7 +2527,7 @@ fn hits_of(bench: &Bench, from: usize, method: &str, target: &str) -> Vec<Record
 /// metadata read failed, no `X-NS-Error`) is a moment by the policy — 2, 5,
 /// 10 s of retries — but the server KNOWS the title is gone: one
 /// `GET /api/track/a/probe`, `available: false`, and the row ends before the
-/// first retry is due, « Titre indisponible — vous pouvez le remplacer ».
+/// first retry is due, « Titre indisponible — tu peux le remplacer ».
 #[test]
 fn a_dead_title_is_probed_once_and_passed_with_the_webs_sentence() {
     let dir = TempDir::new("probe-dead");

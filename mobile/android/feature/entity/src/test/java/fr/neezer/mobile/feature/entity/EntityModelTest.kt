@@ -337,6 +337,28 @@ class EntityModelTest {
 
     // -- the artist page -------------------------------------------------------
 
+    /** N4: « Retour » finds the page and its tab as they were left, and asks nothing. */
+    @Test
+    fun aPageOpenedAgainAsksNothing() {
+        val h = ArtistHarness()
+        h.model.open(h.id, ArtistTab.Overview)
+        h.model.selectTab(ArtistTab.Tracks)
+        val asked = listOf(h.service.freshCalls, h.service.discographyCalls, h.service.trackCalls)
+        h.model.open(h.id, ArtistTab.Tracks)
+        assertEquals(asked, listOf(h.service.freshCalls, h.service.discographyCalls, h.service.trackCalls))
+        assertEquals(ArtistTab.Tracks, h.model.state.value.tab)
+        assertEquals(2, h.model.state.value.trackSource?.len())
+    }
+
+    /** A page rebuilt far back in the stack lands on the tab it was left on. */
+    @Test
+    fun aPageRebuiltLandsOnItsTab() {
+        val h = ArtistHarness()
+        h.model.open(h.id, ArtistTab.Credits)
+        assertEquals(ArtistTab.Credits, h.model.state.value.tab)
+        assertNotNull(h.model.state.value.creditsPage)
+    }
+
     @Test
     fun aWarmArtistPaintsTheCopyThenTheAnswerAndAsksEachPartOnce() {
         val harness = ArtistHarness(

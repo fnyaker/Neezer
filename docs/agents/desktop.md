@@ -3928,3 +3928,10 @@ Each coding worker receives this text with `<LOT>` replaced by the lot's id and 
 - **L'écran Visualiseur** n'a pas de « Aucune » (`Mode::SCENES`, comme `SCREEN_MODES` du web). Il montre les barres sans réécrire le réglage.
 - **Boucles d'animation** de `bars.rs` et `scope.rs` : une boucle se termine dès que `animating()` est faux, et elle efface `pacer_for` pour que le rendu suivant en relance une (`pacer_continues`).
   - Avant, elle tournait jusqu'à ce que la vue soit détruite, à 30–60 images par seconde pendant la pause, mode éco compris.
+
+## « Je n'aime pas » (2026-12-22)
+
+- Every like or dislike goes through `app/src/dislikes.rs` (`AppState::dislike_artist`,
+  `toggle_title_dislike`, `retire_dislike`): optimistic mark, queue, order of the taps, « Annuler ».
+  A screen never calls `api.dislike*` itself: four of them did, and said « écarté » when it was refused.
+- What floats over a list is `.occlude()`d: « Annuler » in a toast also played the row under it.

@@ -137,6 +137,26 @@ class PlaylistModelTest {
         assertEquals(listOf("cached", "playlist", "recommendations"), harness.service.calls)
     }
 
+    /** What was changed during a refresh that fails stays: the core's copy has it. */
+    @Test
+    fun a_failed_refresh_keeps_what_was_changed_meanwhile() = runTest {
+        val harness = harness()
+        val before = PlaylistFixtures.page()
+        harness.service.cachedPage = before
+        harness.service.failure = RuntimeException("hors ligne")
+        val read = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.service.readGate = read
+        val model = harness.model
+        model.start("pl-1")
+        runCurrent()
+        assertEquals(before.meta.title, model.state.value.page?.meta?.title)
+        harness.service.cachedPage = before.copy(meta = before.meta.copy(title = "Renommée"))
+        read.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(model.state.value.stale)
+        assertEquals("Renommée", model.state.value.page?.meta?.title)
+    }
+
     /** With nothing kept and a dead link: the cause, never a spinner. */
     @Test
     fun a_failed_read_names_its_cause_and_retries() = runTest {
@@ -562,7 +582,7 @@ class PlaylistModelTest {
         assertTrue(sheet.denied)
         assertFalse(sheet.canManage)
         assertEquals(
-            "Vous n'avez plus le droit de modifier cette playlist.",
+            "Tu n'as plus le droit de modifier cette playlist.",
             sheet.error,
         )
     }
@@ -917,13 +937,13 @@ class PlaylistModelTest {
         gate.complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(Triple("pl-1", true, "Playlist de 4 000 titres")), harness.service.favorites)
-        assertEquals(listOf("Ajouté à vos favoris"), harness.toasts)
+        assertEquals(listOf("Ajouté à tes favoris"), harness.toasts)
         assertEquals(true, model.state.value.page?.meta?.isFavorite)
 
         model.toggleFavorite()
         advanceUntilIdle()
         assertEquals(Triple("pl-1", false, "Playlist de 4 000 titres"), harness.service.favorites.last())
-        assertEquals("Retiré de vos favoris", harness.toasts.last())
+        assertEquals("Retiré de tes favoris", harness.toasts.last())
     }
 
     /**
@@ -944,7 +964,7 @@ class PlaylistModelTest {
         model.toggleFavorite()
         advanceUntilIdle()
         assertEquals(true, lit())
-        assertEquals(listOf("Ajout à vos favoris en cours…"), harness.toasts)
+        assertEquals(listOf("Ajout à tes favoris en cours…"), harness.toasts)
         model.heartDrawn("another", false)
         assertEquals(true, lit())
         model.heartDrawn("pl-1", false)

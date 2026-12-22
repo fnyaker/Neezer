@@ -312,7 +312,7 @@ impl Screen {
         if !self.state.read(cx).online {
             self.queue.push((id.clone(), liked));
             self.status = Some(SharedString::from(
-                "Hors ligne : vos choix seront enregistrés au retour du réseau.",
+                "Hors ligne : tes choix seront enregistrés au retour du réseau.",
             ));
             cx.notify();
             return;
@@ -381,14 +381,14 @@ impl Screen {
         }
         if !self.queue.is_empty() || !self.pending.is_empty() || self.flushing {
             self.status = Some(SharedString::from(
-                "Vos derniers choix sont en cours d'enregistrement : un instant.",
+                "Tes derniers choix sont en cours d'enregistrement : un instant.",
             ));
             cx.notify();
             return;
         }
         if self.liked_total == 0 {
             self.status = Some(SharedString::from(
-                "Choisissez au moins un artiste, ou passez cette étape.",
+                "Choisis au moins un artiste, ou passe cette étape.",
             ));
             cx.notify();
             return;
@@ -473,8 +473,8 @@ impl Screen {
         let value = self.secret_of(provider, cx);
         if value.is_empty() {
             self.action_error = Some(SharedString::from(match provider {
-                "deezer" => "Collez votre ARL Deezer.",
-                _ => "Collez les en-têtes d'une session YouTube Music.",
+                "deezer" => "Colle ton ARL Deezer.",
+                _ => "Colle les en-têtes d'une session YouTube Music.",
             }));
             cx.notify();
             return;
@@ -511,7 +511,7 @@ impl Screen {
             .map(|field| field.read(cx).value().trim().to_owned())
             .unwrap_or_default();
         if url.is_empty() {
-            self.action_error = Some(SharedString::from("Collez le lien d'une playlist."));
+            self.action_error = Some(SharedString::from("Colle le lien d'une playlist."));
             cx.notify();
             return;
         }
@@ -539,7 +539,7 @@ impl Screen {
         }
         if !self.state.read(cx).online {
             self.status = Some(SharedString::from(
-                "Hors ligne : terminez quand la connexion revient.",
+                "Hors ligne : termine quand la connexion revient.",
             ));
             cx.notify();
             return;
@@ -666,7 +666,7 @@ impl Screen {
                         self.liked_total = self.liked_total.saturating_add(1);
                     }
                     self.action_error = Some(SharedString::from(format!(
-                        "Votre choix n'a pas été enregistré : {}",
+                        "Ton choix n'a pas été enregistré : {}",
                         card::cause(&error)
                     )));
                 }
@@ -714,7 +714,7 @@ impl Screen {
                 match *answer {
                     Ok(_) => {
                         self.notice = Some(SharedString::from(
-                            "Compte relié. L'import de vos favoris a démarré sur le serveur.",
+                            "Compte relié. L'import de tes favoris a démarré sur le serveur.",
                         ));
                         self.load_options(cx);
                         self.schedule_options_poll(cx);
@@ -749,7 +749,7 @@ impl Screen {
                 Err(error) => {
                     if matches!(error, ApiError::Http { status: 404, .. }) {
                         self.job_error =
-                            Some(SharedString::from("L'analyse a expiré : relancez-la."));
+                            Some(SharedString::from("L'analyse a expiré : relance-la."));
                         self.job = None;
                     } else {
                         self.job_error = Some(card::cause(&error));
@@ -838,7 +838,7 @@ pub fn job_progress(job: &serde_json::Value) -> (String, Option<u32>) {
             let pct = (total > 0).then(|| (100 * done / total).min(100));
             (label, pct)
         }
-        Some("saving") => ("Ajout à votre bibliothèque…".to_owned(), None),
+        Some("saving") => ("Ajout à ta bibliothèque…".to_owned(), None),
         Some("saved") => (
             format!(
                 "Ajouté : {} titre{}.",
@@ -890,7 +890,7 @@ pub fn provider_state(provider: &OnboardingProvider) -> (&'static str, &'static 
     } else {
         match provider.reason.as_deref() {
             Some("deezer_disabled") => ("Désactivé sur ce serveur.", "error"),
-            Some("denied") => ("Votre compte n'a pas accès à ce service.", "error"),
+            Some("denied") => ("Ton compte n'a pas accès à ce service.", "error"),
             _ => ("Indisponible sur ce serveur.", "error"),
         }
     }
@@ -899,14 +899,12 @@ pub fn provider_state(provider: &OnboardingProvider) -> (&'static str, &'static 
 /// The server's own messages for a link failure (`lib/onboarding.js#linkFailure`).
 pub fn link_failure(error: &ApiError) -> String {
     match error {
-        ApiError::Offline => {
-            "Vous êtes hors ligne : la liaison attend le retour du réseau.".to_owned()
-        }
+        ApiError::Offline => "Tu es hors ligne : la liaison attend le retour du réseau.".to_owned(),
         ApiError::Http { status: 429, .. } => {
-            "Trop de tentatives. Réessayez dans quelques minutes.".to_owned()
+            "Trop de tentatives. Réessaie dans quelques minutes.".to_owned()
         }
         ApiError::Http { status: 503, .. } => {
-            "Le fournisseur ne répond pas. Réessayez dans un instant.".to_owned()
+            "Le fournisseur ne répond pas. Réessaie dans un instant.".to_owned()
         }
         other => format!("La liaison a échoué : {}", other.cause_fr()),
     }
@@ -915,11 +913,9 @@ pub fn link_failure(error: &ApiError) -> String {
 /// The same for an import (`importFailure`).
 pub fn import_failure(error: &ApiError) -> String {
     match error {
-        ApiError::Offline => {
-            "Vous êtes hors ligne : l'import attend le retour du réseau.".to_owned()
-        }
+        ApiError::Offline => "Tu es hors ligne : l'import attend le retour du réseau.".to_owned(),
         ApiError::Http { status: 429, .. } => {
-            "Un import est déjà en cours. Attendez qu'il finisse.".to_owned()
+            "Un import est déjà en cours. Attends qu'il finisse.".to_owned()
         }
         other => format!("L'import n'a pas pu démarrer : {}", other.cause_fr()),
     }
@@ -933,8 +929,8 @@ pub fn artist_count_label(count: u32) -> String {
 /// What to do next, in the SPA's words (`progressHint`).
 pub fn progress_hint(count: u32) -> &'static str {
     match count {
-        0 => "Choisissez-en au moins un. Trois à cinq nous donnent un bon départ.",
-        1..=2 => "Encore quelques-uns et le Flow saura quoi vous proposer.",
+        0 => "Choisis-en au moins un. Trois à cinq nous donnent un bon départ.",
+        1..=2 => "Encore quelques-uns et le Flow saura quoi te proposer.",
         _ => "C'est un bon départ.",
     }
 }
@@ -948,7 +944,7 @@ pub fn youtube_state(youtube: &OnboardingYouTube) -> (&'static str, &'static str
         return ("YouTube Music est désactivé sur ce serveur.", "error");
     }
     if youtube.denied {
-        return ("Votre compte n'a pas accès à ce service.", "error");
+        return ("Ton compte n'a pas accès à ce service.", "error");
     }
     ("Disponible.", "idle")
 }
@@ -1088,7 +1084,7 @@ impl Render for Screen {
                     .child(if self.step == Step::Account {
                         "Hors ligne : les liaisons et les imports attendent le retour du réseau."
                     } else {
-                        "Hors ligne : vos choix seront enregistrés au retour du réseau."
+                        "Hors ligne : tes choix seront enregistrés au retour du réseau."
                     }),
             );
         }
@@ -1185,16 +1181,14 @@ impl Screen {
                     div()
                         .text_size(rems(1.5))
                         .font_weight(FontWeight::BOLD)
-                        .child("Quels artistes écoutez-vous ?"),
+                        .child("Quels artistes écoutes-tu ?"),
                 )
                 .child(
                     div()
                         .max_w(rems(46.))
                         .text_size(rems(0.8125))
                         .text_color(theme::secondary(cx))
-                        .child(
-                            "Choisissez-en au moins un. Trois à cinq nous donnent un bon départ.",
-                        ),
+                        .child("Choisis-en au moins un. Trois à cinq nous donnent un bon départ."),
                 ),
         );
 
@@ -1242,7 +1236,7 @@ impl Screen {
             return page.child(card::failed(
                 "Impossible de charger cette étape",
                 format!(
-                    "{} — votre compte est créé : rien n'est perdu.",
+                    "{} — ton compte est créé : rien n'est perdu.",
                     card::cause(error)
                 ),
                 cx,
@@ -1266,7 +1260,7 @@ impl Screen {
             return page.child(card::failed(
                 "Impossible de charger les artistes",
                 format!(
-                    "{} — vous pourrez réessayer sans perdre votre compte.",
+                    "{} — tu pourras réessayer sans perdre ton compte.",
                     card::cause(error)
                 ),
                 cx,
@@ -1290,9 +1284,9 @@ impl Screen {
                     "Aucun artiste n'est disponible pour l'instant"
                 },
                 if self.found.is_some() {
-                    "Essayez un autre nom, ou effacez la recherche pour revoir la sélection."
+                    "Essaie un autre nom, ou efface la recherche pour revoir la sélection."
                 } else {
-                    "Le serveur n'a pas pu construire de sélection : vous pouvez passer cette \
+                    "Le serveur n'a pas pu construire de sélection : tu peux passer cette \
                      étape et suivre des artistes plus tard."
                 },
                 cx,
@@ -1450,7 +1444,7 @@ impl Screen {
                     div()
                         .text_size(rems(1.5))
                         .font_weight(FontWeight::BOLD)
-                        .child("Reliez ce que vous écoutez ailleurs"),
+                        .child("Relie ce que tu écoutes ailleurs"),
                 )
                 .child(
                     div()
@@ -1458,7 +1452,7 @@ impl Screen {
                         .text_size(rems(0.8125))
                         .text_color(theme::secondary(cx))
                         .child(
-                            "Chaque option est facultative. Rien n'est publié ni modifié sur vos \
+                            "Chaque option est facultative. Rien n'est publié ni modifié sur tes \
                              comptes.",
                         ),
                 ),
@@ -1487,7 +1481,7 @@ impl Screen {
         let deezer = self.provider_card(
             "deezer",
             "Deezer",
-            "Collez votre ARL : il part au serveur et n'est pas conservé ici.",
+            "Colle ton ARL : il part au serveur et n'est pas conservé ici.",
             dz_text,
             dz_tone,
             options.deezer.available && !options.deezer.linked,
@@ -1525,7 +1519,7 @@ impl Screen {
         let mut youtube = self.provider_card(
             "youtube",
             "YouTube Music",
-            "Collez les en-têtes d'une session YouTube Music (la valeur de son cookie).",
+            "Colle les en-têtes d'une session YouTube Music (la valeur de son cookie).",
             &yt_text,
             yt_tone,
             options.youtube.available && !options.youtube.linked,
@@ -1677,7 +1671,7 @@ impl Screen {
             }
             if failed && self.job_error.is_none() {
                 self.job_error = Some(SharedString::from(
-                    "L'import a échoué : vérifiez le lien, ou réessaie plus tard.",
+                    "L'import a échoué : vérifie le lien, ou réessaie plus tard.",
                 ));
             }
             imports = imports.child(panel);
@@ -1700,7 +1694,7 @@ impl Screen {
                     div()
                         .text_size(rems(0.75))
                         .text_color(theme::secondary(cx))
-                        .child("Vous pourrez relier tout cela plus tard, dans Réglages → Sources."),
+                        .child("Tu pourras relier tout cela plus tard, dans Réglages → Sources."),
                 )
                 .child(div().flex_1())
                 .child(

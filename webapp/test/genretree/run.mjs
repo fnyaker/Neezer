@@ -35,10 +35,13 @@ async function open(viewport, mobile) {
       main.scrollTo({ top: main.scrollHeight, behavior: "instant" });
       const end = Math.round(notice.top - box(document.querySelector(".route-host")).bottom);
       main.scrollTo({ top: 0, behavior: "instant" });
-      return { tabs: tabs.map((t) => t.textContent.trim()), end };
+      // Nothing plays: no empty room where the player would be.
+      const gap = Math.round(box(document.querySelector(".mobilenav")).top - notice.bottom);
+      return { gap, tabs: tabs.map((t) => t.textContent.trim()), end };
     });
     check(under.tabs.length === 0, `${viewport.width}px: the notice covers no tab (${under.tabs})`);
     check(under.end >= 0, `${viewport.width}px: the page's end scrolls clear of the notice (${under.end}px)`);
+    check(under.gap > 0 && under.gap <= 24, `${viewport.width}px: the notice stands on the tab bar while nothing plays (${under.gap}px)`);
   }
   await page.getByRole("button", { name: "Arbre" }).click();
   await page.waitForSelector(".tree .row", { timeout: 20000 });

@@ -58,7 +58,7 @@ class EpisodeMenuTest {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
-                    ShowScreen(state, actions, isAdmin = false, currentKey = null, playing = false, positionS = 0.0)
+                    ShowScreen(state, actions, isAdmin = false, currentKey = null, playing = false, position = { 0.0 })
                 }
             }
         }

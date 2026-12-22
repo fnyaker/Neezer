@@ -393,3 +393,9 @@ test("les échecs de liaison et d'import gardent la cause du serveur", () => {
   assert.equal(O.saveFailure({ body: { error: "Aucun titre à enregistrer" } }), "Aucun titre à enregistrer");
   assert.equal(O.saveFailure({ status: 400 }), "Aucun titre de cet import n'est disponible.");
 });
+
+test("an answer older than a tap changes neither its heart nor the others", () => {
+  const items = [{ id: "a", liked: true }, { id: "b", liked: false }, { id: "c", liked: true }];
+  assert.deepEqual([...O.likedAfter(new Set(["b"]), items, (id) => id === "a")], ["b", "c"]);
+  assert.deepEqual([...O.likedAfter(new Set(), null)], []);
+});

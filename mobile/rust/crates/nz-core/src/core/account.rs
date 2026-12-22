@@ -147,6 +147,7 @@ impl Core {
     /// The memory first, then the disk: a save on its way would land behind the
     /// purge.
     pub(super) fn account_leaves(&self, how: Left) {
+        crate::playlist::forget_pages(self);
         for sink in self.account_sinks() {
             sink.account_left(how);
         }

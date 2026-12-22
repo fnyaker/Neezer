@@ -127,12 +127,14 @@ internal fun NzPopupList(
     }
 }
 
-/** One row of a popup list: a label, an optional hint, a check when chosen. */
+/** One row of a popup list: a label, an optional hint, an end note, a check when chosen. */
 @Composable
 internal fun MenuRow(
     label: String,
     hint: String? = null,
     selected: Boolean = false,
+    /** What stands at the row's end, in the mono face: the hour a timer stops at. */
+    end: String? = null,
     onClick: () -> Unit,
 ) {
     val colors = Sillon.colors
@@ -157,9 +159,18 @@ internal fun MenuRow(
                 Text(text = hint, style = Sillon.type.mono, color = colors.dim, maxLines = 1)
             }
         }
+        if (end != null) Text(text = end, style = Sillon.type.mono, color = colors.dim, maxLines = 1)
         if (selected) Icon(glyph = NzGlyph.Check, size = 16.dp, tint = colors.acText, contentDescription = null)
     }
 }
+
+/** The hour a sleep timer of [minutes] set at [nowMillis] stops at: « 23:45 ». */
+internal fun stopsAt(
+    minutes: Int,
+    nowMillis: Long,
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+): String = java.time.Instant.ofEpochMilli(nowMillis + minutes * 60_000L).atZone(zone)
+    .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.FRANCE))
 
 /** The moon: its menu sets a deadline, ends with the track, or cancels one. */
 @Composable
@@ -209,13 +220,14 @@ internal fun SleepButton(sleep: SleepState?, model: NowPlayingModel) {
                     open = false
                 }
             }
+            // Read when the menu opens, as `SleepButton.svelte` does.
+            val openedAt = remember(open) { System.currentTimeMillis() }
             for (minutes in SLEEP_CHOICES) {
                 // `sleep.minutes` is the time LEFT, not the choice: no minute row can be
                 // told from it, so none is ticked (only « À la fin du titre » is).
-                val chosen = false
                 MenuRow(
                     label = minutesName(minutes.toUInt()),
-                    selected = chosen,
+                    end = stopsAt(minutes, openedAt),
                 ) {
                     model.setSleep(SleepTimer.Minutes(minutes.toUInt()))
                     open = false

@@ -19,6 +19,7 @@ import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.NzBackHandler
+import fr.neezer.mobile.designsystem.NzPlayingRow
 import fr.neezer.mobile.feature.playlist.AndroidSharer
 import fr.neezer.mobile.feature.playlist.ExportActions
 import fr.neezer.mobile.feature.playlist.ExportModel
@@ -151,9 +152,9 @@ fun LibraryEntry(
         )
     }
 
-    // The history leaf reads its own page the first time it opens (and only then).
-    LaunchedEffect(state.leaf) {
-        if (state.leaf == LibraryLeaf.History) historyModel.load()
+    // The history leaf reads what was heard since it was last on screen.
+    LaunchedEffect(visible, world, state.leaf) {
+        if (visible && world == LibraryWorld.Music && state.leaf == LibraryLeaf.History) historyModel.visit()
     }
 
     // Une playlist créée s'ouvre (le SPA : `push("/playlist/" + r.id)`).
@@ -208,10 +209,7 @@ fun LibraryEntry(
         exportActions = exportActions,
         archive = archive.job,
         actions = LibraryActions(
-            selectLeaf = { next ->
-                model.selectLeaf(next)
-                if (next == LibraryLeaf.History) historyModel.load()
-            },
+            selectLeaf = model::selectLeaf,
             retry = model::retry,
             filterFavorites = model::filterFavorites,
             sortFavorites = model::sortFavorites,
@@ -322,7 +320,7 @@ fun HistoryEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
         return
     }
 
-    LaunchedEffect(model) { model.load() }
+    LaunchedEffect(model) { model.visit() }
     val state by model.state.collectAsState()
     HistoryScreen(
         state = state,
@@ -343,3 +341,5 @@ fun HistoryEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
 
 /** A closed export sheet, for a process whose core could not be built. */
 private val NoExport = kotlinx.coroutines.flow.MutableStateFlow<ExportUi?>(null)
+
+private fun HistoryModel.visit() = visit(NzPlayingRow.heard, playing = NzPlayingRow.key != null)

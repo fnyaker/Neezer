@@ -170,7 +170,7 @@ impl PauseReason {
     pub fn explain_fr(self) -> &'static str {
         match self {
             PauseReason::Battery => {
-                "La transcription reprend au secteur. Désactivez « Seulement sur secteur » \
+                "La transcription reprend au secteur. Désactive « Seulement sur secteur » \
                  pour la laisser tourner sur batterie."
             }
             PauseReason::Audio => {
@@ -178,7 +178,7 @@ impl PauseReason {
                  se joue passe toujours avant le texte."
             }
             PauseReason::Frame => {
-                "La transcription reprend trois secondes après la dernière saccade. Réglez \
+                "La transcription reprend trois secondes après la dernière saccade. Règle \
                  la priorité sur « Basse » pour l’ignorer."
             }
         }
@@ -665,13 +665,13 @@ pub fn download_failure_fr(name: &str, error: &ApiError) -> String {
     match error {
         ApiError::Http { status, .. } if matches!(*status, 404 | 410) => format!(
             "Le serveur des modèles ne trouve plus {name} (HTTP {status}) : le fichier a été \
-             renommé ou retiré de {}. Rien n’a été installé. Réessayez plus tard : une mise à \
-             jour de l’application corrigera le lien, ou choisissez un autre modèle.",
+             renommé ou retiré de {}. Rien n’a été installé. Réessaie plus tard : une mise à \
+             jour de l’application corrigera le lien, ou choisis un autre modèle.",
             download_host(name)
         ),
         ApiError::Offline => format!(
             "Le serveur des modèles ({}) est injoignable : {name} n’a pas été téléchargé. \
-             Vérifiez la connexion, puis « Réessayer » — votre serveur Neezer n’est pas en cause.",
+             Vérifie la connexion, puis « Réessayer » — ton serveur Neezer n’est pas en cause.",
             download_host(name)
         ),
         other => format!(
@@ -731,13 +731,13 @@ impl ModelCheck {
             ModelCheck::Pinned => None,
             ModelCheck::WrongSize { got, want } => Some(format!(
                 "Téléchargement incomplet : {} reçus sur {} attendus pour {name}. Le fichier \
-                 a été supprimé ; relancez le téléchargement.",
+                 a été supprimé ; relance le téléchargement.",
                 bytes_label(*got),
                 bytes_label(*want)
             )),
             ModelCheck::WrongDigest => Some(format!(
                 "Le SHA-256 de {name} ne correspond pas à celui épinglé dans l’application. \
-                 Le fichier a été supprimé ; réessayez depuis un autre réseau."
+                 Le fichier a été supprimé ; réessaie depuis un autre réseau."
             )),
             ModelCheck::NotAModel(message) => Some(format!(
                 "{name} n’est pas un modèle whisper.cpp valide : {message}."
@@ -1317,8 +1317,8 @@ impl Service {
                     episode: episode.to_owned(),
                     code: "model_missing".to_owned(),
                     message: format!(
-                        "Aucun modèle installé dans {}. Ouvrez Réglages → Transcription locale et \
-                         téléchargez-en un : le plus petit suffit pour essayer.",
+                        "Aucun modèle installé dans {}. Ouvre Réglages → Transcription locale et \
+                         télécharges-en un : le plus petit suffit pour essayer.",
                         dir.display()
                     ),
                 });
@@ -1671,7 +1671,7 @@ impl Service {
             return;
         }
         let Some(api) = self.shared.api.lock().ok().and_then(|api| api.clone()) else {
-            self.note("Connectez-vous pour télécharger un modèle.");
+            self.note("Connecte-toi pour télécharger un modèle.");
             return;
         };
         let dir = models::default_dir();
@@ -1786,7 +1786,7 @@ impl Service {
             name.trim().to_owned()
         };
         let Some(api) = self.shared.api.lock().ok().and_then(|api| api.clone()) else {
-            self.note("Connectez-vous pour enrôler cet ordinateur.");
+            self.note("Connecte-toi pour enrôler cet ordinateur.");
             return;
         };
         self.shared.publish(|snapshot| snapshot.worker.busy = true);
@@ -1843,7 +1843,7 @@ impl Service {
                         snapshot.note = Some(match &written {
                             Ok(()) => format!(
                                 "Cet ordinateur est enrôlé. Le jeton est dans {} (lisible par \
-                                 vous seul) ; il n’est plus affiché.",
+                                 toi seul) ; il n’est plus affiché.",
                                 path.display()
                             ),
                             Err(cause) => format!(
@@ -1879,7 +1879,7 @@ impl Service {
     /// readable on the disk.
     pub fn revoke(&self) {
         let Some(api) = self.shared.api.lock().ok().and_then(|api| api.clone()) else {
-            self.note("Connectez-vous pour révoquer cet ordinateur.");
+            self.note("Connecte-toi pour révoquer cet ordinateur.");
             return;
         };
         let Some(runtime) = self.shared.runtime.lock().ok().and_then(|rt| rt.clone()) else {
@@ -2043,13 +2043,13 @@ impl Service {
         if self.snapshot().job.is_some() {
             self.note(
                 "Une transcription locale tourne déjà : elle utilise le même moteur. \
-                 Attendez la fin ou arrêtez-la.",
+                 Attends la fin ou arrête-la.",
             );
             return;
         }
         let settings = self.shared.lock().settings.clone();
         let Some(model) = settings.model_path() else {
-            self.note("Téléchargez un modèle avant de faire tourner la file du serveur ici.");
+            self.note("Télécharge un modèle avant de faire tourner la file du serveur ici.");
             return;
         };
         let Some(server) = self.shared.server.lock().ok().and_then(|s| s.clone()) else {
@@ -2393,7 +2393,7 @@ fn run_probe(program: &Path, cpu: bool) -> Engine {
         },
         Err(error) => Engine::Unavailable {
             message: format!(
-                "Le binaire neezer-transcribe est introuvable ({error}). Réinstallez \
+                "Le binaire neezer-transcribe est introuvable ({error}). Réinstalle \
                  l’application : il est livré avec elle."
             ),
         },
@@ -2526,9 +2526,7 @@ async fn stream_audio(
         .lock()
         .ok()
         .and_then(|api| api.clone())
-        .ok_or_else(|| {
-            "Connectez-vous pour transcrire cet épisode sur cet ordinateur.".to_owned()
-        })?;
+        .ok_or_else(|| "Connecte-toi pour transcrire cet épisode sur cet ordinateur.".to_owned())?;
     let progress_shared = shared.clone();
     let name = episode.to_owned();
     let progress = move |done: u64, total: Option<u64>| {
@@ -2954,7 +2952,7 @@ mod tests {
         assert!(offline.contains(models::TINY), "{offline}");
         assert!(offline.contains("injoignable"), "{offline}");
         assert!(
-            offline.contains("votre serveur Neezer n’est pas en cause"),
+            offline.contains("ton serveur Neezer n’est pas en cause"),
             "{offline}"
         );
 

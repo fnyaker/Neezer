@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(DIVERSITY_STEPS[0].1, 0.);
         assert_eq!(DIVERSITY_STEPS[5].1, 1.);
         assert_eq!(name(0.4), "Voisin");
-        assert_eq!(hint(0.4), "Des artistes proches de vos favoris.");
+        assert_eq!(hint(0.4), "Les artistes proches de tes favoris.");
         // A value between two stops paints the nearest one, never nothing.
         for level in [0.0, 0.1, 0.35, 0.5, 0.79, 0.8, 1.0] {
             assert!(!name(level).is_empty());

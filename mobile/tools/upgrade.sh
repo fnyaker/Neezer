@@ -358,7 +358,8 @@ data_measure() {
 step "one title downloaded, before the upgrade"
 adb_dev shell am start -W -a android.intent.action.VIEW -d "neezer://album/$album_id" >/dev/null
 await_text "Télécharger" 30 || fail_screen "the album page did not paint its « Télécharger » action"
-tap_text "Télécharger" || fail_screen "the « Télécharger » action is not tappable"
+# A disc with its name since 2026-12-22, a worded button in the versions before.
+tap_desc "Télécharger l'album" || tap_text "Télécharger" || fail_screen "the « Télécharger » action is not tappable"
 # The button reads « 0 / 2 » while the set is queued: the queue itself is the
 # proof that the tap landed, and everything below names WHY it did not move.
 # A download that makes no progress is either a request the server never saw

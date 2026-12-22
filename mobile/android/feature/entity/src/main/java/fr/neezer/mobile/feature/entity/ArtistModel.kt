@@ -154,10 +154,20 @@ class ArtistModel(
                 _state.update { it.copy(screen = screen) }
                 if (screen is ScreenState.Ready) {
                     loadDiscography(id)
+                    // The tab was restored before the name it asks with was known.
+                    if (_state.value.tab == ArtistTab.Credits) loadCredits("")
                     if (screen.data.library) loadOnDeezer(id)
                 }
             }
         }
+    }
+
+    /** The page is on screen: read once, and again only if what is shown is a copy no answer confirmed. */
+    fun open(id: String, tab: ArtistTab) {
+        val shown = _state.value
+        if (shown.id != id || shown.data == null || shown.stale) load(id)
+        // A page rebuilt (« Retour » far back, a process that died) lands on its tab.
+        if (_state.value.tab != tab) selectTab(tab)
     }
 
     /** « Réessayer », from a failed page. */

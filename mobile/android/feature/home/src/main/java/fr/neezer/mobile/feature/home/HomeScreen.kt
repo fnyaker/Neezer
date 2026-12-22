@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -32,16 +32,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -49,6 +60,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -78,8 +90,10 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.TrackRowView
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzGrooveFor
+import fr.neezer.mobile.designsystem.nzSideScroll
 import fr.neezer.mobile.feature.trackactions.RowAdd
 import fr.neezer.mobile.feature.trackactions.RowHeart
 import java.util.Locale
@@ -164,6 +178,7 @@ fun HomeScreen(
     state: HomeModel.State,
     actions: HomeActions,
     modifier: Modifier = Modifier,
+    place: ResumePlace = ResumePlace(),
 ) {
     Column(
         modifier = modifier
@@ -232,7 +247,7 @@ fun HomeScreen(
                         val data = state.data
                         if (data != null) {
                             if (state.stale) StaleNote()
-                            ResumePanel(data, actions)
+                            ResumePanel(data, actions, place)
                             StylePicker(state, actions)
                             val releases = data.releases
                             if (releases != null && releases.tracks.isNotEmpty()) {
@@ -404,13 +419,25 @@ private fun HomeHero(state: HomeModel.State, actions: HomeActions) {
                 color = colors.onac,
             )
             EnergyNotches(hero?.energySteps.orEmpty(), state.notch, actions.notch, wide)
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                HeroFlowButton(state.starting, actions.launchFlow)
-                TuneChip(state, actions)
+            // The breadth's word whole beside the button, or its glyph alone:
+            // at 130 % the chip was « Équi… », at 200 % an empty outline.
+            val breadth = state.flow?.let { flowName(it) }
+                ?: state.data?.discovery?.name.orEmpty().ifEmpty { "Découverte" }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val measurer = rememberTextMeasurer()
+                val words = measurer.measure(HERO_FLOW, heroFlowStyle(), softWrap = false).size.width +
+                    measurer.measure(breadth, Sillon.type.label, softWrap = false).size.width
+                val around = 15.dp + NzSpacing.s + NzSpacing.xl * 2 + NzSpacing.s +
+                    13.dp + NzSpacing.xs + NzSpacing.m * 2 + 2.dp
+                val whole = with(LocalDensity.current) { words.toDp() } + around <= maxWidth
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HeroFlowButton(state.starting, actions.launchFlow, Modifier.weight(1f, fill = false))
+                    TuneChip(breadth, whole, open = state.tuneOpen, onClick = { actions.tune(!state.tuneOpen) })
+                }
             }
         }
     }
@@ -425,7 +452,12 @@ private fun EnergyNotches(
     wide: Boolean,
 ) {
     if (steps.isEmpty()) return
-    val columns = if (wide) steps.size else 3
+    // Large text: two words a line, whole, before three cut ones.
+    val columns = when {
+        LocalDensity.current.fontScale > 1.15f -> if (wide) 3 else 2
+        wide -> steps.size
+        else -> 3
+    }
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
         steps.chunked(columns).forEach { line ->
             Row(
@@ -478,20 +510,31 @@ private fun Notch(
         if (chosen) Icon(glyph = NzGlyph.Check, size = 13.dp, tint = colors.ac)
         Text(
             text = label,
-            style = Sillon.type.label,
+            // « Énergique » and its tick fill half the hero at 160 %: past that the
+            // word broke on its last letter.
+            style = Sillon.type.label.let { it.copy(fontSize = it.fontSize * (NOTCH_SCALE / LocalDensity.current.fontScale).coerceAtMost(1f)) },
             color = if (chosen) colors.ac else colors.onac,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
         )
     }
 }
 
+private const val NOTCH_SCALE = 1.6f
+private const val HERO_FLOW = "Lancer le Flow"
+
+/** `.flow`: 15 px, 700, in a 48 px pill. */
+@Composable
+private fun heroFlowStyle() = Sillon.type.label.copy(
+    fontSize = 15.sp,
+    fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
+)
+
 /** « Lancer le Flow », on the accent: an ink pill with the accent as its word. */
 @Composable
-private fun HeroFlowButton(starting: Boolean, onClick: () -> Unit) {
+private fun HeroFlowButton(starting: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = Sillon.colors
     Row(
-        Modifier
+        modifier
             .clip(RoundedCornerShape(NzRadius.pill))
             .background(colors.onac)
             .clickable(enabled = !starting, role = Role.Button, onClick = onClick)
@@ -507,12 +550,8 @@ private fun HeroFlowButton(starting: Boolean, onClick: () -> Unit) {
             tint = colors.ac,
         )
         Text(
-            text = if (starting) "Démarrage…" else "Lancer le Flow",
-            // `.flow`: 15 px, 700, in a 48 px pill.
-            style = Sillon.type.label.copy(
-                fontSize = 15.sp,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
-            ),
+            text = if (starting) "Démarrage…" else HERO_FLOW,
+            style = heroFlowStyle(),
             color = colors.ac,
         )
     }
@@ -520,25 +559,32 @@ private fun HeroFlowButton(starting: Boolean, onClick: () -> Unit) {
 
 /** The discovery chip: it names the breadth before being opened. */
 @Composable
-private fun TuneChip(state: HomeModel.State, actions: HomeActions) {
+private fun TuneChip(name: String, whole: Boolean, open: Boolean, onClick: () -> Unit) {
     val colors = Sillon.colors
     Row(
         Modifier
-            .sizeIn(minHeight = NzMinTouchTarget)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(NzRadius.chip))
             .border(1.dp, colors.onac, RoundedCornerShape(NzRadius.chip))
-            .clickable(role = Role.Button) { actions.tune(!state.tuneOpen) }
-            .padding(horizontal = NzSpacing.m),
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = "Découverte : $name"
+                stateDescription = if (open) "Ouvert" else "Fermé"
+            }
+            .padding(horizontal = if (whole) NzSpacing.m else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs, Alignment.CenterHorizontally),
     ) {
-        Icon(glyph = NzGlyph.Sliders, size = 13.dp, tint = colors.onac)
-        Text(
-            text = state.flow?.let { flowName(it) } ?: state.data?.discovery?.name.orEmpty().ifEmpty { "Découverte" },
-            style = Sillon.type.label,
-            color = colors.onac,
-            maxLines = 1,
-        )
+        Icon(glyph = NzGlyph.Sliders, size = if (whole) 13.dp else 18.dp, tint = colors.onac)
+        if (whole) {
+            Text(
+                text = name,
+                style = Sillon.type.label,
+                color = colors.onac,
+                maxLines = 1,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
     }
 }
 
@@ -549,11 +595,7 @@ private fun TunePanel(state: HomeModel.State, actions: HomeActions) {
     NzCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Text("Découverte", style = Sillon.type.titleSmall, color = colors.tx)
-            Text(
-                "Écart avec ce que tu écoutes déjà.",
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
+
             Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
                 // The same rule as the line under the chips (`discovery_step`): the last
                 // step at or under the level, so one chip is lit and it is the one the
@@ -582,10 +624,48 @@ private fun TunePanel(state: HomeModel.State, actions: HomeActions) {
 
 // -- « Reprendre » ------------------------------------------------------------
 
+/**
+ * Where « Reprendre » reads its playhead (`ResumeCard.svelte` reads
+ * `$player.currentTime`): [read] is asked while [live] and the title plays, and
+ * once at each [turn] of the player (another title, a pause).
+ */
+data class ResumePlace(
+    val live: Boolean = false,
+    val turn: Any? = null,
+    val read: () -> uniffi.nz_ffi.PositionInfo? = { null },
+)
+
+/**
+ * The playhead of [resume], in seconds: the card's own until the player answers,
+ * then its second. One in-memory read a second, and none while the page is
+ * hidden, the card scrolled away, the app in the background or the title paused.
+ */
 @Composable
-private fun ResumePanel(data: HomeData, actions: HomeActions) {
+private fun resumeSeconds(resume: uniffi.nz_ffi.ResumeCardData?, place: ResumePlace, seen: Boolean): State<Int> {
+    val seconds = remember(resume?.key, resume?.positionS) { mutableIntStateOf(resume?.positionS?.toInt() ?: 0) }
+    LaunchedEffect(seconds, place.live, place.turn, seen) {
+        if (resume == null || !place.live || !seen) return@LaunchedEffect
+        while (true) {
+            val now = place.read() ?: break
+            seconds.intValue = now.positionS.toInt()
+            if (!now.playing) break
+            fr.neezer.mobile.bridge.pollBeat(1_000)
+        }
+    }
+    return seconds
+}
+
+@Composable
+private fun ResumePanel(data: HomeData, actions: HomeActions, place: ResumePlace) {
     val colors = Sillon.colors
-    NzCard(Modifier.fillMaxWidth().testTag(HOME_RESUME_TAG)) {
+    var seen by remember { mutableStateOf(true) }
+    val seconds = resumeSeconds(data.resume, place, seen)
+    NzCard(
+        Modifier
+            .fillMaxWidth()
+            .testTag(HOME_RESUME_TAG)
+            .onGloballyPositioned { seen = it.boundsInWindow().height > 0f },
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Text("REPRENDRE", style = Sillon.type.labelMono, color = colors.dim)
             val resume = data.resume
@@ -621,13 +701,7 @@ private fun ResumePanel(data: HomeData, actions: HomeActions) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (resume.durationS > 0u) {
-                            Text(
-                                "${nzDuration(resume.positionS.toInt())} · ${nzDuration(resume.durationS.toInt())}",
-                                style = Sillon.type.mono,
-                                color = colors.dim,
-                            )
-                        }
+                        if (resume.durationS > 0u) ResumeClock(seconds, resume.durationS.toInt())
                     }
                     Icon(
                         glyph = NzGlyph.Maximize,
@@ -637,25 +711,33 @@ private fun ResumePanel(data: HomeData, actions: HomeActions) {
                     )
                 }
                 if (resume.durationS > 0u) {
-                    val pct = (resume.positionS / resume.durationS.toDouble()).coerceIn(0.0, 1.0).toFloat()
+                    val total = resume.durationS.toFloat()
                     Box(
                         Modifier
                             .fillMaxWidth()
                             .height(3.dp)
                             .clip(RoundedCornerShape(NzRadius.chip))
-                            .background(colors.ln),
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(pct)
-                                .height(3.dp)
-                                .background(colors.ac),
-                        )
-                    }
+                            .background(colors.ln)
+                            // The second is read where it is drawn: no recomposition.
+                            .drawBehind {
+                                val share = (seconds.value / total).coerceIn(0f, 1f)
+                                drawRect(colors.ac, size = size.copy(width = size.width * share))
+                            },
+                    )
                 }
             }
         }
     }
+}
+
+/** « 1:12 · 3:40 », on its own so the second moves this line and nothing else. */
+@Composable
+private fun ResumeClock(seconds: State<Int>, total: Int) {
+    Text(
+        "${nzDuration(seconds.value.coerceAtMost(total))} · ${nzDuration(total)}",
+        style = Sillon.type.mono.copy(fontFeatureSettings = "tnum"),
+        color = Sillon.colors.dim,
+    )
 }
 
 // -- « Par style » ------------------------------------------------------------
@@ -671,7 +753,7 @@ private fun StylePicker(state: HomeModel.State, actions: HomeActions) {
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
         Text("Par style", style = Sillon.type.title, color = colors.tx)
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            Modifier.nzSideScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
         ) {
             NzChip(
@@ -706,7 +788,7 @@ private fun StylePicker(state: HomeModel.State, actions: HomeActions) {
             exit = fadeOut(motion.tween(NzDur.Fast, NzEase.Exit)) + shrinkVertically(grow, shrinkTowards = Alignment.Top),
         ) {
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                Modifier.nzSideScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
             ) {
@@ -757,14 +839,15 @@ private fun StylePicker(state: HomeModel.State, actions: HomeActions) {
 private fun ReleasesShelf(releases: uniffi.nz_ffi.ReleasesCardData, actions: HomeActions) {
     val colors = Sillon.colors
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        // `Home.svelte`'s `.section-head`: the title with its count (which
-        // wraps under it on a phone), then the actions — the outlined ▶ (`.btn-
-        // ghost`, label hidden under 640 px) and « Tout afficher » in `--dim`.
+        // `Home.svelte`'s `.section-head`, on ONE line: the title, what is new,
+        // then the total where it fits whole; then the actions — the outlined ▶
+        // (`.btn-ghost`, label hidden under 640 px) and « Tout afficher » in `--dim`.
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             FlowRow(
                 Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
                 itemVerticalAlignment = Alignment.CenterVertically,
+                maxLines = 1,
             ) {
                 Text(
                     "Nouveautés",
@@ -772,32 +855,35 @@ private fun ReleasesShelf(releases: uniffi.nz_ffi.ReleasesCardData, actions: Hom
                     color = colors.tx,
                     modifier = Modifier.semantics { heading() },
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                ) {
-                    Text(
-                        if (releases.count > 1u) "${releases.count} titres" else "${releases.count} titre",
-                        style = Sillon.type.mono.copy(fontSize = 12.sp),
-                        color = colors.dim,
-                    )
-                    if (releases.unseen > 0u) {
-                        Box(
-                            Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(colors.ac)
-                                .semantics { contentDescription = "${releases.unseen} nouvelles sorties" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                releases.unseen.toString(),
-                                style = Sillon.type.labelSmall,
-                                color = colors.onac,
-                            )
-                        }
+                if (releases.unseen > 0u) {
+                    // `.fresh`: 20 px high, as wide as its number asks.
+                    Box(
+                        Modifier
+                            .height(20.dp)
+                            .widthIn(min = 20.dp)
+                            .clip(CircleShape)
+                            .background(colors.ac)
+                            .padding(horizontal = 6.dp)
+                            .semantics {
+                                contentDescription =
+                                    nzCount(releases.unseen, "nouvelle sortie", "nouvelles sorties")
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            releases.unseen.toString(),
+                            style = Sillon.type.labelSmall,
+                            color = colors.onac,
+                        )
                     }
                 }
+                Text(
+                    nzCount(releases.count, "titre"),
+                    style = Sillon.type.mono.copy(fontSize = 12.sp),
+                    color = colors.dim,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
             NzIconButton(
                 glyph = NzGlyph.Play,
@@ -995,7 +1081,6 @@ private fun ForYou(data: HomeData, state: HomeModel.State, actions: HomeActions)
             for (row in data.reco.take(RECO_ROWS)) {
                 TrackRowView(
                     row = row,
-                    playing = false,
                     onClick = { actions.playReco(row) },
                     onMore = { actions.more(row) },
                     onSwipeQueue = { actions.queueReco(row) },

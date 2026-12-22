@@ -22,7 +22,6 @@ import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.feature.trackactions.EntityActions
 import fr.neezer.mobile.feature.trackactions.EntityTarget
 import fr.neezer.mobile.feature.trackactions.TrackActions
-import kotlinx.coroutines.CoroutineScope
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.Screens
 
@@ -124,6 +123,7 @@ fun HomeEntry(
     Column(modifier.fillMaxSize().verticalScroll(scroll)) {
         HomeScreen(
             state = state,
+            place = ResumePlace(live = visible, turn = heard, read = port::position),
             actions = HomeActions(
                 launchFlow = model::launchFlow,
                 tune = model::tune,

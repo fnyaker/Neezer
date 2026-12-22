@@ -325,7 +325,7 @@ impl Screen {
         }
         let url = self.link_text(cx).trim().to_owned();
         if url.is_empty() {
-            self.error = Some("Collez le lien d'une playlist.".into());
+            self.error = Some("Colle le lien d'une playlist.".into());
             cx.notify();
             return;
         }
@@ -411,7 +411,7 @@ impl Screen {
                     Err(nz_api::ApiError::Http { status: 404, .. }) => {
                         this.job = None;
                         this.job_id = None;
-                        this.error = Some("Cet import a expiré : relancez-le.".into());
+                        this.error = Some("Cet import a expiré : relance-le.".into());
                     }
                     Err(error) => {
                         // A missed poll is not a failed import: ask again,
@@ -439,7 +439,7 @@ impl Screen {
                 cx,
                 &self.state,
                 ToastKind::Info,
-                format!("Playlist « {title} » enregistrée dans votre bibliothèque."),
+                format!("Playlist « {title} » enregistrée dans ta bibliothèque."),
             );
         }
     }
@@ -616,10 +616,10 @@ impl Render for Screen {
                         .text_size(rems(0.8125))
                         .text_color(theme::secondary(cx))
                         .child(
-                            "Collez le lien d'une playlist qu'on vous a partagée : Deezer, Spotify, \
-                             YouTube ou Apple Music. Chaque titre est retrouvé (votre bibliothèque \
-                             d'abord), vous l'écoutez tout de suite, et vous la gardez seulement si \
-                             vous voulez.",
+                            "Colle le lien d'une playlist qu'on t'a partagée : Deezer, Spotify, \
+                             YouTube ou Apple Music. Chaque titre est retrouvé (ta bibliothèque \
+                             d'abord), tu l'écoutes tout de suite, et tu la gardes seulement si \
+                             tu veux.",
                         ),
                 );
             if let Some(link) = self.link.clone() {

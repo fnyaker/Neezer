@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.onboarding
 
 import fr.neezer.mobile.bridge.NzForeground
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -15,7 +16,6 @@ import org.junit.Test
 import uniffi.nz_ffi.AccountRun
 import uniffi.nz_ffi.ImportState
 import uniffi.nz_ffi.OnboardingStep
-import uniffi.nz_ffi.RelatedState
 
 /**
  * The onboarding's state machine, on the JVM over its two ports.
@@ -32,12 +32,14 @@ class OnboardingModelTest {
         service: FakeOnboardingService = FakeOnboardingService(),
         rules: FakeRules = FakeRules(),
         done: () -> Unit = {},
+        scope: kotlinx.coroutines.CoroutineScope = backgroundScope,
     ) = OnboardingModel(
         service = service,
         rules = rules,
-        scope = backgroundScope,
+        scope = scope,
         describe = { it.message ?: "erreur" },
         onDone = done,
+        writes = backgroundScope,
     )
 
     @Test
@@ -118,7 +120,7 @@ class OnboardingModelTest {
         assertEquals(1, model.state.value.liked)
         val error = model.state.value.actionError
         assertNotNull(error)
-        assertEquals("Votre choix n'a pas été enregistré.", error!!.message)
+        assertEquals("Ton choix n'a pas été enregistré.", error!!.message)
         assertNotNull(error.retry)
     }
 
@@ -263,7 +265,7 @@ class OnboardingModelTest {
         runCurrent()
         assertTrue(service.calls.isEmpty())
         assertEquals(
-            "Choisissez au moins un artiste pour terminer.",
+            "Choisis au moins un artiste pour terminer.",
             model.state.value.status,
         )
     }
@@ -736,5 +738,72 @@ class OnboardingModelTest {
         } finally {
             NzForeground.report(true)
         }
+    }
+
+    /**
+     * The first read left before the taps and lands after them: an artist removed
+     * came back, one kept left the count, and « Terminé » went off with it.
+     */
+    @Test
+    fun a_tap_during_the_first_read_wins_over_it() = runTest {
+        val service = FakeOnboardingService()
+        val before = OnboardingFixtures.forest().mapIndexed { i, it -> it.copy(liked = i == 0) }
+        val then = OnboardingFixtures.data(page = OnboardingFixtures.page(items = before))
+        service.cachedValue = then
+        service.loadValue = then
+        // What the server counts once both taps are written.
+        service.stateValue = OnboardingFixtures.state(liked = 2)
+        val read = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.loadGate = read
+        val model = model(service)
+        model.start()
+        runCurrent()
+        val (removed, kept, last) = model.state.value.tiles
+        model.toggle(removed)
+        model.toggle(kept)
+        runCurrent()
+        // Still being written when the read lands.
+        val written = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.likeGate = written
+        model.toggle(last)
+        runCurrent()
+        assertEquals(2, model.state.value.liked)
+
+        read.complete(Unit)
+        runCurrent()
+        assertEquals(setOf(kept.key, last.key), model.state.value.likedIds)
+        assertEquals(2, model.state.value.liked)
+        assertFalse("nothing is asked while a tap is on its way", "state" in service.calls)
+
+        written.complete(Unit)
+        runCurrent()
+        assertEquals(setOf(kept.key, last.key), model.state.value.likedIds)
+        assertEquals(2, model.state.value.liked)
+        assertEquals("the count, once", 1, service.calls.count { it == "state" })
+    }
+
+    /** A heart tapped just before leaving still reaches the server, on and off. */
+    @Test
+    fun a_like_finishes_when_the_step_is_left() = runTest {
+        val service = FakeOnboardingService()
+        val screen = kotlinx.coroutines.CoroutineScope(
+            backgroundScope.coroutineContext + kotlinx.coroutines.Job(backgroundScope.coroutineContext[kotlinx.coroutines.Job]),
+        )
+        val model = model(service, scope = screen)
+        model.start()
+        runCurrent()
+        val (kept, other) = model.state.value.tiles
+        model.toggle(kept)
+        runCurrent()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.likeGate = gate
+        model.toggle(kept)
+        model.toggle(other)
+        runCurrent()
+        model.leave()
+        screen.cancel()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("like:${kept.key}", "unlike:${kept.key}", "like:${other.key}"), service.likesDone)
     }
 }

@@ -233,8 +233,9 @@ fun NzApp(graph: AppGraph) {
     // sinon le terme cherché et le sous-onglet de la bibliothèque seraient
     // effacés, `LoadWhenShown` verrait une nouvelle clé et rechargerait au
     // retour. Seule une entrée qui PORTE l'argument l'écrase (un lien profond).
-    var searchQuery by remember { mutableStateOf<String?>(null) }
-    var libraryTab by remember { mutableStateOf<String?>(null) }
+    val tabsOwner = remember { TabsOwner(NzBridge.core?.me()?.id) }
+    var searchQuery by remember(tabsOwner.visit) { mutableStateOf<String?>(null) }
+    var libraryTab by remember(tabsOwner.visit) { mutableStateOf<String?>(null) }
     LaunchedEffect(backStackEntry) {
         val entry = backStackEntry ?: return@LaunchedEffect
         when {
@@ -281,7 +282,7 @@ fun NzApp(graph: AppGraph) {
         NzBridge.sessions.collect { event ->
             when (event) {
                 is NzBridge.Session.Ended -> {
-                    NzToasts.show("Session expirée, reconnectez-vous")
+                    NzToasts.show("Session expirée, reconnecte-toi")
                     graph.openLogin()
                 }
                 // M3 : une personne qui change (restauration au lancement, compte
@@ -289,9 +290,10 @@ fun NzApp(graph: AppGraph) {
                 // vide quand le serveur dit que sa préparation reste à faire.
                 // `val me =` : `event.me` est un `val` d'un autre module, un smart
                 // cast y est refusé par Kotlin.
-                is NzBridge.Session.MeChanged -> when (val me = event.me) {
-                    null -> graph.openLogin()
-                    else -> graph.openOnboardingIfNeeded(me)
+                is NzBridge.Session.MeChanged -> {
+                    val me = event.me
+                    tabsOwner.changed(me?.id)
+                    if (me == null) graph.openLogin() else graph.openOnboardingIfNeeded(me)
                 }
             }
         }
@@ -383,6 +385,7 @@ fun NzApp(graph: AppGraph) {
                             pager = pager,
                             searchQuery = searchQuery,
                             libraryTab = libraryTab,
+                            visit = tabsOwner.visit,
                         )
                         NavGraph(graph, nav, startRoute)
                     }

@@ -428,7 +428,9 @@ pub enum Reply {
     Services(Result<Services, String>),
     ServerSettings(Result<ServerSettings, String>),
     Deezer(Result<nz_model::DeezerStatus, String>),
-    Dislikes(Result<nz_model::MyDislikes, String>),
+    /// The list, and how the session's taps stood when it was asked.
+    Dislikes(Result<nz_model::MyDislikes, String>, u64),
+    Cover(String, Option<std::path::PathBuf>),
     Version(Result<nz_model::Version, String>),
     Storage(Result<nz_model::Storage, String>),
     Sinks(Vec<String>),
@@ -485,6 +487,10 @@ pub struct Screen {
     pub pane: usize,
     /// How many rows of a long list (the disliked titles) are drawn.
     pub shown: usize,
+    /// The same for the disliked artists.
+    pub shown_artists: usize,
+    /// The faces and sleeves of the lists.
+    pub covers: std::rc::Rc<std::cell::RefCell<crate::widgets::cover::Covers>>,
     /// Whether the saved sound settings have been handed to the engine of this
     /// session. The engine starts on its own thread, so a page opened in the
     /// first second finds it later; the render below catches up once.
@@ -675,7 +681,11 @@ impl Screen {
             loaded: HashSet::new(),
             saving: None,
             pane: 0,
-            shown: 12,
+            shown: discovery::PAGE,
+            shown_artists: discovery::PAGE,
+            covers: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::widgets::cover::Covers::rows(),
+            )),
             applied_audio,
             focus: cx.focus_handle(),
             scroll: gpui_kit::ScrollHandle::new(),
@@ -685,6 +695,8 @@ impl Screen {
             _subscriptions: subscriptions,
         };
         this.drain(replies, cx);
+        cx.on_release(|this, cx| this.covers.borrow_mut().release(cx))
+            .detach();
         this
     }
 
@@ -722,7 +734,28 @@ impl Screen {
             Reply::Services(result) => self.data.services = into_load(result),
             Reply::ServerSettings(result) => self.data.server = into_load(result),
             Reply::Deezer(result) => self.data.deezer = into_load(result),
-            Reply::Dislikes(result) => self.data.dislikes = into_load(result),
+            Reply::Dislikes(result, asked_at) => {
+                if let Ok(list) = &result {
+                    self.state.update(cx, |state, _| {
+                        if !state.online {
+                            return;
+                        }
+                        for artist in &list.artists {
+                            let ids = artist.id.as_deref().into_iter();
+                            state.dislikes.learn_artist(
+                                ids.chain([artist.deezer_id.as_str()]),
+                                true,
+                                asked_at,
+                            );
+                        }
+                        for track in &list.tracks {
+                            state.dislikes.learn_title(track, asked_at);
+                        }
+                    });
+                }
+                self.data.dislikes = into_load(result);
+            }
+            Reply::Cover(url, file) => self.covers.borrow_mut().resolved(&url, file),
             Reply::Version(result) => self.data.version = into_load(result),
             Reply::Sinks(sinks) => self.data.sinks = Load::Ready(sinks),
             Reply::DiscoveryFailed { previous, cause } => {
@@ -1163,10 +1196,11 @@ impl Screen {
             return;
         };
         self.data.dislikes = Load::Loading;
+        let asked_at = self.state.read(cx).dislikes.asked();
         let reply = self.reply.clone();
         self.runtime(cx).spawn(async move {
             let answer = api.my_dislikes().await.map_err(Self::cause);
-            reply.send(Reply::Dislikes(answer));
+            reply.send(Reply::Dislikes(answer, asked_at));
         });
     }
 
@@ -1312,7 +1346,8 @@ impl Screen {
         }
         self.section = section;
         self.pane = 0;
-        self.shown = 12;
+        self.shown = discovery::PAGE;
+        self.shown_artists = discovery::PAGE;
         self.state.update(cx, |state, _| {
             state.nav.replace(Route::Settings { section });
         });
@@ -1344,6 +1379,7 @@ impl Screen {
 /// A section's body: one function per file, so the shared frame stays here.
 impl gpui_kit::Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.covers.borrow_mut().begin_frame(window, cx);
         if let Some(view) = &self.delegated {
             return div()
                 .id("settings-delegated")
@@ -1464,13 +1500,13 @@ pub fn section_hint(section: SettingsSection) -> &'static str {
         SettingsSection::Appearance => "Thème, animations et taille de l'interface",
         SettingsSection::Viz => "Ce qui s'anime pendant la lecture",
         SettingsSection::Downloads => "Qualité, hors-ligne, préchargement",
-        SettingsSection::Discovery => "Flow, titres écartés, nouveautés",
-        SettingsSection::Sources => "Ordre des sources, vos comptes et les accès",
-        SettingsSection::Account => "Votre compte et l'export vers d'autres services",
+        SettingsSection::Discovery => "Flow, « Je n'aime pas », nouveautés",
+        SettingsSection::Sources => "Ordre des sources, tes comptes et les accès",
+        SettingsSection::Account => "Ton compte et l'export vers d'autres services",
         SettingsSection::Users => "Comptes, rôles et invitations",
         SettingsSection::Server => "Archive, nettoyage, stockage, transcription",
         SettingsSection::Transcribe => "Le GPU de ce PC, les modèles, les workers",
-        SettingsSection::Lan => "Vos appareils sur le même réseau, et ce que vous partagez",
+        SettingsSection::Lan => "Tes appareils sur le même réseau, et ce que tu partages",
         SettingsSection::Help => "Diagnostic et état de l'application",
         SettingsSection::Shortcuts => "Tout ce que le clavier sait faire",
     }

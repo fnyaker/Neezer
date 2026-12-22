@@ -2,10 +2,11 @@ package fr.neezer.mobile.designsystem
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,30 +20,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.nz_ffi.TrackRow
-
-/** One queue row's height (`--q-row-h`: 56 px in the SPA, 56 dp here). */
-val QUEUE_ROW_HEIGHT = 56.dp
 
 /**
  * What a queue editor's gestures do: the phone's own player ([`QueueSheet`] in
@@ -78,17 +68,13 @@ class QueueEditorActions(
  *   what is coming; moving the title being heard is not something a queue is for.
  *   The players refuse it as well, so a
  *   gesture and the model cannot disagree.
- * - **A drag never depends on a row being mounted.** The list is windowed
- *   (`rememberListWindow`: pages of 64 as they near the viewport), so the target
- *   comes from the finger's DISTANCE divided by the row height, never from hit
- *   testing a row that may not exist; the rows between the origin and the target
- *   slide one row out of the way, which is the SPA's `rowShift`.
+ * - **A drag never depends on a row being mounted**: [NzRowDrag], the playlist's too.
  * - **The playing row is an accent, the played ones recede** (the SPA's `.now` /
  *   `.past`), and neither carries controls.
  * - **4 000 rows never cross whole.** The handle is the player's; a window is 64
  *   rows, and the memory is the window's (`docs/agents/mobile.md`, rule 4).
  */
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun QueueEditorList(
     source: NzRowSource?,
@@ -131,15 +117,24 @@ fun QueueEditorList(
                 engine.onVisible(first, first + VISIBLE_ROWS, scrolling)
             }
     }
-    // And it follows an advance.
-    LaunchedEffect(index, version) {
+    // And it follows an advance, or another queue. An edit is neither: a row dropped
+    // or removed far down threw the list back to the playing one.
+    val heard = remember(window, index) { window?.rowAt(index)?.key }
+    LaunchedEffect(index, heard) {
         if (index >= 0) listState.scrollToItem(landing)
     }
 
-    var dragFrom by remember { mutableStateOf<Int?>(null) }
-    var dragTo by remember { mutableIntStateOf(-1) }
-    val density = LocalDensity.current
-    val rowPx = with(density) { QUEUE_ROW_HEIGHT.toPx() }
+    val rowHeight = nzDragRowHeight()
+    // Nothing can land on or before the playing row.
+    val drag = rememberNzRowDrag(
+        list = listState,
+        rowHeight = rowHeight,
+        version = version,
+        range = index + 1..len - 1,
+        window = window,
+        keyAt = { at -> window?.rowAt(at)?.key },
+        onMove = actions.move,
+    )
 
     Column(modifier.fillMaxWidth()) {
         val upcoming = (len - index - 1).coerceAtLeast(0)
@@ -148,32 +143,28 @@ fun QueueEditorList(
                 Modifier.fillMaxWidth().padding(bottom = NzSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    // `.qcount`: mono 11 px, 500, 0.08em, UPPERCASE.
-                    text = "À suivre · $upcoming titre${if (upcoming > 1) "s" else ""}".uppercase(java.util.Locale.FRENCH),
-                    style = Sillon.type.labelMono,
-                    color = colors.dim,
-                    modifier = Modifier.weight(1f),
-                )
+                // `QueueHead.svelte`: the length is an item of its own, dropped WHOLE
+                // where the line has no room for it, never cut.
+                val ahead = remember(source, version, index) { source?.secondsAfter(index) ?: 0 }
+                FlowRow(Modifier.weight(1f), maxLines = 1) {
+                    QueueCount("À suivre · ${nzCount(upcoming, "titre")}")
+                    if (ahead > 0) QueueCount("\u00A0· ${nzSpan(ahead)}")
+                }
                 if (editable) {
+                    // `.qsave`: what is left of the queue is a list one keeps.
+                    actions.saveAll?.let { save ->
+                        NzIconButton(
+                            glyph = NzGlyph.BookmarkPlus,
+                            contentDescription = "Enregistrer en playlist",
+                            onClick = save,
+                        )
+                    }
                     NzIconButton(
                         glyph = NzGlyph.Trash,
                         contentDescription = "Vider la file",
                         onClick = actions.clear,
                     )
                 }
-            }
-            val saveAll = actions.saveAll
-            if (editable && saveAll != null) {
-                // Sillon §7: what is left of the queue is a list one keeps.
-                // `.qsave`: the header's accent action, the panel's whole width.
-                NzButton(
-                    text = "Enregistrer en playlist",
-                    kind = NzButtonKind.Primary,
-                    onClick = saveAll,
-                    glyph = NzGlyph.Plus,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = NzSpacing.s),
-                )
             }
         }
 
@@ -191,60 +182,63 @@ fun QueueEditorList(
         // (X0's `itemSpecs()`): no mount fade (M4), a 200 ms placement, a 140 ms
         // fade-out — and nothing at all at eco, no displacement at reduced.
         val specs = Sillon.motion.itemSpecs()
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-            items(
-                count = window.len,
-                // The identity, never the index: the remove case the person does
-                // most is the one `animateItem` can only move if the rows below it
-                // keep their key (see [itemKey]).
-                key = { at -> window.itemKey(at) },
-            ) { at ->
-                val row = window.rowAt(at)
-                val shift = rowShift(at, dragFrom, dragTo)
-                val motion = Modifier.animateItem(specs.fadeIn, specs.placement, specs.fadeOut)
-                if (row == null) {
-                    // A page still in flight: a skeleton row the height of a real
-                    // one, never a blank (rule 3).
-                    Box(
-                        motion
-                            .fillMaxWidth()
-                            .height(QUEUE_ROW_HEIGHT)
-                            .padding(vertical = NzSpacing.xxs)
-                            .clip(RoundedCornerShape(NzRadius.field))
-                            .background(colors.s1.copy(alpha = 0.4f)),
-                    )
-                } else {
-                    QueueRow(
-                        modifier = motion,
-                        row = row,
-                        index = at,
-                        playing = at == index,
-                        past = at < index,
-                        editable = editable && at > index,
-                        shiftRows = shift,
-                        onPick = { actions.pick(at, row.key) },
-                        onRemove = { actions.remove(at, row.key) },
-                        onMore = actions.more?.let { more -> { more(at, row) } },
-                        onAdd = actions.add?.let { add -> { add(at, row) } },
-                        onDragStart = {
-                            dragFrom = at
-                            dragTo = at
-                        },
-                        onDrag = { dy ->
-                            val from = dragFrom ?: return@QueueRow
-                            val steps = (dy / rowPx).toInt()
-                            // Nothing can land on or before the playing row.
-                            dragTo = (from + steps).coerceIn(index + 1, len - 1)
-                        },
-                        onDragEnd = {
-                            val from = dragFrom
-                            val to = dragTo
-                            dragFrom = null
-                            dragTo = -1
-                            if (from != null && to >= 0 && to != from) actions.move(from, to)
-                        },
-                    )
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                items(
+                    count = window.len,
+                    // The identity, never the index: the remove case the person does
+                    // most is the one `animateItem` can only move if the rows below it
+                    // keep their key (see [itemKey]).
+                    key = { at -> window.itemKey(at) },
+                ) { at ->
+                    val row = window.rowAt(at)
+                    val motion = Modifier
+                        // The drop's new order is already on screen: nothing to walk.
+                        .animateItem(specs.fadeIn, if (drag.lifted) null else specs.placement, specs.fadeOut)
+                        .nzDragSlot(drag, at)
+                    if (row == null) {
+                        // A page still in flight: a skeleton row the height of a real
+                        // one, never a blank (rule 3).
+                        Box(
+                            motion
+                                .fillMaxWidth()
+                                .height(rowHeight)
+                                .padding(vertical = NzSpacing.xxs)
+                                .clip(RoundedCornerShape(NzRadius.field))
+                                .background(colors.s1.copy(alpha = 0.4f)),
+                        )
+                    } else {
+                        QueueRow(
+                            modifier = motion,
+                            row = row,
+                            index = at,
+                            playing = at == index,
+                            past = at < index,
+                            editable = editable && at > index,
+                            drag = drag,
+                            height = rowHeight,
+                            onPick = { actions.pick(at, row.key) },
+                            onRemove = { actions.remove(at, row.key) },
+                            onMore = actions.more?.let { more -> { more(at, row) } },
+                            onAdd = actions.add?.let { add -> { add(at, row) } },
+                        )
+                    }
                 }
+            }
+            NzDragLift(drag, window::rowAt) { row, at ->
+                QueueRow(
+                    row = row,
+                    index = at,
+                    playing = false,
+                    past = false,
+                    editable = true,
+                    drag = drag,
+                    height = rowHeight,
+                    onPick = {},
+                    onRemove = {},
+                    onMore = null,
+                    onAdd = if (actions.add != null) ({}) else null,
+                )
             }
         }
     }
@@ -253,6 +247,16 @@ fun QueueEditorList(
 
 /** How many rows a phone shows; the window's preload looks one page past it. */
 private const val VISIBLE_ROWS = 12
+
+/** `.qcount`: mono 11 px, 500, 0.08em, UPPERCASE. */
+@Composable
+private fun QueueCount(text: String) = Text(
+    text = text.uppercase(java.util.Locale.FRENCH),
+    style = Sillon.type.labelMono,
+    color = Sillon.colors.dim,
+    maxLines = 1,
+    softWrap = false,
+)
 
 /** The played rows kept in sight above the playing one. */
 private const val ROWS_ABOVE_PLAYING = 2
@@ -276,19 +280,6 @@ private fun ListWindow.itemKey(index: Int): String {
     return if (rank == 0) row.key else "${row.key}#$rank"
 }
 
-/**
- * The SPA's `rowShift`: the rows between the dragged origin and the target slide
- * one row out of the way, so the list MAKES ROOM instead of drawing a line.
- */
-private fun rowShift(index: Int, from: Int?, to: Int): Int {
-    if (from == null || to < 0 || to == from) return 0
-    return when {
-        to > from && index > from && index <= to -> -1
-        to < from && index >= to && index < from -> 1
-        else -> 0
-    }
-}
-
 /** One queue row: the sleeve, the names, and — for an upcoming one — its controls. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -298,32 +289,19 @@ internal fun QueueRow(
     playing: Boolean,
     past: Boolean,
     editable: Boolean,
-    shiftRows: Int,
+    drag: NzRowDrag,
+    height: Dp,
     onPick: () -> Unit,
     onRemove: () -> Unit,
     onMore: (() -> Unit)?,
-    onDragStart: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit,
     modifier: Modifier = Modifier,
     onAdd: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
-    val density = LocalDensity.current
-    var dragY by remember { mutableStateOf(0f) }
-    // The drag coroutine below outlives recompositions: it must call the CURRENT
-    // callbacks (the playing index and the queue length they close over move
-    // while the sheet is open), not the ones of the row's first composition.
-    val currentOnDragStart by rememberUpdatedState(onDragStart)
-    val currentOnDrag by rememberUpdatedState(onDrag)
-    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     Row(
         modifier
             .fillMaxWidth()
-            .height(QUEUE_ROW_HEIGHT)
-            .graphicsLayer {
-                translationY = shiftRows * QUEUE_ROW_HEIGHT.toPx() + dragY
-            }
+            .height(height)
             .clip(RoundedCornerShape(NzRadius.field))
             // `.qitem.now`: the playing row is told by its tinted ground and its
             // weight, never by the accent as text (lemon on Papier is unreadable);
@@ -374,42 +352,7 @@ internal fun QueueRow(
                 onClick = onRemove,
                 size = 16.dp,
             )
-            Box(
-                Modifier
-                    .size(NzMinTouchTarget)
-                    .semantics {
-                        contentDescription =
-                            "Déplacer « ${row.title} » : glisser, ou flèches haut et bas"
-                    }
-                    .pointerInput(index) {
-                        detectDragGestures(
-                            onDragStart = {
-                                currentOnDragStart()
-                                dragY = 0f
-                            },
-                            onDragEnd = {
-                                dragY = 0f
-                                currentOnDragEnd()
-                            },
-                            onDragCancel = {
-                                dragY = 0f
-                                currentOnDragEnd()
-                            },
-                        ) { change, amount ->
-                            change.consume()
-                            dragY += amount.y
-                            currentOnDrag(dragY)
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    glyph = NzGlyph.Grip,
-                    size = 18.dp,
-                    tint = if (dragY != 0f) colors.acText else colors.dim,
-                    contentDescription = null,
-                )
-            }
+            NzDragGrip(drag, index, row.title)
         } else {
             // The playing and played rows keep the column the controls occupy, so
             // their durations line up with everyone else's.

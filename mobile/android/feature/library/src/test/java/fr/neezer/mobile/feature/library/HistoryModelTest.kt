@@ -4,6 +4,7 @@ import fr.neezer.mobile.bridge.ScreenState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -128,6 +129,70 @@ class HistoryModelTest {
         assertEquals(false, (model.state.value.screen as ScreenState.Ready).stale)
         model.load()
         assertEquals("a fresh page is not read twice", before + 1, service.firstCalls)
+    }
+
+    /** N5: three titles heard, then the leaf again: they are there, and the older pages stay. */
+    @Test
+    fun aVisitAfterAListenReadsWhatWasHeard() {
+        val (model, service, _) = harness()
+        model.visit(heard = 4, playing = false)
+        model.loadMore()
+        assertEquals(3, model.state.value.events.size)
+        val calls = service.firstCalls
+        model.visit(heard = 4, playing = false)
+        assertEquals("nothing heard: no request", calls, service.firstCalls)
+
+        val seen = mutableListOf<HistoryModel.State>()
+        val watch = CoroutineScope(Dispatchers.Unconfined).launch { model.state.collect { seen += it } }
+        service.first = LibraryFixtures.page(
+            events = listOf(LibraryFixtures.event(103, "2026-11-17T22:00:00", 1, title = "Nouveau")) +
+                LibraryFixtures.page().events,
+        )
+        model.visit(heard = 7, playing = false)
+        watch.cancel()
+        assertEquals(calls + 1, service.firstCalls)
+        assertEquals(listOf(103L, 102L, 101L, 100L), model.state.value.events.map { it.id })
+        assertNull("the older page is not read twice", model.state.value.next)
+        assertTrue("no skeleton under the reader", seen.none { it.screen is ScreenState.Loading || it.events.isEmpty() })
+    }
+
+    /** A title still playing is written when it ends: the next visit reads again. */
+    @Test
+    fun aTitleStillPlayingIsReadOnTheNextVisit() {
+        val (model, service, _) = harness()
+        model.visit(heard = 1, playing = true)
+        val calls = service.firstCalls
+        model.visit(heard = 1, playing = true)
+        assertEquals(calls + 1, service.firstCalls)
+    }
+
+    /** More was heard than a page holds: the list starts again rather than hide a hole. */
+    @Test
+    fun aGapStartsTheListAgain() {
+        val (model, service, _) = harness()
+        model.visit(heard = 1, playing = false)
+        service.first = LibraryFixtures.page(
+            events = listOf(LibraryFixtures.event(300, "2026-11-18T10:00:00", 1, title = "Loin")),
+            next = uniffi.nz_ffi.HistoryCursorData(before = "2026-11-18T10:00:00", beforeId = 300),
+        )
+        model.visit(heard = 90, playing = false)
+        assertEquals(listOf(300L), model.state.value.events.map { it.id })
+        assertEquals(300L, model.state.value.next?.beforeId)
+    }
+
+    /** A refusal keeps the page, and the next visit tries again. */
+    @Test
+    fun aRefusedRefreshKeepsThePage() {
+        val (model, service, _) = harness()
+        model.visit(heard = 1, playing = false)
+        service.failFirst = IllegalStateException("Hors ligne")
+        model.visit(heard = 2, playing = false)
+        assertEquals(2, model.state.value.events.size)
+        assertTrue(model.state.value.screen is ScreenState.Ready)
+        val calls = service.firstCalls
+        service.failFirst = null
+        model.visit(heard = 2, playing = false)
+        assertEquals(calls + 1, service.firstCalls)
     }
 
     /** « Charger plus » carries BOTH halves of the cursor and APPENDS. */

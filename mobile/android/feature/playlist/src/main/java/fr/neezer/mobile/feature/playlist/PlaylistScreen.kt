@@ -3,8 +3,6 @@ package fr.neezer.mobile.feature.playlist
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,33 +14,27 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
@@ -50,30 +42,40 @@ import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.ListWindow
 import fr.neezer.mobile.designsystem.LoadFailed
+import fr.neezer.mobile.designsystem.NzActionLine
+import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
+import fr.neezer.mobile.designsystem.NzDragGrip
+import fr.neezer.mobile.designsystem.NzDragLift
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
+import fr.neezer.mobile.designsystem.NzListTools
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzRowDrag
+import fr.neezer.mobile.designsystem.NzRowSleeve
 import fr.neezer.mobile.designsystem.NzRowTitle
-import fr.neezer.mobile.designsystem.NzSearchKeyboard
-import fr.neezer.mobile.designsystem.NzSelect
+import fr.neezer.mobile.designsystem.NzSecondAct
+import fr.neezer.mobile.designsystem.NzSortSheet
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzTrackListHeads
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzCount
+import fr.neezer.mobile.designsystem.nzDragRowHeight
+import fr.neezer.mobile.designsystem.nzDragSlot
 import fr.neezer.mobile.designsystem.nzDuration
-import fr.neezer.mobile.designsystem.nzKeyboardActions
+import fr.neezer.mobile.designsystem.nzIsPlaying
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberListWindow
+import fr.neezer.mobile.designsystem.rememberNzRowDrag
 import fr.neezer.mobile.designsystem.rememberPaneEnter
 import fr.neezer.mobile.feature.offline.DownloadButton
 import fr.neezer.mobile.feature.trackactions.ListContext
 import fr.neezer.mobile.feature.trackactions.NzPlayAllButton
-import uniffi.nz_ffi.PlaylistRole
 import uniffi.nz_ffi.TrackRow
 
 /**
@@ -213,14 +215,11 @@ data class PlaylistActions(
     val retryRecommendations: () -> Unit = {},
     val toggleFavorite: (() -> Unit)? = null,
     val staleRefresh: () -> Unit = {},
-    val leavePlaylist: () -> Unit = {},
     /** « Modifiée par … — actualiser » (the live probe's pill). */
     val refreshChanged: () -> Unit = {},
     /** The folder the person filed it in (`myFolder`), and its link to the library. */
     val folder: String? = null,
     val openFolder: () -> Unit = {},
-    /** « Télécharger la liste » of a read-only list (`TrackBrowser#downloadAll`). */
-    val archiveAll: () -> Unit = {},
 )
 
 @Composable
@@ -398,76 +397,73 @@ private fun MembersStack(state: PlaylistModel.State, actions: PlaylistActions) {
     }
 }
 
+/** Every member reaches it: « Exporter » and « Collaborateurs » are a viewer's too. */
+internal const val PLAYLIST_MORE_LABEL = "Plus d'actions : exporter, collaborateurs, renommer, supprimer"
+
+/**
+ * One line (`CollectionActions.svelte`): « Lire », « Mélanger », the download, the
+ * heart of a list one reads, « … ». The rest waits behind « … »: at 360 dp the
+ * playlist had four rows of buttons and its first title under the mini player.
+ * While the list is being edited the line holds the edit's two actions and
+ * nothing else.
+ */
 @Composable
 private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
-    // The web wraps the actions (`flex-wrap`): in a row that scrolled sideways
-    // « Télécharger » was cut at the screen's edge on a 360 dp phone.
-    androidx.compose.foundation.layout.FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-        verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        // « Pause » while THIS playlist plays: `PlaylistModel.play`'s context.
-        NzPlayAllButton(context = ListContext("playlist", state.id), onPlay = actions.play)
-        NzButton(
-            text = "Mélanger",
-            onClick = actions.shuffle,
-            glyph = NzGlyph.Shuffle,
-            kind = NzButtonKind.Secondary,
-            enabled = state.trackCount > 0,
-        )
-        // MB15's own control: its states (absent / queued / n of m / done /
-        // failed) are that lot's, the entry point is this one.
-        DownloadButton(context = "playlist:${state.id}")
-        if (state.editable) {
-            NzButton(
-                text = "Ajouter des titres",
-                onClick = actions.addTracks,
-                glyph = NzGlyph.Plus,
-                kind = NzButtonKind.Secondary,
-            )
-            NzButton(
-                text = if (state.editing) "Terminé" else "Modifier",
-                onClick = actions.toggleEdit,
-                glyph = if (state.editing) NzGlyph.Check else NzGlyph.Edit,
-                kind = if (state.editing) NzButtonKind.Primary else NzButtonKind.Secondary,
-            )
-        } else if (actions.toggleFavorite != null) {
-            val favorite = state.page?.meta?.isFavorite == true
-            // `.btn-icon.on`: the filled heart in `--hrt`, its ring too.
-            NzIconButton(
-                glyph = if (favorite) NzGlyph.HeartFilled else NzGlyph.Heart,
-                contentDescription = if (favorite) "Retirer des favoris" else "Ajouter aux favoris",
-                selected = favorite,
-                tint = if (favorite) Sillon.colors.hrt else null,
-                outlined = true,
-                onClick = actions.toggleFavorite,
-            )
+    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+        NzSwap(targetState = state.editing, label = "playlist-actions") { editing ->
+            if (editing == true) {
+                NzActionLine(
+                    play = {
+                        NzButton(text = "Terminé", onClick = actions.toggleEdit, glyph = NzGlyph.Check)
+                    },
+                    second = NzSecondAct("Ajouter des titres", NzGlyph.Plus, actions.addTracks),
+                )
+            } else {
+                NzActionLine(
+                    // « Pause » while THIS playlist plays: `PlaylistModel.play`'s context.
+                    play = { NzPlayAllButton(context = ListContext("playlist", state.id), onPlay = actions.play) },
+                    second = NzSecondAct("Mélanger", NzGlyph.Shuffle, actions.shuffle, enabled = state.trackCount > 0),
+                    icons = { ActionIcons(state, actions) },
+                    more = {
+                        NzIconButton(
+                            glyph = NzGlyph.More,
+                            contentDescription = PLAYLIST_MORE_LABEL,
+                            onClick = actions.openMore,
+                            outlined = true,
+                        )
+                    },
+                )
+            }
         }
-        state.changedBy?.let { by ->
+        // Someone else changed the list: the pill opens its own line and closes it.
+        val by = state.changedBy
+        var lastBy by remember { mutableStateOf("") }
+        if (by != null) lastBy = by
+        NzAppear(visible = by != null) {
             NzButton(
-                text = if (by.isNotEmpty()) "Modifiée par $by — actualiser" else "La playlist a changé — actualiser",
+                text = if (lastBy.isNotEmpty()) "Modifiée par $lastBy — actualiser" else "La playlist a changé — actualiser",
                 onClick = actions.refreshChanged,
                 glyph = NzGlyph.Refresh,
                 kind = NzButtonKind.Ghost,
             )
         }
-        if (state.role == PlaylistRole.EDITOR || state.role == PlaylistRole.VIEWER) {
-            NzButton(
-                text = "Quitter",
-                onClick = actions.leavePlaylist,
-                glyph = NzGlyph.LogOut,
-                kind = NzButtonKind.Ghost,
-            )
-        }
-        // Every member reaches the ⋯ (`menuItems.length`: « Exporter » and
-        // « Collaborateurs » are a viewer's too); it held a manager's only.
+    }
+}
+
+@Composable
+private fun ActionIcons(state: PlaylistModel.State, actions: PlaylistActions) {
+    // MB15's own control: its states are that lot's, the entry point is this one.
+    DownloadButton(context = "playlist:${state.id}", label = "Télécharger la playlist", compact = true)
+    if (!state.editable && actions.toggleFavorite != null) {
+        val favorite = state.page?.meta?.isFavorite == true
+        // `.btn-icon.on`: the filled heart in `--hrt`, its ring too.
         NzIconButton(
-            glyph = NzGlyph.More,
-            contentDescription = "Plus d'actions : exporter, collaborateurs, renommer, supprimer",
-            onClick = actions.openMore,
+            glyph = if (favorite) NzGlyph.HeartFilled else NzGlyph.Heart,
+            contentDescription = if (favorite) "Retirer des favoris" else "Ajouter aux favoris",
+            selected = favorite,
+            tint = if (favorite) Sillon.colors.hrt else null,
             outlined = true,
+            onClick = actions.toggleFavorite,
         )
     }
 }
@@ -486,7 +482,7 @@ private fun ReadOnlyNote(state: PlaylistModel.State) {
     ) {
         Icon(glyph = NzGlyph.Eye, size = 15.dp, tint = colors.dim, contentDescription = null)
         Text(
-            text = "Lecture seule — demandez à ${state.ownerName} de vous donner l'accès en modification.",
+            text = "Lecture seule — demande à ${state.ownerName} de te donner l'accès en modification.",
             style = Sillon.type.bodySmall,
             color = colors.dim,
         )
@@ -528,93 +524,121 @@ private fun Tracks(
         }
     }
     val colors = Sillon.colors
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-        // The header: the band, the actions, the toolbar. It is NOT part of the
-        // panel — a phase change leaves it exactly where it is (D2, measured ± 0 dp
-        // in the change's first frame).
-        item(key = "band") {
-            Column(
-                modifier = Modifier.padding(horizontal = NzSpacing.l, vertical = NzSpacing.m),
-                verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
-            ) {
-                if (showBand) {
-                    Band(state, actions)
-                    ActionLine(state, actions)
-                    if (state.readOnlyNote) ReadOnlyNote(state)
+    val editHeight = nzDragRowHeight()
+    val drag = rememberNzRowDrag(
+        list = listState,
+        rowHeight = editHeight,
+        version = state.wake,
+        range = 0..<state.trackCount,
+        window = window,
+        head = headItems,
+        keyAt = { at -> window.rowAt(at)?.key },
+        onMove = actions.move,
+    )
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            // The header: the band, the actions, the toolbar. It is NOT part of the
+            // panel — a phase change leaves it exactly where it is (D2, measured ± 0 dp
+            // in the change's first frame).
+            item(key = "band") {
+                Column(
+                    modifier = Modifier.padding(horizontal = NzSpacing.l, vertical = NzSpacing.m),
+                    verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
+                ) {
+                    if (showBand) {
+                        Band(state, actions)
+                        ActionLine(state, actions)
+                        if (state.readOnlyNote) ReadOnlyNote(state)
+                    }
+                    // The web draws a toolbar on EVERY playlist: its own on a list
+                    // the person may edit, `TrackBrowser`'s on one they read (a
+                    // public, shared or Deezer playlist) — search, sort, and
+                    // « Télécharger la liste ». Read-only had none here.
+                    Toolbar(state, actions)
                 }
-                // The web draws a toolbar on EVERY playlist: its own on a list
-                // the person may edit, `TrackBrowser`'s on one they read (a
-                // public, shared or Deezer playlist) — search, sort, and
-                // « Télécharger la liste ». Read-only had none here.
-                Toolbar(state, actions)
             }
-        }
-        if (state.trackCount == 0) {
-            // The panel's own answer to an empty list: an `EmptyState` (or the
-            // search's no-hit line), never a bare `MutedNote`, so it enters with the
-            // pane like every other item of the panel.
-            item(key = "empty") {
-                if (state.query.isNotBlank()) {
-                    Text(
-                        text = "Aucun titre ne correspond à « ${state.query} ».",
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                        modifier = enter.padding(NzSpacing.l),
+            if (state.trackCount == 0) {
+                // The panel's own answer to an empty list: an `EmptyState` (or the
+                // search's no-hit line), never a bare `MutedNote`, so it enters with the
+                // pane like every other item of the panel.
+                item(key = "empty") {
+                    if (state.query.isNotBlank()) {
+                        Text(
+                            text = "Aucun titre ne correspond à « ${state.query} ».",
+                            style = Sillon.type.bodySmall,
+                            color = colors.dim,
+                            modifier = enter.padding(NzSpacing.l),
+                        )
+                    } else {
+                        EmptyState(
+                            title = "Cette playlist est vide",
+                            modifier = enter,
+                            actionLabel = if (state.editable) "Ajouter des titres" else null,
+                            onAction = if (state.editable) actions.addTracks else null,
+                            glyph = NzGlyph.Music,
+                        )
+                    }
+                }
+            }
+            if (state.trackCount > 0 && !state.editing) {
+                // `<TrackList … numbered headers />` on the web's playlist page.
+                item(key = "heads", contentType = "heads") { NzTrackListHeads(enter) }
+            }
+            items(count = state.trackCount, key = { index -> window.itemKey(index) }) { index ->
+                val row = window.rowAt(index)
+                // `enter` FIRST in the item's chain (D2), then the list's placement.
+                val motion = enter.animateItem(
+                    specs.fadeIn,
+                    // A drop's new order is already on screen: nothing to walk.
+                    if (drag.lifted) null else specs.placement,
+                    specs.fadeOut,
+                )
+                if (row == null) {
+                    // A page that has not landed yet: a skeleton, never a blank row.
+                    Box(
+                        modifier = motion
+                            .fillMaxWidth()
+                            .height(if (state.editing) editHeight else 56.dp)
+                            .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(NzRadius.field))
+                                .background(colors.s1),
+                        )
+                    }
+                } else if (state.editing) {
+                    EditRow(
+                        row = row,
+                        index = index,
+                        drag = drag.takeIf { state.manualView },
+                        height = editHeight,
+                        onRemove = { actions.remove(index) },
+                        modifier = motion.nzDragSlot(drag, index),
                     )
                 } else {
-                    EmptyState(
-                        title = "Cette playlist est vide",
-                        modifier = enter,
-                        actionLabel = if (state.editable) "Ajouter des titres" else null,
-                        onAction = if (state.editable) actions.addTracks else null,
-                        glyph = NzGlyph.Music,
+                    PlaylistRow(
+                        row = row,
+                        onClick = { actions.openRow(row, index) },
+                        onMore = { actions.more(row, index) },
+                        onSwipeQueue = { actions.queueNext(row) },
+                        modifier = motion,
+                        liked = fr.neezer.mobile.bridge.rememberLiked(row.key, state.likedOverride[row.key] ?: row.liked),
+                        onLike = actions.like?.let { like -> { like(row) } },
+                        onAdd = actions.add?.let { add -> { add(row) } },
+                        number = index + 1,
                     )
                 }
             }
-        }
-        if (state.trackCount > 0 && !state.editing) {
-            // `<TrackList … numbered headers />` on the web's playlist page.
-            item(key = "heads", contentType = "heads") { NzTrackListHeads(enter) }
-        }
-        items(count = state.trackCount, key = { index -> window.itemKey(index) }) { index ->
-            val row = window.rowAt(index)
-            // `enter` FIRST in the item's chain (D2), then the list's placement.
-            val motion = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut)
-            if (row == null) {
-                // A page that has not landed yet: a skeleton, never a blank row.
-                Box(
-                    modifier = motion
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(NzRadius.field))
-                            .background(colors.s1),
-                    )
-                }
-            } else if (state.editing) {
-                EditRow(row, index, state.trackCount, actions, modifier = motion)
-            } else {
-                PlaylistRow(
-                    row = row,
-                    onClick = { actions.openRow(row, index) },
-                    onMore = { actions.more(row, index) },
-                    onSwipeQueue = { actions.queueNext(row) },
-                    modifier = motion,
-                    liked = fr.neezer.mobile.bridge.rememberLiked(row.key, state.likedOverride[row.key] ?: row.liked),
-                    onLike = actions.like?.let { like -> { like(row) } },
-                    onAdd = actions.add?.let { add -> { add(row) } },
-                    number = index + 1,
-                )
+            if (state.editable && !state.editing && state.query.isBlank()) {
+                item(key = "recs") { Recommendations(state, actions, modifier = enter) }
             }
+            item(key = "tail") { Spacer(enter.height(96.dp)) }
         }
-        if (state.editable && !state.editing && state.query.isBlank()) {
-            item(key = "recs") { Recommendations(state, actions, modifier = enter) }
+        NzDragLift(drag, window::rowAt) { row, index ->
+            EditRow(row = row, index = index, drag = drag, height = editHeight, onRemove = {})
         }
-        item(key = "tail") { Spacer(enter.height(96.dp)) }
     }
 }
 
@@ -675,19 +699,19 @@ private fun PlaylistRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (ownActions) 8.dp else NzSpacing.m),
         ) {
-            if (number != null) NzTrackNumber(number = number, playing = false)
+            val playing = nzIsPlaying(row.key)
+            if (number != null) NzTrackNumber(number = number, playing = playing)
             // `.titles`: 12 dp between the sleeve and the names.
-            CoverImage(
-                url = row.cover,
-                sizeDp = 40.dp,
-                seed = row.id,
+            NzRowSleeve(
+                row = row,
+                playing = playing && number == null,
                 modifier = if (ownActions) Modifier.padding(end = 4.dp) else Modifier,
             )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
             ) {
-                NzRowTitle(row = row, playing = false, maxLines = 2)
+                NzRowTitle(row = row, playing = playing, maxLines = 2)
                 fr.neezer.mobile.designsystem.NzArtistLine(
                     row = row,
                     style = Sillon.type.rowSub,
@@ -726,94 +750,46 @@ private fun PlaylistRow(
     }
 }
 
-/** One edit-mode row: the grip, the up/down pair, the title, the remove button. */
+/**
+ * One edit-mode row: the grip, the sleeve, the names, « Retirer ». Its height is the
+ * drag's ([NzRowDrag]); « Monter » / « Descendre » are the grip's TalkBack actions.
+ * Off the manual order (a sort, a search) a place means nothing, so no grip.
+ */
 @Composable
 private fun EditRow(
     row: TrackRow,
     index: Int,
-    count: Int,
-    actions: PlaylistActions,
+    drag: NzRowDrag?,
+    height: Dp,
+    onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Sillon.colors
-    val density = LocalDensity.current
-    val step = with(density) { 76.dp.toPx() }
-    var dragged by remember(row.key) { mutableFloatStateOf(0f) }
-    // A move changes this row's index: the gesture is keyed on the TITLE and reads the
-    // live position, or each step would restart the handler and end the drag.
-    val liveIndex by rememberUpdatedState(index)
-    val liveCount by rememberUpdatedState(count)
-    val liveActions by rememberUpdatedState(actions)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(76.dp)
-            .background(if (index % 2 == 0) colors.s1 else colors.bg)
-            .padding(horizontal = NzSpacing.xs),
+            .height(height)
+            .padding(horizontal = NzSpacing.s),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Box(
-            modifier = Modifier
-                .size(NzMinTouchTarget)
-                .pointerInput(row.key) {
-                    detectDragGesturesAfterLongPress(
-                        onDragEnd = { dragged = 0f },
-                        onDragCancel = { dragged = 0f },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            dragged += amount.y
-                            val at = liveIndex
-                            if (dragged > step && at < liveCount - 1) {
-                                liveActions.move(at, at + 1)
-                                dragged = 0f
-                            } else if (dragged < -step && at > 0) {
-                                liveActions.move(at, at - 1)
-                                dragged = 0f
-                            }
-                        },
-                    )
-                }
-                .semantics { contentDescription = "Déplacer ${row.title}" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(glyph = NzGlyph.Grip, size = 22.dp, tint = colors.dim, contentDescription = null)
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
-            NzIconButton(
-                glyph = NzGlyph.ChevronUp,
-                contentDescription = "Monter ${row.title}",
-                enabled = index > 0,
-                onClick = { actions.move(index, index - 1) },
-            )
-            NzIconButton(
-                glyph = NzGlyph.ChevronDown,
-                contentDescription = "Descendre ${row.title}",
-                enabled = index < count - 1,
-                onClick = { actions.move(index, index + 1) },
-            )
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
-            Text(
-                text = row.title,
-                style = Sillon.type.body,
-                color = colors.tx,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        if (drag != null) NzDragGrip(drag, index, row.title)
+        val playing = nzIsPlaying(row.key)
+        NzRowSleeve(row = row, playing = playing)
+        Column(modifier = Modifier.weight(1f)) {
+            NzRowTitle(row = row, playing = playing)
             Text(
                 text = row.artists,
-                style = Sillon.type.bodySmall,
+                style = Sillon.type.rowSub,
                 color = colors.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(nzDuration(row.durationS.toInt()), style = Sillon.type.mono, color = colors.dim)
         NzIconButton(
             glyph = NzGlyph.MinusCircle,
             contentDescription = "Retirer ${row.title} de la playlist",
-            onClick = { actions.remove(index) },
+            onClick = onRemove,
         )
     }
 }
@@ -827,65 +803,26 @@ private fun EditRow(
  */
 @Composable
 private fun Toolbar(state: PlaylistModel.State, actions: PlaylistActions) {
-    val colors = Sillon.colors
-    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        OutlinedTextField(
-            value = state.query,
-            onValueChange = actions.query,
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = {
-                Text(
-                    if (state.editable) "Rechercher dans la playlist…" else "Rechercher dans cette liste…",
-                    style = Sillon.type.bodySmall,
-                )
-            },
-            leadingIcon = {
-                Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim, contentDescription = null)
-            },
-            keyboardOptions = NzSearchKeyboard,
-            keyboardActions = nzKeyboardActions(),
-            shape = RoundedCornerShape(NzRadius.chip),
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-        ) {
-            // `.selwrap .sortsel` under 640 px: one select that takes the line,
-            // then the button that reverses the order.
-            NzSelect(
-                options = PlaylistSort.entries.map { it to it.label },
-                selected = state.sort,
-                onSelect = { actions.sort(it) },
-                label = "Trier par",
-                modifier = Modifier.weight(1f),
-            )
-            NzIconButton(
-                glyph = NzGlyph.Sort,
-                contentDescription = if (state.descending) "Ordre croissant" else "Ordre décroissant",
-                selected = state.descending,
-                outlined = true,
-                onClick = actions.direction,
-            )
-            if (!state.editable) {
-                // `.tb:disabled { opacity: .5 }`, reached in a fast fade rather
-                // than a jump (an opacity, so eco and reduced keep it).
-                val dim by androidx.compose.animation.core.animateFloatAsState(
-                    targetValue = if (state.archiving) 0.5f else 1f,
-                    animationSpec = Sillon.motion.tween(fr.neezer.mobile.designsystem.NzDur.Fast),
-                    label = "playlist-archive-busy",
-                )
-                NzIconButton(
-                    glyph = NzGlyph.Download,
-                    contentDescription = "Télécharger la liste",
-                    outlined = true,
-                    enabled = !state.archiving && state.page != null,
-                    onClick = actions.archiveAll,
-                    modifier = Modifier.alpha(dim),
-                )
-            }
-        }
-    }
+    var sorting by remember { mutableStateOf(false) }
+    NzListTools(
+        query = state.query,
+        onQuery = actions.query,
+        placeholder = if (state.editable) "Rechercher dans la playlist…" else "Rechercher dans cette liste…",
+        label = "Rechercher dans la playlist",
+        sortName = "Trier par : ${state.sort.label}, " + if (state.descending) "décroissant" else "croissant",
+        sorted = state.sort != PlaylistSort.Position || state.descending,
+        onSort = { sorting = true },
+    )
+    NzSortSheet(
+        visible = sorting,
+        title = "Trier la playlist",
+        options = PlaylistSort.entries.map { it to it.label },
+        selected = state.sort,
+        onPick = actions.sort,
+        onDismiss = { sorting = false },
+        reversed = state.descending,
+        onReverse = actions.direction,
+    )
 }
 
 @Composable

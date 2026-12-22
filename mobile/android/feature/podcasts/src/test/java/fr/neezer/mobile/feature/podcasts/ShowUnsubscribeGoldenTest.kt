@@ -4,8 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
@@ -61,7 +63,7 @@ class ShowUnsubscribeGoldenTest {
                         isAdmin = admin,
                         currentKey = null,
                         playing = false,
-                        positionS = 0.0,
+                        position = { 0.0 },
                     )
                     UnsubscribeSheet(visible = confirm, busy = false, onConfirm = {}, onDismiss = {})
                 }
@@ -71,17 +73,27 @@ class ShowUnsubscribeGoldenTest {
     }
 
     @Test
-    fun theAdminHasTheTrashBesideExport() {
+    fun theAdminUnsubscribesFromMore() {
         host(admin = true, confirm = false)
         val c = rule.composeRule
-        assertEquals(1, c.onAllNodesWithContentDescription("Se désabonner").fetchSemanticsNodes().size)
         rule.capture("podcasts-emission-admin-360dp-f1.0.png")
+        c.onNodeWithContentDescription("Plus d'actions sur l'émission").performClick()
+        assertEquals(1, c.onAllNodesWithText("Se désabonner").fetchSemanticsNodes().size)
+        rule.captureScreen("podcasts-emission-plus-360dp-f1.0.png")
+        // One window left: the end-of-test accessibility check reads one root.
+        c.onNodeWithText("Exporter").performClick()
+        c.waitForIdle()
     }
 
     @Test
     fun aMemberHasNoTrash() {
         host(admin = false, confirm = false)
-        assertEquals(0, rule.composeRule.onAllNodesWithContentDescription("Se désabonner").fetchSemanticsNodes().size)
+        val c = rule.composeRule
+        c.onNodeWithContentDescription("Plus d'actions sur l'émission").performClick()
+        assertEquals(1, c.onAllNodesWithText("Exporter").fetchSemanticsNodes().size)
+        assertEquals(0, c.onAllNodesWithText("Se désabonner").fetchSemanticsNodes().size)
+        c.onNodeWithText("Exporter").performClick()
+        c.waitForIdle()
     }
 
     @Test

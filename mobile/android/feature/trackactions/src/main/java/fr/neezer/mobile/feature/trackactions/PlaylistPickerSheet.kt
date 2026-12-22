@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -235,7 +234,7 @@ private fun NewPlaylistButton(onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(14.dp))
             .drawBehind {
                 val stroke = 1.5.dp.toPx()
@@ -434,4 +433,4 @@ private fun StateLine(text: String, action: String? = null, onAction: (() -> Uni
  * (`PlaylistPicker.svelte` tests ALL the lists, not the writable ones).
  */
 internal fun pickerEmptyText(hasAnyList: Boolean): String =
-    if (hasAnyList) "Aucune playlist que vous pouvez modifier." else "Aucune playlist pour l'instant."
+    if (hasAnyList) "Aucune playlist que tu peux modifier." else "Aucune playlist pour l'instant."

@@ -188,7 +188,7 @@ class SettingsGoldenTest {
         awaitText("Application Spotify du serveur")
         val c = rule.composeRule
         c.onNodeWithText("Formats de liste", substring = true).assertDoesNotExist()
-        c.onNodeWithText("Adresse non enregistrée : enregistrez à nouveau.").assertExists()
+        c.onNodeWithText("Adresse non enregistrée : enregistre à nouveau.").assertExists()
         c.onNodeWithText("Spotify exige https.").assertExists()
         c.onNodeWithContentDescription("Copier l'URI").performScrollTo()
         c.waitForIdle()
@@ -234,7 +234,7 @@ class SettingsGoldenTest {
         awaitText("Choisir ce qui est importé")
         awaitText("Émilie Simon")
         c.onNodeWithText("2 / 3").assertExists()
-        c.onNodeWithText("Dans votre bibliothèque", useUnmergedTree = true).assertExists()
+        c.onNodeWithText("Dans ta bibliothèque", useUnmergedTree = true).assertExists()
         rule.captureScreen("settings-choisir-import-360dp-f1.0.png")
         // Closed again: one window left (the end-of-test accessibility check reads
         // ONE root), and the accounts are read back after the sheet.
@@ -377,7 +377,7 @@ class SettingsGoldenTest {
             "Thème Encre, Papier ou Pochette",
             "Ce qui s'anime pendant la lecture",
             "Qualité, hors-ligne, préchargement",
-            "Flow, titres que vous n'aimez pas, nouveautés",
+            "Flow, titres que tu n'aimes pas, nouveautés",
             "Échange entre vos appareils et vos amis sur ce Wi-Fi",
             "Ordre des sources, vos comptes, et qui peut s'en servir",
             "Votre compte, l'export vers d'autres services",

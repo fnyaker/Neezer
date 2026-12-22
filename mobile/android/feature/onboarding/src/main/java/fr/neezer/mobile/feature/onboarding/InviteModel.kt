@@ -318,8 +318,8 @@ class InviteModel(
                 _state.update {
                     it.copy(
                         leaving = false,
-                        leaveError = "La déconnexion a échoué : vérifiez la connexion, puis réessayez. " +
-                            "Votre session actuelle reste ouverte.",
+                        leaveError = "La déconnexion a échoué : vérifie la connexion, puis réessaie. " +
+                            "Ta session actuelle reste ouverte.",
                     )
                 }
             }

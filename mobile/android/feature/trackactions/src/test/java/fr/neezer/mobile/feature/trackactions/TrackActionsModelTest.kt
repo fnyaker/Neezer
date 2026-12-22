@@ -697,7 +697,7 @@ class TrackActionsModelTest {
         harness.service.failMute = NzException.Offline()
         harness.model.setDislike(true)
         val offer = harness.toasts.last()
-        assertEquals("3 titres de Ascenseur que vous n'aimez pas", offer.text)
+        assertEquals("3 titres de Ascenseur que tu n'aimes pas", offer.text)
         assertEquals("Ne plus le recommander", offer.action)
         offer.run?.invoke()
         assertTrue("a refused mute sends nothing more", harness.service.mutes.isEmpty())

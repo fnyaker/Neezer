@@ -204,7 +204,7 @@ class LyricsModelTest {
         assertEquals(listOf(0, 1, 2), model.state.value.selected)
         model.toggleLine(3) // a fourth: refused, and said
         assertEquals(listOf(0, 1, 2), model.state.value.selected)
-        assertEquals("Trois lignes au maximum : retirez-en une.", model.state.value.notice)
+        assertEquals("Trois lignes au maximum : retires-en une.", model.state.value.notice)
 
         model.toggleLine(0)
         assertEquals(listOf(1, 2), model.state.value.selected)
@@ -212,7 +212,7 @@ class LyricsModelTest {
         assertEquals(listOf(1), model.state.value.selected)
         model.toggleLine(1) // the last one: refused
         assertEquals(listOf(1), model.state.value.selected)
-        assertEquals("Gardez au moins une ligne.", model.state.value.notice)
+        assertEquals("Garde au moins une ligne.", model.state.value.notice)
     }
 
     /** The card's texts come from Rust's order rule, not from the tap order. */

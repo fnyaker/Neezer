@@ -50,6 +50,9 @@ impl Core {
                 detail: "Le jeton Deezer reçu n'a pas la bonne forme".to_owned(),
             });
         }
+        // Réglages' reads that left before this one are older than it.
+        let _server = self.edits().begin("settings.server", "");
+        let _arl = self.edits().begin("settings.arl", "");
         let api = self.api()?;
         let body = json!({ "deezer_arl": arl });
         let sent = serde_json::to_vec(&body)

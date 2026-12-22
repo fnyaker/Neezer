@@ -428,7 +428,7 @@ impl Render for Screen {
         if let Some(error) = &self.error {
             page = page.child(card::failed(
                 "Historique indisponible",
-                format!("{} — réessayez dans un instant.", card::cause(error)),
+                format!("{} — réessaie dans un instant.", card::cause(error)),
                 cx,
                 |this: &mut Self, _, cx| this.load(true, cx),
             ));
@@ -437,21 +437,21 @@ impl Render for Screen {
                 div()
                     .text_size(rems(0.75))
                     .text_color(theme::secondary(cx))
-                    .child("Lecture de votre historique…"),
+                    .child("Lecture de ton historique…"),
             );
         } else if self.events.is_empty() {
             let (title, body) = match self.filter {
                 "listen" => (
                     "Aucune écoute dans l'historique",
-                    "Changez de filtre pour revoir tout votre historique.",
+                    "Change de filtre pour revoir tout ton historique.",
                 ),
                 "skip" => (
                     "Aucun saut dans l'historique",
-                    "Changez de filtre pour revoir tout votre historique.",
+                    "Change de filtre pour revoir tout ton historique.",
                 ),
                 _ => (
                     "Aucune écoute pour l'instant",
-                    "Lancez un titre : ce que vous écoutez et ce que vous passez apparaîtra ici, \
+                    "Lance un titre : ce que tu écoutes et ce que tu passes apparaîtra ici, \
                      jour par jour.",
                 ),
             };
@@ -555,7 +555,7 @@ impl Render for Screen {
                     div()
                         .text_size(rems(0.75))
                         .text_color(theme::secondary(cx))
-                        .child("Début de votre historique."),
+                        .child("Début de ton historique."),
                 );
             }
             if let Some(error) = &self.more_error {
@@ -748,7 +748,7 @@ impl Screen {
                             .font_family(theme::mono(cx))
                             .text_size(rems(0.5625))
                             .text_color(theme::secondary(cx))
-                            .child("VOTRE ÉCOUTE"),
+                            .child("TON ÉCOUTE"),
                     ),
             )
             .child(stats)

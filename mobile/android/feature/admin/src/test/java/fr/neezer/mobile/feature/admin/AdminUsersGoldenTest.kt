@@ -42,8 +42,19 @@ class AdminUsersGoldenTest {
 
     @Test
     fun theAccountsAsTheWebsPhoneCardsAt360() {
+        // « il y a 17 j » whatever today is: the logins are dated FROM today (a
+        // fixed date had the golden drift to « il y a 1 mois » in a month).
+        val login = java.time.LocalDateTime.now().minusDays(17).minusHours(3).withNano(0).toString()
+        val service = FakeAdminService().apply {
+            page = AdminFixtures.usersPage(
+                users = listOf(
+                    AdminFixtures.user(id = "u-1", name = "Nadia", admin = true, lastLogin = login),
+                    AdminFixtures.user(id = "u-2", name = "Léo", lastLogin = login),
+                ),
+            )
+        }
         val model = AdminModel(
-            service = FakeAdminService(),
+            service = service,
             scope = CoroutineScope(Dispatchers.Unconfined),
             io = Dispatchers.Unconfined,
             toast = {},

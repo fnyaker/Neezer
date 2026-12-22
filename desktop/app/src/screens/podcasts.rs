@@ -781,7 +781,7 @@ impl Render for Screen {
                 IconName::Mic,
                 "Aucun abonnement",
                 if is_admin {
-                    "Cherchez un podcast ci-dessus, ou collez un lien Deezer, pour vous abonner."
+                    "Cherche un podcast ci-dessus, ou colle un lien Deezer, pour t'abonner."
                 } else {
                     "Aucun podcast suivi pour l'instant."
                 },

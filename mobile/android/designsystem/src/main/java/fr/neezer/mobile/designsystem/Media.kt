@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import fr.neezer.mobile.bridge.LocalNzCoverFade
@@ -43,6 +45,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -142,8 +146,7 @@ fun CoverImage(
     // the enter curve); one Coil already holds in memory paints at once. The
     // loader is in `:bridge`, which cannot read the motion tokens: they are handed
     // down here, so eco (0 ms) and reduced motion (capped) hold for every sleeve.
-    val motion = Sillon.motion
-    val fade = remember(motion) { NzCoverFade(motion.dur(NzDur.Base), NzEase.Enter) }
+    val fade = rememberArrivalFade()
     Box(modifier = modifier.size(sizeDp).clip(shape)) {
         Canvas(Modifier.size(sizeDp)) { nzPaintGroove(a, b) }
         if (url != null && loader != null) {
@@ -152,6 +155,13 @@ fun CoverImage(
             }
         }
     }
+}
+
+/** The fade of a picture that arrives over what stood in for it. */
+@Composable
+private fun rememberArrivalFade(): NzCoverFade {
+    val motion = Sillon.motion
+    return remember(motion) { NzCoverFade(motion.dur(NzDur.Base), NzEase.Enter) }
 }
 
 /**
@@ -320,13 +330,21 @@ fun Avatar(
                 ),
             )
         }
+        // The disc keeps its size at every text size, so its letters do too: at
+        // 130 % the 22 dp ones were cut on their second letter.
+        val style = if (sizeDp >= 56.dp) Sillon.type.titleSmall else Sillon.type.label
         Text(
             text = nzInitialsOf(name),
-            style = if (sizeDp >= 56.dp) Sillon.type.titleSmall else Sillon.type.label,
+            style = style.copy(fontSize = with(LocalDensity.current) { style.fontSize.value.dp.toSp() }),
+            maxLines = 1,
+            softWrap = false,
             color = NzGrooves.ink,
         )
         if (url != null && loader != null) {
-            loader.Image(url, sizePx)
+            // Over the initials, as a sleeve over its groove.
+            CompositionLocalProvider(LocalNzCoverFade provides rememberArrivalFade()) {
+                loader.Image(url, sizePx)
+            }
         }
     }
 }
@@ -366,18 +384,19 @@ fun QualityBadge(label: String, modifier: Modifier = Modifier) {
 @Composable
 fun TrackRowView(
     row: TrackRow,
-    playing: Boolean,
     onClick: () -> Unit,
     onMore: () -> Unit,
     onSwipeQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    playing: Boolean = nzIsPlaying(row.key),
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
         Row(
             modifier = rowModifier
-                .height(56.dp)
+                // The floor, never a ceiling: a fixed 56 dp cut the artist in half at 200 %.
+                .heightIn(min = 56.dp)
                 // A long press is the menu on EVERY row (`TrackRow.svelte`: « right-click
                 // or long-press anywhere on it opens its menu »), ⋯ or not; with its
                 // own cell (the phone's « + » and heart) the long press is the only
@@ -393,20 +412,7 @@ fun TrackRowView(
             // The web's row (`TrackRow.svelte`): a 40 px sleeve, 12 px apart.
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
-                if (playing) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(colors.bg.copy(alpha = 0.72f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(glyph = NzGlyph.Play, size = 12.dp, tint = colors.acText, contentDescription = null)
-                    }
-                }
-            }
+            NzRowSleeve(row = row, playing = playing)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 // `.t`: 15 px, 600, with the web's marks (dead, offline, « E »).
                 NzRowTitle(row = row, playing = playing)
@@ -466,14 +472,14 @@ fun NzRowTitle(
         if (row.downloaded) {
             Icon(glyph = NzGlyph.Downloaded, size = 14.dp, tint = colors.acText, contentDescription = "Disponible hors-ligne")
         }
+        val share by playingShare(playing)
         Text(
             text = row.title,
             style = Sillon.type.rowTitle,
             color = when {
                 dead -> colors.dim
                 color != null -> color
-                playing -> colors.acText
-                else -> colors.tx
+                else -> lerp(colors.tx, colors.acText, share)
             },
             maxLines = maxLines,
             softWrap = maxLines > 1,
@@ -573,14 +579,23 @@ fun NzTrackListHeads(modifier: Modifier = Modifier) {
 fun NzTrackNumber(number: Int, playing: Boolean, modifier: Modifier = Modifier) {
     val colors = Sillon.colors
     Box(modifier.width(NzTrackNumberCol), contentAlignment = Alignment.Center) {
-        if (playing) {
-            Icon(glyph = NzGlyph.Play, size = 13.dp, tint = colors.acText, contentDescription = "En lecture")
-        } else {
+        val share by playingShare(playing)
+        if (playing || share > 0f) {
+            Icon(
+                glyph = NzGlyph.Play,
+                size = 13.dp,
+                tint = colors.acText,
+                contentDescription = "En lecture",
+                modifier = Modifier.graphicsLayer { alpha = share },
+            )
+        }
+        if (!playing || share < 1f) {
             Text(
                 text = number.toString(),
                 style = Sillon.type.mono.copy(fontSize = 13.sp),
                 color = colors.dim,
                 maxLines = 1,
+                modifier = Modifier.graphicsLayer { alpha = 1f - share },
             )
         }
     }

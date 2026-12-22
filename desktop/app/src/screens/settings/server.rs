@@ -654,7 +654,7 @@ impl Screen {
         }
         let Some(api) = self.api(cx) else {
             self.page_error = Some(
-                "La session n'est pas ouverte : reconnectez-vous pour charger le serveur.".into(),
+                "La session n'est pas ouverte : reconnecte-toi pour charger le serveur.".into(),
             );
             cx.notify();
             return;
@@ -1225,7 +1225,7 @@ impl Screen {
         self.migrate_busy = true;
         self.toasts(
             ToastKind::Info,
-            "Mise à niveau lancée — elle continue même si vous fermez l'application.".to_owned(),
+            "Mise à niveau lancée — elle continue même si tu fermes l'application.".to_owned(),
             cx,
         );
         let runtime = self.state.read(cx).runtime.clone();
@@ -1479,7 +1479,7 @@ impl Screen {
         if name.is_empty() {
             self.toasts(
                 ToastKind::Error,
-                "Donnez un nom à cet appareil.".to_owned(),
+                "Donne un nom à cet appareil.".to_owned(),
                 cx,
             );
             return;
@@ -1876,7 +1876,7 @@ impl Screen {
             .card("server-archive", "Archive du serveur", cx)
             .child(self.sub(
                 "Un titre archivé reste lisible même si Deezer le retire de son catalogue ou \
-             devient injoignable. L'archivage part tout seul dès qu'un titre entre dans votre \
+             devient injoignable. L'archivage part tout seul dès qu'un titre entre dans ta \
              bibliothèque ; ce bouton rattrape ce qui manquerait encore. Rien n'est jamais \
              supprimé de l'archive.",
                 cx,
@@ -1902,10 +1902,7 @@ impl Screen {
                                 .child(archive_counts(job.archived, job.unavailable)),
                         ),
                 )
-                .child(self.hint(
-                    "Vous pouvez fermer l'application : le serveur continue.",
-                    cx,
-                ));
+                .child(self.hint("Tu peux fermer l'application : le serveur continue.", cx));
         } else {
             let mut actions = div()
                 .flex()
@@ -2326,7 +2323,7 @@ impl Screen {
                 .mt(rems(0.5))
                 .child("Artiste mis en favori"),
         ).child(self.hint(
-            "Une discographie complète peut représenter des dizaines de Go. Limitez-la si le disque est petit.",
+            "Une discographie complète peut représenter des dizaines de Go. Limite-la si le disque est petit.",
             cx,
         ));
 
@@ -2412,9 +2409,9 @@ impl Screen {
             .border_color(theme::danger(cx))
             .child(self.sub(
                 "La seule fonction qui supprime de l'audio archivé. Elle ne touche que des titres \
-                 re-téléchargeables depuis Deezer — un fichier que vous avez importé vous-même \
+                 re-téléchargeables depuis Deezer — un fichier que tu as importé toi-même \
                  n'existe nulle part ailleurs et n'est jamais concerné. Seuls les octets partent : \
-                 le titre reste dans vos playlists et se réarchive à la prochaine lecture.",
+                 le titre reste dans tes playlists et se réarchive à la prochaine lecture.",
                 cx,
             ))
             .child(self.bind_rule_switch(
@@ -3011,7 +3008,7 @@ impl Screen {
             )
             .child(self.hint(
                 "Les machines qui décodent les épisodes. Un jeton n'est affiché qu'une fois, à la \
-                 création : copiez-le sur la machine, il ne revient jamais par ici.",
+                 création : copie-le sur la machine, il ne revient jamais par ici.",
                 cx,
             ));
 

@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.feature.admin.pollJob
@@ -276,14 +277,14 @@ class SettingsModel(
                 screenFlow(
                     cached = { withContext(io) { service.cachedSources() } },
                     fresh = { withContext(io) { service.sources() } },
-                ).collect { screen -> state = state.copy(sources = screen.asSection()) }
+                ).collect { screen -> state = state.copy(sources = screen.over(state.sources)) }
             }
             launch {
                 screenFlow(
                     cached = { withContext(io) { service.cachedAccounts() } },
                     fresh = { withContext(io) { service.accounts() } },
                 ).collect { screen ->
-                    state = state.copy(accounts = screen.asSection())
+                    state = state.copy(accounts = screen.over(state.accounts))
                     if (screen is ScreenState.Ready && !screen.stale) follow(screen.data)
                     // An import started elsewhere (another device, the daily
                     // sync, before the screen closed) is watched too — only on
@@ -296,7 +297,7 @@ class SettingsModel(
                 screenFlow(
                     cached = { withContext(io) { service.cachedAccess() } },
                     fresh = { withContext(io) { service.access() } },
-                ).collect { screen -> state = state.copy(access = screen.asSection()) }
+                ).collect { screen -> state = state.copy(access = screen.section().withDrawnGroup()) }
             }
             // The administrator's cards are the SPA's two (`/settings` and the
             // provider's verdict), and they are asked ONLY once `/access` said
@@ -318,6 +319,7 @@ class SettingsModel(
     private suspend fun admin() = coroutineScope {
         // `refreshDeezerStatus()` leaves with `loadSettings()`, not after it: the
         // SPA's two reads are independent (Settings.svelte:317-318).
+        val tests = deezerTests
         val status = async { withContext(io) { runCatching { service.deezerStatus(false) } } }
         if (state.deezer == null) {
             // The answer is read FIRST, then the state is copied as it is NOW. Written
@@ -350,8 +352,10 @@ class SettingsModel(
             status.cancel()
             return@coroutineScope
         }
-        state = state.copy(deezerChecking = true)
+        if (tests == deezerTests) state = state.copy(deezerChecking = true)
         val answered = status.await()
+        // Tested since (« Tester », another ARL): that verdict is the newer one.
+        if (tests != deezerTests) return@coroutineScope
         state = state.copy(
             deezer = answered.getOrNull() ?: state.deezer,
             deezerChecking = false,
@@ -583,7 +587,7 @@ class SettingsModel(
     /** `MyAccounts.svelte#link`: the ARL is verified by the server before it is stored. */
     fun linkDeezer(arl: String, mode: String? = null) = serverWrite {
         if (arl.isBlank()) {
-            toast("Collez d'abord un ARL")
+            toast("Colle d'abord un ARL")
             return@serverWrite
         }
         val accounts = service.linkDeezer(arl.trim(), mode)
@@ -593,9 +597,9 @@ class SettingsModel(
         val deezer = accounts.accounts.firstOrNull { it.provider == "deezer" }
         toast(
             if (deezer?.isDefault == true) {
-                "Compte Deezer relié : import de vos artistes et titres aimés"
+                "Compte Deezer relié : import de tes artistes et titres aimés"
             } else {
-                "Compte Deezer relié. Vos favoris restent synchronisés avec votre plateforme par défaut"
+                "Compte Deezer relié. Tes favoris restent synchronisés avec ta plateforme par défaut"
             },
         )
     }
@@ -656,14 +660,25 @@ class SettingsModel(
             )
         }
         withMembers(next)
+        groupDrawn = groupId to next
         serverWrite {
             try {
                 withMembers(service.setGroupMembers(groupId, next.map { it.id }))
             } catch (e: Exception) {
                 withMembers(group.members)
                 throw e
+            } finally {
+                groupDrawn = null
             }
         }
+    }
+
+    /** The group whose members are on their way: a read that lands meanwhile does not turn the chip back. */
+    private var groupDrawn: Pair<String, List<uniffi.nz_ffi.PersonData>>? = null
+
+    private fun Section<AccessData>.withDrawnGroup(): Section<AccessData> {
+        val (id, members) = groupDrawn ?: return this
+        return copy(data = data?.let { d -> d.copy(groups = d.groups.map { if (it.id == id) it.copy(members = members) else it }) })
     }
 
     fun deleteGroup(id: String) = serverWrite {
@@ -679,7 +694,7 @@ class SettingsModel(
             screenFlow(
                 cached = { withContext(io) { service.cachedServices() } },
                 fresh = { withContext(io) { service.services() } },
-            ).collect { screen -> state = state.copy(services = screen.asSection()) }
+            ).collect { screen -> state = state.copy(services = screen.section()) }
         }
     }
 
@@ -845,7 +860,7 @@ class SettingsModel(
 
     fun saveDeezerArl(arl: String) = serverWrite {
         if (arl.isBlank()) {
-            toast("Collez d'abord un ARL")
+            toast("Colle d'abord un ARL")
             return@serverWrite
         }
         val answered = service.saveDeezerArl(arl.trim())
@@ -878,9 +893,14 @@ class SettingsModel(
         scope.launch { refreshDeezer(force = true) }
     }
 
+    /** The tests asked: a verdict yields to the ones asked after it. */
+    private var deezerTests = 0
+
     private suspend fun refreshDeezer(force: Boolean) {
+        val mine = ++deezerTests
         state = state.copy(deezerChecking = true)
         val status = withContext(io) { runCatching { service.deezerStatus(force) } }
+        if (mine != deezerTests) return
         state = state.copy(
             deezer = status.getOrNull() ?: state.deezer,
             deezerChecking = false,
@@ -897,7 +917,7 @@ class SettingsModel(
             screenFlow(
                 cached = { withContext(io) { service.cachedDislikes() } },
                 fresh = { withContext(io) { service.dislikes() } },
-            ).collect { screen -> state = state.copy(dislikes = screen.asSection()) }
+            ).collect { screen -> state = state.copy(dislikes = screen.section()) }
         }
     }
 
@@ -1201,11 +1221,18 @@ class SettingsModel(
     private var serverWrites = 0
 
     /** `screenFlow`'s answer, as one card's [Section]. */
-    private fun <T> ScreenState<T>.asSection(): Section<T> = when (this) {
+    private fun <T> ScreenState<T>.section(): Section<T> = when (this) {
         is ScreenState.Loading -> Section(loading = true)
         is ScreenState.Ready -> Section(data = data, stale = stale)
         is ScreenState.Failed -> Section(failure = cause)
     }
+
+    /**
+     * The same for a card whose switches move before the server answers: the copy
+     * a failed refresh hands back does not know the one still on its way.
+     */
+    private fun <T> ScreenState<T>.over(drawn: Section<T>): Section<T> =
+        if (keptAfterFailure && drawn.data != null) drawn.copy(stale = true) else section()
 
     companion object {
         /** `lib/discovery.js#SETTLE_MS`: one request per drag, not per pixel. */

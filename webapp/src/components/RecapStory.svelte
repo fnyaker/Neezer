@@ -18,6 +18,8 @@
   // share sheet is open, a year is loading). The card id stays OUT of the
   // props — it is always `cardIds(payload)[index]`.
   export let suspended = false;
+  /** Is there another year to go to? Without one the last card does not offer it. */
+  export let otherYears = true;
 
   const AUTO_MS = 7000;
 
@@ -307,6 +309,7 @@
       <div class="slide-wrap" class:active={i === index} aria-hidden={i !== index}>
         <RecapSlide
           {payload}
+          {otherYears}
           index={i}
           on:play={() => dispatch("play")}
           on:share={() => dispatch("share")}

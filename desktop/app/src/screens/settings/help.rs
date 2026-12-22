@@ -159,9 +159,9 @@ pub fn body(screen: &mut Screen, _window: &mut Window, cx: &mut Context<Screen>)
             card("settings-support", cx)
                 .child(card_title("Signaler un problème", cx))
                 .child(hint(
-                    "Lancez l'application depuis un terminal pour voir son journal : chaque \
+                    "Lance l'application depuis un terminal pour voir son journal : chaque \
                  erreur de lecture, de session ou de sortie audio y est écrite avec sa cause. \
-                 Joignez le diagnostic ci-dessus, et ce que vous faisiez à ce moment-là.",
+                 Joins le diagnostic ci-dessus, et ce que tu faisais à ce moment-là.",
                     cx,
                 ))
                 .child(value_line("Version de l'application", APP_VERSION, cx))

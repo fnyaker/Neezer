@@ -63,17 +63,17 @@ class OnboardingScreenMotionTest {
         }
         rule.waitForIdle()
         rule.onNodeWithTag(ONBOARDING_LOADING_TAG).assertExists()
-        rule.onNodeWithText("Reliez ce que vous écoutez ailleurs").assertDoesNotExist()
+        rule.onNodeWithText("Relie ce que tu écoutes ailleurs").assertDoesNotExist()
 
         state = OnboardingModel.State(loading = false, step = OnboardingStep.ACCOUNT)
         rule.waitForIdle()
-        rule.onNodeWithText("Reliez ce que vous écoutez ailleurs").assertExists()
+        rule.onNodeWithText("Relie ce que tu écoutes ailleurs").assertExists()
         rule.onNodeWithTag(ONBOARDING_LOADING_TAG).assertDoesNotExist()
 
         // M6: the same step re-emitted plays nothing and adds no node.
         tick++
         rule.waitForIdle()
-        rule.onAllNodesWithText("Reliez ce que vous écoutez ailleurs").assertCountEquals(1)
+        rule.onAllNodesWithText("Relie ce que tu écoutes ailleurs").assertCountEquals(1)
         rule.onAllNodesWithTag(ONBOARDING_LOADING_TAG).assertCountEquals(0)
 
         val full = inPlaceSpecs(NzMotion(NzMotionLevel.Full))

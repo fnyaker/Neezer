@@ -50,8 +50,8 @@ pub const RETRY_DELAYS_S: [u64; 3] = [2, 5, 10];
 pub const CUT_SENTENCE: &str = "flux coupé avant la fin du titre";
 
 /// The web's sentence for a title the probe found dead (`Player.svelte#probeCurrent`:
-/// `failCurrentTrack("Titre indisponible — vous pouvez le remplacer")`).
-pub const UNAVAILABLE_SENTENCE: &str = "Titre indisponible — vous pouvez le remplacer";
+/// `failCurrentTrack("Titre indisponible — tu peux le remplacer")`).
+pub const UNAVAILABLE_SENTENCE: &str = "Titre indisponible — tu peux le remplacer";
 
 /// What a `GET /api/track/<id>/probe` answer changes, as `Player.svelte#probeCurrent`
 /// reads it — in its order:

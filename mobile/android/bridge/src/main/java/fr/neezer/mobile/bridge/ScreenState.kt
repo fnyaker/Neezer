@@ -48,7 +48,8 @@ val ScreenState<*>.keptAfterFailure: Boolean
  *
  * - cached, then fresh → `Loading`, `Ready(stale = true)`, `Ready(stale = false)`
  * - fresh only → `Loading`, `Ready(stale = false)`
- * - fresh fails with a cached copy → the copy stays, `Ready(stale = true)`
+ * - fresh fails with a cached copy → the copy as it is NOW, `Ready(stale = true)`:
+ *   [cached] is read again, the person may have changed it meanwhile
  * - fresh fails with nothing → `Failed(cause, retry)`, and [ScreenState.Failed.retry]
  *   re-runs the read (one click = one attempt, `webapp/test/failure/run.mjs`'s
  *   rule; nothing retries by itself)
@@ -79,15 +80,16 @@ fun <T> screenFlow(
             announced = true
         }
 
-        val kept: T? = try {
+        // A cache that cannot be read is not a failure the person must see: the
+        // fresh read decides.
+        suspend fun copy(): T? = try {
             cached()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // A cache that cannot be read is not a failure the person must see:
-            // the fresh read decides.
             null
         }
+        val kept = copy()
         if (kept != null) {
             send(ScreenState.Ready(kept, stale = true, refreshing = true))
         }
@@ -101,7 +103,7 @@ fun <T> screenFlow(
             if (kept != null) {
                 // The remembered version is what the person keeps; the screen
                 // says so instead of emptying itself.
-                send(ScreenState.Ready(kept, stale = true))
+                send(ScreenState.Ready(copy() ?: kept, stale = true))
                 return@channelFlow
             }
             send(ScreenState.Failed(NzErrors.text(e)) { retries.trySend(Unit) })

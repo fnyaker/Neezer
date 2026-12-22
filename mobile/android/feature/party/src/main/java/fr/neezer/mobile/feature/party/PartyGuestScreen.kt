@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -69,6 +70,7 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.NzTopBar
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzDangerInk
 import uniffi.nz_ffi.PartyPhase
 import uniffi.nz_ffi.PartyStateData
 
@@ -166,7 +168,7 @@ fun PartyGuestScreen(
                     )
                     PARTY_LEFT -> Dead(
                         glyph = NzGlyph.Party,
-                        title = "Vous avez quitté la soirée",
+                        title = "Tu as quitté la soirée",
                         body = null,
                         action = {
                             NzButton(
@@ -397,7 +399,7 @@ private fun Live(
                 color = when (data?.tone) {
                     "ok" -> PartyTones.ok(colors.isDark)
                     "warn" -> PartyTones.amber(colors.isDark)
-                    "error" -> colors.hrt
+                    "error" -> nzDangerInk()
                     else -> colors.dim
                 },
             )
@@ -545,7 +547,7 @@ private fun PartyField(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(NzRadius.field))
                 .background(colors.s1)
                 .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.field))

@@ -444,7 +444,7 @@ fn the_party_costs_the_pages_requests_and_never_more() {
         assert_eq!(card.listeners, 1, "the public state names one guest");
         assert_eq!(
             card.invite_line(),
-            "Camille vous invite à écouter avec 1 autre personne"
+            "Camille t'invite à écouter avec 1 autre personne"
         );
         let bytes = server.body_bytes();
         println!(

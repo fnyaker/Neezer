@@ -84,7 +84,7 @@ suspend fun heartWrite(
 /** `toggleEntityFavorite`'s toasts. */
 fun HeartOutcome.said(): String = when {
     state == HeartState.REFUSED -> "Échec de la mise à jour : ${cause.orEmpty()}"
-    state == HeartState.IMPORTING -> "Ajout à vos favoris en cours…"
-    on -> "Ajouté à vos favoris"
-    else -> "Retiré de vos favoris"
+    state == HeartState.IMPORTING -> "Ajout à tes favoris en cours…"
+    on -> "Ajouté à tes favoris"
+    else -> "Retiré de tes favoris"
 }

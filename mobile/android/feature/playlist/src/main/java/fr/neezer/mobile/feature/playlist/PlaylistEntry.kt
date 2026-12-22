@@ -2,7 +2,6 @@ package fr.neezer.mobile.feature.playlist
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -115,7 +114,7 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     // the library, exactly as the SPA pushes `/library` (`#markGone`).
     LaunchedEffect(state.gone) {
         if (state.gone) {
-            NzToasts.show("Cette playlist ne vous est plus accessible.")
+            NzToasts.show("Cette playlist ne t'est plus accessible.")
             nav.back()
         }
     }
@@ -178,6 +177,9 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         carPinned = folderState?.pinned == true,
         queueNext = { model.queueAll(next = true) },
         queueLast = { model.queueAll(next = false) },
+        addTracks = model::openAddTracks,
+        toggleEdit = model::toggleEdit,
+        archiveAll = model::archiveAll,
     )
 
     PlaylistScreen(
@@ -206,7 +208,6 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             query = model::onQuery,
             sort = model::chooseSort,
             direction = model::toggleDirection,
-            archiveAll = model::archiveAll,
             openMore = model::openMore,
             openMeta = model::openMeta,
             addTracks = model::openAddTracks,
@@ -215,7 +216,6 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             retryRecommendations = model::retryRecommendations,
             staleRefresh = model::refresh,
             toggleFavorite = model::toggleFavorite,
-            leavePlaylist = { model.leave(false) },
             refreshChanged = model::refreshChanged,
             folder = folderState?.currentName,
             openFolder = { nav.openLibrary("playlists") },

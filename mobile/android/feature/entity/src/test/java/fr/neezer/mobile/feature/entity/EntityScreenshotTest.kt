@@ -174,7 +174,7 @@ class EntityGoldenTest {
 
     /**
      * S2 : la bande annule la marge haute de la page (elle commence à 0), les
-     * onglets sont à 20 dp sous elle, et la liste s'arrête 40 dp avant le bas.
+     * actions puis les onglets la suivent, et la liste s'arrête 40 dp avant le bas.
      */
     @Test
     fun theArtistBandAndTheListFollowThePage() {
@@ -187,7 +187,10 @@ class EntityGoldenTest {
                 "band.bottom=${band.bottom.value}dp",
         )
         assertEquals("la bande commence au bord haut", 0f, band.top.value, 1f)
-        assertEquals("les onglets sont à 20 dp sous la bande", 20f, tab.top.value - band.bottom.value, 1f)
+        // The action line stands between them, under the band (N21).
+        val play = rule.composeRule.onNodeWithText("Lire").getUnclippedBoundsInRoot()
+        assertTrue("« Lire » under the band", play.top.value - band.bottom.value in 12f..24f)
+        assertTrue("the tabs under the line", tab.top.value - play.bottom.value in 12f..24f)
 
         rule.composeRule.onNodeWithTag(ARTIST_LIST_TAG).performScrollToNode(hasText("Titre 39"))
         rule.composeRule.waitForIdle()

@@ -126,7 +126,7 @@ class EpisodePanelTabTest {
             startRetryLeft = 58,
         )
         rule.onNodeWithText("La file de transcription est pleine.").assertExists()
-        rule.onNodeWithText("Réessayez dans 58 s").assertExists().assertIsNotEnabled()
+        rule.onNodeWithText("Réessaie dans 58 s").assertExists().assertIsNotEnabled()
     }
 
     /** MOBILEKT07-14: opening the panel asks for the chapters ONCE, not once per change. */

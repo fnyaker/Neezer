@@ -92,6 +92,8 @@ class ReleasesModel(
     /** Reads the feed: the device's copy, then the server's own answer. */
     fun load() {
         if (loading?.isActive == true) return
+        // Back on the page: it is drawn already. A copy kept after a failure asks again.
+        if (_state.value.screen is ScreenState.Ready && !_state.value.stale) return
         loading = scope.launch {
             screenFlow(
                 cached = { withContext(io) { service.cachedReleases() } },

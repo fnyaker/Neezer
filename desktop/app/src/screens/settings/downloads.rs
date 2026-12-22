@@ -298,7 +298,7 @@ fn status_card(snapshot: &Snapshot, cx: &mut Context<Screen>) -> AnyElement {
     let mut card = card(cx).child(head).child(gauge(fraction, false, cx));
     if matches!(snapshot.state, WorkerState::Running | WorkerState::Pausing) {
         card = card.child(hint(
-            "les téléchargements passent après le titre que vous écoutez : ils attendent \
+            "les téléchargements passent après le titre que tu écoutes : ils attendent \
              une seconde de silence sur le réseau et n'en prennent qu'un quart du débit",
             cx,
         ));
@@ -456,8 +456,8 @@ fn storage_card(snapshot: &Snapshot, dir: Option<&str>, cx: &mut Context<Screen>
             cx,
         ))
         .child(hint(
-            "Vos téléchargements sont permanents : ils restent disponibles hors-ligne \
-             jusqu'à ce que vous les retiriez vous-même. Ce n'est pas un cache — rien \
+            "Tes téléchargements sont permanents : ils restent disponibles hors-ligne \
+             jusqu'à ce que tu les retires toi-même. Ce n'est pas un cache — rien \
              n'est supprimé automatiquement, et aucune limite de cache ne les atteint.",
             cx,
         ))
@@ -742,7 +742,7 @@ fn sets_card(
                             .text_color(theme::secondary(cx)),
                     )
                     .child(hint(
-                        "Aucun titre téléchargé. Utilisez « Télécharger » sur un titre, un \
+                        "Aucun titre téléchargé. Utilise « Télécharger » sur un titre, un \
                          album ou une playlist pour le rendre disponible hors-ligne.",
                         cx,
                     )),

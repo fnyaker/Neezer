@@ -5,7 +5,6 @@ import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzRowSource
 import fr.neezer.mobile.designsystem.NzToasts
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -199,6 +198,12 @@ class PersonModel(
 
     private var loading: Job? = null
     private var roleJob: Job? = null
+
+    /** The page is on screen: read once, and again only if what is shown is a copy no answer confirmed. */
+    fun open(name: String) {
+        val shown = _state.value
+        if (shown.name != name || shown.data == null || shown.stale) load(name)
+    }
 
     fun load(name: String) {
         if (name.isBlank()) return

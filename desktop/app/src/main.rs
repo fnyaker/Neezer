@@ -27,6 +27,7 @@ mod account;
 mod actions;
 mod app;
 mod bench;
+mod dislikes;
 mod keymap;
 mod load_failed;
 mod login;

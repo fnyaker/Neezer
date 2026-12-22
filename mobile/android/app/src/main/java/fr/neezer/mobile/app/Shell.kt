@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -291,6 +293,8 @@ fun KeepComposed(shown: Boolean, modifier: Modifier = Modifier, content: @Compos
  * `NavHost` (lot SB2). Les routes d'onglet du graphe ne dessinent rien : elles
  * disent seulement où l'on est. Quand la destination n'est pas un onglet
  * (fiche, Réglages, Setup), la couche est cachée mais reste composée.
+ *
+ * @param visit [TabsOwner.visit]: another person gets other pages.
  */
 @Composable
 fun TabLayer(
@@ -299,10 +303,28 @@ fun TabLayer(
     pager: PagerState,
     searchQuery: String?,
     libraryTab: String?,
+    visit: Int = 0,
     page: (@Composable (Int) -> Unit)? = null,
 ) {
     KeepComposed(shown) {
-        TabPager(nav, pager, shown, searchQuery, libraryTab, page)
+        key(visit) { TabPager(nav, pager, shown, searchQuery, libraryTab, page) }
+    }
+}
+
+/**
+ * Whose tabs these are. The pages outlive the sign-in screen ([KeepComposed]):
+ * without this the next person landed on the last one's home, library and search.
+ */
+class TabsOwner(private var id: String?) {
+    /** Another number, other pages. */
+    var visit by mutableIntStateOf(0)
+        private set
+
+    /** The session named [next], or nobody. */
+    fun changed(next: String?) {
+        // Nobody yet (a launch whose `/api/me` had not answered): the same visit.
+        if (id != null && id != next) visit += 1
+        id = next
     }
 }
 

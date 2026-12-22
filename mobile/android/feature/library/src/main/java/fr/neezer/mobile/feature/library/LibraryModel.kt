@@ -24,7 +24,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.FolderDeleted
-import uniffi.nz_ffi.FolderRow
 import uniffi.nz_ffi.LibraryAlbum
 import uniffi.nz_ffi.LibraryArtist
 import uniffi.nz_ffi.LibraryTree
@@ -1838,7 +1837,7 @@ internal fun deletionCause(cause: Throwable?, causeText: (Throwable) -> String):
     return when {
         cause == null || cause is NzException.Offline || cause is NzException.Timeout ->
             "le serveur ne répond pas (réseau)"
-        cause is NzException.Session || status == 401 -> "session expirée : reconnectez-vous"
+        cause is NzException.Session || status == 401 -> "session expirée : reconnecte-toi"
         status == 403 -> "accès refusé"
         status == 404 -> "le serveur a perdu la suppression en cours (redémarrage ?)"
         cause is NzException.Conflict || status == 409 -> "une autre suppression est déjà en cours"

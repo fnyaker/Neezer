@@ -9,6 +9,7 @@
   // failures with the reason each one gave, and this is the way out — folded
   // away by default (a healthy run should not shout), one tap to open, and one
   // tap to copy the lot into a bug report.
+  import { counted } from "../lib/format.js";
   import { collapse } from "../lib/motion.js";
   import { toasts } from "../lib/stores.js";
   import { copyText } from "../lib/log.js";
@@ -48,7 +49,7 @@
     <button class="head" on:click={() => (open = !open)} aria-expanded={open}>
       <Icon name={open ? "chevronUp" : "chevronDown"} size={15} />
       <span
-        >{failed} titre{failed > 1 ? "s" : ""} en échec{#if reasons.length > 1},
+        >{counted(failed, "titre")} en échec{#if reasons.length > 1},
           {reasons.length} causes{/if}</span
       >
     </button>

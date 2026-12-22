@@ -48,7 +48,6 @@ import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
-import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
@@ -57,8 +56,8 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzBleed
 import fr.neezer.mobile.designsystem.nzGroove
-import kotlinx.coroutines.delay
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.StationRowData
 
@@ -110,7 +109,7 @@ fun ExplorerStylesSection(
     }
     LaunchedEffect(state.phase, state.retryLeft) {
         if (state.phase == ExplorerModel.Phase.Busy && state.retryLeft > 0) {
-            delay(1_000)
+            pollBeat(1_000)
             model.tick()
         }
     }
@@ -192,13 +191,13 @@ fun ExplorerPreview(
                         LoadFailed(
                             cause = failed?.cause.orEmpty(),
                             onRetry = onRetry,
-                            title = "Impossible de charger vos styles",
+                            title = "Impossible de charger tes styles",
                         )
                     }
                     DISCOVERY_EMPTY -> NzAppear(visible = true) {
                         Text(
                             if (state.data?.source == "none") {
-                                "Votre historique d'écoute est encore vide."
+                                "Ton historique d'écoute est encore vide."
                             } else {
                                 "Aucun style analysé pour l'instant."
                             },
@@ -392,7 +391,11 @@ internal fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
                 Text(" · ", style = type.label, color = colors.dim)
                 Text(state.aim?.name ?: "Équilibré", style = type.label)
             }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+            LazyRow(
+                modifier = Modifier.nzBleed(NzSpacing.pageX).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = NzSpacing.pageX),
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+            ) {
                 // An Int key, never the record's `UInt`: a lazy key must fit a
                 // Bundle, and a boxed `UInt` crashed the app the moment a
                 // style's panel opened (« Type of the key 1 is not supported »,
@@ -532,7 +535,7 @@ private fun StationsSheet(model: ExplorerModel, state: ExplorerModel.State) {
                         DISCOVERY_EMPTY -> NzAppear(visible = true) {
                             Text(
                                 if (state.allQuery.isBlank()) {
-                                    "Aucun style analysé ne correspond à votre bibliothèque."
+                                    "Aucun style analysé ne correspond à ta bibliothèque."
                                 } else {
                                     "Aucun style analysé ne correspond à cette recherche."
                                 },

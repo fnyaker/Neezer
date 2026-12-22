@@ -246,7 +246,7 @@ fn a_refusal_stops_in_the_pages_words_and_retry_plays() {
     let failure = player.shared_failure().expect("the cause");
     assert_eq!(
         failure.text,
-        "Trop de demandes depuis cette connexion. Réessayez dans 3 min."
+        "Trop de demandes depuis cette connexion. Réessaie dans 3 min."
     );
     assert!(failure.retry);
     assert_eq!(snapshot.error.as_deref(), Some(failure.text.as_str()));

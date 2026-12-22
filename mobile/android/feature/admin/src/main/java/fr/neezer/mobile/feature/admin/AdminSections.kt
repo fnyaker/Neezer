@@ -39,24 +39,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.bridge.NzWrites
@@ -80,6 +80,7 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzSearchActions
+import fr.neezer.mobile.designsystem.nzSideScroll
 import uniffi.nz_ffi.AdminCleanup
 import uniffi.nz_ffi.AdminCredits
 import uniffi.nz_ffi.AdminEnrich
@@ -152,7 +153,7 @@ internal fun AdminPage(section: String?, model: AdminModel, modifier: Modifier =
 private fun AdminMemberNotice() {
     AdminCard(
         title = "Administration du serveur",
-        subtitle = "Ces pages sont réservées aux administrateurs de ce serveur. Votre compte n'a plus ce rôle : reconnectez-vous pour le vérifier.",
+        subtitle = "Ces pages sont réservées aux administrateurs de ce serveur. Ton compte n'a plus ce rôle : reconnecte-toi pour le vérifier.",
     ) {}
 }
 
@@ -226,25 +227,12 @@ internal fun adminUsersPhase(state: AdminModel.State): String = when {
 private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String) {
     val colors = Sillon.colors
     // `.admin-head` under 640 px: a column — the count line first (mono
-    // capitals, « · Actualisé à … » in plain case after it), then the two
-    // actions pushed to the end.
+    // capitals), then « Actualisé à … » and the two actions at the end.
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (state.usersFailure == null) {
             val count = state.countLine().uppercase(java.util.Locale.FRENCH)
-            val fresh = state.refreshedAt?.let { " · Actualisé à " + AdminCopy.clockTimeOf(it) }
             Text(
-                text = buildAnnotatedString {
-                    append(count)
-                    if (fresh != null) {
-                        withStyle(
-                            SpanStyle(
-                                fontFamily = Sillon.type.bodySmall.fontFamily,
-                                letterSpacing = 0.sp,
-                                color = colors.dim.copy(alpha = 0.8f),
-                            ),
-                        ) { append(fresh) }
-                    }
-                },
+                text = count,
                 style = Sillon.type.labelMono.copy(lineHeight = 16.5.sp),
                 color = colors.dim,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -255,6 +243,14 @@ private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String)
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // The hour of the last reading, beside the control that reads again.
+            Text(
+                text = state.refreshedAt?.takeIf { state.usersFailure == null }
+                    ?.let { "Actualisé à\u00A0" + AdminCopy.clockTimeOf(it) }.orEmpty(),
+                style = Sillon.type.bodySmall,
+                color = colors.dim,
+                modifier = Modifier.weight(1f),
+            )
             NzButton(
                 text = "Inviter",
                 onClick = { model.openInvite() },
@@ -368,9 +364,8 @@ private fun AccountFilters(
     val pill = RoundedCornerShape(NzRadius.pill)
     Row(
         modifier = Modifier
-            .fillMaxWidth()
             .padding(top = 2.dp)
-            .horizontalScroll(rememberScrollState())
+            .nzSideScroll(rememberScrollState())
             .selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -671,7 +666,7 @@ private fun UserSheet(model: AdminModel, state: AdminModel.State, user: AdminUse
     val me = user.name == state.adminName
     AdminCard(
         title = user.name,
-        subtitle = "${AdminCopy.roleLabel(user)} · ${AdminCopy.stateLabel(user)}" + if (me) " · vous" else "",
+        subtitle = "${AdminCopy.roleLabel(user)} · ${AdminCopy.stateLabel(user)}" + if (me) " · toi" else "",
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -759,7 +754,7 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
             androidx.compose.foundation.text.selection.SelectionContainer {
                 Text(text = issued, style = Sillon.type.mono, color = colors.tx)
             }
-            AdminHint("Copiez ce lien maintenant.", warn = true)
+            AdminHint("Copie ce lien maintenant.", warn = true)
             AdminActions {
                 NzButton(
                     text = "Copier le lien",
@@ -781,7 +776,6 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
                     glyph = NzGlyph.Share,
                     kind = NzButtonKind.Secondary,
                 )
-                NzButton(text = "Fermer", onClick = model::requestCloseIssued, kind = NzButtonKind.Ghost)
             }
             // The link exists in this answer only: closing before it left the
             // sheet asks first (the web's `confirmClose`).
@@ -923,12 +917,12 @@ private fun ConfirmSheet(model: AdminModel, state: AdminModel.State, sheet: Admi
         if (sheet.action == ConfirmAction.Delete) {
             state.userDetail.data?.takeIf { it.user.id == sheet.user.id }?.let { detail ->
                 AdminHint(
-                    "${nzCount(detail.uploads, "fichier importé", "fichiers importés")}, attribués à votre compte, aucun fichier supprimé · " +
+                    "${nzCount(detail.uploads, "fichier importé", "fichiers importés")}, attribués à ton compte, aucun fichier supprimé · " +
                         "${nzCount(detail.playlists, "playlist")}.",
                 )
             }
             AdminField(
-                label = "Tapez ${sheet.user.name} pour confirmer",
+                label = "Tape ${sheet.user.name} pour confirmer",
                 value = typed,
                 onValue = { typed = it },
                 numeric = false,
@@ -936,6 +930,7 @@ private fun ConfirmSheet(model: AdminModel, state: AdminModel.State, sheet: Admi
         }
         state.actionError?.let { AdminError(it) }
         AdminActions {
+            NzButton(text = "Annuler", onClick = model::closeSheet, kind = NzButtonKind.Ghost)
             NzButton(
                 text = when (sheet.action) {
                     ConfirmAction.Delete -> if (state.busy) "En cours…" else "Supprimer définitivement"
@@ -953,7 +948,6 @@ private fun ConfirmSheet(model: AdminModel, state: AdminModel.State, sheet: Admi
                 glyph = NzGlyph.Trash,
                 enabled = !state.busy && (sheet.action == ConfirmAction.Revoke || typed.trim() == sheet.user.name.trim()),
             )
-            NzButton(text = "Annuler", onClick = model::closeSheet, kind = NzButtonKind.Secondary)
         }
     }
 }

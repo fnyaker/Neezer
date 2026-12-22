@@ -534,7 +534,7 @@ class TrackActionsModel(
                 if (quiet) {
                     // The undo: nothing to say.
                 } else if (hint != null) {
-                    toast("${hint.count} titres de ${hint.name} que vous n'aimez pas", "Ne plus le recommander") {
+                    toast("${hint.count} titres de ${hint.name} que tu n'aimes pas", "Ne plus le recommander") {
                         artists.set(hint.id, hint.name, on = true)
                     }
                 } else if (on) {

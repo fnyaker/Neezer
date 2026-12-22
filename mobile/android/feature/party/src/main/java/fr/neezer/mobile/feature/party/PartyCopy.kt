@@ -31,7 +31,7 @@ object PartyCopy {
     const val LINK_LABEL = "Lien de la soirée"
 
     /** The QR's TalkBack description: what the mark is for. */
-    const val SCAN = "Scannez, ou envoyez le lien"
+    const val SCAN = "Scanne, ou envoie le lien"
 
     const val INVITE_TEXT = "Viens écouter avec moi — même musique, même instant."
     const val INVITE_TITLE = "Soirée d'écoute"
@@ -42,17 +42,17 @@ object PartyCopy {
     const val START_FAILED = "Impossible de démarrer la soirée"
     const val ENDED = "Soirée terminée"
     const val COPIED = "Lien copié"
-    const val COPY_FAILED = "Copie impossible — sélectionnez le lien"
+    const val COPY_FAILED = "Copie impossible — sélectionne le lien"
 
     // --- the notes a host sees -----------------------------------------------
     const val ELSEWHERE = "Animée depuis un autre écran."
-    const val LOST = "Lien changé — partagez le nouveau."
+    const val LOST = "Lien changé — partage le nouveau."
 
     // --- the guest's landing card --------------------------------------------
-    const val NAME_LABEL = "Votre prénom"
+    const val NAME_LABEL = "Ton prénom"
     const val NAME_PLACEHOLDER = "Invité"
     const val JOIN = "Rejoindre l'écoute"
-    const val JOIN_HINT = "Gardez l'écran allumé."
+    const val JOIN_HINT = "Garde l'écran allumé."
 
     /** What « Rejoindre à nouveau » does after leaving (`Party.svelte`). */
     const val REJOIN = "Rejoindre à nouveau"

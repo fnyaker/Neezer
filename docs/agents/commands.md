@@ -82,6 +82,7 @@ cd webapp && node test/queue/run.mjs [--phone]       # the queue's editing in he
 cd webapp && node test/theme/run.mjs                 # the sleeve change is a 600 ms walk, not a cut: accent at 60 Hz, no
                                                      # uncovered ground on one or two skips, reduced-motion;
                                                      # DIST=<dir> serves a build made elsewhere so it never replaces neezer/webui/dist
+cd webapp && node test/swipe/run.mjs                # touch events with the finger's own clock: sheet, cover strip, row « lire ensuite », recap
 cd webapp && node test/align/run.mjs                # left edges (panel, player, track table), a leaving notice, Papier's job cards
 cd webapp && node test/glass/run.mjs                # the ONE glass ladder (3 tiers): contrast >= 4.5:1 on 57 surfaces, one
                                                      # backdrop-filter at a time, zero in eco/reduced transparency, cost per surface

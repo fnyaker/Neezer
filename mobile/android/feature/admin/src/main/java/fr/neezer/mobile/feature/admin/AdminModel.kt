@@ -973,7 +973,7 @@ class AdminModel(
             answer.fold(
                 onSuccess = { status ->
                     state = state.copy(archive = Section(status))
-                    toast("Archivage lancé — il continue même si vous fermez l'app")
+                    toast("Archivage lancé — il continue même si tu fermes l'app")
                     poll(JOB_ARCHIVE)
                 },
                 onFailure = { error -> state = state.copy(actionError = AdminCopy.guardMessage(error)) },
@@ -988,7 +988,7 @@ class AdminModel(
             answer.fold(
                 onSuccess = { status ->
                     state = state.copy(migrate = Section(status))
-                    toast("Mise à niveau lancée — elle continue même si vous fermez l'app")
+                    toast("Mise à niveau lancée — elle continue même si tu fermes l'app")
                     poll(JOB_MIGRATE)
                 },
                 onFailure = { error -> state = state.copy(actionError = AdminCopy.guardMessage(error)) },

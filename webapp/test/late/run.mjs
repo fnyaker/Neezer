@@ -417,6 +417,50 @@ const cases = {
     await ctx.close();
   },
 
+  // Réglages: the reads of an opening land after what was saved meanwhile.
+  async settings() {
+    const { ctx, page, go, hold, shot } = await open();
+    const body = (hint, quota = 5) => ({ upload_quota_gb: quota, public_download: true, deezer: { enabled: true, arl_set: true, arl_source: "database", arl_hint: hint } });
+    const reads = await hold("GET", (p) => p === "/api/settings");
+    const saves = await hold("POST", (p) => p === "/api/settings");
+    const tests = await hold("GET", (p) => p === "/api/deezer/status");
+    const access = await hold("GET", (p) => p === "/api/access");
+    await go("/settings/sources");
+    await reads.arrived();
+    await reads.answer(0, body("…old1"));
+    // Two impatient « Réessayer »: the second read would land over a grant.
+    await access.arrived();
+    await access.answer(0, { error: "boom" }, 500);
+    const again = page.locator("p[role=alert]", { hasText: "lire les accès" }).getByRole("button", { name: "Réessayer" });
+    await again.click();
+    await again.click();
+    await page.waitForTimeout(300);
+    check(access.held.length === 2, "settings: two « Réessayer » are one read of the accesses", String(access.held.length));
+    for (let i = 1; i < access.held.length; i++) await access.answer(i, { me: "u", admin: true, providers: [], groups: [], users: [] });
+    await tests.arrived();
+    const opening = tests.held.length - 1;
+    await page.locator("input[type=password], input[placeholder*=ARL i]").first().fill("a".repeat(64));
+    await page.getByRole("button", { name: /Enregistrer|Vérifier/ }).first().click();
+    check(await saves.arrived(), "settings: the ARL leaves");
+    await saves.answer(0, body("…new2"));
+    check(await tests.arrived(opening + 2), "settings: the new ARL is tested");
+    await tests.answer(opening + 1, { ok: true, account: "Nouveau", admin: true });
+    await page.getByText("Connecté — Nouveau").waitFor();
+    await tests.answer(opening, { ok: false, reason: "arl", admin: true });
+    await page.waitForTimeout(500);
+    check(await page.getByText("Connecté — Nouveau").count(), "settings: the opening's verdict does not cover the new one");
+    await shot("settings-arl");
+    // Serveur reads the same settings again; the quota is saved before it lands.
+    await go("/settings/server");
+    check(await reads.arrived(2), "settings: Serveur reads them again");
+    const quota = page.locator(".quota-row input").first();
+    await quota.fill("40");
+    await reads.answer(1, body("…old1"));
+    await page.waitForTimeout(500);
+    check((await quota.inputValue()) === "40", "settings: a quota being typed stays", await quota.inputValue());
+    await ctx.close();
+  },
+
   async onboarding() {
     const { ctx, page, go } = await open();
     const running = { running: true, state: "running", linked: true };
@@ -446,6 +490,46 @@ const cases = {
     await page.waitForTimeout(5000);
     check(asked === before, "onboarding: the import's poll ends with the step", `${asked - before} request(s) in 5 s afterwards`);
     await ctx.close();
+  },
+
+  // A heart tapped while the list is read again: the answer left
+  // before it and says the opposite.
+  async onboardingHearts() {
+    for (const vp of [PHONE, DESKTOP]) {
+      const { ctx, page, go, hold, shot } = await open(vp);
+      const items = Array.from({ length: 12 }, (_, i) => ({ id: "a" + i, deezer_id: "a" + i, name: "Artiste " + i, genres: [], liked: i === 0 }));
+      const me = await page.evaluate(() => fetch("/api/me").then((r) => r.json()));
+      await page.route((u) => u.pathname === "/api/me", (r) => r.fulfill(J({ ...me, user: { ...me.user, onboarding: "artists" } })));
+      const feed = { state: "ready", building: false, ready: true };
+      await page.route((u) => u.pathname === "/api/onboarding", (r) => r.fulfill(J({ step: "artists", liked: 1, feed })));
+      await page.route((u) => u.pathname === "/api/onboarding/artists", (r) =>
+        r.request().method() === "GET" ? r.fulfill(J({ items, next: null, state: "ready", building: false })) : r.fallback()
+      );
+      await page.route((u) => /^\/api\/onboarding\/artists\/.+/.test(u.pathname), (r) =>
+        r.fulfill(J({ liked: r.request().method() !== "DELETE", related: { state: "none", items: [] } }))
+      );
+      await go("/onboarding/artists");
+      await page.reload();
+      const tile = (i) => page.locator(`[data-index="${i}"]`);
+      const pressed = (i) => tile(i).getAttribute("aria-pressed");
+      const count = async () => (await page.locator(".count").first().textContent()).trim();
+await tile(0).waitFor();
+      await page.waitForFunction(() => Object.keys(sessionStorage).some((k) => sessionStorage.getItem(k).includes("Artiste 11")));
+      // The next visit paints the kept tiles while the list is read again.
+      const list = await hold("GET", (p) => p === "/api/onboarding/artists");
+      await page.reload();
+      await list.arrived();
+      await tile(1).waitFor();
+      for (const i of [1, 2, 0]) await tile(i).click();
+      await page.waitForTimeout(500);
+      await list.answer(0, { items, next: null, state: "ready", building: false });
+      await page.waitForTimeout(500);
+      check((await pressed(0)) === "false", "onboarding: an artist removed during the read stays removed", await pressed(0));
+      check((await pressed(1)) === "true" && (await pressed(2)) === "true", "onboarding: the ones kept stay kept");
+      check((await count()).startsWith("2 "), "onboarding: the count follows the taps", await count());
+      await shot("onboarding-hearts");
+      await ctx.close();
+    }
   },
 };
 

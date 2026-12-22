@@ -120,6 +120,26 @@ const spread = (xs) => (xs.includes(null) ? Infinity : Math.max(...xs) - Math.mi
   await shot(page, "phone-player");
   await ctx.close();
 }
+for (const [name, view] of [["phone", PHONE], ["desktop", DESKTOP]]) { // the home's « Nouveautés »
+  const { ctx, page } = await open(view);
+  await page.route("**/api/releases*", (r) => r.fulfill({ json: {
+    unseen: 60,
+    tracks: Array.from({ length: 209 }, (_, i) => ({
+      deezer_id: String(9e6 + i), title: `Sortie ${i}`, duration: 200, artist: { deezer_id: "1", name: "Artiste" },
+      album: { deezer_id: String(8e6 + i), title: `Album ${i}` }, release_date: "2026-12-20",
+    })),
+  } }));
+  await go(page, "/", ".releases .fresh");
+  const head = await page.evaluate(() => {
+    const box = (q) => document.querySelector(q).getBoundingClientRect();
+    const [h2, pill, count] = [box(".releases h2"), box(".releases .fresh"), box(".releases .count")];
+    return { lines: Math.round(h2.height), pill: Math.round(pill.top - h2.top), whole: pill.bottom <= h2.bottom + 1, count: count.top >= h2.bottom - 1 ? "left out" : count.right <= h2.right + 1 ? "whole" : "cut" };
+  });
+  check(head.lines <= 34 && head.whole && head.pill < 12, `${name} home: « Nouveautés » and what is new on one line`, JSON.stringify(head));
+  check(head.count === (name === "phone" ? "left out" : "whole"), `${name} home: the total whole or not at all`, head.count);
+  await shot(page, `home-${name}`);
+  await ctx.close();
+}
 { // the light theme: text of the job cards against what is painted under it
   const { ctx, page } = await open(DESKTOP, "papier");
   await go(page, "/settings/server", ".bar button");

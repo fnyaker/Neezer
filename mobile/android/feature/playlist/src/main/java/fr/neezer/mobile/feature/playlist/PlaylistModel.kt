@@ -249,11 +249,12 @@ class PlaylistModel(
         loadJob?.cancel()
         // Taken BEFORE the read: a change made while it flies is seen next time.
         val stamp = changedElsewhere(id)
+        val drawn = _state.value.page != null
         loadJob = scope.launch {
             screenFlow(
                 // A page already on screen is refreshed, not re-opened: its memory copy
                 // would flash « Hors ligne · version mémorisée » for the whole request.
-                cached = { if (_state.value.page != null) null else withContext(io) { service.cachedPlaylist(id) } },
+                cached = { if (drawn) null else withContext(io) { service.cachedPlaylist(id) } },
                 fresh = { withContext(io) { service.playlist(id) } },
             ).collect { answer ->
                 when (answer) {
@@ -968,7 +969,7 @@ class PlaylistModel(
         val sheet = state.members ?: return
         val name = sheet.username.trim()
         if (name.isEmpty()) {
-            _state.update { it.copy(members = sheet.copy(error = "Indiquez un nom d'utilisateur.")) }
+            _state.update { it.copy(members = sheet.copy(error = "Indique un nom d'utilisateur.")) }
             return
         }
         if (sheet.busy.isNotEmpty() || !sheet.canManage) return
@@ -1015,7 +1016,7 @@ class PlaylistModel(
         writeScope.launch {
             try {
                 withContext(io) { service.leave(state.id) }
-                toast("Vous avez quitté la playlist", null)
+                toast("Tu as quitté la playlist", null)
                 _state.update { it.copy(gone = true) }
             } catch (e: CancellationException) {
                 throw e
@@ -1280,7 +1281,7 @@ class PlaylistModel(
     /**
      * The page's heart (`Playlist.svelte#toggleFav`, shown when the person
      * cannot edit the list): flips at once, ONE write, the SPA's words
-     * (« Ajouté à vos favoris » / « Retiré de vos favoris »); a refusal flips
+     * (« Ajouté à tes favoris » / « Retiré de tes favoris »); a refusal flips
      * it back and says why, with « Réessayer ». Runs on [writeScope]: a tap
      * just before « retour » still reaches the server.
      */
@@ -1483,7 +1484,7 @@ class PlaylistModel(
                         members = it.members?.copy(
                             denied = true,
                             busy = "",
-                            error = "Vous n'avez plus le droit de modifier cette playlist.",
+                            error = "Tu n'as plus le droit de modifier cette playlist.",
                         ),
                     )
                 }

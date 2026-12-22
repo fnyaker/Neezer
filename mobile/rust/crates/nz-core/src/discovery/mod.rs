@@ -1075,7 +1075,7 @@ impl Core {
         let style = style.trim().to_owned();
         if style.is_empty() {
             return Err(CoreError::Invalid {
-                detail: "Choisissez un style".to_owned(),
+                detail: "Choisis un style".to_owned(),
             });
         }
         let level = clamp_level(level);
@@ -1099,7 +1099,7 @@ impl Core {
         let style = style.trim().to_owned();
         if style.is_empty() {
             return Err(CoreError::Invalid {
-                detail: "Choisissez un style".to_owned(),
+                detail: "Choisis un style".to_owned(),
             });
         }
         let level = clamp_level(level);
@@ -1153,7 +1153,7 @@ impl Core {
         let asked = style.trim().to_owned();
         if asked.is_empty() {
             return Err(CoreError::Invalid {
-                detail: "Choisissez un style".to_owned(),
+                detail: "Choisis un style".to_owned(),
             });
         }
         let api = wire::tagged(self)?;

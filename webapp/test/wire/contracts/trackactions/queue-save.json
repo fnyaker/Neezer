@@ -18,6 +18,7 @@
     "/api/audio/",
     "/api/lyrics/",
     "/api/analysis/",
+    "/api/analyses",
     "/api/history",
     "/api/scrobble",
     "/api/track/"

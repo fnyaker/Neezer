@@ -30,11 +30,12 @@ use gpui_kit::{
     Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Render,
     StatefulInteractiveElement as _, Styled, Subscription, Window, div, px, rems,
 };
-use gpui_omarchy::{ButtonVariant, IconName, button, icon};
+use gpui_omarchy::{ButtonVariant, IconName, MenuItem, button, icon, icon_button};
 use nz_api::ApiError;
 use nz_model::{Album, AlbumList, ArtistPage, Discography, PersonCredits, Track, TrackList};
 
 use crate::actions::{DownloadSelection, RemoveDownload};
+use crate::dislikes::{FollowMoved, Person};
 use crate::nav::{CreditKind, Route};
 use crate::state::AppState;
 use crate::theme;
@@ -64,9 +65,8 @@ enum Msg {
     Titles(Box<Result<TrackList, ApiError>>),
     Credits(Box<Result<PersonCredits, ApiError>>),
     Cover(String, Option<PathBuf>),
-    Starred(Box<Result<bool, ApiError>>),
+    Starred(bool, Box<Result<nz_model::FavoriteAnswer, ApiError>>),
     Radio(Box<Result<TrackList, ApiError>>),
-    RowFailed(ApiError),
 }
 
 pub struct Screen {
@@ -79,6 +79,9 @@ pub struct Screen {
     outside_down: bool,
     starred: bool,
     star_busy: bool,
+    /// Where « Je n'aime pas » stood when the page was asked: a tap made since
+    /// wins over what the answer says.
+    dislikes_at: u64,
     radio_busy: bool,
     tab: Tab,
     titles_asked: bool,
@@ -122,6 +125,7 @@ impl Screen {
             outside_down: false,
             starred,
             star_busy: false,
+            dislikes_at: 0,
             radio_busy: false,
             tab: Tab::default(),
             titles_asked: false,
@@ -133,7 +137,15 @@ impl Screen {
             menu: Menu::new(),
             menu_keys: None,
             events: tx,
-            _subscriptions: vec![cx.observe(&state, |_, _, cx| cx.notify())],
+            _subscriptions: vec![
+                cx.observe(&state, |_, _, cx| cx.notify()),
+                cx.subscribe(&state, |this: &mut Self, _, moved: &FollowMoved, cx| {
+                    if this.ids().iter().any(|id| moved.ids.contains(id)) {
+                        this.starred = moved.on;
+                        cx.notify();
+                    }
+                }),
+            ],
         };
         screen.apply_page(cx);
         screen.drain(rx, cx);
@@ -183,11 +195,45 @@ impl Screen {
         self.list.select_reference(playing.as_deref());
     }
 
+    /// Every id this artist is known by.
+    fn ids(&self) -> Vec<String> {
+        let mut ids = vec![self.id.clone()];
+        if let Some(page) = self.page.ready() {
+            ids.extend(page.artist.id.clone());
+            ids.push(page.artist.deezer_id.as_str().to_owned());
+        }
+        ids.retain(|id| !id.is_empty());
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    fn disliked(&self, cx: &Context<Self>) -> bool {
+        let ids = self.ids();
+        self.state
+            .read(cx)
+            .dislikes
+            .artist(ids.iter().map(String::as_str))
+            .or_else(|| self.page.ready()?.artist.is_disliked)
+            .unwrap_or(false)
+    }
+
+    fn toggle_dislike(&mut self, cx: &mut Context<Self>) {
+        let name = self.page.ready().map(|page| page.artist.name.clone());
+        let Some(person) = Person::new(self.ids(), name.unwrap_or_default()) else {
+            return;
+        };
+        let on = !self.disliked(cx);
+        self.state
+            .update(cx, |state, cx| state.dislike_artist(person, on, cx));
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.state.read(cx).api.clone() else {
             return;
         };
         let runtime = self.state.read(cx).runtime.clone();
+        self.dislikes_at = self.state.read(cx).dislikes.asked();
         let id = self.id.clone();
         let tx = self.events.clone();
         runtime.spawn(async move {
@@ -253,7 +299,21 @@ impl Screen {
                     if let Some(starred) = page.artist.is_favorite {
                         self.starred = starred;
                     }
+                    let disliked = page.artist.is_disliked;
                     self.page = Phase::Ready(page);
+                    if let Some(disliked) = disliked {
+                        let (ids, asked_at) = (self.ids(), self.dislikes_at);
+                        self.state.update(cx, |state, _| {
+                            // Offline, the page is this device's own copy.
+                            if state.online {
+                                state.dislikes.learn_artist(
+                                    ids.iter().map(String::as_str),
+                                    disliked,
+                                    asked_at,
+                                );
+                            }
+                        });
+                    }
                     self.apply_page(cx);
                 }
                 Err(error) => {
@@ -288,10 +348,15 @@ impl Screen {
                 }
             }
             Msg::Cover(url, file) => self.covers.borrow_mut().resolved(&url, file),
-            Msg::Starred(result) => {
+            Msg::Starred(on, result) => {
                 self.star_busy = false;
                 match *result {
-                    Ok(on) => self.starred = on,
+                    Ok(answer) => {
+                        self.starred = on;
+                        self.state.update(cx, |state, _| {
+                            state.dislikes.forgive_artist(&answer.undisliked)
+                        });
+                    }
                     Err(error) => self.notice(
                         ToastKind::Error,
                         format!("Favori non enregistré : {}", card::cause(&error)),
@@ -326,9 +391,6 @@ impl Screen {
                         self.notice(ToastKind::Error, format!("Radio impossible : {cause}"), cx)
                     }
                 }
-            }
-            Msg::RowFailed(error) => {
-                self.notice(ToastKind::Error, card::cause(&error), cx);
             }
         }
         cx.notify();
@@ -379,11 +441,8 @@ impl Screen {
         let tx = self.events.clone();
         self.state.read(cx).runtime.spawn(async move {
             let meta = serde_json::json!({ "title": name, "artist": name });
-            let answer = api
-                .favorite_entity("artist", &id, on, &meta)
-                .await
-                .map(|_| on);
-            tx.send(Msg::Starred(Box::new(answer)));
+            let answer = api.favorite_entity("artist", &id, on, &meta).await;
+            tx.send(Msg::Starred(on, Box::new(answer)));
         });
     }
 
@@ -404,36 +463,7 @@ impl Screen {
     }
 
     fn row_verdict(&mut self, like: bool, cx: &mut Context<Self>) {
-        let Some(reference) = self
-            .list
-            .selected()
-            .and_then(|index| self.list.row(index))
-            .map(|track| track.deezer_id.as_str().to_owned())
-        else {
-            return;
-        };
-        let Some(api) = self.state.read(cx).api.clone() else {
-            return;
-        };
-        let tx = self.events.clone();
-        self.state.read(cx).runtime.spawn(async move {
-            let answer = match like {
-                true => api.favorite(&reference, true).await,
-                false => api.dislike(&reference, true).await.map(|_| ()),
-            };
-            if let Err(error) = answer {
-                tx.send(Msg::RowFailed(error));
-            }
-        });
-        self.notice(
-            ToastKind::Info,
-            if like {
-                "Titre ajouté à vos favoris."
-            } else {
-                "Titre écarté."
-            },
-            cx,
-        );
+        track_list::verdict(&self.state, &self.list, like, cx);
     }
 
     fn covers_for_visible(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
@@ -497,7 +527,11 @@ impl Screen {
             })
             .map(|state| context_menu::Download::from(&state))
             .unwrap_or_default();
-        let items = context_menu::track_items(has_album, has_artist, download);
+        let disliked = self
+            .list
+            .row(index)
+            .is_some_and(|track| self.state.read(cx).dislikes.title(track));
+        let items = context_menu::track_items(has_album, has_artist, disliked, download);
         let top = track_list::row_top(index, self.list.scroll_y(), items.len());
         self.menu.open_at(top, items);
         // The interceptor is app-level (GPUI has no per-entity keystroke
@@ -643,7 +677,7 @@ impl Screen {
                 }
             }
             Item::Like => self.row_verdict(true, cx),
-            Item::Dislike => self.row_verdict(false, cx),
+            Item::Dislike | Item::Undislike => self.row_verdict(false, cx),
             Item::Download | Item::RetryDownload | Item::CancelDownload | Item::RemoveDownload => {
                 if let Some(index) = index {
                     self.row_download(index, cx);
@@ -900,6 +934,7 @@ impl Screen {
                     .child(icon(IconName::Star).size(rems(0.875)))
                     .child(if starred { "Suivi" } else { "Suivre" }),
             )
+            .child(self.more(cx))
             .child(tabs);
 
         let body: gpui_kit::AnyElement = match tab {
@@ -917,6 +952,31 @@ impl Screen {
             .child(actions)
             .child(body)
             .into_any_element()
+    }
+
+    /// « … »: what is not worth a button of its own.
+    fn more(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label = if self.disliked(cx) {
+            "Retirer de « Je n'aime pas »"
+        } else {
+            "Je n'aime pas cet artiste"
+        };
+        let screen = cx.weak_entity();
+        gpui_omarchy::menu(
+            "artist-more",
+            icon_button(
+                "artist-more-open",
+                IconName::Ellipsis,
+                "Plus d'actions",
+                ButtonVariant::Outline,
+                cx,
+            )
+            .size(rems(2.)),
+            vec![MenuItem::new(label).icon(IconName::ThumbsDown)],
+            move |_, _, cx| {
+                screen.update(cx, |this, cx| this.toggle_dislike(cx)).ok();
+            },
+        )
     }
 
     fn titles_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1333,6 +1393,56 @@ mod tests {
         {"deezer_id":"3000002","title":"Sirens","duration":220,
         "artist":{"deezer_id":"42","name":"Kaya Project"},
         "album":{"deezer_id":"9","title":"Songs from the Inside"}}]}"#;
+
+    /// The page says where « Je n'aime pas » stands when it opens, the menu
+    /// turns it round, and following takes it back.
+    #[gpui::test]
+    async fn a_disliked_artist_is_shown_as_such_and_a_follow_takes_it_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let page = ARTIST.replace(
+            "\"is_favorite\":false",
+            "\"is_favorite\":false,\"is_disliked\":true",
+        );
+        let stub = stub::Stub::start(&[
+            ("/api/login", ME),
+            ("/api/me", ME),
+            ("/api/artist/42", page.as_str()),
+            ("/api/artist/42/discography", DISCO),
+            (
+                "/api/favorite/artist",
+                r#"{"ok":true,"undisliked":["42","a1"]}"#,
+            ),
+            (
+                "/api/discover/mute",
+                r#"{"disliked":true,"keys":["42","a1"],"unfollowed":true}"#,
+            ),
+        ]);
+        let (state, runtime) = stub::logged_in(cx, &stub);
+        let (screen, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_window, cx| Screen::new(Route::Artist { id: "42".into() }, state, cx)
+        });
+        let disliked = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| screen.update(cx, |screen, cx| screen.disliked(cx)))
+        };
+        stub::until(&runtime, cx, "the artist's page", |cx| {
+            screen.read(cx).page.ready().is_some()
+        });
+        assert!(disliked(cx));
+
+        cx.update(|_, cx| screen.update(cx, |screen, cx| screen.star(cx)));
+        stub::until(&runtime, cx, "the follow", |cx| screen.read(cx).starred);
+        assert!(!disliked(cx), "following takes the dislike back");
+
+        cx.update(|_, cx| screen.update(cx, |screen, cx| screen.toggle_dislike(cx)));
+        assert!(disliked(cx), "at once");
+        assert!(cx.update(|_, cx| screen.read(cx).starred));
+        stub::until(&runtime, cx, "the end of the follow", |cx| {
+            !screen.read(cx).starred
+        });
+        stub.stop();
+    }
 
     /// One artist page asks for the page and its discography, and NOTHING else
     /// until a tab is opened: the SPA's own count (the artist page + the

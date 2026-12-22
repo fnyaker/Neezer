@@ -64,6 +64,8 @@ class PlaylistFolderSheetTest {
         }
         val c = rule.composeRule
         val order = listOf(
+            "Ajouter des titres",
+            "Modifier",
             "Exporter",
             "Déplacer vers un dossier…",
             "Retirer du dossier",

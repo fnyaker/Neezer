@@ -209,7 +209,9 @@ impl Screen {
     fn on_intent(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
         let page = List::page_rows(window.viewport_size().height);
         match intent {
-            Intent::Menu(_) | Intent::Like(_) | Intent::Dislike(_) => {}
+            Intent::Menu(_) => {}
+            Intent::Like(_) => track_list::verdict(&self.state, &self.list, true, cx),
+            Intent::Dislike(_) => track_list::verdict(&self.state, &self.list, false, cx),
             other => {
                 if let Some(request) = self.list.apply(other, page) {
                     let command = request.command();

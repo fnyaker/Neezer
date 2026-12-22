@@ -63,6 +63,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzCount
+import fr.neezer.mobile.designsystem.nzDangerInk
 import uniffi.nz_ffi.AdminCause
 import uniffi.nz_ffi.AdminJobFailures
 
@@ -91,16 +92,15 @@ internal fun AdminCard(
     val colors = Sillon.colors
     NzCard(modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                    Text(text = title, style = Sillon.type.label, color = colors.tx)
-                    if (subtitle != null) {
-                        Text(text = subtitle, style = Sillon.type.bodySmall, color = colors.dim)
-                    }
-                }
+            // « Fermer » is on the title's own line, centred on it.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = title, style = Sillon.type.label, color = colors.tx, modifier = Modifier.weight(1f))
                 if (onClose != null) {
                     NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = onClose)
                 }
+            }
+            if (subtitle != null) {
+                Text(text = subtitle, style = Sillon.type.bodySmall, color = colors.dim)
             }
             content()
         }
@@ -491,14 +491,14 @@ internal fun AdminActionRow(
             Icon(
                 glyph = glyph,
                 size = 18.dp,
-                tint = if (enabled) (if (danger) colors.tx else colors.acText) else colors.dim,
+                tint = if (enabled) (if (danger) nzDangerInk() else colors.acText) else colors.dim,
             )
         }
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = Sillon.type.body,
-                color = if (enabled) colors.tx else colors.dim,
+                color = if (!enabled) colors.dim else if (danger) nzDangerInk() else colors.tx,
             )
             if (description != null) {
                 Text(text = description, style = Sillon.type.bodySmall, color = colors.dim)

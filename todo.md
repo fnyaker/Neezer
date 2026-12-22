@@ -10,6 +10,20 @@ le code.
 
 ---
 
+## Les trois prochaines versions (ordre du propriétaire, 2026-12-22)
+
+- [ ] **Prochain tag : finir ce qui est en cours et le livrer.** Corrections mobile, interface et
+  usage, serveur ; moins d'appels Deezer quand c'est facile et sans risque.
+- [ ] **Tag suivant : l'application ne dépend plus de Deezer.** Brancher YouTube seul, sans Deezer,
+  et tout marche ; ajouter une source se fait à UN endroit, par un objet qui implémente
+  `neezer/providers/base.py`. Point de départ mesuré : 50 fichiers hors de `neezer/deezer/` et de
+  `neezer/providers/` importent encore `neezer.deezer` ou `deezerpy`, en partie pour du code qui n'a
+  rien de propre à Deezer (archive, priorités, règles, analyse) rangé là. Spotify n'est pas à
+  écrire : personne ne peut l'essayer. Contrat : [docs/multi-provider.md](docs/multi-provider.md).
+- [ ] **Tag d'après : des morceaux du serveur en Rust**, un par un, mesurés avant et après.
+
+---
+
 ## En attente : refonte et correction de l'application native PC (`desktop/`)
 
 - [ ] **Refonte / correction de l'app PC** — mise de côté sur décision du propriétaire (2026-12-13) :

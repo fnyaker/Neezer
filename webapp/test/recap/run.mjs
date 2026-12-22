@@ -389,7 +389,7 @@ console.log(`\n-- 1440x900: cold #/recap, the nine cards, a year change, the sha
     month: "long",
   }).format(nowDay)} ${nowDay.getFullYear()}`;
   check(
-    headSub.startsWith("du 1ᵉʳ janvier au ") && headSub.endsWith(dayLabel),
+    headSub.startsWith("Du 1ᵉʳ janvier au ") && headSub.endsWith(dayLabel),
     `the running year's period ends today (measured "${headSub}", expected "... au ${dayLabel}")`
   );
 
@@ -1039,6 +1039,27 @@ console.log(`\n-- prefers-reduced-motion: no auto-advance at all`);
   check(g.fillAnimation === "none", `reduced motion: the progress bar does not animate (measured ${g.fillAnimation})`);
   await page.waitForTimeout(8000);
   check((await countText(page)) === "1 / 9", "reduced motion: still card 1 after 8 s");
+  await ctx.close();
+}
+
+// -- 9: one year of listening ------------------------------------------------
+
+console.log(`\n-- a lone year: nothing to choose, so nothing to press`);
+{
+  const ctx = await newContext({ viewport: { width: 1280, height: 900 } });
+  await loginAs(ctx, "bench", "Bench1");
+  const page = await ctx.newPage();
+  await page.route("**/api/recap/years", async (r) => {
+    const res = await r.fetch();
+    const body = await res.json();
+    await r.fulfill({ json: { ...body, years: body.years.filter((y) => (y.year ?? y) === CUR) } });
+  });
+  await openRecap(page, `/recap/${CUR}`);
+  await waitDeck(page);
+  check((await page.locator(".recap .chip").count()) === 0, "the only year is not a chip");
+  const [deck, side] = await page.evaluate(() =>
+    [".story", ".glance"].map((q) => Math.round(document.querySelector(q).getBoundingClientRect().top)));
+  check(Math.abs(deck - side) <= 1, `and the facts start level with the deck (measured ${side} for ${deck})`);
   await ctx.close();
 }
 

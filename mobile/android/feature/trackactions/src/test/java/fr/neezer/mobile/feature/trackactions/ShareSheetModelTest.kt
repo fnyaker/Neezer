@@ -294,18 +294,18 @@ class ShareSheetModelTest {
     fun aRefusedLinkSaysWhyInTheWebsWords() {
         val notArchived = Harness(port = FakePort().apply { failLink = NzException.Server(409u, "not archived") })
         assertEquals(
-            "Ce titre n'est pas encore archivé : lancez-le une fois, puis réessayez.",
+            "Ce titre n'est pas encore archivé : lance-le une fois, puis réessaie.",
             notArchived.model.state.value.linkError,
         )
         val busy = Harness()
         busy.port.failCreate = NzException.Server(429u, "slow down")
         busy.model.shareLink()
-        assertEquals("Trop de demandes — réessayez dans un instant.", busy.toasts.last())
+        assertEquals("Trop de demandes — réessaie dans un instant.", busy.toasts.last())
         assertEquals(0, busy.sharer.shared.size)
         assertFalse(busy.model.state.value.linkBusy)
-        assertEquals("Ce titre ne vous est plus accessible.", shareFailure(NzException.Server(404u, "")))
+        assertEquals("Ce titre ne t'est plus accessible.", shareFailure(NzException.Server(404u, "")))
         assertEquals(
-            "Le serveur n'a pas pu préparer le titre. Réessayez plus tard.",
+            "Le serveur n'a pas pu préparer le titre. Réessaie plus tard.",
             shareFailure(NzException.Server(503u, "")),
         )
         assertNull(shareFailure(IllegalStateException("x")))
@@ -459,7 +459,7 @@ class ShareSheetModelTest {
         refused.model.setMode(ShareSheetModel.Mode.Clip)
         refused.model.togglePreview()
         assertEquals(
-            "Pré-écoute impossible : Ce titre n'est pas encore archivé : lancez-le une fois, puis réessayez.",
+            "Pré-écoute impossible : Ce titre n'est pas encore archivé : lance-le une fois, puis réessaie.",
             refused.toasts.last(),
         )
         // A failed opening is not kept: the next press asks again.
@@ -617,7 +617,7 @@ class ShareSheetModelTest {
         assertTrue(harness.fs.log.contains("discard content://docs/2"))
         assertFalse(harness.fs.log.any { it.startsWith("copy") })
         assertEquals(
-            "Échec du téléchargement : Ce titre n'est pas encore archivé : lancez-le une fois, puis réessayez.",
+            "Échec du téléchargement : Ce titre n'est pas encore archivé : lance-le une fois, puis réessaie.",
             harness.toasts.last(),
         )
         assertNull(harness.files.state.value)

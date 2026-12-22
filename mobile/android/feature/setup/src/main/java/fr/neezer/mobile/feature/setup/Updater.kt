@@ -308,7 +308,7 @@ object AppUpdate {
     }
 }
 
-internal const val UP_TO_DATE = "Vous avez déjà la dernière version."
+internal const val UP_TO_DATE = "Tu as déjà la dernière version."
 
 /** What the screen draws while (and after) an update. */
 sealed interface UpdateEvent {
@@ -333,7 +333,7 @@ sealed interface UpdateEvent {
 fun updateCauseText(reason: String): String = when (reason) {
     "unavailable" ->
         "Mise à jour indisponible : ce serveur ne publie pas l'application Android native. " +
-            "Mettez le serveur à jour, ou installez l'APK natif publié avec la version du serveur."
+            "Mets le serveur à jour, ou installe l'APK natif publié avec la version du serveur."
     "network" -> "Le serveur n'a pas pu envoyer la mise à jour"
     "preparing" -> "Le serveur prépare la mise à jour"
     "truncated" -> "Le fichier reçu est incomplet"

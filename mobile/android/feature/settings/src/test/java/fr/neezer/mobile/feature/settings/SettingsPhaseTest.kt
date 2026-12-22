@@ -113,7 +113,7 @@ class SettingsPhaseTest {
         // The body replaces the button IN FLOW, in the frame it was asked for.
         rule.onNodeWithText("Relier un compte").assertDoesNotExist()
         rule.onNodeWithText("Relier").assertExists()
-        rule.onNodeWithText("ARL de votre session Deezer").assertExists()
+        rule.onNodeWithText("ARL de ta session Deezer").assertExists()
     }
 
     @Test

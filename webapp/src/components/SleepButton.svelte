@@ -43,6 +43,11 @@
 
   $: label = leftLabel($sleepTimer, now);
 
+  // Each choice says the hour it stops at: the clock is read when the menu opens.
+  const clock = new Intl.DateTimeFormat("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  let openedAt = 0;
+  $: if (open) openedAt = Date.now();
+
   function pick(m) {
     sleepIn(m);
     now = Date.now();
@@ -88,6 +93,7 @@
       {#each SLEEP_CHOICES as m}
         <button role="menuitemradio" aria-checked={$sleepTimer?.kind === "minutes" && $sleepTimer.minutes === m} class:sel={$sleepTimer?.kind === "minutes" && $sleepTimer.minutes === m} on:click={() => pick(m)}>
           <span>{name(m)}</span>
+          <span class="at" aria-hidden="true">{clock.format(openedAt + m * 60000)}</span>
         </button>
       {/each}
       <button role="menuitemradio" aria-checked={$sleepTimer?.kind === "track"} class:sel={$sleepTimer?.kind === "track"} on:click={atEnd}>
@@ -186,6 +192,12 @@
   .left {
     font-variant-numeric: tabular-nums;
     font-weight: 700;
+  }
+  .at {
+    /* Not --dim: the menu is glass, over a white sleeve as well. */
+    color: color-mix(in srgb, var(--tx) 78%, transparent);
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
   }
   @media (max-width: 640px) {
     .menu {

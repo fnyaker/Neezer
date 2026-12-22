@@ -56,7 +56,7 @@ object AdminCopy {
 
     // `InviteSheet.svelte#share` — the system share sheet's three fields.
     const val INVITE_SHARE_TITLE = "Invitation Neezer"
-    const val INVITE_SHARE_TEXT = "Créez votre compte Neezer avec ce lien."
+    const val INVITE_SHARE_TEXT = "Crée ton compte Neezer avec ce lien."
 
     /** What the share sheet hands the chosen app: the sentence, then the link on its own line. */
     fun inviteShareBody(url: String): String = "$INVITE_SHARE_TEXT\n$url"
@@ -171,20 +171,20 @@ object AdminCopy {
      */
     val REFUSALS: Map<String, String> = mapOf(
         "last_admin" to "Impossible : c'est le dernier administrateur actif.",
-        "self_delete" to "Vous ne pouvez pas supprimer votre propre compte.",
-        "self_disable" to "Vous ne pouvez pas désactiver votre propre compte.",
+        "self_delete" to "Tu ne peux pas supprimer ton propre compte.",
+        "self_disable" to "Tu ne peux pas désactiver ton propre compte.",
         "server_account_holder" to
-            "Ce compte porte le compte Deezer du serveur. Changez-en le titulaire avant de le supprimer.",
-        "forbidden" to "Votre compte n'a plus les droits d'administration.",
+            "Ce compte porte le compte Deezer du serveur. Change son titulaire avant de le supprimer.",
+        "forbidden" to "Ton compte n'a plus les droits d'administration.",
         "not_found" to "Ce compte n'existe plus.",
         "invite_not_found" to "Cette invitation n'existe plus.",
         "invite_used" to "Cette invitation a déjà servi.",
         "invite_invalid" to "Cette invitation n'est plus valide.",
-        "rate_limited" to "Trop de tentatives. Réessayez dans quelques minutes.",
+        "rate_limited" to "Trop de tentatives. Réessaie dans quelques minutes.",
         "invalid_note" to "La note doit faire 64 caractères au plus.",
         "invalid_expires_in" to "La durée doit être comprise entre 1 heure et 30 jours.",
         "too_large" to "La demande est trop volumineuse.",
-        "server_error" to "Erreur du serveur. Réessayez.",
+        "server_error" to "Erreur du serveur. Réessaie.",
         "confirm_mismatch" to "Le nom saisi ne correspond pas : rien n'a été supprimé.",
     )
 
@@ -202,7 +202,7 @@ object AdminCopy {
         val status = statusOf(e)
         return when {
             status == 0 -> "Le serveur ne répond pas (réseau)."
-            status == 401 -> "Session expirée : reconnectez-vous."
+            status == 401 -> "Session expirée : reconnecte-toi."
             status == 403 -> REFUSALS.getValue("forbidden")
             status == 404 -> "Cet élément n'existe plus."
             status == 409 -> NzErrors.text(e)

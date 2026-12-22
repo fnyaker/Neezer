@@ -41,6 +41,7 @@ use nz_model::{FlowStyle, Track};
 use nz_player::{Command, Context as PlayContext};
 use serde::{Deserialize, Serialize};
 
+use crate::dislikes::Person;
 use crate::state::{AppState, entry_from_track};
 use crate::theme;
 use crate::toast::{Retry, ToastKind};
@@ -83,29 +84,21 @@ pub const RETRY_DELAYS_MS: [u64; 3] = [5_000, 15_000, 45_000];
 
 /// `lib/flow.js#DIVERSITY_STEPS`: the six notches of the same discovery level.
 pub const DIVERSITY_STEPS: [(&str, f64, &str); 6] = [
-    (
-        "Prudent",
-        0.,
-        "Presque uniquement ce que vous écoutez déjà.",
-    ),
-    (
-        "Proche",
-        0.2,
-        "Votre bibliothèque et ses voisins immédiats.",
-    ),
-    ("Voisin", 0.4, "Des artistes proches de vos favoris."),
+    ("Prudent", 0., "Presque uniquement ce que tu écoutes déjà."),
+    ("Proche", 0.2, "Ta bibliothèque et ses voisins immédiats."),
+    ("Voisin", 0.4, "Les artistes proches de tes favoris."),
     (
         "Exploration",
         0.6,
         "Des genres voisins, des artistes à deux pas.",
     ),
-    ("Aventure", 0.8, "Loin de vos habitudes."),
+    ("Aventure", 0.8, "Loin de tes habitudes."),
     ("Large", 1., "Le plus d'inconnus possible, sans boussole."),
 ];
 
 /// `energy.py#STEPS` as `lib/flow.js` names them: the notch a Flow starts at.
 pub const ENERGY_STEPS: [(&str, Option<f64>, &str); 6] = [
-    ("Libre", None, "Le Flow suit votre écoute"),
+    ("Libre", None, "Le Flow suit ton écoute"),
     ("Très calme", Some(0.1), "Doux, posé"),
     ("Calme", Some(0.3), "Tranquille"),
     ("Modéré", Some(0.5), "Entre les deux"),
@@ -530,46 +523,29 @@ pub fn stop(cx: &mut App) {
     });
 }
 
-/// "Ne plus proposer cet artiste" (`POST /api/discover/mute`): the artist of the
-/// playing title is never proposed again, and the Flow's next title is chosen
-/// without them.
-pub fn mute_current_artist(state: &Entity<AppState>, cx: &mut App) {
-    let Some(api) = state.read(cx).api.clone() else {
-        return;
-    };
-    let runtime = state.read(cx).runtime.clone();
-    let target = state.read(cx).player.current().map(|entry| {
-        let provider = if entry.is_local() { "local" } else { "deezer" };
-        let id = entry
-            .artist
-            .as_ref()
-            .and_then(|artist| artist.deezer_id.clone())
-            .unwrap_or_default();
-        (provider.to_owned(), id, entry.artist_name().to_owned())
-    });
-    let Some((provider, id, name)) = target.filter(|(_, id, _)| !id.is_empty()) else {
-        state.update(cx, |state, cx| {
+/// « Je n'aime pas cet artiste », on the title playing (`dislikes.rs`): their
+/// titles leave the Flow, and the pump asks for others.
+fn dislike_current_artist(state: &Entity<AppState>, cx: &mut App) {
+    let person = state
+        .read(cx)
+        .player
+        .current()
+        .and_then(|entry| entry.artist.clone())
+        .and_then(|artist| {
+            Person::new(
+                [artist.id, artist.deezer_id].into_iter().flatten(),
+                artist.name,
+            )
+        });
+    state.update(cx, |state, cx| match person {
+        Some(person) => state.dislike_artist(person, true, cx),
+        None => {
             state
                 .toasts
                 .push(ToastKind::Info, "Cet artiste n'a pas de fiche à écarter.");
             cx.notify();
-        });
-        return;
-    };
-    runtime.spawn(async move {
-        if let Err(error) = api.mute_artist(&provider, &id).await {
-            // The artist was the person's gesture: a refusal is worth a line,
-            // not a toast that would fight the confirmation one.
-            tracing::debug!(%error, "l'artiste n'a pas pu être écarté");
         }
     });
-    state.update(cx, |state, cx| {
-        state
-            .toasts
-            .push(ToastKind::Info, format!("{name} ne sera plus proposé."));
-        cx.notify();
-    });
-    retune(state, cx);
 }
 
 // -- the pump ---------------------------------------------------------------
@@ -914,6 +890,7 @@ fn apply(reply: Reply, state: &mut AppState, cx: &mut Context<AppState>) {
             with(cx, |service| service.busy = false);
             match answer {
                 Ok(rows) if !rows.is_empty() => {
+                    let rows = state.wanted_rows(rows);
                     with(cx, |service| {
                         service.attempts = 0;
                         service.retry_at = None;
@@ -930,6 +907,7 @@ fn apply(reply: Reply, state: &mut AppState, cx: &mut Context<AppState>) {
                         }
                         Job::Styles => {}
                     }
+                    state.leave_disliked(cx);
                 }
                 Ok(_) => {
                     // Nothing new at this queue length: the source will answer
@@ -1424,6 +1402,7 @@ pub fn panel<V: Render>(
         card = card.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(rems(0.375))
                 .child(
@@ -1445,13 +1424,13 @@ pub fn panel<V: Render>(
                 .child(
                     button(
                         "flow-mute",
-                        "Écarter cet artiste",
+                        "Je n'aime pas cet artiste",
                         ButtonVariant::Secondary,
                         cx,
                     )
                     .on_click(cx.listener({
                         let state = state.clone();
-                        move |_, _, _, cx| mute_current_artist(&state, cx)
+                        move |_, _, _, cx| dislike_current_artist(&state, cx)
                     })),
                 ),
         );
@@ -1489,7 +1468,7 @@ fn genre_picker<V: Render>(
         return div()
             .text_size(rems(0.6875))
             .text_color(theme::secondary(cx))
-            .child("Aucun genre mesuré pour l'instant : le Flow suit toute votre écoute.")
+            .child("Aucun genre mesuré pour l'instant : le Flow suit toute ton écoute.")
             .into_any_element();
     }
     let mut chips = div().flex().flex_wrap().gap(rems(0.25));

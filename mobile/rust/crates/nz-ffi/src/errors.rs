@@ -123,7 +123,7 @@ pub fn nz_error_text(e: &NzError) -> String {
         ),
         NzError::QueueFull { retry_after_s: 0 } => "La file de transcription est pleine".into(),
         NzError::QueueFull { retry_after_s } => {
-            format!("La file de transcription est pleine. Réessayez dans {retry_after_s} s.")
+            format!("La file de transcription est pleine. Réessaie dans {retry_after_s} s.")
         }
         NzError::Conflict { detail } => {
             if detail.is_empty() {
@@ -171,15 +171,15 @@ pub fn nz_error_text(e: &NzError) -> String {
 /// (reported).
 fn unsupported_text(feature: &str) -> String {
     if feature.ends_with(":attach") || feature.ends_with(":loan") {
-        return "Cette fonction démarre encore sur l'appareil, réessayez dans un instant".into();
+        return "Cette fonction démarre encore sur l'appareil, réessaie dans un instant".into();
     }
     if let Some(key) = feature.strip_prefix("setting:") {
         return format!("Réglage inconnu de cette version de l'app ({key})");
     }
     if feature.is_empty() {
-        return "Ce serveur ne propose pas cette fonction : mettez-le à jour".into();
+        return "Ce serveur ne propose pas cette fonction : mets-le à jour".into();
     }
-    format!("Ce serveur ne propose pas {feature} : mettez-le à jour")
+    format!("Ce serveur ne propose pas {feature} : mets-le à jour")
 }
 
 #[cfg(test)]

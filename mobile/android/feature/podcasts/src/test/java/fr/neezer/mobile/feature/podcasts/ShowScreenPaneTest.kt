@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -116,7 +117,7 @@ class ShowScreenPaneTest {
                         isAdmin = false,
                         currentKey = null,
                         playing = false,
-                        positionS = 0.0,
+                        position = { 0.0 },
                     )
                 }
             }
@@ -206,12 +207,11 @@ class ShowScreenPaneTest {
     }
 
     /**
-     * `Show.svelte`'s « Exporter » beside « Tout télécharger »: one tap opens the
-     * sheet, and the three buttons wrap at 360 dp instead of running off the
-     * edge (all three stay inside the screen). Failed before: no « Exporter ».
+     * « Lire », the download and « … » on one line at 360 dp; « Exporter » is in
+     * the sheet of « … » (three pills on two rows before).
      */
     @Test
-    fun exportIsOneTapAndTheRowWrapsAt360() {
+    fun theActionsHoldOnOneLineAt360() {
         var opened = 0
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
@@ -222,18 +222,21 @@ class ShowScreenPaneTest {
                         isAdmin = false,
                         currentKey = null,
                         playing = false,
-                        positionS = 0.0,
+                        position = { 0.0 },
                     )
                 }
             }
         }
         rule.waitForIdle()
         val screen = rule.onRoot().getUnclippedBoundsInRoot()
-        listOf("Lire", "Tout télécharger", "Exporter").forEach { label ->
-            val node = rule.onNode(androidx.compose.ui.test.hasText(label) and androidx.compose.ui.test.hasClickAction())
-            val bounds = node.getUnclippedBoundsInRoot()
-            assertTrue("$label ends at ${bounds.right}, the screen at ${screen.right}", bounds.right <= screen.right)
-        }
+        val acts = listOf(
+            rule.onNode(androidx.compose.ui.test.hasText("Lire") and androidx.compose.ui.test.hasClickAction()),
+            rule.onNodeWithContentDescription("Tout télécharger"),
+            rule.onNodeWithContentDescription("Plus d'actions sur l'émission"),
+        ).map { it.getUnclippedBoundsInRoot() }
+        acts.forEach { assertTrue("$it, the screen ends at ${screen.right}", it.right <= screen.right) }
+        assertEquals("one line", 1, acts.map { ((it.top + it.bottom).value / 2).toInt() }.distinct().size)
+        rule.onNodeWithContentDescription("Plus d'actions sur l'émission").performClick()
         rule.onNode(androidx.compose.ui.test.hasText("Exporter") and androidx.compose.ui.test.hasClickAction()).performClick()
         assertEquals(1, opened)
     }

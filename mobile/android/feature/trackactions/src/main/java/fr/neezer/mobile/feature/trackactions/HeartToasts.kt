@@ -45,7 +45,7 @@ object HeartToasts {
 /** The web's words. */
 internal fun heartEndText(end: NzHearts.Ended): String {
     val name = if (end.title.isBlank()) "La playlist" else "« ${end.title} »"
-    val error = end.error ?: return "$name est dans vos favoris"
+    val error = end.error ?: return "$name est dans tes favoris"
     val cause = error.trim().trimEnd('.')
-    return "$name n'a pas pu être ajoutée à vos favoris" + (if (cause.isEmpty()) "." else " : $cause.")
+    return "$name n'a pas pu être ajoutée à tes favoris" + (if (cause.isEmpty()) "." else " : $cause.")
 }

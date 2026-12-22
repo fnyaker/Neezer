@@ -19,6 +19,7 @@ import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzGlyphSwap
+import fr.neezer.mobile.designsystem.NzPlayingRow
 import fr.neezer.mobile.designsystem.Sillon
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -106,7 +107,10 @@ object PlayingList {
 
     /** The feed's latest snapshot. Cheap and lock-free: it may run on a Rust thread. */
     fun publish(snapshot: PlayerSnapshot?) {
-        _now.value = snapshot?.let(::listPlaybackOf)
+        val now = snapshot?.let(::listPlaybackOf)
+        _now.value = now
+        // The row every list highlights (`TrackRow.svelte`'s `isCurrent`).
+        NzPlayingRow.publish(now?.takeIf { it.hasCurrent }?.currentKey)
     }
 
     /**

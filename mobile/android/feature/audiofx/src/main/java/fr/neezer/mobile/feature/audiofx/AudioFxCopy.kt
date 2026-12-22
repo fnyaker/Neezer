@@ -115,7 +115,7 @@ internal object FxCopy {
     fun clip() = "Saturation"
     fun warn() = "Risque de saturation"
     fun limiterPulls(reduction: String, more: String) = "Le limiteur réduit de $reduction$more."
-    fun moreSinceChange() = " de plus depuis votre réglage"
+    fun moreSinceChange() = " de plus depuis ton réglage"
     fun overFullScale() = "Le signal dépasse 0 dBFS."
 
     fun saved(name: String) = "Préréglage « $name » enregistré"

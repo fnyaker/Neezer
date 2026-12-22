@@ -3808,16 +3808,9 @@ pub fn batch_choices(eligible: usize) -> Vec<usize> {
 }
 
 /// A `409 already running` is a job at work, not a failure: the body's `code` is
-/// what names it, which `nz-api` does not model yet (reported for its owner).
+/// what names it, never the sentence beside it.
 pub fn conflict_running(error: &ApiError) -> bool {
-    match error {
-        ApiError::Http {
-            status: 409,
-            message,
-            ..
-        } => message.contains("already_running") || message.contains("déjà en cours"),
-        _ => false,
-    }
+    error.code() == Some("already_running")
 }
 
 /// A `f64` in a query string, rounded to 0.01 s with no trailing zeros.
@@ -3872,6 +3865,9 @@ pub fn transcribe_cause(error: &ApiError) -> SharedString {
     let (code, body) = match error {
         ApiError::Http { message, code, .. } => (code.clone().unwrap_or_default(), message.clone()),
         ApiError::Provider { message, code, .. } => (code.clone(), message.clone()),
+        ApiError::Conflict { message, code, .. } => {
+            (code.clone().unwrap_or_default(), message.clone())
+        }
         _ => (String::new(), String::new()),
     };
     if let Some(reason) = body
@@ -3893,7 +3889,7 @@ pub fn transcribe_cause(error: &ApiError) -> SharedString {
                 "Le serveur ne répond pas : la transcription n'a pas démarré.".into()
             }
             ApiError::NotReady { retry_after } | ApiError::Busy { retry_after } => {
-                format!("Le serveur est occupé : réessayez dans {retry_after} s.").into()
+                format!("Le serveur est occupé : réessaie dans {retry_after} s.").into()
             }
             other => {
                 let text = body.trim();
@@ -4578,20 +4574,17 @@ mod tests {
     /// An `already_running` 409 is a job at work, not a failure to explain.
     #[test]
     fn an_already_running_transcription_is_read_as_a_job() {
-        let error = ApiError::Http {
-            status: 409,
+        // The server's own answer: a `409` with a `code` and no wait. The
+        // sentence beside it may change words; only the code is read.
+        let conflict = |code: Option<&str>| ApiError::Conflict {
             message: "cet épisode est déjà en cours de transcription".into(),
-            code: None,
-            retry_after: None,
+            code: code.map(str::to_owned),
+            scope: None,
         };
+        let error = conflict(Some("already_running"));
         assert!(conflict_running(&error));
         assert!(transcribe_cause(&error).contains("déjà en cours"));
-        let other = ApiError::Http {
-            status: 409,
-            message: "something else".into(),
-            code: None,
-            retry_after: None,
-        };
+        let other = conflict(None);
         assert!(!conflict_running(&other));
     }
 

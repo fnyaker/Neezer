@@ -12,6 +12,7 @@ package fr.neezer.mobile.designsystem
 // `Icon()` tints it through a `ColorFilter`, so the colour always comes from the
 // theme (Sillon.colors), never from the file.
 
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -79,6 +80,7 @@ enum class NzGlyph {
     Trash,
     MinusCircle,
     Refresh,
+    Undo,
     Settings,
     Downloaded,
     Share,
@@ -573,6 +575,14 @@ private val RefreshVector: ImageVector by lazy {
     }
 }
 
+// Lucide `undo-2`.
+private val UndoVector: ImageVector by lazy {
+    vector("undo") {
+        addPath(pathData = addPathNodes("M9 14 4 9l5-5"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        addPath(pathData = addPathNodes("M4 9h10.5a5.5 5.5 0 0 1 0 11H11"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+    }
+}
+
 private val SettingsVector: ImageVector by lazy {
     vector("settings") {
         addPath(pathData = addPathNodes("M9,12a3,3 0 1,0 6,0a3,3 0 1,0 -6,0z"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
@@ -900,6 +910,7 @@ fun nzVector(glyph: NzGlyph): ImageVector = when (glyph) {
     NzGlyph.Trash -> TrashVector
     NzGlyph.MinusCircle -> MinusCircleVector
     NzGlyph.Refresh -> RefreshVector
+    NzGlyph.Undo -> UndoVector
     NzGlyph.Settings -> SettingsVector
     NzGlyph.Downloaded -> DownloadedVector
     NzGlyph.Share -> ShareVector

@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.NzMotionLevel
@@ -22,9 +23,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * `Album.svelte`'s « Exporter » between « Télécharger » and the heart: one tap,
- * one sheet; no button when the page has nothing to open it with (no core).
- * Failed before: the album page had no « Exporter ».
+ * `Album.svelte`'s « Exporter », behind « … » like every rare act of a list; no
+ * « … » when the page has nothing to put there (no core).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
@@ -50,9 +50,10 @@ class AlbumExportButtonTest {
     }
 
     @Test
-    fun exportIsOneTapOnTheBand() {
+    fun exportIsBehindMore() {
         var opened = 0
         show(AlbumActions(export = { opened += 1 }))
+        rule.onNodeWithContentDescription("Plus d'actions sur l'album").performClick()
         rule.onNode(hasText("Exporter") and hasClickAction()).assertIsDisplayed().performClick()
         assertEquals(1, opened)
     }
@@ -60,6 +61,6 @@ class AlbumExportButtonTest {
     @Test
     fun noWayToOpenItNoButton() {
         show(AlbumActions())
-        rule.onNode(hasText("Exporter")).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Plus d'actions sur l'album").assertDoesNotExist()
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import uniffi.nz_ffi.AppLink
@@ -152,6 +153,7 @@ private fun OnboardingFlow(
                 rules = NzOnboardingRules,
                 scope = scope,
                 onDone = onDone,
+                writes = NzWrites.scope,
             )
         }
     }

@@ -22,7 +22,7 @@
 // The numbers are printed as `name = value` next to each check, so the PR body
 // can quote them. Assertions are counts and geometry, never wall-clock
 // durations; the touch timings below only have to produce a given velocity.
-import { startServer, login, checker } from "../harness.mjs";
+import { startServer, login, checker, silence } from "../harness.mjs";
 
 async function loadPlaywright() {
   const specs = [
@@ -46,7 +46,7 @@ const { chromium } = await loadPlaywright();
 
 // One server for the lot: the big synthetic library (a 4000-track queue) plus
 // the recap seed, so the deck has a person to show.
-const { base, ids, stop } = await startServer(["--recap"]);
+const { base, ids, stop } = await startServer(["--recap", "--report-times"]);
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || undefined,
   args: ["--no-sandbox"],
@@ -60,6 +60,12 @@ const ctx = await browser.newContext({
 await ctx.route(
   (u) => u.hostname === "api.deezer.com" || u.hostname.endsWith(".dzcdn.net"),
   (r) => r.abort()
+);
+// Real sound: without it every track fails, and the toasts that say so end up
+// over the rows this bench has to touch.
+const WAV = silence(60);
+await ctx.route("**/api/stream**", (r) =>
+  r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
 );
 const page = await ctx.newPage();
 await login(page, base);
@@ -402,6 +408,10 @@ await page.waitForTimeout(400);
 // -- 5: the row swipe -------------------------------------------------------
 // The playlist page's rows. `player.playNext` says "Sera lu ensuite" once per
 // commit, so the toast count IS the queue count for this gesture.
+// The « proxy désactivé » notice covers the first rows of a phone: a person
+// closes it, so does this.
+await page.locator(".notice button.x").first().click({ timeout: 3000 }).catch(() => {});
+await page.locator(".notices .notice").waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
 const queued = () => page.evaluate(() => [...document.querySelectorAll(".toasts .toast")].filter((t) => t.textContent.includes("Sera lu ensuite")).length);
 {
   const p = await rowPoint(0);

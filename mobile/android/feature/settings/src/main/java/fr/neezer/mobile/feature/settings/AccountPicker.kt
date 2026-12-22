@@ -345,7 +345,7 @@ private fun PickRow(item: AccountItemData, kind: String, enabled: Boolean, onTog
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
                     if (item.inLibrary) {
                         Icon(NzGlyph.Check, size = 12.dp, tint = colors.acText)
-                        Text("Dans votre bibliothèque", style = Sillon.type.bodySmall, color = colors.acText, maxLines = 1)
+                        Text("Dans ta bibliothèque", style = Sillon.type.bodySmall, color = colors.acText, maxLines = 1)
                     }
                     if (detail != null) {
                         Text(

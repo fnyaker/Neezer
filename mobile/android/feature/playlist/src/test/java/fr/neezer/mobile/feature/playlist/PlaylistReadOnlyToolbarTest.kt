@@ -53,24 +53,30 @@ class PlaylistReadOnlyToolbarTest {
     fun a_read_only_list_searches_sorts_and_archives_like_the_web() {
         var current by mutableStateOf(state(editable = false))
         var archived = 0
+        var more by mutableStateOf(false)
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
                     PlaylistScreen(
                         state = current,
-                        actions = PlaylistActions(archiveAll = { archived++ }),
+                        actions = PlaylistActions(openMore = { more = true }),
                     )
+                    PlaylistMoreSheet(current.copy(more = more), PlaylistSheetActions(archiveAll = { archived++ }))
                 }
             }
         }
         rule.onNodeWithText("Rechercher dans cette liste…").assertExists()
-        rule.onNodeWithContentDescription("Ordre décroissant").assertExists()
-        rule.onNodeWithContentDescription("Télécharger la liste").assertIsEnabled().performClick()
+        rule.onNodeWithContentDescription("Trier par : ", substring = true).performClick()
+        rule.onNodeWithText("Décroissant").assertExists()
+        rule.onNodeWithText(PlaylistSort.Title.label).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription(PLAYLIST_MORE_LABEL).performClick()
+        rule.onNodeWithText("Archiver sur le serveur").assertIsEnabled().performClick()
         assertEquals(1, archived)
 
         current = current.copy(archiving = true)
         rule.waitForIdle()
-        rule.onNodeWithContentDescription("Télécharger la liste").assertIsNotEnabled().performClick()
+        rule.onNodeWithText("Archiver sur le serveur").assertIsNotEnabled().performClick()
         assertEquals("a busy button sends nothing more", 1, archived)
     }
 
@@ -80,10 +86,12 @@ class PlaylistReadOnlyToolbarTest {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
                     PlaylistScreen(state = state(editable = true), actions = PlaylistActions())
+                    PlaylistMoreSheet(state(editable = true).copy(more = true), PlaylistSheetActions())
                 }
             }
         }
         rule.onNodeWithText("Rechercher dans la playlist…").assertExists()
-        rule.onNodeWithContentDescription("Télécharger la liste").assertDoesNotExist()
+        rule.onNodeWithText("Archiver sur le serveur").assertDoesNotExist()
+        rule.onNodeWithText("Modifier").assertExists()
     }
 }

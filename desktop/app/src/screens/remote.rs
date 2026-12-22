@@ -507,7 +507,7 @@ impl Screen {
             cx,
             &state,
             ToastKind::Info,
-            "Lien copié — envoyez-le à la personne qui doit piloter ce lecteur.",
+            "Lien copié — envoie-le à la personne qui doit piloter ce lecteur.",
         );
     }
 
@@ -704,7 +704,7 @@ impl Screen {
                                     .child(invite.title()),
                             )
                             .child(hint(
-                                format!("Scannez, ou envoyez le lien. {}.", invite.expiry),
+                                format!("Scanne, ou envoie le lien. {}.", invite.expiry),
                                 cx,
                             )),
                     ),
@@ -933,7 +933,7 @@ impl Screen {
             card = card.child(hint("Lecture des liens…", cx));
         } else if self.links.is_empty() {
             card = card.child(hint(
-                "Aucun lien sur ce lecteur. Celui que vous créez apparaît ici, avec qui \
+                "Aucun lien sur ce lecteur. Celui que tu crées apparaît ici, avec qui \
                  s'en sert.",
                 cx,
             ));
@@ -1462,7 +1462,7 @@ fn status_card(status: &remote_host::HostStatus, live: usize, cx: &App) -> AnyEl
                             .into_any_element()
                     } else {
                         hint(
-                            "Confiez ce lecteur à quelqu'un : il le pilote depuis son \
+                            "Confie ce lecteur à quelqu'un : il le pilote depuis son \
                              téléphone, avec la même app.",
                             cx,
                         )
@@ -1484,7 +1484,7 @@ fn create_cause(error: &nz_api::ApiError) -> String {
             "Seul un administrateur peut prêter l'administration.".to_owned()
         }
         nz_api::ApiError::Http { status: 409, .. } => {
-            "Trop de liens actifs : coupez-en un d'abord.".to_owned()
+            "Trop de liens actifs : coupes-en un d'abord.".to_owned()
         }
         nz_api::ApiError::Offline => "Serveur injoignable : le lien n'a pas été créé.".to_owned(),
         other => other.cause_fr(),
@@ -1498,10 +1498,10 @@ fn claim_cause(error: &nz_api::ApiError) -> String {
             "Ce lien n'est plus valide : il a été coupé ou il a expiré.".to_owned()
         }
         nz_api::ApiError::Http { status: 429, .. } => {
-            "Trop de tentatives : réessayez dans quelques minutes.".to_owned()
+            "Trop de tentatives : réessaie dans quelques minutes.".to_owned()
         }
         nz_api::ApiError::Offline => {
-            "Serveur injoignable : réessayez quand le réseau revient.".to_owned()
+            "Serveur injoignable : réessaie quand le réseau revient.".to_owned()
         }
         other => other.cause_fr(),
     }

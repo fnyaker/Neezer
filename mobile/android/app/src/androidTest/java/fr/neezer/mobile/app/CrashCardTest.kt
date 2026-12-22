@@ -53,6 +53,7 @@ class CrashCardTest {
 
     /** Réglages › Assistance, le chemin de `ShellSmokeTest` (le menu se déroule). */
     private fun openAssistance() {
+        rule.enterShell()
         rule.onNode(hasText("Réglages") and hasClickAction()).performClick()
         rule.onNodeWithText("Chercher un réglage", substring = true).assertIsDisplayed()
         rule.onAllNodes(hasScrollAction()).onFirst().performScrollToNode(hasText("Assistance"))

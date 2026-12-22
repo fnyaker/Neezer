@@ -53,10 +53,12 @@ import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzSheetActions
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzDangerInk
 import fr.neezer.mobile.designsystem.nzDuration
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -240,7 +242,7 @@ private fun ImportIntro(
             )
         }
         if (state.failure != null) {
-            Text(state.failure, style = Sillon.type.bodySmall, color = colors.hrt)
+            Text(state.failure, style = Sillon.type.bodySmall, color = nzDangerInk())
         }
         state.detected?.let { label ->
             Text("Lien $label reconnu.", style = Sillon.type.labelSmall, color = colors.dim)
@@ -330,11 +332,11 @@ private fun ImportBody(
                         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(glyph = NzGlyph.Alert, size = 15.dp, tint = colors.hrt)
+                        Icon(glyph = NzGlyph.Alert, size = 15.dp, tint = nzDangerInk())
                         Text(
                             text = "Suivi interrompu : ${state.pollCause.orEmpty()}",
                             style = Sillon.type.bodySmall,
-                            color = colors.hrt,
+                            color = nzDangerInk(),
                             modifier = Modifier.weight(1f),
                         )
                         NzButton(text = "Réessayer", onClick = onRetryPoll, kind = NzButtonKind.Ghost)
@@ -395,16 +397,15 @@ private fun ImportBody(
                         onGo = onSave,
                         keyboardType = KeyboardType.Text,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                    NzSheetActions(onCancel = onCancelKeep) {
                         NzButton(text = "Enregistrer", onClick = onSave, enabled = state.title.isNotBlank())
-                        NzButton(text = "Annuler", onClick = onCancelKeep, kind = NzButtonKind.Ghost)
                     }
                 }
                 if (job.state == "saving") {
                     Text("Enregistrement…", style = Sillon.type.bodySmall, color = colors.dim)
                 }
                 job.error?.let {
-                    Text(it, style = Sillon.type.bodySmall, color = colors.hrt)
+                    Text(it, style = Sillon.type.bodySmall, color = nzDangerInk())
                 }
                 if (job.truncated) {
                     Text(
@@ -723,7 +724,7 @@ class ImportModel(
                         // hours: the SPA says so and asks for another link.
                         pollFailures = 0
                         _state.update {
-                            it.copy(job = null, pollCause = null, failure = "Cet import a expiré : relancez-le.")
+                            it.copy(job = null, pollCause = null, failure = "Cet import a expiré : relance-le.")
                         }
                         return@launch
                     }

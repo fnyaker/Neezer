@@ -54,7 +54,7 @@ class JourneyListsBenchmark {
         Journey.tapText(scope.device, BenchTarget.TAB_LIBRARY)
         Journey.awaitDesc(scope.device, Journey.LIBRARY)
         Journey.tapText(scope.device, Journey.LEAF_TITLES)
-        Journey.awaitText(scope.device, "Mélanger", 30_000)
+        Journey.awaitDesc(scope.device, Journey.FAVORITES_MORE, 30_000)
         check(scope.device.findObject(androidx.test.uiautomator.By.scrollable(true)) != null) {
             "the favourites leaf painted no scrollable list"
         }

@@ -949,7 +949,7 @@ class ShowModelTest {
         runCurrent()
         assertEquals(1, service.count("showSearch"))
         assertEquals(5, model.state.value.searchRetryLeft)
-        assertEquals("Trop de recherches. Réessayez dans 5 s.", PodcastsCopy.searchRateLimited(5))
+        assertEquals("Trop de recherches. Réessaie dans 5 s.", PodcastsCopy.searchRateLimited(5))
 
         service.failSearch = null
         model.setSearchQuery("maisons")

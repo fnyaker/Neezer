@@ -932,7 +932,8 @@
        ends that much later (see Notices.svelte). */
     main :global(.notices) {
       top: auto;
-      bottom: calc(var(--mini-h) + var(--tabbar-h) + var(--safe-bottom) + 16px);
+      bottom: calc(var(--mini-room) + var(--tabbar-h) + var(--safe-bottom) + 16px);
+      transition: bottom var(--dur-sheet) var(--ease-enter);
     }
     main {
       padding-bottom: calc(40px + var(--notices-h, 0px));

@@ -33,7 +33,7 @@ import uniffi.nz_ffi.MigrationReportRecord
  * possible because that build installed OVER the old app. It is therefore gone,
  * not silently broken: [OldApp] answers whether the old app is installed, and
  * `nz-core` turns that into a sentence the person reads ("Android ne permet pas
- * …, reconnectez-vous ici, rien n'a été touché"). The old app keeps every byte;
+ * …, reconnecte-toi ici, rien n'a été touché"). The old app keeps every byte;
  * uninstalling either one leaves the other alone.
  *
  * `runMigration` itself stays — it is the tested machinery for a future

@@ -28,3 +28,14 @@ test("a list's length is said, not clocked", () => {
     ["0 min", "45 s", "1 min", "11 min", "1 h", "1 h", "1 h 06", "10 h", "286 h"],
   );
 });
+
+test("the queue's head adds up what FOLLOWS the playing row", async () => {
+  const { secondsAfter } = await import("../src/lib/queuelength.js");
+  const q = [{ duration: 100 }, { duration: 200 }, { duration: "30" }, {}, null];
+  assert.equal(secondsAfter(q, 0), 230);
+  assert.equal(secondsAfter(q, -1), 330);
+  assert.equal(secondsAfter(q, 4), 0);
+  assert.equal(secondsAfter(undefined, 0), 0);
+  const long = Array.from({ length: 4000 }, () => ({ duration: 257 }));
+  assert.equal(secondsAfter(long, 0), 3999 * 257);
+});

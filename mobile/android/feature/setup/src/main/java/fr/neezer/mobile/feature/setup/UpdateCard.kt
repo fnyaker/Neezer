@@ -65,7 +65,7 @@ fun UpdateCard(modifier: Modifier = Modifier) {
                     style = Sillon.type.bodySmall,
                 )
                 is UpdateEvent.Permission -> Text(
-                    "Autorisez les applications inconnues pour Neezer (native), puis revenez ici.",
+                    "Autorise les applications inconnues pour Neezer (native), puis reviens ici.",
                     style = Sillon.type.bodySmall,
                 )
                 is UpdateEvent.UpToDate -> Text(

@@ -1,4 +1,5 @@
 <script>
+  import { counted } from "../lib/format.js";
   import { tick } from "svelte";
   import {
     moveToFolder,
@@ -92,7 +93,7 @@
   }
 
   function countOf(n) {
-    return `${n} playlist${n > 1 ? "s" : ""}`;
+    return counted(n, "playlist");
   }
 
   function onKey(e) {

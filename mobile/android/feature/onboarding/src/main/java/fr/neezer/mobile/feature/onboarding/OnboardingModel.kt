@@ -16,7 +16,6 @@ import uniffi.nz_ffi.AccountOptions
 import uniffi.nz_ffi.ArtistCard
 import uniffi.nz_ffi.DiversityBounds
 import uniffi.nz_ffi.FeedState
-import uniffi.nz_ffi.FinishBlock
 import uniffi.nz_ffi.ImportJob
 import uniffi.nz_ffi.ImportState
 import uniffi.nz_ffi.OnboardingStep
@@ -55,6 +54,8 @@ class OnboardingModel(
     private val scope: CoroutineScope,
     private val describe: (Throwable) -> String = NzErrors::text,
     private val onDone: () -> Unit = {},
+    /** Where a like is written: it must end even if the step is gone (the app passes `NzWrites.scope`). */
+    private val writes: CoroutineScope = scope,
 ) {
     data class ActionError(val message: String, val retry: (() -> Unit)? = null)
 
@@ -176,11 +177,12 @@ class OnboardingModel(
     fun start() {
         loadJob?.cancel()
         loadJob = track(scope.launch {
+            val since = gestures
             val kept = runCatching { service.cached() }.getOrNull()
-            if (kept != null) apply(kept, stale = true)
+            if (kept != null) apply(kept, stale = true, since)
             try {
                 val fresh = service.load()
-                apply(fresh, stale = false)
+                apply(fresh, stale = false, since)
                 _state.update { it.copy(online = true) }
             } catch (e: CancellationException) {
                 throw e
@@ -195,13 +197,52 @@ class OnboardingModel(
         })
     }
 
-    private fun apply(data: uniffi.nz_ffi.OnboardingData, stale: Boolean) {
-        val liked = data.page.items.filter { it.liked }.map { it.key }
+    /** The artists tapped, each with its place among the gestures: a read that left before one is older. */
+    private val touched = mutableMapOf<String, Int>()
+    private var gestures = 0
+    private var countOwed = false
+
+    private fun touch(id: String) {
+        gestures += 1
+        touched[id] = gestures
+    }
+
+    /**
+     * An answer cannot say whether it counted the taps that crossed it: what is
+     * drawn stays, and the count is read once more when they are written.
+     */
+    private fun settleCount() {
+        if (!countOwed || _state.value.pendingIds.isNotEmpty()) return
+        countOwed = false
+        val since = gestures
+        track(scope.launch {
+            val answer = try {
+                service.state()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            if (since == gestures) {
+                _state.update { it.copy(liked = answer.liked.toInt()) }
+                recomputePass()
+            } else {
+                countOwed = true
+                settleCount()
+            }
+        })
+    }
+
+    private fun apply(data: uniffi.nz_ffi.OnboardingData, stale: Boolean, since: Int) {
+        fun crossed(id: String) = id in _state.value.pendingIds || (touched[id] ?: 0) > since
+        val tapped = gestures != since || _state.value.pendingIds.isNotEmpty()
+        val count = if (tapped) _state.value.liked else data.state.liked.toInt()
+        val liked = data.page.items.filter { it.liked && !crossed(it.key) }.map { it.key }
         val canPass = rules.canPass(
             _state.value.feedAttempts,
             data.state.feed.state,
             data.state.feed.building,
-            data.state.liked.toInt(),
+            count,
             data.state.minArtists.toInt().coerceAtLeast(1),
         )
         _state.update {
@@ -214,11 +255,15 @@ class OnboardingModel(
                 tiles = data.page.items,
                 next = data.page.next,
                 feed = data.state.feed,
-                liked = data.state.liked.toInt(),
+                liked = count,
                 minArtists = data.state.minArtists.toInt().coerceAtLeast(1),
                 diversity = data.state.diversity,
                 likedIds = it.likedIds + liked,
             )
+        }
+        if (tapped) {
+            countOwed = true
+            settleCount()
         }
         when (data.state.step) {
             OnboardingStep.DONE -> done()
@@ -253,10 +298,11 @@ class OnboardingModel(
     }
 
     private fun like(id: String) {
+        touch(id)
         _state.update {
             it.copy(likedIds = it.likedIds + id, liked = it.liked + 1, pendingIds = it.pendingIds + id)
         }
-        track(scope.launch {
+        writes.launch {
             try {
                 val answer = service.like(id, seen())
                 settleLike(id, answer)
@@ -267,17 +313,18 @@ class OnboardingModel(
                 _state.update {
                     it.copy(
                         actionError = ActionError(
-                            "Votre choix n'a pas été enregistré.",
+                            "Ton choix n'a pas été enregistré.",
                             retry = { like(id) },
                         ),
                     )
                 }
             }
-        })
+        }
     }
 
     private fun settleLike(id: String, answer: RelatedAnswer) {
         _state.update { it.copy(pendingIds = it.pendingIds - id) }
+        settleCount()
         when (answer.state) {
             RelatedState.READY -> fillRelated(id, answer.items)
             RelatedState.PENDING -> {
@@ -368,6 +415,7 @@ class OnboardingModel(
     }
 
     private fun unlike(id: String) {
+        touch(id)
         val before = _state.value
         _state.update {
             it.copy(
@@ -378,10 +426,11 @@ class OnboardingModel(
         }
         setActive(rules.removeSimilar(activeList(), id, _state.value.likedIds))
         val after = _state.value
-        track(scope.launch {
+        writes.launch {
             try {
                 service.unlike(id)
                 _state.update { it.copy(pendingIds = it.pendingIds - id) }
+                settleCount()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -394,13 +443,14 @@ class OnboardingModel(
                         searchItems = if (it.searchItems == after.searchItems) before.searchItems else it.searchItems,
                         pendingIds = it.pendingIds - id,
                         actionError = ActionError(
-                            "Votre choix n'a pas été enregistré.",
+                            "Ton choix n'a pas été enregistré.",
                             retry = { toggle(artistById(id)) },
                         ),
                     )
                 }
+                settleCount()
             }
-        })
+        }
     }
 
     private fun rollbackLike(id: String) {
@@ -412,6 +462,7 @@ class OnboardingModel(
                 relatedSlots = it.relatedSlots - id,
             )
         }
+        settleCount()
     }
 
     private fun artistById(id: String): ArtistCard =
@@ -561,7 +612,7 @@ class OnboardingModel(
                         notice = if (e is uniffi.nz_ffi.NzException) {
                             describe(e)
                         } else {
-                            "Une reconstruction vient d'être demandée. Réessayez dans quelques minutes."
+                            "Une reconstruction vient d'être demandée. Réessaie dans quelques minutes."
                         },
                     )
                 }
@@ -607,6 +658,7 @@ class OnboardingModel(
             while (tries < BUILD_TRIES) {
                 pollBeat(BUILD_POLL_MS)
                 tries += 1
+                val since = gestures
                 val state = try {
                     service.state()
                 } catch (e: CancellationException) {
@@ -617,7 +669,7 @@ class OnboardingModel(
                 _state.update {
                     it.copy(
                         feed = state.feed,
-                        liked = maxOf(it.liked, state.liked.toInt()),
+                        liked = if (since == gestures) maxOf(it.liked, state.liked.toInt()) else it.liked,
                         canPass = rules.canPass(
                             it.feedAttempts,
                             state.feed.state,
@@ -755,9 +807,9 @@ class OnboardingModel(
             _state.update {
                 it.copy(
                     linkError = it.linkError + (provider to if (provider == "deezer") {
-                        "Collez votre ARL Deezer."
+                        "Colle ton ARL Deezer."
                     } else {
-                        "Collez les en-têtes d'une session YouTube Music."
+                        "Colle les en-têtes d'une session YouTube Music."
                     }),
                 )
             }
@@ -773,9 +825,9 @@ class OnboardingModel(
                         linkBusy = "",
                         open = "",
                         accountNotice = if (provider == "deezer") {
-                            "Compte Deezer relié. L'import de vos favoris a démarré sur le serveur."
+                            "Compte Deezer relié. L'import de tes favoris a démarré sur le serveur."
                         } else {
-                            "Compte YouTube Music relié. L'import de vos favoris a démarré sur le serveur."
+                            "Compte YouTube Music relié. L'import de tes favoris a démarré sur le serveur."
                         },
                     )
                 }
@@ -795,7 +847,7 @@ class OnboardingModel(
         val current = _state.value
         if (current.linkBusy.isNotEmpty()) return
         if (url.isBlank()) {
-            _state.update { it.copy(linkError = it.linkError + ("playlist" to "Collez le lien d'une playlist.")) }
+            _state.update { it.copy(linkError = it.linkError + ("playlist" to "Colle le lien d'une playlist.")) }
             return
         }
         _state.update { it.copy(linkBusy = "playlist", linkError = it.linkError - "playlist") }
@@ -914,7 +966,7 @@ class OnboardingModel(
     fun accountDone() {
         if (_state.value.finishing) return
         if (!_state.value.online) {
-            _state.update { it.copy(accountNotice = "Hors ligne : terminez quand la connexion revient.") }
+            _state.update { it.copy(accountNotice = "Hors ligne : termine quand la connexion revient.") }
             return
         }
         val current = _state.value
@@ -922,7 +974,7 @@ class OnboardingModel(
             _state.update {
                 it.copy(
                     finishArmed = true,
-                    accountNotice = "Un import est en cours : il continuera sur le serveur. Cliquez sur Terminer pour quitter maintenant.",
+                    accountNotice = "Un import est en cours : il continuera sur le serveur. Touche « Terminer » pour quitter maintenant.",
                 )
             }
             return
@@ -942,7 +994,7 @@ class OnboardingModel(
                         accountNotice = describe(e),
                         // The route's one `409` (`artists_not_done`).
                         actionError = if (e is NzException.Conflict) {
-                            ActionError("Choisissez au moins un artiste avant de terminer.", retry = { gotoArtists() })
+                            ActionError("Choisis au moins un artiste avant de terminer.", retry = { gotoArtists() })
                         } else {
                             null
                         },

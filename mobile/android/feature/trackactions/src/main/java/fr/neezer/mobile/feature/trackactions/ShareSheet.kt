@@ -43,6 +43,7 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzDangerInk
 import fr.neezer.mobile.designsystem.nzDuration
 
 /** The label a device test waits for (the web's dialog name). */
@@ -322,7 +323,7 @@ private fun LinkPane(state: ShareSheetModel.State, actions: ShareSheetActions) {
             Text(
                 it,
                 style = Sillon.type.bodySmall,
-                color = colors.hrt,
+                color = nzDangerInk(),
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
@@ -362,6 +363,7 @@ private fun FullPane(
                     text = format.label,
                     onClick = { actions.setFormat(format) },
                     selected = format == state.format,
+                    onSheet = true,
                 )
             }
         }

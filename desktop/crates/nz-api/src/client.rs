@@ -715,6 +715,16 @@ impl Api {
         self.set_owner(None);
     }
 
+    /// This client's session is over for good: its jar keeps no late cookie
+    /// ([`SessionJar::retire`]) and a GET still on its way answers
+    /// `Unauthorized`, or the caller would file one person's answer under the
+    /// next one's name. The next session gets another client.
+    pub fn retire_session(&self) {
+        self.jar.retire(&self.base_url);
+        self.validators.clear();
+        self.set_owner(None);
+    }
+
     /// Forget one cached path (an optimistic mutation just invalidated it).
     ///
     /// Its validator stays, as the browser's HTTP cache keeps an ETag when the
@@ -892,7 +902,10 @@ impl Api {
                 self.cache
                     .put(&owner, &path, &String::from_utf8_lossy(body));
             }
-            Err(err) if is_refusal(err) => self.cache.delete(&owner, &path),
+            // A retired session refuses nothing: the copy is still theirs.
+            Err(err) if is_refusal(err) && !self.jar.is_retired() => {
+                self.cache.delete(&owner, &path)
+            }
             _ => {}
         }
         fetched
@@ -2039,6 +2052,8 @@ impl Api {
     ) -> Result<Answer, Failed> {
         let guard = self.gates.acquire(lane).await;
         let deadline = header_deadline(&method, path);
+        // Only the reads: a write that was accepted is not sent again.
+        let signed = method == Method::GET && !self.jar.is_retired();
         let mut url = self.hop(self.endpoint(path))?;
         let mut method = method;
         let mut body = body;
@@ -2114,11 +2129,17 @@ impl Api {
             // to count (`Api::get_conditional`).
             if status == 304 && etag.is_some() {
                 drop(guard);
+                if signed && self.jar.is_retired() {
+                    return Err(ApiError::Unauthorized.into());
+                }
                 return Ok(Answer::NotModified);
             }
             let bytes = self.read_body(&mut response, status).await?;
             self.stats.bytes_in(&self.tag, bytes.len() as u64);
             drop(guard);
+            if signed && self.jar.is_retired() {
+                return Err(ApiError::Unauthorized.into());
+            }
             if html {
                 if bytes.trim_ascii_start().starts_with(b"<") {
                     // A captive portal answers every address with its own page

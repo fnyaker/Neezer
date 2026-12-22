@@ -516,7 +516,8 @@ fn route(
         ("GET", "/api/version") => (200, json!({"version": "9.9.9", "build": "test"})),
         ("POST", "/api/login") => (
             200,
-            json!({"user": {"id": "u1", "name": "bench", "admin": true,
+            json!({"user": {"id": if body["username"] == "other" { "u2" } else { "u1" },
+                           "name": "bench", "admin": true,
                            "onboarding": "done", "access": {}, "sources": []}}),
         ),
         ("GET", "/api/me") => (

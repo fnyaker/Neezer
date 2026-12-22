@@ -8,8 +8,9 @@
   // break the one-request budget. The 2×2 record-groove tile is Sillon's
   // deterministic fallback, drawn from the year itself — no network, and it
   // reads as a sleeve mosaic rather than an empty square.
+  import { counted } from "../lib/format.js";
   import Icon from "./Icon.svelte";
-  import { formatNumber, formatMinutes } from "../lib/recap.js";
+  import { formatMinutes } from "../lib/recap.js";
   import { grooveBackground } from "../lib/sillon.js";
   // I10/I6: the card is a door that appears once `/api/recap/years` answered
   // after mount — it enters with the rest of the home's blocks, not on mount.
@@ -36,7 +37,7 @@
       <span class="label-mono kicker">Récap</span>
       <span class="ttl">Ton année {year.year}{year.partial ? ", en cours" : ""}</span>
       <span class="stats">
-        {formatNumber(year.listens)} écoute{Number(year.listens) > 1 ? "s" : ""} · {formatMinutes(year.minutes)}
+        {counted(Number(year.listens), "écoute")} · {formatMinutes(year.minutes)}
       </span>
     </span>
     <span class="go">

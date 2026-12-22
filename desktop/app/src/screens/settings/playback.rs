@@ -85,7 +85,7 @@ fn sound(screen: &mut Screen, _window: &mut Window, cx: &mut Context<Screen>) ->
     let mut output = card("settings-output", cx)
         .child(card_title("Sortie audio", cx))
         .child(hint(
-            "Le chemin du son jusqu'à vos écouteurs, votre enceinte ou l'autoradio. \
+            "Le chemin du son jusqu'à tes écouteurs, ton enceinte ou l'autoradio. \
              Changer de sortie ne coupe pas la musique : le mixeur est repris par le \
              nouveau flux au buffer suivant.",
             cx,
@@ -296,7 +296,7 @@ fn sound(screen: &mut Screen, _window: &mut Window, cx: &mut Context<Screen>) ->
             .child(hint(
                 "Pour écouter avec un seul écouteur, une oreille ou une aide auditive : réunir \
                  les deux canaux, ou déplacer le son vers l'oreille qui entend. Ces réglages ne \
-                 changent que ce que vous entendez — les animations gardent le stéréo d'origine.",
+                 changent que ce que tu entends — les animations gardent le stéréo d'origine.",
                 cx,
             ))
             .child(
@@ -386,7 +386,7 @@ fn failed_output(cx: &gpui_kit::App) -> impl IntoElement + use<> {
         .child(icon(IconName::TriangleAlert).size(rems(1.)))
         .child(div().flex_1().child(
             "Aucune sortie audio sur ce poste : la musique ne peut pas être entendue. \
-             Vérifiez que PipeWire (ou ALSA) tourne, puis rouvrez cette page.",
+             Vérifie que PipeWire (ou ALSA) tourne, puis rouvre cette page.",
         ))
 }
 

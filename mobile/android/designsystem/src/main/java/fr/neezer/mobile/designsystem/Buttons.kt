@@ -247,6 +247,8 @@ fun NzChip(
     onLongClick: (() -> Unit)? = null,
     /** What the long press does, for a screen reader. */
     onLongClickLabel: String? = null,
+    /** On a sheet's lighter surface, where `--ln` melts into the ground. */
+    onSheet: Boolean = false,
 ) {
     val colors = Sillon.colors
     val motion = Sillon.motion
@@ -300,7 +302,7 @@ fun NzChip(
             .clip(RoundedCornerShape(NzRadius.chip))
             .background(surface)
             .then(
-                if (selected) Modifier else Modifier.border(1.dp, colors.ln, RoundedCornerShape(NzRadius.chip)),
+                if (selected) Modifier else Modifier.border(1.dp, if (onSheet) colors.tx.copy(alpha = 0.22f) else colors.ln, RoundedCornerShape(NzRadius.chip)),
             )
             // `.chip`'s 16 px of side padding.
             .padding(horizontal = NzSpacing.l, vertical = NzSpacing.xs),

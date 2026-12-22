@@ -205,8 +205,8 @@ class LyricsModel(
     fun toggleLine(index: Int) {
         val answer = service.cardToggle(_state.value.selected, index)
         val notice = when (answer.reason) {
-            "max" -> "Trois lignes au maximum : retirez-en une."
-            "min" -> "Gardez au moins une ligne."
+            "max" -> "Trois lignes au maximum : retires-en une."
+            "min" -> "Garde au moins une ligne."
             else -> ""
         }
         if (answer.reason != null) {

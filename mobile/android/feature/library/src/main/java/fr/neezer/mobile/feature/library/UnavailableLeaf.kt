@@ -52,6 +52,7 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzDangerInk
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.designsystem.nzIsPlaying
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import uniffi.nz_ffi.ReplaceCandidate
 import uniffi.nz_ffi.TrackRow
@@ -306,7 +307,7 @@ private fun DeleteButton(text: String, armed: Boolean, onClick: () -> Unit) {
     ) {
         Row(
             Modifier
-                .height(40.dp)
+                .heightIn(min = 40.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(if (armed) red else androidx.compose.ui.graphics.Color.Transparent)
                 .border(1.dp, red, RoundedCornerShape(999.dp))
@@ -369,7 +370,7 @@ private fun DeadRow(
         )
         CoverImage(url = row.cover, sizeDp = 44.dp, seed = row.id)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            NzRowTitle(row = row, playing = false)
+            NzRowTitle(row = row, playing = nzIsPlaying(row.key))
             // `.a`: « artiste · durée · dans {playlists} ».
             val sub = buildList {
                 if (row.artists.isNotBlank()) add(row.artists)

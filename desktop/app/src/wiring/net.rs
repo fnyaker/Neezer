@@ -27,7 +27,7 @@ pub const SERVER_KEY: &str = "server.url";
 pub fn normalise(raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Err("indiquez l'adresse du serveur Neezer".to_owned());
+        return Err("indique l'adresse du serveur Neezer".to_owned());
     }
     let with_scheme = if raw.contains("://") {
         raw.to_owned()
@@ -56,7 +56,7 @@ pub fn plain_http_warning(server: &str) -> Option<&'static str> {
     let host = url.host_str()?;
     (!is_private_host(host)).then_some(
         "Connexion non chiffrée vers une adresse distante : le mot de passe circulera en clair \
-         sur le réseau. Préférez https:// pour un serveur exposé.",
+         sur le réseau. Préfère https:// pour un serveur exposé.",
     )
 }
 

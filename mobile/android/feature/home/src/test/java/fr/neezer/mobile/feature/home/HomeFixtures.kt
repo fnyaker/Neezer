@@ -50,7 +50,7 @@ object HomeFixtures {
 
     private fun discoverySteps(): List<DiscoveryStepData> = listOf(
         DiscoveryStepData("Proche", 0.0, "Des titres qui sonnent comme ce que vous écoutez"),
-        DiscoveryStepData("Voisin", 0.25, "Les artistes proches de vos favoris"),
+        DiscoveryStepData("Voisin", 0.25, "Les artistes proches de tes favoris"),
         DiscoveryStepData("Exploration", 0.5, "Des genres voisins, des artistes à deux pas"),
         DiscoveryStepData("Aventure", 0.75, "Loin de vos habitudes"),
     )
@@ -58,7 +58,7 @@ object HomeFixtures {
     fun flowSteps(): List<DiscoveryStepData> = listOf(
         DiscoveryStepData("Prudent", 0.0, "Presque uniquement ce que vous écoutez déjà."),
         DiscoveryStepData("Proche", 0.2, "Votre bibliothèque et ses voisins immédiats."),
-        DiscoveryStepData("Voisin", 0.4, "Des artistes proches de vos favoris."),
+        DiscoveryStepData("Voisin", 0.4, "Des artistes proches de tes favoris."),
         DiscoveryStepData("Exploration", 0.6, "Des genres voisins, des artistes à deux pas."),
         DiscoveryStepData("Aventure", 0.8, "Loin de vos habitudes."),
         DiscoveryStepData("Large", 1.0, "Le plus d'inconnus possible, sans boussole."),
@@ -124,7 +124,7 @@ object HomeFixtures {
         discovery = DiscoveryStateData(
             level = 0.4,
             name = "Voisin",
-            hint = "Les artistes proches de vos favoris",
+            hint = "Les artistes proches de tes favoris",
             steps = discoverySteps(),
             flowSteps = flowSteps(),
         ),

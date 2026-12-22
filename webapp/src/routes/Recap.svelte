@@ -68,6 +68,8 @@
   $: chipState = $recapYears;
   $: chips = yearChips(chipState || {});
   $: activeYear = activeChip != null ? activeChip : payload ? Number(payload.year) : null;
+  // One year, the one on screen: nothing to choose, so nothing to press.
+  $: years = chips.length === 1 && chips[0].year === activeYear ? [] : chips;
   $: nearby = nearestYear(chipState, activeYear);
   $: cards = payload ? cardIds(payload) : [];
   $: reason = payload ? emptyReason(payload) : null;
@@ -401,9 +403,9 @@
     </div>
   {:else if isEmpty}
     <div class="recap-grid" in:fadeIn>
-      {#if chips.length}
+      {#if years.length}
         <div class="chips" bind:this={chipsEl} role="group" aria-label="Choisir une année">
-          {#each chips as chip (chip.year)}
+          {#each years as chip (chip.year)}
             <button
               class="chip"
               class:chip-active={chip.year === activeYear}
@@ -428,22 +430,25 @@
       </div>
     </div>
   {:else if payload}
-    <div class="recap-grid" in:fadeIn>
-      <div class="chips" bind:this={chipsEl} role="group" aria-label="Choisir une année">
-        {#each chips as chip (chip.year)}
-          <button
-            class="chip"
-            class:chip-active={chip.year === activeYear}
-            aria-pressed={chip.year === activeYear}
-            on:click={() => chooseYear(chip.year)}
-          >{chip.label}</button>
-        {/each}
-      </div>
+    <div class="recap-grid" class:lone={!years.length} in:fadeIn>
+      {#if years.length}
+        <div class="chips" bind:this={chipsEl} role="group" aria-label="Choisir une année">
+          {#each years as chip (chip.year)}
+            <button
+              class="chip"
+              class:chip-active={chip.year === activeYear}
+              aria-pressed={chip.year === activeYear}
+              on:click={() => chooseYear(chip.year)}
+            >{chip.label}</button>
+          {/each}
+        </div>
+      {/if}
 
       <div class="deck-col">
         <div class="deck" class:busy={loading} aria-busy={loading}>
           <RecapStory
             {payload}
+            otherYears={years.length > 0}
             bind:index
             suspended={sharing || loading}
             on:play={playTop}
@@ -459,7 +464,9 @@
           <div><dt>Minutes</dt><dd>{formatNumber(totals.minutes)}</dd></div>
           <div><dt>Écoutes</dt><dd>{formatNumber(totals.listens)}</dd></div>
           <div><dt>Artiste</dt><dd title={topArtist ? topArtist.name : ""}>{topArtist ? topArtist.name : "—"}</dd></div>
-          <div><dt>Style</dt><dd title={topGenre ? topGenre.name : ""}>{topGenre ? topGenre.name : "—"}</dd></div>
+          {#if topGenre}
+            <div><dt>Style</dt><dd title={topGenre.name}>{topGenre.name}</dd></div>
+          {/if}
           <div>
             <dt>Plus grosse journée</dt>
             <dd>
@@ -503,6 +510,9 @@
     margin: 3px 0 0;
     font-size: 12.5px;
     line-height: 1.4;
+  }
+  .head-sub::first-letter {
+    text-transform: uppercase; /* « du 1ᵉʳ janvier… » opens a line here */
   }
 
   .recap-grid {
@@ -780,6 +790,12 @@
     }
     .share-head {
       display: none;
+    }
+    .lone .glance {
+      grid-row: 1;
+    }
+    .lone .share-btn {
+      grid-row: 2;
     }
   }
 

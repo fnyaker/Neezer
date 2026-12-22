@@ -5,6 +5,8 @@
   // titles already played were read through « À suivre » as they passed.
   import { player, toasts, openQueueSave } from "../lib/stores.js";
   import { atLeast } from "../lib/remote/mode.js";
+  import { counted, span } from "../lib/format.js";
+  import { secondsAfter } from "../lib/queuelength.js";
   import Icon from "./Icon.svelte";
 
   export let items = [];
@@ -16,6 +18,7 @@
   const editable = atLeast("read");
 
   $: upcoming = Math.max(0, items.length - idx - 1);
+  $: ahead = secondsAfter(items, idx);
 
   // One tap with no confirm, so the toast can take it back: a slip of the thumb
   // on a 4 000-title queue costs nothing.
@@ -30,7 +33,7 @@
 {#if editable && upcoming > 0}
   <div class="qhead">
     <div class="qbar">
-      <span class="qcount">À suivre · {upcoming} titre{upcoming > 1 ? "s" : ""}</span>
+      <span class="qcount"><span>À suivre · {counted(upcoming, "titre")}</span>{#if ahead}<span>&nbsp;· {span(ahead)}</span>{/if}</span>
       <!-- Sillon §7: what is left of the queue is a list one keeps — the same
            sheet that saves a track saves the whole run. -->
       <button class="qact qsave" on:click={openQueueSave} aria-label="Enregistrer en playlist" title="Enregistrer en playlist">
@@ -60,13 +63,18 @@
     font-family: var(--font-mono);
     font-size: 11px;
     font-weight: 500;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--dim);
     min-width: 0;
+    /* One line: where the length does not fit it wraps out of sight whole,
+       never cut in its middle. */
+    display: flex;
+    flex-wrap: wrap;
+    line-height: 16px;
+    height: 16px;
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
   .qact {
     flex: none;

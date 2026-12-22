@@ -178,6 +178,56 @@ class HistoryModel(
         }
     }
 
+    /** [NzPlayingRow.heard] at the last read of the first page. */
+    private var readAt = -1L
+
+    /**
+     * The page is on screen again: whatever was heard since is read, in silence
+     * (`History.svelte` reads at each mount). [heard] counts the titles started
+     * (`NzPlayingRow.heard`); one still [playing] is written when it ends, so the
+     * next visit reads again. Nothing heard: no request.
+     */
+    fun visit(heard: Long, playing: Boolean) {
+        val shown = _state.value.screen as? ScreenState.Ready
+        val first = shown?.data == null || shown.stale
+        if (!first && heard == readAt) return
+        // Before the read: a refusal takes it back.
+        readAt = if (playing) heard - 1 else heard
+        if (first) load() else refresh()
+    }
+
+    /**
+     * The first page again, under what is shown: the new events go on top, the
+     * pages « Charger plus » added stay (and with them the reader's place). A
+     * refusal keeps what is there.
+     */
+    private fun refresh() {
+        if (firstJob?.isActive == true) return
+        val filter = _state.value.filter
+        firstJob = scope.launch {
+            val page = try {
+                withContext(io) { service.page(filter.id.ifEmpty { null }, null, null, PAGE) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                readAt = -1L
+                return@launch
+            }
+            _state.update { state ->
+                val fresh = page.events.map { it.id }.toSet()
+                // The two halves meet, or there is a hole between them.
+                val meets = state.events.any { it.id in fresh }
+                val older = if (meets) state.events.filter { it.id !in fresh } else emptyList()
+                state.copy(
+                    screen = ScreenState.Ready(page),
+                    events = page.events + older,
+                    summary = page.summary,
+                    next = if (older.isEmpty()) page.next else state.next,
+                )
+            }
+        }
+    }
+
     /** A chip: another filter starts again from the top (`setFilter`). */
     fun setFilter(filter: HistoryFilter) {
         if (filter == _state.value.filter) return

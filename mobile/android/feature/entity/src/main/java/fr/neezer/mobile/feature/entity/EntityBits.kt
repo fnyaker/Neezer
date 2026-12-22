@@ -1,9 +1,7 @@
 package fr.neezer.mobile.feature.entity
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,12 +13,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,12 +43,15 @@ import fr.neezer.mobile.designsystem.NzAppearOnMount
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzRowSleeve
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzBleed
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.designsystem.nzIsPlaying
+import fr.neezer.mobile.designsystem.nzSideScroll
 import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import uniffi.nz_ffi.AlbumCardData
 import uniffi.nz_ffi.TrackRow
@@ -259,9 +258,7 @@ internal fun ArtistShelf(
     onMenu: ((uniffi.nz_ffi.ArtistTileData) -> Unit)? = null,
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+        modifier = modifier.nzSideScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
         cards.forEach { card ->
@@ -369,7 +366,7 @@ internal fun EntityTrackRow(
     /** The track's position on its release, when the page numbers its rows. */
     number: Int? = null,
     showCover: Boolean = true,
-    playing: Boolean = false,
+    playing: Boolean = nzIsPlaying(row.key),
     /** The web's row on a phone: the heart and « + » where the duration stood. */
     onAdd: (() -> Unit)? = null,
 ) {
@@ -398,28 +395,12 @@ internal fun EntityTrackRow(
                 NzTrackNumber(number = number, playing = playing)
             }
             if (showCover) {
-                Box(
+                NzRowSleeve(
+                    row = row,
+                    // A numbered row says it in its number's cell.
+                    playing = playing && number == null,
                     modifier = if (ownActions) Modifier.padding(end = 4.dp) else Modifier,
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
-                    if (playing && number == null) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(colors.bg.copy(alpha = 0.72f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                glyph = NzGlyph.Play,
-                                size = 12.dp,
-                                tint = colors.acText,
-                                contentDescription = null,
-                            )
-                        }
-                    }
-                }
+                )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 // One line each, ELLIPSISED rather than word-broken: at 200 % the

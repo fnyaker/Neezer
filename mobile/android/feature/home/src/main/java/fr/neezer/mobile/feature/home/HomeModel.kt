@@ -322,7 +322,7 @@ class HomeModel(
      * for one more at the end of each row).
      */
     fun launchFlow() {
-        flowStart.begin("flow", player, { toast("Le Flow ne répond pas, réessayez : ${NzErrors.text(it)}") }) { player ->
+        flowStart.begin("flow", player, { toast("Le Flow ne répond pas, réessaie : ${NzErrors.text(it)}") }) { player ->
             val start = withContext(io) { service.startFlow() }
             if (!player.stillChosen()) return@begin
             if (start.tracks.isEmpty()) {
@@ -362,7 +362,7 @@ class HomeModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                toast("Le Flow ne répond pas, réessayez : ${NzErrors.text(e)}")
+                toast("Le Flow ne répond pas, réessaie : ${NzErrors.text(e)}")
             }
         }
     }

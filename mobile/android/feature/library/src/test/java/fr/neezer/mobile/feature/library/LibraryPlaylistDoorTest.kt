@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.library
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -40,10 +41,10 @@ class LibraryPlaylistDoorTest {
         foldersSupported = true,
     )
 
-    /** The head's link icon opens « Importer une playlist partagée » (the SPA's
-     * `<a href="#/import">`, `Library.svelte:611`). */
+    /** ONE door to « Importer une playlist partagée », in the « + » sheet: the head
+     * carried a second one, as a link icon nobody could read (N37). */
     @Test
-    fun theHeaderOffersTheImportDoor() {
+    fun theImportHasOneDoorInTheAddSheet() {
         var opened = 0
         rule.setContent {
             NzTheme {
@@ -54,9 +55,11 @@ class LibraryPlaylistDoorTest {
             }
         }
 
-        rule.onNodeWithContentDescription("Importer une playlist partagée").performClick()
+        rule.onNodeWithContentDescription("Importer une playlist partagée").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Ajouter à la bibliothèque").performClick()
+        rule.onNodeWithText("Importer une playlist partagée").performClick()
 
-        assertEquals("le lien de l'en-tête ouvre l'import", 1, opened)
+        assertEquals("« + » ouvre l'import", 1, opened)
     }
 
     /**

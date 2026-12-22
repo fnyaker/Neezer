@@ -230,7 +230,7 @@ fun RemoteEnded(restored: String?, onBack: () -> Unit, modifier: Modifier = Modi
                 "Ce lien a été coupé, ou il a expiré. Rien n'a été gardé sur cet appareil."
             } else {
                 "Ce lien a été coupé, ou il a expiré. Rien n'a été gardé sur cet appareil. " +
-                    "Votre compte, $restored, est de retour."
+                    "Ton compte, $restored, est de retour."
             },
             style = Sillon.type.body,
             color = colors.dim,

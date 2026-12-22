@@ -44,6 +44,7 @@ use nz_player::{Command, Context as PlayerContext, Entry, QueueArgs, ShuffleArgs
 use serde::de::DeserializeOwned;
 
 use crate::actions::*;
+use crate::dislikes::{Subject, Title};
 use crate::nav::{LibraryTab, Route};
 use crate::state::{AppState, entry_from_track};
 use crate::theme;
@@ -358,6 +359,8 @@ pub struct Screen {
     /// The projected indices of the current list, rebuilt when its data, its
     /// query or its sort changes — never per paint.
     projection: Vec<usize>,
+    /// How « Je n'aime pas » stood when the projection was built.
+    dislikes_at: u64,
     /// The row the keyboard is on.
     selected: usize,
     /// How many cards a grid paints.
@@ -411,6 +414,7 @@ impl Screen {
             dislikes: Loaded::Loading,
             unavailable: Loaded::Loading,
             projection: Vec::new(),
+            dislikes_at: 0,
             selected: 0,
             grid_limit: GRID_STEP,
             scroll: VirtualListScrollHandle::new(),
@@ -430,6 +434,7 @@ impl Screen {
         this._subscriptions
             .push(cx.observe(&this.state.clone(), |this, _, cx| {
                 this.sync_tab(cx);
+                this.sync_dislikes(cx);
                 cx.notify();
             }));
         this.drain(answers, cx);
@@ -725,6 +730,16 @@ impl Screen {
             self.selected = 0;
             self.organizing = None;
             self.load(cx);
+        }
+    }
+
+    /// A title taken off the list leaves it, and comes back in its place if the
+    /// server refused.
+    fn sync_dislikes(&mut self, cx: &mut Context<Self>) {
+        let at = self.state.read(cx).dislikes.asked();
+        if self.tab == LibraryTab::Dislikes && at != self.dislikes_at {
+            self.dislikes_at = at;
+            self.recompute(cx);
         }
     }
 
@@ -1024,8 +1039,14 @@ impl Screen {
             Some((_, tracks)) => project(tracks, self.sort, self.descending, &self.query),
             None => Vec::new(),
         };
+        if self.tab == LibraryTab::Dislikes
+            && let Some(list) = self.dislikes.ready()
+        {
+            let dislikes = &self.state.read(cx).dislikes;
+            self.projection
+                .retain(|at| list.get(*at).is_some_and(|track| !dislikes.left(track)));
+        }
         self.clamp_selection();
-        let _ = cx;
     }
 
     fn projected_len(&self) -> usize {
@@ -1291,8 +1312,7 @@ impl Screen {
         );
     }
 
-    /// `d`: set a title aside (`POST /api/dislike`), or bring it back from the
-    /// « Titres écartés » tab.
+    /// `d`: « Je n'aime pas », and « Retirer » in the list of them.
     fn dislike_selection(&mut self, cx: &mut Context<Self>) {
         let Some((kind, tracks)) = self.titles() else {
             return;
@@ -1305,46 +1325,14 @@ impl Screen {
         else {
             return;
         };
-        let Some(api) = self.state.read(cx).api() else {
-            return;
-        };
-        let reference = reference_of(&track);
-        let restoring = kind == "dislikes";
-        let on = !restoring;
-        if restoring && let Loaded::Ready(list) = &mut self.dislikes {
-            list.retain(|row| row.id != track.id);
-        }
-        self.recompute(cx);
-        let restore = track.clone();
-        self.request(
-            cx,
-            move |_| {
-                let api = api.clone();
-                async move { api.dislike(&reference, on).await.map(|_| ()) }
-            },
-            move |this, result, cx| {
-                match result {
-                    Ok(()) => push_toast(
-                        cx,
-                        &this.state,
-                        ToastKind::Info,
-                        if on {
-                            "Titre écarté : il ne passera plus dans le Flow."
-                        } else {
-                            "Titre réintégré."
-                        },
-                    ),
-                    Err(error) => {
-                        if restoring && let Loaded::Ready(list) = &mut this.dislikes {
-                            list.insert(0, restore.clone());
-                        }
-                        this.recompute(cx);
-                        push_toast(cx, &this.state, ToastKind::Error, error.cause_fr());
-                    }
-                }
-                cx.notify();
-            },
-        );
+        let retiring = kind == "dislikes";
+        self.state.update(cx, |state, cx| {
+            if !retiring {
+                state.toggle_title_dislike(&track, cx);
+            } else if let Some(title) = Title::of(&track) {
+                state.retire_dislike(Subject::Title(title), cx);
+            }
+        });
     }
 
     /// « Télécharger » : ask the SERVER to archive the list, then say what it
@@ -1937,7 +1925,7 @@ impl Screen {
             row = row.child(
                 button(
                     ElementId::Name(format!("library-restore-{index}").into()),
-                    "Réintégrer",
+                    "Retirer",
                     ButtonVariant::Secondary,
                     cx,
                 )
@@ -2821,32 +2809,32 @@ fn empty_state(tab: LibraryTab, cx: &App) -> gpui_kit::Stateful<Div> {
     let (title, text, hint) = match tab {
         LibraryTab::Favorites => (
             "Rien ici pour l'instant",
-            "Touchez le cœur d'un titre pour le garder ici.",
+            "Touche le cœur d'un titre pour le garder ici.",
             "Explorer la recherche",
         ),
         LibraryTab::Playlists => (
             "Aucune playlist",
-            "Une playlist pour un moment, une humeur, une route : créez la première.",
+            "Une playlist pour un moment, une humeur, une route : crée la première.",
             "Nouvelle playlist",
         ),
         LibraryTab::Artists => (
             "Aucun artiste suivi",
-            "Ouvrez la page d'un artiste et touchez le cœur pour le suivre.",
+            "Ouvre la page d'un artiste et touche le cœur pour le suivre.",
             "Explorer la recherche",
         ),
         LibraryTab::Albums => (
             "Aucun album gardé",
-            "Touchez le cœur sur la page d'un album pour le garder ici.",
+            "Touche le cœur sur la page d'un album pour le garder ici.",
             "Explorer la recherche",
         ),
         LibraryTab::Uploads => (
-            "Aucun fichier à vous",
+            "Aucun fichier à toi",
             "Les fichiers importés sur ce serveur apparaissent ici.",
             "Explorer la recherche",
         ),
         LibraryTab::Dislikes => (
-            "Rien d'écarté",
-            "Les titres que vous écartez quittent le Flow et les radios : ils sont listés ici.",
+            "Aucun pour l'instant",
+            "Les titres que tu n'aimes pas quittent le Flow et les radios : ils sont listés ici.",
             "Écouter mes favoris",
         ),
         LibraryTab::Unavailable => (
@@ -2857,7 +2845,7 @@ fn empty_state(tab: LibraryTab, cx: &App) -> gpui_kit::Stateful<Div> {
         ),
         LibraryTab::Folders => (
             "Aucun dossier",
-            "Un dossier range vos playlists par moment : route, soirée, travail.",
+            "Un dossier range tes playlists par moment : route, soirée, travail.",
             "Nouveau dossier",
         ),
     };
@@ -3841,6 +3829,60 @@ mod journey {
             .into_iter()
             .filter(|hit| hit.path.starts_with("/api/cover/"))
             .count()
+    }
+
+    /// « Retirer » takes the row out at once; a server that refuses gives it
+    /// back in the same place.
+    #[gpui::test]
+    async fn a_refused_removal_comes_back_where_it_was(cx: &mut gpui::TestAppContext) {
+        let row = |id: u32| {
+            format!(
+                r#"{{"deezer_id":"{id}","title":"Titre {id}","duration":200,
+                    "artist":{{"deezer_id":"42","name":"Artiste"}},
+                    "album":{{"deezer_id":"9","title":"Album","cover":null}}}}"#
+            )
+        };
+        let list = format!(
+            r#"{{"tracks":[{},{},{}],"artists":[]}}"#,
+            row(1),
+            row(2),
+            row(3)
+        );
+        let stub = crate::widgets::card::stub::Stub::start(&[
+            ("/api/login", ME),
+            ("/api/me", ME),
+            ("/api/me/dislikes", list.as_str()),
+        ]);
+        let (state, runtime) = crate::widgets::card::stub::logged_in(cx, &stub);
+        let (screen, vcx) = cx.add_window_view({
+            let state = state.clone();
+            move |_window, cx| {
+                let tab = LibraryTab::Dislikes;
+                Screen::new(Route::Library { tab }, state, cx)
+            }
+        });
+        crate::widgets::card::stub::until(&runtime, vcx, "the list", |cx| {
+            screen.read(cx).projection.len() == 3
+        });
+        vcx.update(|_, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.select(1, cx);
+                screen.dislike_selection(cx);
+            })
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            vcx.update(|_, cx| screen.read(cx).projection.clone()),
+            [0, 2]
+        );
+        crate::widgets::card::stub::until(&runtime, vcx, "the refusal", |cx| {
+            !state.read(cx).toasts.is_empty()
+        });
+        assert_eq!(
+            vcx.update(|_, cx| screen.read(cx).projection.clone()),
+            [0, 1, 2]
+        );
+        stub.stop();
     }
 
     /// The rule, on the screen a person opens: **a row paints the sleeve it is

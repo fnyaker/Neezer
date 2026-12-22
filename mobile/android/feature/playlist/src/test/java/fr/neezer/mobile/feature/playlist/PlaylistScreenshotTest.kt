@@ -47,7 +47,29 @@ class PlaylistGoldenTest {
                 }
             }
         }
+        val top = rule.composeRule.onNodeWithText(PlaylistFixtures.track(0).title).fetchSemanticsNode().boundsInRoot.top
+        println("MEASURE n21 playlist: premier titre a ${top / 2} dp")
         rule.capture("playlist-liste-20-360dp-f1.0.png")
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 1.3f)
+    fun theHeadAt130Percent() = head(1.3f)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 2f)
+    fun theHeadAt200Percent() = head(2f)
+
+    /** What stands above the first title (N21): it was under the mini player at 360 dp. */
+    private fun head(scale: Float) {
+        rule.setContent(scale) {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    PlaylistScreen(state = twentyRows(), actions = PlaylistActions(add = {}, like = {}), wide = false)
+                }
+            }
+        }
+        rule.capture("playlist-entete-360dp-f$scale.png")
     }
 
     /** Twenty rows, editable, with the owner's name in the band. */
