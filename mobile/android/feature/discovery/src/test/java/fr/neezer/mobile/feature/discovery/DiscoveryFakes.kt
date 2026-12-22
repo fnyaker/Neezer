@@ -8,6 +8,8 @@ import kotlinx.coroutines.test.runCurrent
 import uniffi.nz_ffi.ExplorerLevelData
 import uniffi.nz_ffi.ExplorerSettingsData
 import uniffi.nz_ffi.ExplorerStylesData
+import uniffi.nz_ffi.HeartOutcome
+import uniffi.nz_ffi.HeartState
 import uniffi.nz_ffi.MoodRowData
 import uniffi.nz_ffi.RecapBarData
 import uniffi.nz_ffi.RecapChipData
@@ -429,9 +431,10 @@ class FakeDiscoveryService(
     val unfavorited = mutableListOf<uniffi.nz_ffi.ReleaseRowData>()
     var favoriteFailure: (() -> Exception)? = null
 
-    override suspend fun favoriteRelease(release: uniffi.nz_ffi.ReleaseRowData, on: Boolean) {
+    override suspend fun favoriteRelease(release: uniffi.nz_ffi.ReleaseRowData, on: Boolean): HeartOutcome {
         (if (on) favorited else unfavorited) += release
         favoriteFailure?.let { throw it() }
+        return HeartOutcome(HeartState.DONE, on, null)
     }
 
     override fun releaseShelf(kind: String): ShelfPage? {

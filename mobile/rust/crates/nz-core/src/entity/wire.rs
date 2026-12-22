@@ -114,7 +114,7 @@ pub(super) async fn fetch_person_credits(api: &Api, name: &str) -> Result<String
     fetch_text(api, &Api::person_credits_path(name)).await
 }
 
-/// `POST /api/favorite/<kind>` — the heart of the artist and album pages. `meta`
+/// `POST /api/favorite/<kind>` — the heart of an artist, an album or a playlist. `meta`
 /// is `trackmenu.js#entityMeta`'s body, which is what makes the row when the star
 /// is the first thing that ever named the entity.
 pub(super) async fn favorite(
@@ -123,9 +123,8 @@ pub(super) async fn favorite(
     reference: &str,
     on: bool,
     meta: &serde_json::Value,
-) -> Result<(), CoreError> {
-    api.favorite_entity(kind, reference, on, meta).await?;
-    Ok(())
+) -> Result<nz_model::FavoriteAnswer, CoreError> {
+    Ok(api.favorite_entity(kind, reference, on, meta).await?)
 }
 
 // --- the bodies, as the screens draw them ------------------------------------

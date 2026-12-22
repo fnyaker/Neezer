@@ -187,9 +187,9 @@ class ReleasesModelTest {
         val service = FakeDiscoveryService()
         val gate = CompletableDeferred<Unit>()
         val gated = object : DiscoveryService by service {
-            override suspend fun favoriteRelease(release: uniffi.nz_ffi.ReleaseRowData, on: Boolean) {
+            override suspend fun favoriteRelease(release: uniffi.nz_ffi.ReleaseRowData, on: Boolean): uniffi.nz_ffi.HeartOutcome {
                 gate.await()
-                service.favoriteRelease(release, on)
+                return service.favoriteRelease(release, on)
             }
         }
         val page = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))

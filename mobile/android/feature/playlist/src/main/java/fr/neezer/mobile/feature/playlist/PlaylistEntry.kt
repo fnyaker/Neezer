@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleStartEffect
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzHearts
 import fr.neezer.mobile.bridge.NzLibrary
 import fr.neezer.mobile.feature.genres.GenreBulkHost
 import fr.neezer.mobile.bridge.NzNavigator
@@ -78,6 +79,7 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(model, id) { model.start(id) }
+    LaunchedEffect(model) { NzHearts.drawn.collect { model.heartDrawn(it.id, it.on) } }
     // The live probe (`Playlist.svelte#probe`): while the page is visible only.
     // Back in front, a change another surface made to THIS playlist is read.
     LifecycleStartEffect(model) {

@@ -4,6 +4,8 @@ import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzLibrary
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.heartWrite
+import fr.neezer.mobile.bridge.said
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.feature.trackactions.LastChoices
@@ -1290,18 +1292,16 @@ class PlaylistModel(
         val title = state.title ?: page.meta.title
         setFavoriteLocally(next)
         writeScope.launch {
-            try {
-                withContext(io) { service.setFavorite(state.id, next, title) }
-                toast(if (next) "Ajouté à vos favoris" else "Retiré de vos favoris", null)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // A newer tap owns the heart: only the latest refusal puts it back.
-                if (_state.value.page?.meta?.isFavorite != next) return@launch
-                setFavoriteLocally(!next)
-                toast("Échec de la mise à jour : ${NzErrors.text(e)}") { toggleFavorite() }
-            }
+            val heart = heartWrite(io, next) { service.setFavorite(state.id, next, title) } ?: return@launch
+            // Tapped again since the answer: that tap draws its own.
+            if (_state.value.page?.meta?.isFavorite == next) setFavoriteLocally(heart.on)
+            toast(heart.said(), if (heart.on != next) ({ toggleFavorite() }) else null)
         }
+    }
+
+    /** The import this page's heart waited for ended, or is asked again. */
+    fun heartDrawn(id: String, on: Boolean) {
+        if (id == _state.value.id) setFavoriteLocally(on)
     }
 
     private fun setFavoriteLocally(on: Boolean) = _state.update { current ->

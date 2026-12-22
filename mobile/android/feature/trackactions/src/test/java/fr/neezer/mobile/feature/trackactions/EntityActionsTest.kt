@@ -255,10 +255,11 @@ class EntityActionsTest {
             calls += "download ${target.kind}:${target.id}"
         }
 
-        override suspend fun favorite(target: EntityTarget) {
+        override suspend fun favorite(target: EntityTarget): uniffi.nz_ffi.HeartOutcome {
             gate?.await()
             if (fail) error("hors ligne")
             calls += "favorite ${target.kind}:${target.id}"
+            return uniffi.nz_ffi.HeartOutcome(uniffi.nz_ffi.HeartState.DONE, true, null)
         }
 
         override suspend fun queue(target: EntityTarget, next: Boolean): Int {

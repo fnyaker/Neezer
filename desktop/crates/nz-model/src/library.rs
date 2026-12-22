@@ -58,6 +58,36 @@ pub struct ArtistHint {
     pub count: u32,
 }
 
+/// `POST /api/favorite/<kind>`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FavoriteAnswer {
+    /// A Deezer playlist the server imports first: the star follows, and
+    /// [`PendingFavorites`] says how it ended.
+    #[serde(default)]
+    pub pending: bool,
+}
+
+/// `/api/favorites/pending`. A heart that is no longer in it is done.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PendingFavorites {
+    #[serde(default)]
+    pub pending: Vec<PendingFavorite>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PendingFavorite {
+    #[serde(default)]
+    pub deezer_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    /// `waiting` or `failed`.
+    #[serde(default)]
+    pub state: String,
+    /// The cause of a failure, in French.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// `/api/me/favorite-ids` — the ids of everything starred, for heart state.
 ///
 /// Every array holds the same key the routes use: a Deezer number as a string

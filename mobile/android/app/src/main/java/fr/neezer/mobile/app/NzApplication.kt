@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.feature.remote.RemoteHostKeeper
+import fr.neezer.mobile.feature.trackactions.HeartToasts
 import fr.neezer.mobile.playback.NzMediaService
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,7 @@ class NzApplication : Application() {
         // Avant le noyau : si c'est lui qui tombe, la trace existe déjà.
         CrashLog.install(this)
         NzBridge.install(this)
+        HeartToasts.install()
         // A launch with a cookie — the person is already signed in — restores the
         // session INTO THE CORE (`restore()` is `/api/me`). Without it `Core::me()`
         // stays `None` for the whole process, and every screen that reads

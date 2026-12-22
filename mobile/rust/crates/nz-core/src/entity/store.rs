@@ -79,7 +79,7 @@ fn path(core: &Core, kind: &str, key: &str) -> PathBuf {
 
 /// The cache belongs to ONE account (`apicache.js#owner`): another person on the
 /// same device must not see this one's pages.
-fn owner(core: &Core) -> String {
+pub(super) fn owner(core: &Core) -> String {
     core.me()
         .map(|me| me.user.id.as_str().to_owned())
         .filter(|id| !id.is_empty())

@@ -1123,3 +1123,93 @@ async fn a_dislikes_read_in_flight_never_brings_a_title_back() {
     reading.await.expect("no panic").expect("the list");
     assert_eq!(server.routes(), ["GET /api/me/dislikes"], "asked once more");
 }
+
+/// A refused folder write takes back its own folder or playlist, never what was
+/// done while its request flew; an accepted one answers the tree as it is now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_write_in_flight_never_undoes_another_one() {
+    const VOYAGE: &str = "ffffffff-1111-4111-8111-000000000002";
+    const MOVED: &str = "aaaaaaaa-1111-4111-8111-000000000002";
+    let place = |tree: &LibraryTree| {
+        tree.playlists
+            .iter()
+            .find(|playlist| playlist.id == MOVED)
+            .expect("the playlist")
+            .folder_id
+            .clone()
+    };
+    let has = |tree: &LibraryTree| tree.folders.iter().any(|folder| folder.title == "Nuit");
+    let route = format!("/api/playlist-folders/{VOYAGE}/order");
+    for refused in [true, false] {
+        let (server, _dir, core) = configured().await;
+        let core = std::sync::Arc::new(core);
+        let before = core.library_playlists().await.expect("the tree");
+        if refused {
+            server.break_route(&route, 503);
+        }
+        let mut held = crate::core::gate::hold(&server.base(), &format!("PUT {route}"));
+        let moving = tokio::spawn({
+            let core = std::sync::Arc::clone(&core);
+            async move { core.move_playlist_to(MOVED, Some(VOYAGE)).await }
+        });
+        held.arrived().await;
+        core.create_folder("Nuit").await.expect("created");
+        held.release();
+        let answer = moving.await.expect("no panic");
+        assert_eq!(answer.is_err(), refused);
+        let kept = core.cached_library_playlists().expect("the copy");
+        assert!(has(&kept), "refused={refused}: the folder made meanwhile");
+        if let Ok(tree) = answer {
+            assert!(has(&tree), "what the screen paints");
+            assert_eq!(place(&tree).as_deref(), Some(VOYAGE));
+        } else {
+            assert_eq!(place(&kept), place(&before), "back where it was");
+            let body = store::read(&core, store::PLAYLISTS, "").expect("the copy");
+            assert!(body.contains("Nuit"), "the disk too");
+        }
+    }
+
+    // A refused deletion: the folder and its playlists come back, the one filed
+    // elsewhere meanwhile stays there.
+    let (server, _dir, core) = configured().await;
+    let core = std::sync::Arc::new(core);
+    core.library_playlists().await.expect("the tree");
+    core.move_playlist_to(MOVED, Some(VOYAGE))
+        .await
+        .expect("in");
+    let before = core.cached_library_playlists().expect("the copy");
+    let other = before
+        .folders
+        .iter()
+        .find(|folder| folder.id != VOYAGE)
+        .expect("two folders")
+        .id
+        .clone();
+    let one = format!("/api/playlist-folders/{VOYAGE}");
+    server.break_route(&one, 500);
+    for moved_meanwhile in [false, true] {
+        let mut held = crate::core::gate::hold(&server.base(), &format!("DELETE {one}"));
+        let deleting = tokio::spawn({
+            let core = std::sync::Arc::clone(&core);
+            async move { core.delete_folder(VOYAGE).await }
+        });
+        held.arrived().await;
+        if moved_meanwhile {
+            core.move_playlist_to(MOVED, Some(&other))
+                .await
+                .expect("moved");
+        } else {
+            core.create_folder("Nuit").await.expect("created");
+        }
+        held.release();
+        assert!(deleting.await.expect("no panic").is_err());
+        let kept = core.cached_library_playlists().expect("the copy");
+        let ids = |tree: &LibraryTree| -> Vec<String> {
+            tree.folders.iter().take(2).map(|f| f.id.clone()).collect()
+        };
+        assert_eq!(ids(&kept), ids(&before), "the folder is back in its place");
+        let there = if moved_meanwhile { &other } else { VOYAGE };
+        assert_eq!(place(&kept).as_deref(), Some(there));
+        assert!(has(&kept));
+    }
+}

@@ -74,6 +74,9 @@ impl Core {
         if self.server().is_none() {
             return Ok(None);
         }
+        // Before the offline exit: this is also the runtime they start on when
+        // Kotlin's main thread says the link is back or the app is shown.
+        self.follow_pending_hearts();
         // Offline: one look at the jar, zero sockets. MB4's first screen decides
         // what to show; the SPA does the same (its `user` store is in memory).
         if !self.is_online() {
@@ -126,6 +129,7 @@ impl Core {
         crate::party::end_session(self).await;
         // The next account's hearts are not this one's.
         self.forget_liked();
+        self.purge_pending_hearts();
         let had_session = self
             .api_snapshot()
             .map(|api| api.has_session())
@@ -215,6 +219,8 @@ impl Core {
             self.remember_me(me.as_ref());
         }
         if announce {
+            // Theirs are asked for again; nobody's when they signed out.
+            self.follow_pending_hearts();
             self.emit(SessionEvent::Me(me));
         }
     }
@@ -229,6 +235,7 @@ impl Core {
         self.me_confirmed
             .store(false, std::sync::atomic::Ordering::SeqCst);
         *self.me.write().unwrap_or_else(|err| err.into_inner()) = None;
+        self.follow_pending_hearts();
         if let Some(api) = self.api_snapshot() {
             api.set_owner(None);
         }

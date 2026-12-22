@@ -493,11 +493,10 @@ impl Screens {
 
     // -- the one write these pages do -----------------------------------------
 
-    /// The heart of an artist or an album page: `POST /api/favorite/<kind>`, ONE
-    /// request, never retried. The device's copy flips FIRST (a page reopened
-    /// while the request flies shows the new state) and rolls back if the server
-    /// refuses, which is the `Err` the screen turns into a toast and its own
-    /// rollback.
+    /// The heart of an album, an artist or a playlist, whatever draws it
+    /// (`nz_core`'s `entity/heart.rs`): the kept page flips first, the writes of
+    /// one heart leave in order and the last tap wins. The answer says what to
+    /// draw; it never throws.
     ///
     /// `title` (and, for an album, `artist`/`artist_id`) is
     /// `trackmenu.js#entityMeta`'s body: what makes the row when the star is the
@@ -510,17 +509,74 @@ impl Screens {
         title: String,
         artist: Option<String>,
         artist_id: Option<String>,
-    ) -> Result<(), NzError> {
+    ) -> HeartOutcome {
         let meta = nz_core::core::Core::favorite_meta(
             &kind,
             &title,
             artist.as_deref(),
             artist_id.as_deref(),
         );
-        self.core()
-            .set_favorite(&kind, &id, on, meta)
-            .await
-            .map_err(NzError::from)
+        self.core().set_favorite(&kind, &id, on, meta).await.into()
+    }
+
+    /// Hears how the imports behind the playlists' hearts end. One listener: the
+    /// shell's, whatever page is open.
+    pub fn subscribe_hearts(&self, listener: Box<dyn HeartsListener>) {
+        self.core().subscribe_hearts(Arc::new(HeartsSink(listener)));
+    }
+}
+
+/// How a tap on a heart ended.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeartState {
+    Done,
+    /// The server imports the playlist first; [`HeartsListener`] says the end.
+    Importing,
+    /// A newer tap owns the heart: draw nothing, say nothing.
+    Superseded,
+    Refused,
+}
+
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct HeartOutcome {
+    pub state: HeartState,
+    /// The heart to draw: after a refusal, what the server is known to hold.
+    pub on: bool,
+    /// Why it was refused, in French.
+    pub cause: Option<String>,
+}
+
+impl From<core::HeartAnswer> for HeartOutcome {
+    fn from(answer: core::HeartAnswer) -> Self {
+        HeartOutcome {
+            state: match answer.state {
+                core::HeartState::Done => HeartState::Done,
+                core::HeartState::Importing => HeartState::Importing,
+                core::HeartState::Superseded => HeartState::Superseded,
+                core::HeartState::Refused => HeartState::Refused,
+            },
+            on: answer.on,
+            cause: answer
+                .cause
+                .map(|cause| crate::errors::nz_error_text(&NzError::from(cause))),
+        }
+    }
+}
+
+/// The end of an import a heart waited for. Runs on a Rust thread.
+#[uniffi::export(callback_interface)]
+pub trait HeartsListener: Send + Sync {
+    /// `error`: `None`, the playlist is in the favourites; else it is not, its
+    /// heart is out, and this is why (empty when nobody knows).
+    fn on_import_ended(&self, id: String, title: String, error: Option<String>);
+}
+
+struct HeartsSink(Box<dyn HeartsListener>);
+
+impl core::HeartSink for HeartsSink {
+    fn import_ended(&self, id: &str, title: &str, error: Option<&str>) {
+        self.0
+            .on_import_ended(id.to_owned(), title.to_owned(), error.map(str::to_owned));
     }
 }
 

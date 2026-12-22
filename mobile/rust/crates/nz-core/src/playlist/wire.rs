@@ -458,23 +458,6 @@ pub(super) async fn leave_playlist(core: &Core, id: &str) -> Result<(), Failure>
     Ok(())
 }
 
-/// `POST /api/favorite/playlist` — the page's heart (`toggleEntityFavorite` →
-/// `api.favoriteEntity`): `{title, id|deezer_id, on}`, ONE request, never
-/// retried. Nothing is forgotten after it: the SPA re-reads nothing either.
-pub(super) async fn favorite(
-    core: &Core,
-    id: &str,
-    on: bool,
-    meta: &serde_json::Value,
-) -> Result<(), Failure> {
-    counted(core, |api| async move {
-        api.favorite_entity("playlist", id, on, meta)
-            .await
-            .map_err(Failure::from)
-    })
-    .await
-}
-
 // -- the collaborators ---------------------------------------------------------
 
 /// `GET /api/playlist/<id>/members`, or a membership mutation's answer: the

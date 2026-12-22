@@ -1,9 +1,12 @@
 package fr.neezer.mobile.feature.playlist
 
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.heart
 import fr.neezer.mobile.designsystem.NzRowSource
 import fr.neezer.mobile.designsystem.asRowSource
 import uniffi.nz_ffi.ArchiveLot
+import uniffi.nz_ffi.HeartOutcome
+import uniffi.nz_ffi.HeartState
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.Normalization
 import uniffi.nz_ffi.PlayContext
@@ -181,9 +184,10 @@ interface PlaylistService : ExportService {
     /**
      * The page's own heart, on a playlist the person cannot edit
      * (`Playlist.svelte#toggleFav`): ONE `POST /api/favorite/playlist
-     * {title, id, on}`. A refusal throws; the core put its copy back.
+     * {title, id, on}`; the core says what to draw.
      */
-    suspend fun setFavorite(id: String, on: Boolean, title: String) {}
+    suspend fun setFavorite(id: String, on: Boolean, title: String): HeartOutcome =
+        HeartOutcome(HeartState.DONE, on, null)
 
     /** Disk only, no request: what a warm visit paints before a socket opens. */
     suspend fun cachedPlaylist(id: String): PlaylistPage?
@@ -289,10 +293,8 @@ class NZPlaylistService(private val screens: Screens) : PlaylistService {
         if (liked) screens.like(key) else screens.unlike(key)
     }
 
-    override suspend fun setFavorite(id: String, on: Boolean, title: String) {
-        screens.playlistSetFavorite(id, on, title)
-        fr.neezer.mobile.bridge.NzLibrary.favoriteChanged("playlist")
-    }
+    override suspend fun setFavorite(id: String, on: Boolean, title: String) =
+        screens.heart("playlist", id, on, title)
 
     override suspend fun cachedPlaylist(id: String): PlaylistPage? =
         screens.cachedPlaylist(id)?.toPage()

@@ -1,11 +1,11 @@
 package fr.neezer.mobile.feature.discovery
 
-import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.heartWrite
 import fr.neezer.mobile.bridge.keptAfterFailure
+import fr.neezer.mobile.bridge.said
 import fr.neezer.mobile.bridge.screenFlow
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -150,13 +150,9 @@ class ReleasesModel(
         }
     }
 
-    /** The hearts' writes leave in the order they were tapped. */
-    private val favoriteLane = Mutex()
-
     /**
      * A release's heart (`favoriteGroup`): it answers at once (rule 4) and a
-     * second tap takes it back, as every heart of the app; one write per tap.
-     * A refusal puts it back and says so (« Échec de la mise à jour »).
+     * second tap takes it back, as every heart of the app.
      */
     fun favoriteGroup(group: ReleaseGroupData) {
         val key = group.release.key
@@ -164,15 +160,10 @@ class ReleasesModel(
         fun paint(on: Boolean) = _state.update { it.copy(saved = if (on) it.saved + key else it.saved - key) }
         paint(on)
         writes.launch {
-            try {
-                favoriteLane.withLock { withContext(io) { service.favoriteRelease(group.release, on) } }
-                toast(if (on) "Ajouté à vos favoris" else "Retiré de vos favoris")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                paint(!on)
-                toast("Échec de la mise à jour : ${NzErrors.text(e)}")
-            }
+            val heart = heartWrite(io, on) { service.favoriteRelease(group.release, on) } ?: return@launch
+            // Tapped again since the answer: that tap draws its own.
+            if ((key in _state.value.saved) == on) paint(heart.on)
+            toast(heart.said())
         }
     }
 

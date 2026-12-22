@@ -40,9 +40,13 @@
 //! on another title too (`TrackCredits.svelte#href`); with neither it is plain
 //! text, because a link must lead somewhere.
 
+mod heart;
+mod pending;
 mod store;
 mod wire;
 
+#[cfg(test)]
+mod heart_tests;
 #[cfg(test)]
 mod testing;
 
@@ -50,6 +54,11 @@ use std::collections::BTreeMap;
 
 use crate::core::{Core, CoreError};
 use crate::lists::Row;
+
+pub(crate) use heart::PLAYLIST_STAR;
+pub use heart::{HeartAnswer, HeartState};
+pub use pending::HeartSink;
+pub(crate) use pending::PendingHearts;
 
 /// The tag every request of this area is counted under (`NzCore::stats`).
 pub const TAG_ENTITY: &str = "entity";
@@ -534,117 +543,7 @@ impl Core {
             .map(|page| page.with_role(role))
     }
 
-    // -- the one write these pages do -----------------------------------------
-
-    /// The heart: `POST /api/favorite/<kind>` — ONE request, never retried
-    /// (a mutation, `nz-api`'s own rule).
-    ///
-    /// The device's copy flips FIRST, so a page reopened while the request flies
-    /// already shows the new state; a refusal puts the old body back and the
-    /// screen rolls its own state back from the returned `Err`. So does a call
-    /// DROPPED mid-flight (the Kotlin scope that awaited it was cancelled: a card
-    /// menu that closed, a page left — audit 2026-12-03): the copy is the last
-    /// state the server confirmed, never a star it may not have got. `meta` is
-    /// `trackmenu.js#entityMeta`'s body: what makes the row when the star is the
-    /// first thing that ever named the entity.
-    pub async fn set_favorite(
-        &self,
-        kind: &str,
-        id: &str,
-        on: bool,
-        meta: serde_json::Value,
-    ) -> Result<(), CoreError> {
-        let (store_kind, section) = match kind {
-            "artist" => (store::ARTIST, "artist"),
-            "album" => (store::ALBUM, "album"),
-            // A playlist card's « Ajouter aux favoris » (`buildEntityMenu`,
-            // `toggleEntityFavorite("playlist", …)`): the page's own heart, the
-            // same `POST /favorite/playlist {title, id|deezer_id, on}`, and the
-            // page held in memory follows. It used to answer « Type inconnu »
-            // and send nothing.
-            "playlist" => {
-                let title = meta
-                    .get("title")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
-                return self.set_playlist_favorite(id, on, title).await;
-            }
-            other => {
-                return Err(CoreError::Invalid {
-                    detail: format!("Type inconnu : {other}"),
-                });
-            }
-        };
-        let _edit = self.edits().begin(store_kind, id);
-        // Armed before the copy flips: every way out but a yes puts it back —
-        // a refusal, no session (`api()?`), and the future dropped mid-flight.
-        let mut restore = RestoreCopy {
-            core: self,
-            kind: store_kind,
-            section,
-            id,
-            before: None,
-        };
-        if let Some(star) = self.star_of(store_kind, section, id) {
-            self.write_star(store_kind, section, id, serde_json::Value::Bool(on));
-            restore.before = Some(star);
-        }
-        let api = self.api()?.with_tag(TAG_ENTITY);
-        let before_traffic = totals(&api);
-        let answer = wire::favorite(&api, kind, id, on, &meta).await;
-        self.book(&api, before_traffic);
-        if answer.is_ok() {
-            restore.keep();
-        }
-        // On `Err`, `restore` drops here: the star did not move, and the copy
-        // the next visit paints says so.
-        answer
-    }
-
-    /// `is_favorite` as the kept page says it (`Null` when it says nothing);
-    /// `None` without a page.
-    fn star_of(&self, kind: &str, section: &str, id: &str) -> Option<serde_json::Value> {
-        let body = store::read(self, kind, id)?;
-        let page: serde_json::Value = serde_json::from_str(&body).ok()?;
-        Some(page[section]["is_favorite"].clone())
-    }
-
-    fn write_star(&self, kind: &str, section: &str, id: &str, star: serde_json::Value) {
-        if let Some(body) = store::read(self, kind, id)
-            && let Ok(mut page) = serde_json::from_str::<serde_json::Value>(&body)
-        {
-            page[section]["is_favorite"] = star;
-            let _ = store::write(self, kind, id, &page.to_string());
-        }
-    }
-
-    /// A page read while its heart was tapped: the tap's state, not the one the
-    /// server had before it.
-    fn with_tapped_star(
-        &self,
-        mark: &crate::core::edits::Mark,
-        kind: &str,
-        id: &str,
-        body: String,
-    ) -> String {
-        if self.edits().settled(mark) {
-            return body;
-        }
-        // The page's own section is named after its kind.
-        let section = if kind == store::ARTIST {
-            "artist"
-        } else {
-            "album"
-        };
-        let Some(star) = self.star_of(kind, section, id) else {
-            return body;
-        };
-        let Ok(mut page) = serde_json::from_str::<serde_json::Value>(&body) else {
-            return body;
-        };
-        page[section]["is_favorite"] = star;
-        page.to_string()
-    }
+    // -- the one write these pages do: `heart.rs` ------------------------------
 
     /// The heart, when the screen has the request's `meta` at hand.
     ///
@@ -707,33 +606,6 @@ impl Core {
         );
         for _ in 1..requests {
             self.meter().record(TAG_ENTITY, 0, 0);
-        }
-    }
-}
-
-/// Puts the star of an entity's kept page back when dropped (the star alone: a
-/// fresher page may have landed meanwhile), unless [`RestoreCopy::keep`]
-/// said the write was accepted ([`Core::set_favorite`]).
-struct RestoreCopy<'a> {
-    core: &'a Core,
-    kind: &'static str,
-    section: &'static str,
-    id: &'a str,
-    /// The star before the optimistic flip; `None` when nothing was flipped.
-    before: Option<serde_json::Value>,
-}
-
-impl RestoreCopy<'_> {
-    /// The server said yes: the flipped copy is the truth now.
-    fn keep(&mut self) {
-        self.before = None;
-    }
-}
-
-impl Drop for RestoreCopy<'_> {
-    fn drop(&mut self) {
-        if let Some(star) = self.before.take() {
-            self.core.write_star(self.kind, self.section, self.id, star);
         }
     }
 }
@@ -1171,14 +1043,15 @@ mod lot_tests {
         assert!(core.cached_artist("42").expect("the copy").favorite);
 
         server.forget();
-        core.set_favorite(
-            "artist",
-            "42",
-            false,
-            Core::favorite_meta("artist", "Ascenseur", None, None),
-        )
-        .await
-        .expect("unfollowed");
+        let answer = core
+            .set_favorite(
+                "artist",
+                "42",
+                false,
+                Core::favorite_meta("artist", "Ascenseur", None, None),
+            )
+            .await;
+        assert_eq!((answer.state, answer.on), (HeartState::Done, false));
         assert_eq!(
             server.routes(),
             vec!["POST /api/favorite/artist".to_owned()],
@@ -1200,16 +1073,16 @@ mod lot_tests {
         );
 
         server.break_route("/api/favorite/artist", 500);
-        assert!(
-            core.set_favorite(
+        let answer = core
+            .set_favorite(
                 "artist",
                 "42",
                 true,
                 Core::favorite_meta("artist", "Ascenseur", None, None),
             )
-            .await
-            .is_err()
-        );
+            .await;
+        assert_eq!((answer.state, answer.on), (HeartState::Refused, false));
+        assert!(answer.cause.is_some(), "the screen says why");
         assert!(
             !core.cached_artist("42").expect("the copy").favorite,
             "a refusal rolled the copy back"
@@ -1260,8 +1133,7 @@ mod lot_tests {
         });
         held.arrived().await;
         core.set_favorite("artist", "42", false, serde_json::json!({}))
-            .await
-            .expect("unstarred");
+            .await;
         held.release();
         let page = reading.await.expect("no panic").expect("the page");
         assert!(!page.favorite, "what the screen paints");

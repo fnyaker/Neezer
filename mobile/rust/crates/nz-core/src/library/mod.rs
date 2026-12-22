@@ -55,6 +55,7 @@
 //! phone is not ported (see the lot's section of the note for the cause).
 
 mod life;
+pub(crate) use life::{book, totals};
 mod order;
 mod store;
 #[cfg(test)]
@@ -681,8 +682,13 @@ impl Core {
             count: 0,
         });
         tree.regroup();
-        let restore = RestoreTree::new(self);
-        self.keep_tree(&tree);
+        let restore = Drawn::new(self, &tree, |now| {
+            now.folders.retain(|folder| folder.id != id);
+            // Something was moved into it meanwhile: back to « Sans dossier ».
+            for playlist in &mut now.playlists {
+                playlist.folder_id.take_if(|folder| *folder == id);
+            }
+        });
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
         let answer = async {
@@ -691,10 +697,7 @@ impl Core {
         }
         .await;
         note_traffic(self, &api, before);
-        if answer.is_ok() {
-            restore.accepted();
-        }
-        answer
+        answer.map(|tree| restore.accepted(tree))
     }
 
     /// `PATCH /api/playlist-folders/<id>` — rename one of the person's folders.
@@ -715,10 +718,14 @@ impl Core {
             .ok_or_else(|| CoreError::Invalid {
                 detail: "Ce dossier n'existe plus".to_owned(),
             })?;
-        folder.title = title.to_owned();
+        let previous = std::mem::replace(&mut folder.title, title.to_owned());
         tree.regroup();
-        let restore = RestoreTree::new(self);
-        self.keep_tree(&tree);
+        let restore = Drawn::new(self, &tree, |now| {
+            let folder = now.folders.iter_mut().find(|folder| folder.id == id);
+            if let Some(folder) = folder.filter(|folder| folder.title == title) {
+                folder.title = previous;
+            }
+        });
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
         let answer = async {
@@ -727,10 +734,7 @@ impl Core {
         }
         .await;
         note_traffic(self, &api, before);
-        if answer.is_ok() {
-            restore.accepted();
-        }
-        answer
+        answer.map(|tree| restore.accepted(tree))
     }
 
     /// `DELETE /api/playlist-folders/<id>` — the folder goes, its playlists move
@@ -753,13 +757,28 @@ impl Core {
         // them to the END of « Sans dossier », and their count is what the toast
         // states.
         let released = container_ids(&tree, Some(id));
+        let at = tree
+            .folders
+            .iter()
+            .position(|folder| folder.id == id)
+            .unwrap_or_default();
         let mut root_ids = container_ids(&tree, None);
         root_ids.extend(released.iter().cloned());
         tree.folders.retain(|folder| folder.id != id);
         tree.playlists = order_container(&tree.playlists, &tree.folders, None, &root_ids);
         tree.regroup();
-        let restore = RestoreTree::new(self);
-        self.keep_tree(&tree);
+        let back = (folder.clone(), released.clone());
+        let restore = Drawn::new(self, &tree, move |now| {
+            let (folder, held) = back;
+            let id = folder.id.clone();
+            if now.folder(&id).is_none() {
+                now.folders.insert(at.min(now.folders.len()), folder);
+            }
+            // What it held comes back, but for what was filed elsewhere since.
+            let root = container_ids(now, None);
+            let held: Vec<String> = held.into_iter().filter(|id| root.contains(id)).collect();
+            now.playlists = order_container(&now.playlists, &now.folders, Some(&id), &held);
+        });
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
         let answer = async {
@@ -773,10 +792,10 @@ impl Core {
         }
         .await;
         note_traffic(self, &api, before);
-        if answer.is_ok() {
-            restore.accepted();
-        }
-        answer
+        answer.map(|mut deleted| {
+            deleted.tree = restore.accepted(std::mem::take(&mut deleted.tree));
+            deleted
+        })
     }
 
     /// « Annuler » after « Supprimer le dossier » (`actions.js#restoreFolder`):
@@ -805,6 +824,8 @@ impl Core {
         let created = api.create_playlist_folder(title, Some(id)).await;
         note_traffic(self, &api, before);
         created?;
+        // As it is now: the request may have flown beside another change.
+        tree = self.cached_library_playlists().unwrap_or(tree);
         // `playlistFolders.update([...list, {...folder, nb_playlists}])`, then
         // `orderContainer(replaced, folders, folder.id, order)`.
         if !tree.folders.iter().any(|folder| folder.id == id) {
@@ -831,7 +852,7 @@ impl Core {
             note_traffic(self, &api, before);
             put?;
         }
-        Ok(tree)
+        Ok(self.cached_library_playlists().unwrap_or(tree))
     }
 
     /// « Nouvelle playlist ici » on a folder's ⋯ (`Library.svelte#newPlaylistIn`):
@@ -862,6 +883,8 @@ impl Core {
         let created = api.create_playlist(title, &[], folder).await;
         note_traffic(self, &api, before);
         let created = created?;
+        // As it is now: the request may have flown beside another change.
+        tree = self.cached_library_playlists().unwrap_or(tree);
         let id = created.id.as_str().to_owned();
         let folder_id = created
             .folder_id
@@ -985,6 +1008,11 @@ impl Core {
             // Already there: no request at all (`movePlaylistTo` returns true).
             return Ok(tree);
         }
+        let from = container_of(&playlist, &tree.folders).map(str::to_owned);
+        let at = container_ids(&tree, from.as_deref())
+            .iter()
+            .position(|id| id == playlist_id)
+            .unwrap_or_default();
         let ids: Vec<String> = container_ids(&tree, folder)
             .into_iter()
             .filter(|id| id != playlist_id)
@@ -992,8 +1020,20 @@ impl Core {
             .collect();
         tree.playlists = order_container(&tree.playlists, &tree.folders, folder, &ids);
         tree.regroup();
-        let restore = RestoreTree::new(self);
-        self.keep_tree(&tree);
+        let restore = Drawn::new(self, &tree, |now| {
+            let here = now
+                .playlists
+                .iter()
+                .find(|playlist| playlist.id == playlist_id)
+                .is_some_and(|playlist| container_of(playlist, &now.folders) == folder);
+            // Moved again since: that move is the person's last word.
+            if here {
+                let mut ids = container_ids(now, from.as_deref());
+                ids.insert(at.min(ids.len()), playlist_id.to_owned());
+                now.playlists =
+                    order_container(&now.playlists, &now.folders, from.as_deref(), &ids);
+            }
+        });
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
         let answer = async {
@@ -1002,10 +1042,7 @@ impl Core {
         }
         .await;
         note_traffic(self, &api, before);
-        if answer.is_ok() {
-            restore.accepted();
-        }
-        answer
+        answer.map(|tree| restore.accepted(tree))
     }
 
     // -- favourites and the light ids -----------------------------------------
@@ -1433,41 +1470,75 @@ fn keep(core: &Core, kind: &str, key: &str, body: &str) {
     }
 }
 
-/// Puts the kept tree back as it was before an optimistic folder write, unless
-/// [`RestoreTree::accepted`] said the server took it. A refusal, a dead link
-/// mid-request or a dropped future (a cancelled coroutine) all restore: the
-/// device's copy never holds a folder or a move the server did not make.
+/// Takes ONE optimistic folder write back, unless [`Drawn::accepted`] said the
+/// server took it. A refusal, a dead link mid-request or a dropped future (a
+/// cancelled coroutine) all undo: the device's copy never holds a folder or a
+/// move the server did not make.
 ///
-/// The writes are serialised by the screen (one in flight, then the last), so
-/// a restore never undoes a later accepted write.
-struct RestoreTree<'a> {
+/// Nothing serialises these writes (« Déplacer » while a folder is being
+/// deleted): the tree from before is put back whole only when nobody touched it
+/// since, else `undo` takes back this write's own folder or playlist.
+struct Drawn<'a, F: FnOnce(&mut LibraryTree)> {
     core: &'a Core,
+    /// Whose list it is: the next account's is never touched.
+    generation: u64,
     /// The body before the write; `None` when the device had no copy.
     previous: Option<String>,
-    /// The list in memory before the write.
+    /// The list in memory before the write, then as this write left it.
     memo: Option<Arc<PlaylistList>>,
-    armed: bool,
+    drawn: Option<Arc<PlaylistList>>,
+    undo: Option<F>,
 }
 
-impl<'a> RestoreTree<'a> {
-    fn new(core: &'a Core) -> RestoreTree<'a> {
-        RestoreTree {
+impl<'a, F: FnOnce(&mut LibraryTree)> Drawn<'a, F> {
+    /// Keeps `tree`, the write already in it.
+    fn new(core: &'a Core, tree: &LibraryTree, undo: F) -> Drawn<'a, F> {
+        let previous = store::read(core, store::PLAYLISTS, "");
+        let memo = core.kept_playlist_list();
+        core.keep_tree(tree);
+        Drawn {
             core,
-            previous: store::read(core, store::PLAYLISTS, ""),
-            memo: core.kept_playlist_list(),
-            armed: true,
+            generation: core.playlist_list().generation(),
+            previous,
+            memo,
+            drawn: core.kept_playlist_list(),
+            undo: Some(undo),
         }
     }
 
-    /// The server accepted the write: the optimistic copy stays.
-    fn accepted(mut self) {
-        self.armed = false;
+    /// Whether the list is still the one this write drew.
+    fn alone(&self) -> bool {
+        match (self.core.kept_playlist_list(), &self.drawn) {
+            (Some(now), Some(drawn)) => Arc::ptr_eq(&now, drawn),
+            _ => false,
+        }
+    }
+
+    /// The server accepted the write: the optimistic copy stays. Answers the
+    /// tree as it is NOW, with what was done while the request flew.
+    fn accepted(mut self, tree: LibraryTree) -> LibraryTree {
+        self.undo = None;
+        if self.alone() {
+            return tree;
+        }
+        self.core.cached_library_playlists().unwrap_or(tree)
     }
 }
 
-impl Drop for RestoreTree<'_> {
+impl<F: FnOnce(&mut LibraryTree)> Drop for Drawn<'_, F> {
     fn drop(&mut self) {
-        if !self.armed {
+        let Some(undo) = self.undo.take() else {
+            return;
+        };
+        if self.core.playlist_list().generation() != self.generation {
+            return;
+        }
+        if !self.alone() {
+            if let Some(mut tree) = self.core.cached_library_playlists() {
+                undo(&mut tree);
+                tree.regroup();
+                self.core.keep_tree(&tree);
+            }
             return;
         }
         self.core.restore_playlist_list(self.memo.take());

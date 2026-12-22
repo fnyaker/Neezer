@@ -13,6 +13,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.nz_ffi.HeartOutcome
+import uniffi.nz_ffi.HeartState
 import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.PlaylistConflict
 import uniffi.nz_ffi.PlaylistRole
@@ -922,6 +924,37 @@ class PlaylistModelTest {
         advanceUntilIdle()
         assertEquals(Triple("pl-1", false, "Playlist de 4 000 titres"), harness.service.favorites.last())
         assertEquals("Retiré de vos favoris", harness.toasts.last())
+    }
+
+    /**
+     * [21] The core's word is drawn as it is: a playlist imported first stays
+     * lit and says so, its end is drawn without a tap, and a tap a newer one
+     * overtook draws and says nothing.
+     */
+    @Test
+    fun the_heart_draws_what_the_core_answers() = runTest {
+        val harness = harness()
+        harness.service.page = PlaylistFixtures.page(role = PlaylistRole.VIEWER, editable = false, canManage = false)
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        fun lit() = model.state.value.page?.meta?.isFavorite
+
+        harness.service.favoriteAnswer = HeartOutcome(HeartState.IMPORTING, true, null)
+        model.toggleFavorite()
+        advanceUntilIdle()
+        assertEquals(true, lit())
+        assertEquals(listOf("Ajout à vos favoris en cours…"), harness.toasts)
+        model.heartDrawn("another", false)
+        assertEquals(true, lit())
+        model.heartDrawn("pl-1", false)
+        assertEquals(false, lit())
+
+        harness.service.favoriteAnswer = HeartOutcome(HeartState.SUPERSEDED, false, null)
+        model.toggleFavorite()
+        advanceUntilIdle()
+        assertEquals("the newer tap draws its own", true, lit())
+        assertEquals(1, harness.toasts.size)
     }
 
     /** [21] A refused heart flips back, says why and offers « Réessayer ». */

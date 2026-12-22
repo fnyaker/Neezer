@@ -1700,9 +1700,17 @@ fn train_on(
     control: &Arc<Control>,
 ) -> Result<(HeadView, Prepared, Outcome), String> {
     report_training(inner, "vecteurs", 0.1);
-    let matrix = runtime
-        .block_on(train::build_matrix(core, self_train))
-        .map_err(|error| format!("{error}"))?;
+    // The vectors are about 1 MB per batch: « Arrêter » cuts the download too,
+    // the request in flight included, not only the trainer after it.
+    let matrix = runtime.block_on(async {
+        tokio::select! {
+            biased;
+            () = train::cancelled(control) => Err(train::INTERRUPTED.to_owned()),
+            matrix = train::build_matrix(core, self_train) => {
+                matrix.map_err(|error| format!("{error}"))
+            }
+        }
+    })?;
     {
         let mut state = inner.training.lock().unwrap_or_else(|err| err.into_inner());
         state.examples = matrix.prepared.n as u32;

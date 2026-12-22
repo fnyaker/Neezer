@@ -12,11 +12,14 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Which flag a lane carries: the heart and the thumb are independent writes.
+/// Which flag a lane carries: the heart and the thumb are independent writes,
+/// and the heart of an album, an artist or a playlist is none of a title's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Flag {
     Favorite,
     Dislike,
+    /// Keyed `<kind>:<id>` (`entity/heart.rs`).
+    Entity,
 }
 
 #[derive(Default)]
@@ -27,6 +30,9 @@ struct Lane {
     latest: u64,
     /// Taps not yet finished; the lane is dropped at zero (the map stays small).
     pending: u32,
+    /// What the server is known to hold while taps are pending: what the first
+    /// of them found, then each accepted write.
+    server: Option<bool>,
 }
 
 #[derive(Default)]
@@ -79,6 +85,37 @@ impl Ticket<'_> {
     /// Whether no tap came after this one.
     pub(crate) fn is_latest(&self) -> bool {
         self.lanes.latest(&self.id) == self.number
+    }
+
+    /// What the flag was before this tap; an earlier tap still pending knows
+    /// better (what is on screen is then its own optimism).
+    pub(crate) fn found(&self, on: bool) {
+        self.with_lane(|lane| {
+            lane.server.get_or_insert(on);
+        });
+    }
+
+    /// The server took this write.
+    pub(crate) fn landed(&self, on: bool) {
+        self.with_lane(|lane| lane.server = Some(on));
+    }
+
+    /// What the flag must show as this tap leaves: the server's word. `None`
+    /// while a newer tap owns it.
+    pub(crate) fn owed(&self) -> Option<bool> {
+        let lanes = self.lanes.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        let lane = lanes.get(&self.id)?;
+        // Alone: the newer tap was cancelled before it was sent.
+        (lane.latest == self.number || lane.pending == 1)
+            .then_some(lane.server)
+            .flatten()
+    }
+
+    fn with_lane(&self, change: impl FnOnce(&mut Lane)) {
+        let mut lanes = self.lanes.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lane) = lanes.get_mut(&self.id) {
+            change(lane);
+        }
     }
 }
 

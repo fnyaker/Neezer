@@ -196,7 +196,8 @@ pub struct Core {
     /// after a write, a focus refresh and the offline warm (`library/life.rs`).
     playlist_list: Arc<crate::library::ListLife>,
     /// The person's actions on the kept bodies, for the reads beside them.
-    edits: edits::Edits,
+    edits: Arc<edits::Edits>,
+    pending_hearts: Arc<crate::entity::PendingHearts>,
     /// The account whose podcast positions were pulled since it signed in
     /// (`podcastProgress.js#synced`, which `onOwnerChange` resets).
     pub(crate) positions_pulled: Mutex<Option<String>>,
@@ -282,7 +283,8 @@ impl Core {
             write_lanes: Default::default(),
             liked: RwLock::new(Liked::default()),
             playlist_list: Arc::default(),
-            edits: edits::Edits::default(),
+            edits: Arc::default(),
+            pending_hearts: Arc::default(),
             positions_pulled: Mutex::new(None),
             cover_turns: tokio::sync::Semaphore::new(covers::COVERS_IN_FLIGHT),
             kept_gains: RwLock::default(),
@@ -383,6 +385,16 @@ impl Core {
         &self.playlist_list
     }
 
+    /// The same, for a task that holds no `Core`.
+    pub(crate) fn shared_edits(&self) -> Arc<edits::Edits> {
+        Arc::clone(&self.edits)
+    }
+
+    /// The hearts whose playlist the server is still importing (`entity/pending.rs`).
+    pub(crate) fn pending_hearts(&self) -> &Arc<crate::entity::PendingHearts> {
+        &self.pending_hearts
+    }
+
     /// The person's actions on the kept bodies ([`edits`]).
     pub(crate) fn edits(&self) -> &edits::Edits {
         &self.edits
@@ -432,6 +444,7 @@ impl Core {
             api.set_online(online);
         }
         if changed {
+            self.follow_pending_hearts();
             tracing::info!(online, metered = state.metered(), "network changed");
         }
     }
@@ -447,7 +460,9 @@ impl Core {
     /// `ProcessLifecycleOwner`'s answer: prefetch only while somebody is
     /// looking (rule 1's PREFETCH lane is MB5's to feed).
     pub fn set_foreground(&self, visible: bool) {
-        self.foreground.store(visible, Ordering::SeqCst);
+        if self.foreground.swap(visible, Ordering::SeqCst) != visible {
+            self.follow_pending_hearts();
+        }
     }
 
     pub fn is_foreground(&self) -> bool {

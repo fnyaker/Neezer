@@ -136,7 +136,11 @@ class LibraryModelTest {
             return freshTree
         }
 
+        /** Holds a move or a deletion on its way. */
+        var gateMove: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
         override suspend fun deleteFolder(id: String): FolderDeleted {
+            gateMove?.await()
             failDelete?.let { throw it }
             val folder = freshTree.folders.first { it.id == id }
             val held = freshTree.playlists.filter { it.folderId == id }.map { it.id }
@@ -193,6 +197,7 @@ class LibraryModelTest {
         }
 
         override suspend fun movePlaylistTo(playlistId: String, folder: String?): LibraryTree {
+            gateMove?.await()
             failMove?.let { throw it }
             freshTree = moveLocally(freshTree, playlistId, folder, listOf(playlistId))
             return freshTree
@@ -1756,6 +1761,54 @@ class LibraryModelTest {
             },
         )
         assertNull(harness.state.openPlaylist)
+    }
+
+    /** A refused move takes back its own playlist, never what was done while it flew. */
+    @Test
+    fun aRefusedMoveKeepsWhatWasDoneMeanwhile() {
+        val service = FakeLibrary()
+        service.failMove = IllegalStateException("non")
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.gateMove = gate
+        val harness = Harness(service = service).loaded()
+        harness.model.selectLeaf(LibraryLeaf.Playlists)
+        val folders = harness.state.treeData!!.folders.map { it.id }
+
+        harness.model.openMoveSheet(LibraryFixtures.MATIN)
+        harness.model.movePlaylist(LibraryFixtures.VOYAGE)
+        harness.model.moveFolder(folders.first(), 1)
+        val reordered = harness.state.treeData!!.folders.map { it.id }
+        assertEquals(listOf(folders[1], folders[0]), reordered.take(2))
+        gate.complete(Unit)
+
+        val after = harness.state.treeData!!
+        assertEquals("the folders keep their new order", reordered, after.folders.map { it.id })
+        assertNull(after.playlists.first { it.id == LibraryFixtures.MATIN }.folderId)
+    }
+
+    /** The same for a refused deletion, and for a move the server accepted. */
+    @Test
+    fun aFolderAnswerKeepsWhatWasDoneMeanwhile() {
+        for (move in listOf(true, false)) {
+            val service = FakeLibrary()
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            service.gateMove = gate
+            if (!move) service.failDelete = IllegalStateException("non")
+            val harness = Harness(service = service).loaded()
+            harness.model.selectLeaf(LibraryLeaf.Playlists)
+            val first = harness.state.treeData!!.folders.first().id
+            if (move) {
+                harness.model.openMoveSheet(LibraryFixtures.MATIN)
+                harness.model.movePlaylist(LibraryFixtures.VOYAGE)
+            } else {
+                harness.model.deleteFolder(LibraryFixtures.VOYAGE)
+            }
+            harness.model.moveFolder(first, 1)
+            val reordered = harness.state.treeData!!.folders.map { it.id }
+            gate.complete(Unit)
+            assertEquals("move=$move", reordered, harness.state.treeData!!.folders.map { it.id })
+            assertNull(harness.state.busy)
+        }
     }
 }
 
