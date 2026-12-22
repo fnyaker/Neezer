@@ -69,7 +69,7 @@ internal const val TIME_TOTAL_LABEL = "Afficher la durée du titre"
 @Composable
 internal fun TimeEnd(playedS: Double, durationS: Double) {
     val context = LocalContext.current
-    remember(context) { TimeLeft.load(context) }
+    val end = remember(context) { TimeLeft.apply { load(context) } }
     val style = Sillon.type.mono
     Box(
         Modifier
@@ -77,11 +77,11 @@ internal fun TimeEnd(playedS: Double, durationS: Double) {
             .clip(RoundedCornerShape(NzRadius.field))
             .clickable(
                 role = Role.Button,
-                onClickLabel = if (TimeLeft.on) TIME_TOTAL_LABEL else TIME_LEFT_LABEL,
-            ) { TimeLeft.toggle(context) },
+                onClickLabel = if (end.on) TIME_TOTAL_LABEL else TIME_LEFT_LABEL,
+            ) { end.toggle(context) },
         contentAlignment = Alignment.CenterEnd,
     ) {
-        if (TimeLeft.on) {
+        if (end.on) {
             // The widest it will be: the rail beside it never changes length
             // while the minutes run down.
             Text(
@@ -91,6 +91,6 @@ internal fun TimeEnd(playedS: Double, durationS: Double) {
                 modifier = Modifier.alpha(0f).clearAndSetSemantics {},
             )
         }
-        Text(timeEnd(playedS, durationS, TimeLeft.on), style = style, color = Sillon.colors.dim, maxLines = 1)
+        Text(timeEnd(playedS, durationS, end.on), style = style, color = Sillon.colors.dim, maxLines = 1)
     }
 }
