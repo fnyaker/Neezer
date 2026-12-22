@@ -62,7 +62,7 @@ import time
 
 from . import dislikes, genretree, listening, mix
 from .db import (
-    Album, Artist, ArtistLink, ArtistMute, ArtistRelease, ArtistTop, StarredAlbum,
+    Album, Artist, ArtistLink, ArtistRelease, ArtistTop, StarredAlbum,
     StarredArtist, StarredTrack, Track, TrackAnalysis, TrackNeighbor, UserTaste,
     now,
 )
@@ -200,7 +200,6 @@ class Taste:
         self.starred_albums = set()
         self.artist_names = {}  # artist id -> name
         self.artist_refs = {}  # artist id -> Deezer id (the provider refs)
-        self.muted = set()  # (provider, ref)
         self.history = listening.History()  # skips, last heard
         self.dislikes = dislikes.Dislikes()
         self.focus = None  # a style-scoped Flow: the stored spellings of its genres
@@ -298,7 +297,7 @@ def style_taste(user, styles):
         return hit[1]
     base = profile(user)
     t = Taste()
-    for field in ("played", "starred_tracks", "starred_artists", "starred_albums", "muted",
+    for field in ("played", "starred_tracks", "starred_artists", "starred_albums",
                   "history", "dislikes"):
         setattr(t, field, getattr(base, field))
     keep = set()
@@ -429,16 +428,15 @@ def _build(user) -> Taste:
         ):
             t.starred_artists.add(aid)
             t.artists[aid] = t.artists.get(aid, 0.0) + 5.0
-        t.muted = {
-            (p, r)
-            for p, r in ArtistMute.select(ArtistMute.provider, ArtistMute.ref)
-            .where(ArtistMute.user == user)
-            .tuples()
-        }
-    # A title the person said they do not like is not part of their taste,
-    # however often it played.
-    for tid in t.dislikes.tracks:
+    # A title or an artist the person said they do not like is not part of
+    # their taste, however often it played.
+    for tid in t.dislikes.tracks | set(t.dislikes.artist_tracks):
         t.tracks.pop(tid, None)
+    if t.dislikes.artists:
+        for aid in t.dislikes.artists:
+            t.artists.pop(aid, None)
+        for (alid,) in Album.select(Album.id).where(Album.artist.in_(list(t.dislikes.artists))).tuples():
+            t.albums.pop(alid, None)
     # The genres of what is loved, in ONE statement: the analysis joined to the
     # tracks that carry a weight (played, or starred by this person). The same
     # rows also keep the RAW style weights the Explorer's parent list needs.
@@ -761,7 +759,7 @@ def track_candidates(user, taste, rng, with_catalog=True):
     # Known: the titles the taste rests on.
     disliked = taste.dislikes
     top = [p for p in sorted(taste.tracks.items(), key=lambda p: -p[1])
-           if p[0] not in disliked.excluded][:KNOWN_POOL]
+           if not disliked.out(p[0])][:KNOWN_POOL]
     if top:
         wanted = [k for k, _ in top if not hist.rejected(k)]
         for i in range(0, len(wanted), 500):
@@ -822,7 +820,7 @@ def track_candidates(user, taste, rng, with_catalog=True):
         by_ref = {}
         for hop, group in ((1, first), (2, second)):
             for o, name, _pic, score, pos, src, fans in group:
-                if ("deezer", o) in taste.muted:
+                if disliked.artist_out(o, name):
                     continue
                 w = score * taste.artists.get(src, 0.0)
                 dist = link_distance(pos, fans, hop)
@@ -952,7 +950,10 @@ def apply_dislikes(pool, disliked):
         if c.track is not None:
             f = disliked.factor(c.track)
         else:
-            f = 0.0 if c.provider == "deezer" and str(c.ref) in disliked.deezer else 1.0
+            f = 0.0 if c.provider == "deezer" and (
+                str(c.ref) in disliked.deezer
+                or disliked.artist_out(c.artist_ref, (c.info or {}).get("artist"))
+            ) else 1.0
         if f <= 0.0:
             pool.pop(key, None)
         else:
@@ -1683,7 +1684,7 @@ def _offer_aimed(pool, user, taste, aim, rng, info, skip):
     styles = {}
     added = 0
     for tid, aid in rows:
-        if hist.rejected(tid) or tid in taste.dislikes.excluded:
+        if hist.rejected(tid) or taste.dislikes.out(tid):
             continue
         w = taste.tracks.get(tid)
         if w:
@@ -1996,7 +1997,7 @@ def album_candidates(user, taste, level, rng, n=12, pool=None):
     if links:
         by_ref = {}
         for o, name, pic, score, pos, src, fans in links:
-            if ("deezer", o) in taste.muted:
+            if taste.dislikes.artist_out(o, name):
                 continue
             dist = 0.07 + link_distance(pos, fans)
             if o not in by_ref or dist < by_ref[o][0]:
@@ -2027,7 +2028,7 @@ def artist_candidates(user, taste, level, rng, n=12, pool=None):
     out = {}
     played_refs = {taste.artist_refs.get(a) for a in taste.artists}
     for o, name, pic, score, pos, src, fans in _links(taste)[0]:
-        if o in played_refs or ("deezer", o) in taste.muted:
+        if o in played_refs or taste.dislikes.artist_out(o, name):
             continue
         dist = 0.02 + link_distance(pos, fans)
         w = score * taste.artists.get(src, 0.0)
@@ -2061,9 +2062,9 @@ def artist_candidates(user, taste, level, rng, n=12, pool=None):
             if aid not in rows:
                 continue
             name, dz = rows[aid]
-            if dz and (("deezer", str(dz)) in out or str(dz) in played_refs or ("deezer", str(dz)) in taste.muted):
+            if dz and (("deezer", str(dz)) in out or str(dz) in played_refs):
                 continue
-            if ("local", str(aid)) in taste.muted:
+            if aid in taste.dislikes.artists:
                 continue
             out[("local", aid)] = [s, name, None, why, dist, 1]
     ranked = sorted(out.items(), key=lambda p: -p[1][0] * (0.75 + 0.5 * rng.random()))

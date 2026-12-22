@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::album::AlbumList;
-use crate::artist::ArtistList;
-use crate::track::TrackList;
+use crate::artist::{Artist, ArtistList};
+use crate::track::{Track, TrackList};
 
 /// `/api/me/favorites` — the starred tracks, newest star first.
 ///
@@ -16,8 +16,28 @@ pub type MyFavorites = TrackList;
 /// `/api/me/local` — the uploads this person may play.
 pub type MyLocal = TrackList;
 
-/// `/api/me/dislikes` — the titles the person said they do not like.
-pub type MyDislikes = TrackList;
+/// `/api/me/dislikes` — the artists and the titles the person said they do not
+/// like, newest first. An older server sends the titles alone.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MyDislikes {
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub artists: Vec<Artist>,
+}
+
+/// `POST`/`DELETE /api/discover/mute`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArtistDislikeAnswer {
+    #[serde(default)]
+    pub disliked: bool,
+    /// Every id the artist has: its rows, its Deezer ids.
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// The dislike ended the follow (the two exclude each other).
+    #[serde(default)]
+    pub unfollowed: bool,
+}
 
 /// `/api/unavailable` — the rows whose track is gone from its provider.
 pub type Unavailable = TrackList;
@@ -59,12 +79,15 @@ pub struct ArtistHint {
 }
 
 /// `POST /api/favorite/<kind>`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FavoriteAnswer {
     /// A Deezer playlist the server imports first: the star follows, and
     /// [`PendingFavorites`] says how it ended.
     #[serde(default)]
     pub pending: bool,
+    /// Every id of the artist whose dislike this follow took back.
+    #[serde(default)]
+    pub undisliked: Vec<String>,
 }
 
 /// `/api/favorites/pending`. A heart that is no longer in it is done.
@@ -107,4 +130,7 @@ pub struct FavoriteIds {
     /// opposite action.
     #[serde(default)]
     pub disliked: Vec<String>,
+    /// By every id a client may hold (their rows, their Deezer ids).
+    #[serde(default)]
+    pub disliked_artists: Vec<String>,
 }

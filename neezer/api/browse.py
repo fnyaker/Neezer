@@ -159,7 +159,7 @@ def list_artists():
 
     clause = Track.visible_clause(request.user)
     if clause is None:
-        query = Artist.select()
+        query = Artist.select().where(~Artist.only_disliked())
         if mfid is not None:
             folder = get_root_folder(mfid)
             query = Artist.select().join(Track).where(Track.root_folder == folder)

@@ -213,6 +213,8 @@ pub struct Core {
 }
 
 /// The starred set as the server last said it, and the hearts flipped since.
+/// The disliked artists live beside them ([`artist_key`]): the same answer, the
+/// same owner, the same taps on their way.
 #[derive(Default)]
 struct Liked {
     /// `/me/favorite-ids`'s tracks; `None` while no copy was read.
@@ -232,6 +234,13 @@ struct Liked {
 }
 
 impl Liked {
+    fn set_of(ids: &[String], disliked_artists: &[String]) -> std::collections::HashSet<String> {
+        ids.iter()
+            .map(|id| liked_key(id))
+            .chain(disliked_artists.iter().map(|id| artist_key(id)))
+            .collect()
+    }
+
     fn get(&self, key: &str) -> Option<bool> {
         if let Some(on) = self.touched.get(key) {
             return Some(*on);
@@ -582,7 +591,33 @@ pub(crate) fn liked_key(raw: &str) -> String {
     nz_player::migrate_key(bare)
 }
 
+/// A disliked artist among the hearts.
+fn artist_key(id: &str) -> String {
+    format!("disliked-artist:{id}")
+}
+
 impl Core {
+    /// Whether « Je n'aime pas » holds for the artist any of `ids` names: the last
+    /// tap, else the server's word; `None` when neither is known. No request.
+    pub fn artist_disliked(&self, ids: &[&str]) -> Option<bool> {
+        self.ensure_liked();
+        let guard = self.liked.read().unwrap_or_else(|err| err.into_inner());
+        let said: Vec<bool> = ids
+            .iter()
+            .filter(|id| !id.is_empty())
+            .filter_map(|id| guard.get(&artist_key(id)))
+            .collect();
+        (!said.is_empty()).then(|| said.contains(&true))
+    }
+
+    pub(crate) fn mark_artist_disliked(&self, ids: &[String], on: bool) {
+        self.ensure_liked();
+        let mut guard = self.liked.write().unwrap_or_else(|err| err.into_inner());
+        for id in ids.iter().filter(|id| !id.is_empty()) {
+            guard.touched.insert(artist_key(id), on);
+        }
+    }
+
     /// What the hearts know of this title: the last tap in this process, else
     /// the server's set — `None` when neither says anything (no copy yet). No
     /// request, and no disk after the first call (the device's copy is read
@@ -618,8 +653,8 @@ impl Core {
 
     /// A fresh `/me/favorite-ids` answer replaces the set (the taps of this
     /// process still win: one may be on its way).
-    pub(crate) fn seed_liked(&self, ids: &[String]) {
-        let set = ids.iter().map(|id| liked_key(id)).collect();
+    pub(crate) fn seed_liked(&self, ids: &[String], disliked_artists: &[String]) {
+        let set = Liked::set_of(ids, disliked_artists);
         self.liked
             .write()
             .unwrap_or_else(|err| err.into_inner())
@@ -685,7 +720,7 @@ impl Core {
         if let Some(ids) = copy
             && guard.set.is_none()
         {
-            guard.set = Some(ids.tracks.iter().map(|id| liked_key(id)).collect());
+            guard.set = Some(Liked::set_of(&ids.tracks, &ids.disliked_artists));
         }
     }
 }

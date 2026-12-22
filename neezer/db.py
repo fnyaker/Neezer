@@ -296,6 +296,19 @@ class Artist(_Model):
         return info
 
     @classmethod
+    def only_disliked(cls):
+        """A row that only names an artist somebody dislikes (see ``prune``):
+        no album, no title, no credit, nobody's favourite."""
+        return (
+            cls.id.not_in(Album.select(Album.artist))
+            & cls.id.not_in(Track.select(Track.artist))
+            & cls.id.not_in(TrackArtist.select(TrackArtist.artist))
+            & cls.id.not_in(StarredArtist.select(StarredArtist.starred))
+            & cls.deezer_id.is_null(False)
+            & cls.deezer_id.in_(ArtistMute.select(ArtistMute.ref).where(ArtistMute.provider == "deezer"))
+        )
+
+    @classmethod
     def prune(cls):
         album_artists = Album.select(Album.artist)
         track_artists = Track.select(Track.artist)
@@ -304,6 +317,9 @@ class Artist(_Model):
         credited = TrackArtist.select(TrackArtist.artist)
 
         starred = StarredArtist.select(StarredArtist.starred)
+        # « Je n'aime pas cet artiste » on one the library holds nothing of:
+        # its row is what names it in Réglages (neezer/dislikes.py).
+        disliked = ArtistMute.select(ArtistMute.ref).where(ArtistMute.provider == "deezer")
 
         return (
             cls.delete()
@@ -312,6 +328,7 @@ class Artist(_Model):
                 cls.id.not_in(track_artists),
                 cls.id.not_in(credited),
                 cls.id.not_in(starred),
+                cls.deezer_id.is_null(True) | cls.deezer_id.not_in(disliked),
             )
             .execute()
         )

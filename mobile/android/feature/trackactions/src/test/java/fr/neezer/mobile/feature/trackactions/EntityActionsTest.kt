@@ -35,8 +35,10 @@ class EntityActionsTest {
         // A row the library holds has no catalogue id: no star to give it.
         assertEquals(queue + EntityEntry.Download, entityEntries(localAlbum))
         assertEquals(queue + listOf(EntityEntry.Download, EntityEntry.Favorite), entityEntries(playlist))
-        // An artist has no set of titles to queue or keep: play, open, follow.
-        assertEquals(listOf(EntityEntry.Play, EntityEntry.Open, EntityEntry.Follow), entityEntries(artist))
+        // An artist has no set of titles to queue or keep.
+        val open = listOf(EntityEntry.Play, EntityEntry.Open, EntityEntry.Follow)
+        assertEquals(open + EntityEntry.Dislike, entityEntries(artist))
+        assertEquals(open + EntityEntry.Undislike, entityEntries(artist, disliked = true))
         assertEquals(queue + EntityEntry.Favorite, entityEntries(album, canDownload = false))
     }
 
@@ -51,6 +53,8 @@ class EntityActionsTest {
         assertEquals(here, entityEntries(album.copy(onPage = true)))
         assertEquals(here, entityEntries(localAlbum.copy(onPage = true)))
         assertEquals(here, entityEntries(playlist.copy(onPage = true)))
+        assertEquals(listOf(EntityEntry.Dislike), entityEntries(artist.copy(onPage = true)))
+        assertEquals(listOf(EntityEntry.Undislike), entityEntries(artist.copy(onPage = true), disliked = true))
     }
 
     @Test
@@ -214,9 +218,6 @@ class EntityActionsTest {
         EntityActions.close()
         EntityActions.open(album.copy(id = ""), FakeNav())
         assertNull(EntityActions.currentRequest())
-        // An artist's own page has no queue verb: nothing to offer, no empty sheet.
-        EntityActions.open(artist.copy(onPage = true), FakeNav())
-        assertNull(EntityActions.currentRequest())
         EntityActions.open(album, FakeNav())
         assertEquals(album, EntityActions.currentRequest()?.target)
         EntityActions.close()
@@ -238,6 +239,21 @@ class EntityActionsTest {
         port.overtaken = true
         gate.complete(Unit)
         assertTrue("$toasts", toasts.isEmpty())
+    }
+
+    @Test
+    fun aDislikeAndItsWayBackGoToTheArtistsOneWriter() {
+        val sent = mutableListOf<String>()
+        val runner = EntityMenuRunner(
+            port = FakePort(),
+            writes = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            dislike = { id, name, on -> sent += "$id $name $on" },
+            toast = {},
+        )
+        runner.run(EntityEntry.Dislike, artist, FakeNav())
+        runner.run(EntityEntry.Undislike, artist, FakeNav())
+        assertEquals(listOf("27 Daft Punk true", "27 Daft Punk false"), sent)
     }
 
     /** The runner as a test builds it: an Unconfined stand-in for `NzWrites.scope`. */

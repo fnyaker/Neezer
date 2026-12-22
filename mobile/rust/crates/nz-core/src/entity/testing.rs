@@ -308,7 +308,7 @@ const ME: &str = r#"{"user":{"id":"u-entity","name":"Nadia","admin":false,"onboa
 /// and the count that opens the « Crédits » tab.
 const ARTIST: &str = r#"{"artist":{"id":"aaaaaaaa-1111-4111-8111-111111111111","deezer_id":"42",
    "name":"Ascenseur","picture":"/api/cover/aaaaaaaa-1111-4111-8111-111111111111","nb_fan":null,
-   "is_favorite":true},
+   "is_favorite":true,"is_disliked":false},
  "bio":null,
  "top":[
   {"id":"11111111-1111-4111-8111-111111111111","deezer_id":"9001","title":"Ouverture","duration":180,
@@ -419,6 +419,12 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
                 ok(PERSON_CREDITS)
             }
         }
+        ("POST", "/api/discover/mute") => ok(
+            r#"{"ok":true,"disliked":true,"unfollowed":true,"keys":["42","aaaaaaaa-1111-4111-8111-111111111111"]}"#,
+        ),
+        ("DELETE", "/api/discover/mute") => ok(
+            r#"{"ok":true,"disliked":false,"keys":["42","aaaaaaaa-1111-4111-8111-111111111111"]}"#,
+        ),
         ("POST", _) if route.starts_with("/api/favorite/") => {
             let _ = body;
             ok(r#"{"ok":true}"#)

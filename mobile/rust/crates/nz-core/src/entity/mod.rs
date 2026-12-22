@@ -40,6 +40,7 @@
 //! on another title too (`TrackCredits.svelte#href`); with neither it is plain
 //! text, because a link must lead somewhere.
 
+mod dislike;
 mod heart;
 mod pending;
 mod store;
@@ -55,6 +56,8 @@ use std::collections::BTreeMap;
 use crate::core::{Core, CoreError};
 use crate::lists::Row;
 
+pub use dislike::ArtistDislikeOutcome;
+pub(crate) use dislike::DISLIKES;
 pub(crate) use heart::PLAYLIST_STAR;
 pub use heart::{HeartAnswer, HeartState};
 pub use pending::HeartSink;
@@ -325,11 +328,13 @@ impl Core {
         let api = self.api()?.with_tag(TAG_ENTITY);
         let before = totals(&api);
         let mark = self.edits().mark(store::ARTIST, id);
+        let dislike_mark = self.edits().mark(dislike::DISLIKES, "");
         let answer = async {
             let body = wire::fetch_artist(&api, id).await?;
             let body = self.with_tapped_star(&mark, store::ARTIST, id, body);
             let page = wire::artist(id, &body)?;
             self.keep(store::ARTIST, id, &body);
+            self.note_artist_page(&dislike_mark, id, &body);
             Ok(page)
         }
         .await;

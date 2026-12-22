@@ -191,6 +191,45 @@ async fn a_dislike_undone_sends_what_the_web_sends() {
     done(core, dir);
 }
 
+/// The artist page's « … » → « Je n'aime pas cet artiste » →
+/// `EntityMenuRunner`: ONE `POST /discover/mute {provider, id, name}`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_artist_dislike_sends_what_the_web_sends() {
+    let bench = Bench::start(&[]);
+    let (core, dir, page) = on_the_page(&bench, 2).await;
+    let artist = page.rows[0].artist_refs[0].clone();
+    core.artist(&artist.id).await.expect("the artist's page");
+
+    let mark = bench.wire_mark();
+    let answer = core
+        .set_artist_dislike(&artist.id, true, &artist.name, false)
+        .await;
+    assert_eq!(answer.cause, None);
+    bench.assert_wire(mark, "trackactions/artist-dislike");
+    done(core, dir);
+}
+
+/// Its toast → « Annuler »: ONE `DELETE /discover/mute`, the follow asked back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_artist_dislike_undone_sends_what_the_web_sends() {
+    let bench = Bench::start(&[]);
+    let (core, dir, page) = on_the_page(&bench, 2).await;
+    let artist = page.rows[0].artist_refs[0].clone();
+    core.artist(&artist.id).await.expect("the artist's page");
+    let answer = core
+        .set_artist_dislike(&artist.id, true, &artist.name, false)
+        .await;
+    assert!(answer.unfollowed, "the seed follows this artist");
+
+    let mark = bench.wire_mark();
+    let undone = core
+        .set_artist_dislike(&artist.id, false, &artist.name, answer.unfollowed)
+        .await;
+    assert_eq!(undone.cause, None);
+    bench.assert_wire(mark, "trackactions/artist-dislike-undo");
+    done(core, dir);
+}
+
 /// [10] ⋯ → « Ajouter à une playlist… »: `TrackActionsModel.openPicker` →
 /// `cachedPlaylists()` then `playlists()` — the list this process holds,
 /// 0 requests (the SPA's store).

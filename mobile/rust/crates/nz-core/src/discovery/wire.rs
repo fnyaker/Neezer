@@ -271,20 +271,7 @@ pub struct StationAnswer {
     pub tracks: Vec<Track>,
 }
 
-// --- discovery settings, mutes, recommendations -------------------------------
-
-/// `POST /api/discover/mute` — never propose this artist again.
-pub(super) async fn mute_artist(api: &Api, provider: &str, id: &str) -> Result<(), CoreError> {
-    let body = serde_json::json!({ "provider": provider, "id": id });
-    api.send::<serde_json::Value, serde_json::Value>(
-        Lane::User,
-        Method::POST,
-        "/discover/mute",
-        Some(&body),
-    )
-    .await?;
-    Ok(())
-}
+// --- discovery settings, recommendations -------------------------------
 
 /// `GET /api/recommend?d=` — what the discovery level proposes.
 pub(super) async fn fetch_recommend(

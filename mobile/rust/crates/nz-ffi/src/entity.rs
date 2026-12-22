@@ -519,6 +519,28 @@ impl Screens {
         self.core().set_favorite(&kind, &id, on, meta).await.into()
     }
 
+    /// Whether « Je n'aime pas » holds for this artist (`id`: its row or its
+    /// Deezer id). In memory: a menu asks it as it opens.
+    pub fn artist_disliked(&self, id: String) -> bool {
+        self.core().artist_disliked(&[&id]).unwrap_or(false)
+    }
+
+    /// « Je n'aime pas cet artiste » / back (`nz_core`'s `entity/dislike.rs`).
+    /// `follow` (an undo) gives back the follow the dislike ended. The answer
+    /// says what to draw; it never throws.
+    pub async fn set_artist_dislike(
+        &self,
+        id: String,
+        on: bool,
+        name: String,
+        follow: bool,
+    ) -> ArtistDislikeOutcome {
+        self.core()
+            .set_artist_dislike(&id, on, &name, follow)
+            .await
+            .into()
+    }
+
     /// Hears how the imports behind the playlists' hearts end. One listener: the
     /// shell's, whatever page is open.
     pub fn subscribe_hearts(&self, listener: Box<dyn HeartsListener>) {
@@ -546,15 +568,48 @@ pub struct HeartOutcome {
     pub cause: Option<String>,
 }
 
+impl From<core::HeartState> for HeartState {
+    fn from(state: core::HeartState) -> Self {
+        match state {
+            core::HeartState::Done => HeartState::Done,
+            core::HeartState::Importing => HeartState::Importing,
+            core::HeartState::Superseded => HeartState::Superseded,
+            core::HeartState::Refused => HeartState::Refused,
+        }
+    }
+}
+
+/// How « Je n'aime pas cet artiste » ended.
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct ArtistDislikeOutcome {
+    pub state: HeartState,
+    pub on: bool,
+    /// The dislike ended the follow: what the undo gives back.
+    pub unfollowed: bool,
+    /// Every id the artist has: what the queue and the open pages compare.
+    pub keys: Vec<String>,
+    /// Why it was refused, in French.
+    pub cause: Option<String>,
+}
+
+impl From<core::ArtistDislikeOutcome> for ArtistDislikeOutcome {
+    fn from(answer: core::ArtistDislikeOutcome) -> Self {
+        ArtistDislikeOutcome {
+            state: answer.state.into(),
+            on: answer.on,
+            unfollowed: answer.unfollowed,
+            keys: answer.keys,
+            cause: answer
+                .cause
+                .map(|cause| crate::errors::nz_error_text(&NzError::from(cause))),
+        }
+    }
+}
+
 impl From<core::HeartAnswer> for HeartOutcome {
     fn from(answer: core::HeartAnswer) -> Self {
         HeartOutcome {
-            state: match answer.state {
-                core::HeartState::Done => HeartState::Done,
-                core::HeartState::Importing => HeartState::Importing,
-                core::HeartState::Superseded => HeartState::Superseded,
-                core::HeartState::Refused => HeartState::Refused,
-            },
+            state: answer.state.into(),
             on: answer.on,
             cause: answer
                 .cause

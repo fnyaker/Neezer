@@ -9,11 +9,11 @@ use reqwest::Method;
 use serde_json::Value;
 
 use crate::client::{Api, encode};
-use crate::endpoints::query;
+use crate::endpoints::{query, with};
 use crate::error::ApiError;
 use nz_model::{
-    DiscoverPrefs, FlowStyles, History, Mood, Moods, Recap, RecapYears, Recommend, Releases,
-    ReleasesSettings, SearchResults, TrackList,
+    ArtistDislikeAnswer, DiscoverPrefs, FlowStyles, History, Mood, Moods, Recap, RecapYears,
+    Recommend, Releases, ReleasesSettings, SearchResults, TrackList,
 };
 
 impl Api {
@@ -112,6 +112,33 @@ impl Api {
     pub async fn mute_artist(&self, provider: &str, id: &str) -> Result<Value, ApiError> {
         let body = serde_json::json!({ "provider": provider, "id": id });
         self.send_json(Method::POST, "/discover/mute", &body).await
+    }
+
+    /// « Je n'aime pas cet artiste » / back: `POST`/`DELETE /api/discover/mute`.
+    ///
+    /// `name` makes the row of an artist the library does not hold; `follow`
+    /// gives back, on an undo, the follow the dislike ended.
+    pub async fn dislike_artist(
+        &self,
+        id: &str,
+        on: bool,
+        name: &str,
+        follow: bool,
+    ) -> Result<ArtistDislikeAnswer, ApiError> {
+        let provider = if id.bytes().all(|byte| byte.is_ascii_digit()) {
+            "deezer"
+        } else {
+            "local"
+        };
+        let mut body = serde_json::json!({ "provider": provider, "id": id });
+        if on && !name.is_empty() {
+            body = with(body, "name", Value::String(name.to_owned()));
+        }
+        if !on && follow {
+            body = with(body, "follow", Value::Bool(true));
+        }
+        let method = if on { Method::POST } else { Method::DELETE };
+        self.send_json(method, "/discover/mute", &body).await
     }
 
     /// `GET /api/releases` — the new releases shelf.

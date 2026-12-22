@@ -4,6 +4,7 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzLibrary
 import fr.neezer.mobile.bridge.NzShelf
 import fr.neezer.mobile.designsystem.NzGlyph
+import uniffi.nz_ffi.ArtistDislikeOutcome
 import uniffi.nz_ffi.DislikeArtistHint
 import uniffi.nz_ffi.MenuActor
 import uniffi.nz_ffi.MenuContext
@@ -61,8 +62,8 @@ interface TrackActionsService {
 
     suspend fun undislike(key: String)
 
-    /** `POST /api/discover/mute` — the artist leaves the recommendations. */
-    suspend fun muteArtist(provider: String, id: String)
+    /** « Je n'aime pas cet artiste » / back — one request, never throws. */
+    suspend fun dislikeArtist(id: String, on: Boolean, name: String, follow: Boolean): ArtistDislikeOutcome
 
     /** `GET /api/replace/candidates/<id>` — one request. */
     suspend fun replaceCandidates(key: String, query: String, fallbacks: Boolean): ReplaceAnswer
@@ -142,7 +143,8 @@ class NzTrackActionsService(private val screens: Screens) : TrackActionsService 
 
     override suspend fun undislike(key: String) = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Dislikes) { screens.undislike(key) }
 
-    override suspend fun muteArtist(provider: String, id: String) = screens.muteArtist(provider, id)
+    override suspend fun dislikeArtist(id: String, on: Boolean, name: String, follow: Boolean) =
+        screens.setArtistDislike(id, on, name, follow)
 
     override suspend fun replaceCandidates(
         key: String,
@@ -280,6 +282,9 @@ interface TrackActionPlayer {
      * it now. True when it was. A port without a player skips nothing.
      */
     fun skipIfGenerated(row: TrackRow): Boolean = false
+
+    /** [ArtistDislikeWriter]'s own: the core's `Player::drop_artist`. */
+    fun dropArtist(ids: List<String>): Boolean = false
 }
 
 /** The queues the server generates (`actions.js`'s `GENERATED`): a dislike there means « not this one ». */
@@ -329,6 +334,8 @@ class NzTrackActionPlayer(private val player: PlayerApi) : TrackActionPlayer {
         player.command(PlayerCommand.Next, System.nanoTime().toULong())
         return true
     }
+
+    override fun dropArtist(ids: List<String>): Boolean = player.dropArtist(ids)
 
     /** A screen row, as the queue's own reference. */
     private fun ref(row: TrackRow): TrackRef = TrackRef(

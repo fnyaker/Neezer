@@ -275,10 +275,6 @@ interface DiscoveryService {
 
     suspend fun genreStation(style: String): Station
 
-    // -- what the person can do here -----------------------------------------
-
-    suspend fun muteArtist(provider: String, id: String)
-
     suspend fun recommendations(level: Double): DiscoveryRows
 }
 
@@ -372,8 +368,6 @@ class NzDiscoveryService(private val screens: Screens) : DiscoveryService {
                 rows = HandleRows(station.tracks),
             )
         }
-
-    override suspend fun muteArtist(provider: String, id: String) = screens.muteArtist(provider, id)
 
     override suspend fun recommendations(level: Double): DiscoveryRows =
         HandleRows(screens.recommendations(level))

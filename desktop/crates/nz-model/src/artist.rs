@@ -30,6 +30,9 @@ pub struct Artist {
     /// `/api/artist/<id>` only.
     #[serde(default)]
     pub is_favorite: Option<bool>,
+    /// `/api/artist/<id>` only: « Je n'aime pas ». `None` from an older server.
+    #[serde(default)]
+    pub is_disliked: Option<bool>,
     /// `/api/me/artists` only: plays and library size.
     #[serde(default)]
     pub plays: Option<u32>,

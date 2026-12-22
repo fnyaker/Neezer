@@ -5733,7 +5733,7 @@ styles, the genre stations — ported from `routes/Releases.svelte`, `routes/Rel
   `release_group_tracks`, `releases_tracks`, `cached_recap_years`/`recap_years`,
   `cached_recap`/`recap`/`recap_top_tracks`, `discovery_moods`/`discovery_mood_tracks`,
   `cached_explorer_styles`/`explorer_styles`, `explorer_discover`/`explorer_poll`,
-  `explorer_settings`, `cached_station_styles`/`station_styles`, `genre_station`, `mute_artist` and
+  `explorer_settings`, `cached_station_styles`/`station_styles`, `genre_station` and
   `recommendations`. Every long list is a `ListHandle`; no server JSON crosses.
 - **`feature/discovery/`**: `ReleasesEntry`, `ReleaseShelfEntry(kind)`, `RecapEntry(year)` and
   `ExplorerStylesSection()`, with one model per screen (`ReleasesModel`, `ReleaseShelfModel`,
@@ -10867,13 +10867,29 @@ n'avait aucun appelant.
 **La chaîne.** `nz_model::DislikeAnswer` → `Api::dislike` (renvoie la réponse) →
 `Core::set_track_dislike` (`Option<ArtistHint>` ; `patch_and_write` est générique, un appui dépassé
 répond `T::default()`) → FFI `dislike(key) -> Option<DislikeArtistHint>` →
-`TrackActionsService.dislike` / `muteArtist` → le toast du web, mot pour mot. Un mute refusé dit la
-cause et offre « Réessayer ». Les écrans du bureau ignorent l'indice (`.map(|_| ())`).
+`TrackActionsService.dislike` → le toast du web, mot pour mot, dont l'action est « Je n'aime pas cet
+artiste » (section suivante). Les écrans du bureau ignorent l'indice (`.map(|_| ())`).
 
 **La preuve sur le vrai serveur** : `nz-core/tests/real_dislikes.rs` (banc à 200 titres, environ
 dix par artiste ; 12 titres pour 20 artistes ne donnaient à personne un troisième titre). Pas d'indice
 aux 1er et 2e titres, `count = 3` au 3e, le mute est accepté avec ce que l'indice nomme, l'artiste
 écarté n'est plus offert au 4e, et une annulation n'offre rien. Une requête par geste, le compte du web.
+
+## « Je n'aime pas cet artiste » (2026-12-22)
+
+Un seul écrivain, `Core::set_artist_dislike` (`nz-core/src/entity/dislike.rs`), pour la carte, le « … » de
+la page, le toast du troisième titre et « Retirer » dans Réglages : les règles du cœur (`heart.rs`), couloir
+`Flag::ArtistDislike`, retour à ce que le serveur tient. Côté Kotlin, `ArtistDislikeWriter` dit et annule.
+
+- **L'état est en mémoire**, à côté des cœurs (`Core::artist_disliked`, semé par `/me/favorite-ids`, corrigé par
+  chaque page d'artiste) : ouvrir un menu ne coûte ni requête ni disque.
+- **Un artiste a plusieurs ids** (sa ligne, son id Deezer) et chaque surface en tient un : la réponse les donne
+  tous (`keys`), et la file (`Player::drop_artist`), la page ouverte (`NzHearts.artists`) et la liste gardée
+  comparent à tous.
+- **Écarter arrête le suivi** : « Annuler » renvoie `follow: true` si la réponse disait `unfollowed`.
+- `Player::drop_artist` ne touche que les files GÉNÉRÉES, et pas la radio lancée sur cet artiste.
+
+Preuve : `tests/wire_trackactions.rs` (contrats `trackactions/artist-dislike*`) et `tests/real_dislikes.rs`.
 
 ## Rechercher : « Podcasts » n'est offert que comme sur le web (2026-12-21)
 

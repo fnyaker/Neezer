@@ -20,6 +20,8 @@ pub(crate) enum Flag {
     Dislike,
     /// Keyed `<kind>:<id>` (`entity/heart.rs`).
     Entity,
+    /// « Je n'aime pas cet artiste » (`entity/dislike.rs`).
+    ArtistDislike,
 }
 
 #[derive(Default)]

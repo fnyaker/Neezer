@@ -409,7 +409,6 @@ class FakeDiscoveryService(
         private set
     var topReads = 0
         private set
-    val muted = mutableListOf<Pair<String, String>>()
 
     override fun cachedReleases(): ReleasesData? {
         cachedFeedReads++
@@ -528,10 +527,6 @@ class FakeDiscoveryService(
         stationGates[style]?.await()
         failure?.let { throw it() }
         return station.copy(id = style)
-    }
-
-    override suspend fun muteArtist(provider: String, id: String) {
-        muted += provider to id
     }
 
     override suspend fun recommendations(level: Double): DiscoveryRows =

@@ -26,7 +26,6 @@ import uniffi.nz_ffi.AccessData
 import uniffi.nz_ffi.AccountData
 import uniffi.nz_ffi.AccountsData
 import uniffi.nz_ffi.DeezerStatusData
-import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.ReleaseSettingsChange
 import uniffi.nz_ffi.ReleaseSettingsData
 import uniffi.nz_ffi.SharedLinkData
@@ -128,7 +127,7 @@ class SettingsModel(
         val youtubeError: String? = null,
         /** « Choisir ce qui est importé » is open on this account. */
         val picker: AccountPickerModel? = null,
-        val dislikes: Section<ListHandle> = Section(),
+        val dislikes: Section<uniffi.nz_ffi.DislikesData> = Section(),
         val versions: Versions? = null,
         /** The text *Partager le diagnostic* hands to the platform's share sheet. */
         val report: String? = null,
@@ -178,6 +177,7 @@ class SettingsModel(
 
     /** The rows a removal from "Je n'aime pas" has hidden, so the list agrees at once. */
     val hiddenDislikes = mutableStateListOf<String>()
+    val hiddenArtists = mutableStateListOf<String>()
 
     private var job: Job? = null
     private var discoveryJob: Job? = null
@@ -893,6 +893,7 @@ class SettingsModel(
     private fun loadDislikes() {
         job = scope.launch {
             hiddenDislikes.clear()
+            hiddenArtists.clear()
             screenFlow(
                 cached = { withContext(io) { service.cachedDislikes() } },
                 fresh = { withContext(io) { service.dislikes() } },
@@ -1050,6 +1051,23 @@ class SettingsModel(
     }
 
     private val removals = Mutex()
+
+    /** The same for an artist: back in the list when the server refuses. */
+    fun restoreArtist(id: String) {
+        hiddenArtists.add(id)
+        serverWrite(queued = true) {
+            val answer = try {
+                service.restoreArtist(id)
+            } catch (e: Exception) {
+                hiddenArtists.remove(id)
+                throw e
+            }
+            if (answer.state == uniffi.nz_ffi.HeartState.REFUSED) {
+                hiddenArtists.remove(id)
+                toast("L'artiste n'a pas pu être rétabli : ${answer.cause.orEmpty()}.")
+            }
+        }
+    }
 
     // --- this device's settings --------------------------------------------
 

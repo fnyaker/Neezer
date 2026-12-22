@@ -1,0 +1,30 @@
+{
+  "action": "trackactions/artist-dislike",
+  "web": "webapp/src/lib/actions.js toggleArtistDislike (lib/trackmenu.js#artistDislikeItem)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/discover/mute",
+      "q": {},
+      "b": [
+        "id",
+        "name",
+        "provider"
+      ],
+      "h": {}
+    }
+  ]
+}

@@ -30,7 +30,7 @@
 
 import { derived, get, writable } from "svelte/store";
 import { api } from "./api.js";
-import { player, setQueueEndHook, toasts } from "./stores.js";
+import { player, setQueueEndHook, toasts, dislikedArtists, isArtistDisliked } from "./stores.js";
 import { trackKey, trackRef } from "./trackkey.js";
 import { discoveryLevel } from "./discovery.js";
 
@@ -213,6 +213,9 @@ export const flowLive = derived(
 );
 
 let reserve = null; // a title held off the queue, for an instant "suivant"
+dislikedArtists.subscribe((set) => {
+  if (reserve && isArtistDisliked(set, reserve.artist)) reserve = null;
+});
 let reserveTimer = null;
 let picking = null; // the choice in flight (a promise)
 let gen = 0; // bumped by every feedback: an answer from before is stale

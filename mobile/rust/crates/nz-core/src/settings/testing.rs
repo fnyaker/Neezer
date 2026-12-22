@@ -323,7 +323,9 @@ const DISLIKES: &str = r#"{"tracks":[
   "album":{"deezer_id":"501","title":"Le matin","cover":"/api/cover/501"}},
  {"id":"22222222-2222-4222-8222-222222222222","deezer_id":"8002","title":"Mouais","duration":200,
   "artist":{"deezer_id":"43","name":"June"},
-  "album":{"deezer_id":"502","title":"Un titre","cover":null}}]}"#;
+  "album":{"deezer_id":"502","title":"Un titre","cover":null}}],
+ "artists":[{"id":"aaaaaaaa-1111-4111-8111-111111111111","deezer_id":"42","name":"Ascenseur","picture":null},
+  {"id":null,"deezer_id":"43","name":"June","picture":null}]}"#;
 
 fn answer_for(method: &str, route: &str) -> (u16, String, Vec<u8>) {
     let json = "Content-Type: application/json";
@@ -343,6 +345,7 @@ fn answer_for(method: &str, route: &str) -> (u16, String, Vec<u8>) {
         ("GET", "/api/settings") | ("POST", "/api/settings") => SERVER_SETTINGS,
         ("GET", "/api/deezer/status") => DEEZER_STATUS,
         ("GET", "/api/me/dislikes") => DISLIKES,
+        ("DELETE", "/api/discover/mute") => r#"{"ok":true,"disliked":false,"keys":["42"]}"#,
         ("POST", "/api/dislike") => r#"{"ok":true}"#,
         ("GET", "/api/lan/settings") => r#"{"enabled":true,"credential_days":30}"#,
         ("PUT", "/api/lan/settings") => r#"{"enabled":false,"credential_days":30}"#,

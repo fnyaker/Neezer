@@ -1055,8 +1055,19 @@ Tests: `tests/test_search_affinity.py` (fails on the plain order).
   mood mixes; its first 20 neighbours are pushed by RANK (x0.3 for the nearest up to x1 at rank 20 — by rank
   because stored scores sit at 0.9 throughout a dense genre, measured in the test graph). A radio seeded on a
   disliked title still plays; albums, playlists and search never filter. In a generated queue the playing title is
-  skipped at once. A third title of one artist offers muting it (`artist_hint`). Cached 120 s per person, one
-  statement when the list is empty (the profile bound went 10 -> 11).
+  skipped at once. A third title of one artist offers muting it (`artist_hint`). Cached 120 s per person, two
+  statements when both lists are empty, six at most.
+- **"Je n'aime pas cet artiste"** is the same rule for a whole artist: `ArtistMute` (no new table),
+  `POST`/`DELETE /api/discover/mute`, read by `dislikes.for_user` only (`out(track)`, `artist_out(ref, name)`), so
+  Flow, radios, moods, recommendations, home shelves and releases cannot disagree. Before it the mute reached
+  the discovery suggestions alone: the Flow, the genre stations and the moods still played a muted artist.
+  - **Main artist only** (`Track.artist`): a featured title stays, as on Spotify. A radio started ON the artist
+    plays them, one started on a title of theirs keeps that title only.
+  - **One identity** (`artist_identity`): the row, its Deezer id, its `ArtistLink`s, and a row of the same name with
+    NO Deezer id. Two different Deezer ids are never one artist, even under one name. Every write answers `keys`,
+    all the ids, so a client marks a card whichever id it holds.
+  - **It excludes the follow**: the dislike ends it (`unfollowed`, given back by the undo's `follow: true`), a
+    follow takes the dislike back (`undisliked`). Releases keep a followed artist and drop a merely listened one.
 - **Releases** follow favourites AND each person's most-listened artists (`rel.listened`, 30 by default, Réglages
   -> Compte; the shared play-count fallback is the admin's only), plus close artists of favourites; compilations
   are dropped and a single later released on an album under the same title shows once. Writes are portable
@@ -1092,7 +1103,7 @@ holds, the unavailable ones and duplicates, and applies the person's skips/disli
 one request; the draw is seeded `<playlist id>:<date>`. Default 12, max 20; a non-DB/editorial id is
 a 404, under two titles an empty answer. A long playlist is represented by an evenly spaced sample
 of 80 seeds while ALL its rows stay excluded: on the 8 000-title bench a 4 000-title playlist cost
-**2 171 ms with every seed and 139 ms with 80** (12 statements, 7.0 kB / 1.7 kB gzip).
+**2 171 ms with every seed and 139 ms with 80** (13 statements, 7.0 kB / 1.7 kB gzip).
 
 **The listening history** (`webui/history.py`, `GET /api/history`) is the person's own
 `listen_event` rows, newest first, with a **keyset cursor** `(at, id)` — not OFFSET, so a play

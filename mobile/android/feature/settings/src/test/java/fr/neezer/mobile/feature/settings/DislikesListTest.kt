@@ -28,10 +28,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import uniffi.nz_ffi.ArtistTileData
 import uniffi.nz_ffi.TrackRow
 
 /**
- * « Titres que vous n'aimez pas » as `DislikedTracks.svelte` draws it: 30 rows,
+ * « Je n'aime pas » as `DislikedTracks.svelte` draws it: 30 rows,
  * each with « Retirer » spelled out, then « Afficher N de plus ».
  *
  * The rows read are the rows shown — counted on a fake 75-row source: one
@@ -59,13 +60,15 @@ class DislikesListTest {
 
     private val removed = mutableListOf<String>()
     private val hidden = mutableStateListOf<String>()
+    private val hiddenArtists = mutableStateListOf<String>()
 
-    private fun render(source: NzRowSource) {
+    private fun render(source: NzRowSource, artists: List<ArtistTileData> = emptyList()) {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, accent = null, motion = NzMotionLevel.Full) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
                     Box(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        SettingsCard(title = "Titres que vous n'aimez pas") {
+                        SettingsCard(title = "Je n'aime pas") {
+                            DislikedArtists(artists, hiddenArtists, onRemove = { hiddenArtists += it.id })
                             DislikesList(source, hidden, onRemove = { removed += it.key; hidden += it.key })
                         }
                     }
@@ -116,7 +119,24 @@ class DislikesListTest {
         rule.capture("settings-titres-que-vous-naimez-pas-360dp.png")
     }
 
+    /** The artists above the titles, each with its « Retirer »; the last one takes the label with it. */
+    @Test
+    fun theArtistsAreTheirOwnShortList() {
+        render(CountingSource(2), listOf(artist("a", "Ascenseur"), artist("b", "June")))
+        rule.composeRule.onNodeWithText("ARTISTES").assertExists()
+        rule.capture("settings-je-naime-pas-artistes-360dp.png")
+        rule.composeRule.onNodeWithContentDescription("Retirer Ascenseur de « Je n'aime pas »").performClick()
+        rule.composeRule.waitForIdle()
+        assertEquals(listOf("a"), hiddenArtists.toList())
+        rule.composeRule.onNodeWithContentDescription("Retirer Ascenseur de « Je n'aime pas »").assertDoesNotExist()
+        rule.composeRule.onNodeWithContentDescription("Retirer June de « Je n'aime pas »").performClick()
+        rule.composeRule.waitForIdle()
+        rule.composeRule.onNodeWithText("ARTISTES").assertDoesNotExist()
+    }
+
     internal companion object {
+        fun artist(id: String, name: String) = ArtistTileData(id = id, name = name, picture = null)
+
         fun row(index: Int): TrackRow = TrackRow(
             key = "row-$index",
             id = "id-$index",

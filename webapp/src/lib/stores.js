@@ -734,6 +734,9 @@ export const favorites = createFavorites();
 // The titles the person said they do not like (same keys as the hearts): they
 // leave the Flow, the radios and the mixes (neezer/dislikes.py).
 export const disliked = createFavorites();
+// The artists, by every id a client may hold for each (its row, its Deezer id).
+export const dislikedArtists = createFavorites();
+export const isArtistDisliked = (set, a) => !!a && (set.has(String(a.id || "")) || set.has(String(a.deezer_id || "")));
 
 // Asked by player.next() at the end of the queue: a track to append and play,
 // or null (lib/flow.js holds the Flow's reserve title there).

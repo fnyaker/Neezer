@@ -548,6 +548,7 @@ pub struct FavoriteIdSet {
     pub playlists: Vec<String>,
     /// A dislike is NOT a star (`FavoriteIds`'s own comment).
     pub disliked: Vec<String>,
+    pub disliked_artists: Vec<String>,
 }
 
 /// One event of the listening history, with the row a tap plays.
@@ -1090,7 +1091,7 @@ impl Core {
             let parsed: FavoriteIds = wire::parse("/me/favorite-ids", &body)?;
             keep(self, store::FAVORITE_IDS, "", &body);
             let ids = wire::favorite_ids_from(&parsed);
-            self.seed_liked(&ids.tracks);
+            self.seed_liked(&ids.tracks, &ids.disliked_artists);
             Ok::<_, CoreError>(ids)
         }
         .await;

@@ -1376,8 +1376,8 @@ mod tests {
         let (_server, _dir, core) = testing::configured().await;
         // What `favorite_ids()` does with the answer (its parse is
         // `library`'s own test): the set is REPLACED by the server's word.
-        core.seed_liked(&["deezer:9".to_owned()]);
-        core.seed_liked(&["deezer:3".to_owned()]);
+        core.seed_liked(&["deezer:9".to_owned()], &[]);
+        core.seed_liked(&["deezer:3".to_owned()], &[]);
         assert!(!core.is_track_liked(&["deezer:9"]), "replaced, not merged");
         assert_eq!(
             core.track_liked(&["deezer:5"]),

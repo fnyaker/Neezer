@@ -421,6 +421,12 @@ impl PlayerApi {
         player.command(core_command(cmd), tap_ns);
     }
 
+    /// « Je n'aime pas cet artiste »: what a generated queue still holds of them
+    /// leaves it; `true` when the title playing was theirs, and is skipped.
+    pub fn drop_artist(&self, ids: Vec<String>) -> bool {
+        self.player().is_some_and(|player| player.drop_artist(&ids))
+    }
+
     /// A tap that chooses what plays, whose titles the screen still has to ask:
     /// the ticket its answer is presented with (`command_chosen`).
     pub fn choose(&self) -> u64 {
