@@ -225,6 +225,9 @@ the one place a green check does not mean "measured"; the number that replaces i
 dedicated hardware that the area note records. Skipping is for timing comparisons only — a
 functional test that happens to be slow still runs on CI.
 
+Better than a skip: say it in counts. The 200 MiB fetch is now `a_big_fetch_moves_each_byte_once` (passes over
+the disk, packet size, packets a system call), asserted on CI too; only its ratio to bare QUIC is skipped there.
+
 A test that drives a bench for SOMETHING ELSE switches the bench's clock caps to a printout, never
 its counts: `tests/test_perf_api_recap_clock.py` checks the seed's date and passes `--report-times`
 to `perf_api.py --recap` (red at **148.8 ms** for the 100 ms `/api/recap/years` cap beside the

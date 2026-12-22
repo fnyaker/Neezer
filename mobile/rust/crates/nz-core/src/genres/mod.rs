@@ -36,9 +36,9 @@
 //! | Screen | Cold | Warm |
 //! |---|---|---|
 //! | Étiquetage (the studio's first frame) | `/genre/status` + `/genre/candidates` = **2** (the SPA's own 2) | **0** |
-//! | Bibliothèque | `/genre/embed` = **1** (the vocabulary is the status's) | **0** |
+//! | Bibliothèque | `/explorer` + `/genre/embed` + `/genre/extractor/test` = **3** (the vocabulary is the status's) | **0** |
 //! | Arbre | `/genre/tree` = **1** | **0** |
-//! | Modèle | `/genre/relabel` + `/genre/embed` + `/genre/construction` = **3** | **0** |
+//! | Modèle | `/genre/relabel` + `/genre/construction` = **2** | **0** |
 //! | one tag applied / undone | **1** | — |
 //! | one tree edit | **1** (the answer is the WHOLE tree, which replaces the copy) | — |
 //! | a training run | `/genre/labelled` + ⌈n/200⌉ `/genre/embeddings` (+ `/genre/pool` and its batches when self-training) | — |
@@ -164,6 +164,8 @@ struct Inner {
     next_sink: AtomicU64,
     /// The yield gate both jobs read (rule 1).
     gate: Arc<YieldGate>,
+    /// Up while music plays: the measure alone waits it out (`runner.js#yieldToUser`).
+    listening: Arc<YieldGate>,
     /// Whose vocabulary, scores, tree and head these are (`origin|user.id`):
     /// the studio lives as long as the process, the person does not
     /// (MOBILERS02-12).
@@ -252,6 +254,7 @@ impl Studio {
                 next_sink: AtomicU64::new(1),
                 owner: Mutex::new(None),
                 gate: Arc::new(YieldGate::default()),
+                listening: Arc::new(YieldGate::default()),
             }),
         })
     }
@@ -513,7 +516,7 @@ impl Studio {
     ) -> Result<(), CoreError> {
         self.label(reference, tag).await?;
         if is_uuid(reference)
-            && let Err(cause) = self.inner.core.track_style(reference).await
+            && let Err(cause) = self.inner.core.refresh_style(reference).await
         {
             tracing::debug!(?cause, "the verdict was not re-read after a tag");
         }
@@ -688,56 +691,70 @@ impl Studio {
         }
     }
 
-    /// `POST /api/genre/tree/edge` — put `child` under `parent`.
+    /// `POST /api/genre/tree/edge` — `child` under one more `parent`.
     pub async fn tree_add(
         &self,
         child: &str,
         parent: &str,
         weight: f64,
     ) -> Result<TreeView, CoreError> {
-        self.tree_write(wire::TreeEdit::Add, child, parent, None, weight)
+        self.tree_write(child, wire::TreeEdit::Add { parent, weight })
+            .await
+    }
+
+    /// `PATCH /api/genre/tree/edge` — how strong the link is (1 = a sub-genre
+    /// outright, less = related).
+    pub async fn tree_weight(
+        &self,
+        child: &str,
+        parent: &str,
+        weight: f64,
+    ) -> Result<TreeView, CoreError> {
+        self.tree_write(child, wire::TreeEdit::Weight { parent, weight })
             .await
     }
 
     /// `DELETE /api/genre/tree/edge` — cut one link (the genre stays).
     pub async fn tree_cut(&self, child: &str, parent: &str) -> Result<TreeView, CoreError> {
-        self.tree_write(wire::TreeEdit::Cut, child, parent, None, 1.0)
-            .await
+        self.tree_write(child, wire::TreeEdit::Cut { parent }).await
     }
 
-    /// `POST /api/genre/tree/move` — reparent a node, from a known old parent.
+    /// `POST /api/genre/tree/move` — out of `from`, under `parent`; without a
+    /// `parent` the genre becomes a root.
     pub async fn tree_move(
         &self,
         child: &str,
-        parent: &str,
-        old_parent: Option<&str>,
-        weight: f64,
+        parent: Option<&str>,
+        from: Option<&str>,
     ) -> Result<TreeView, CoreError> {
-        self.tree_write(wire::TreeEdit::Move, child, parent, old_parent, weight)
+        self.tree_write(child, wire::TreeEdit::Move { parent, from })
             .await
     }
 
     async fn tree_write(
         &self,
-        kind: wire::TreeEdit,
         child: &str,
-        parent: &str,
-        old_parent: Option<&str>,
-        weight: f64,
+        edit: wire::TreeEdit<'_>,
     ) -> Result<TreeView, CoreError> {
-        if child.trim().is_empty() || parent.trim().is_empty() {
+        let parent = match edit {
+            wire::TreeEdit::Add { parent, .. }
+            | wire::TreeEdit::Weight { parent, .. }
+            | wire::TreeEdit::Cut { parent } => Some(parent),
+            wire::TreeEdit::Move { parent, .. } => parent,
+        };
+        if child.trim().is_empty() || parent.is_some_and(|parent| parent.trim().is_empty()) {
             return Err(CoreError::Invalid {
                 detail: "un lien a besoin de deux genres".to_owned(),
             });
         }
-        if child == parent {
+        if parent == Some(child) {
             return Err(CoreError::Invalid {
                 detail: "un genre ne peut pas être son propre parent".to_owned(),
             });
         }
         let api = self.inner.core.genres_api()?;
         let before = wire::totals(&api);
-        let answer = wire::tree_edit(&api, kind, child, parent, old_parent, weight).await;
+        let answer = wire::tree_edit(&api, edit, child).await;
         self.inner.core.note_genre_traffic(&api, before);
         // Every tree write answers the WHOLE tree (`webui/genre.py#_tree_answer`),
         // which is what the screen paints — never its own guess, and never a second
@@ -746,6 +763,93 @@ impl Studio {
         let view = TreeView::of(&tree);
         self.remember_tree(Some(tree));
         Ok(view)
+    }
+
+    /// « Nouveau genre » of the tree (`GenreTree.svelte#create`): the genre,
+    /// its link when a parent was picked, then the tree. A link that fails
+    /// leaves a genre that EXISTS (the `POST` is idempotent by name): the tree
+    /// is read again before the cause is told, so the screen shows it.
+    pub async fn tree_create(
+        &self,
+        name: &str,
+        parent: Option<&str>,
+    ) -> Result<TreeView, CoreError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "un genre a besoin d'un nom".to_owned(),
+            });
+        }
+        self.tree_vocabulary(wire::VocabularyWrite::Create {
+            name: name.to_owned(),
+            color: None,
+            archetype: None,
+        })
+        .await?;
+        let Some(parent) = parent else {
+            return self.tree().await;
+        };
+        let linked = self.tree_add(name, parent, 1.0).await;
+        // The page reads the tree after the link, whatever the link answered.
+        let tree = self.tree().await;
+        linked?;
+        tree
+    }
+
+    /// « Renommer » of a tree row: the genre's tag, then the tree.
+    pub async fn tree_rename(&self, genre: &str, name: &str) -> Result<TreeView, CoreError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "un genre a besoin d'un nom".to_owned(),
+            });
+        }
+        let id = self.tree_tag(genre)?;
+        self.tree_vocabulary(wire::VocabularyWrite::Edit {
+            id,
+            patch: serde_json::json!({ "name": name }),
+        })
+        .await?;
+        self.tree().await
+    }
+
+    /// « Supprimer » of a tree row: the tag goes, its sub-genres rise one step
+    /// (the server's own rule), then the tree.
+    pub async fn tree_remove(&self, genre: &str) -> Result<TreeView, CoreError> {
+        let id = self.tree_tag(genre)?;
+        self.tree_vocabulary(wire::VocabularyWrite::Delete { id })
+            .await?;
+        self.tree().await
+    }
+
+    /// The parents « Ranger sous… » may offer `child`: every genre that is
+    /// neither it nor under it (the server would refuse the loop), narrowed by
+    /// the search. Local, zero requests.
+    pub fn tree_parents(&self, child: Option<&str>, query: &str) -> Vec<String> {
+        self.lock_tree()
+            .as_ref()
+            .map(|tree| view::tree_parents(tree, child, query))
+            .unwrap_or_default()
+    }
+
+    /// The tag behind a tree row, from the tree in hand.
+    fn tree_tag(&self, genre: &str) -> Result<i64, CoreError> {
+        self.lock_tree()
+            .as_ref()
+            .and_then(|tree| tree.nodes.iter().find(|node| node.name == genre))
+            .map(|node| node.id)
+            .filter(|id| *id > 0)
+            .ok_or_else(|| CoreError::Invalid {
+                detail: "ce genre ne se modifie pas".to_owned(),
+            })
+    }
+
+    async fn tree_vocabulary(&self, write: wire::VocabularyWrite) -> Result<(), CoreError> {
+        let api = self.inner.core.genres_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::vocabulary_write(&api, &write).await;
+        self.inner.core.note_genre_traffic(&api, before);
+        answer
     }
 
     /// `POST /api/genre/tree/undo` — the last edit, undone.
@@ -838,47 +942,35 @@ impl Studio {
         ModelTabView {
             model: snapshot.status.as_ref().and_then(view::model_summary),
             relabel: snapshot.relabel.as_ref().map(RelabelView::of),
-            embed: snapshot.embed.as_ref().map(EmbedJobView::of),
             construction: snapshot.construction.as_ref().map(view::construction_of),
         }
     }
 
-    /// The *Modèle* tab's three reads: the reclassification, the embed job and
-    /// the construction coverage. Three requests sent TOGETHER, as the page's
-    /// `onMount` fires them (one round trip, not three), and each card stands on
+    /// The *Modèle* tab's two reads: the reclassification and the construction
+    /// coverage. Two requests sent TOGETHER, as the page's `onMount` fires them
+    /// (one round trip, not two), and each card stands on
     /// its own answer like each of the page's loaders has its own `catch`: a
     /// card whose read failed keeps the device's copy (`None` without one), and
-    /// the tab fails only when all three did (MOBILERS02-09). The head comes from
+    /// the tab fails only when both did (MOBILERS02-09). The head comes from
     /// the status the studio already read.
     pub async fn model_tab(&self) -> Result<ModelTabView, CoreError> {
         let api = self.inner.core.genres_api()?;
         let before = wire::totals(&api);
-        let (relabel, embed, construction) = tokio::join!(
-            wire::relabel(&api),
-            wire::embed_status(&api),
-            wire::construction(&api)
-        );
+        let (relabel, construction) = tokio::join!(wire::relabel(&api), wire::construction(&api));
         self.inner.core.note_genre_traffic(&api, before);
-        if let (Err(cause), Err(_), Err(_)) = (&relabel, &embed, &construction) {
+        if let (Err(cause), Err(_)) = (&relabel, &construction) {
             return Err(cause.clone());
         }
-        for cause in [
-            relabel.as_ref().err(),
-            embed.as_ref().err(),
-            construction.as_ref().err(),
-        ]
-        .into_iter()
-        .flatten()
+        for cause in [relabel.as_ref().err(), construction.as_ref().err()]
+            .into_iter()
+            .flatten()
         {
             tracing::debug!(%cause, "a Modèle card could not be read");
         }
-        let (relabel, embed, construction) = (relabel.ok(), embed.ok(), construction.ok());
+        let (relabel, construction) = (relabel.ok(), construction.ok());
         wire::Snapshot::write(&self.inner.core, |snapshot| {
             if let Some(job) = &relabel {
                 snapshot.relabel = Some(job.clone());
-            }
-            if let Some(job) = &embed {
-                snapshot.embed = Some(job.clone());
             }
             if let Some(coverage) = &construction {
                 snapshot.construction = Some(coverage.clone());
@@ -933,11 +1025,7 @@ impl Studio {
         let before = wire::totals(&api);
         let answer = wire::embed_status(&api).await;
         self.inner.core.note_genre_traffic(&api, before);
-        let job = answer?;
-        wire::Snapshot::write(&self.inner.core, |snapshot| {
-            snapshot.embed = Some(job.clone());
-        });
-        Ok(EmbedJobView::of(&job))
+        Ok(EmbedJobView::of(&answer?))
     }
 
     /// `GET /api/genre/extractor/test` — the extractor's own check.
@@ -1183,6 +1271,7 @@ impl Studio {
             .control
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = Some(Arc::clone(&control));
+        self.park_jobs();
         let core = Arc::clone(&self.inner.core);
         let inner = Arc::clone(&self.inner);
         let builder = std::thread::Builder::new()
@@ -1396,6 +1485,7 @@ impl Studio {
             .measure_control
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = Some(Arc::clone(&control));
+        self.park_jobs();
         let core = Arc::clone(&self.inner.core);
         let inner = Arc::clone(&self.inner);
         let builder = std::thread::Builder::new()
@@ -1464,26 +1554,53 @@ impl Studio {
     /// `current_time() < 8 s`).
     pub fn set_yielding(&self, yielding: bool) {
         self.inner.gate.set(yielding);
+        self.park_jobs();
+    }
+
+    /// Music plays: the measure pass (a FLAC and a decode per track) waits
+    /// between two tracks and says so; a training run, seconds of arithmetic
+    /// at `nice 10`, goes on.
+    pub fn set_listening(&self, listening: bool) {
+        self.inner.listening.set(listening);
+        self.park_jobs();
+    }
+
+    /// Hands both gates to the jobs in hand — at each change, and when a job
+    /// starts (one started during a track parks at once).
+    fn park_jobs(&self) {
+        let starting = self.inner.gate.get();
+        if let Some(control) = self
+            .inner
+            .control
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
         {
-            let control = self
+            control.set_yield(starting);
+        }
+        let paused = starting || self.inner.listening.get();
+        if let Some(control) = self
+            .inner
+            .measure_control
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+        {
+            control.set_yield(paused);
+        }
+        let changed = {
+            let mut state = self
                 .inner
-                .control
+                .measure
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
-            if let Some(control) = control.as_ref() {
-                control.set_yield(yielding);
+            if !state.running || state.paused == paused {
+                return;
             }
-        }
-        {
-            let control = self
-                .inner
-                .measure_control
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            if let Some(control) = control.as_ref() {
-                control.set_yield(yielding);
-            }
-        }
+            state.paused = paused;
+            state.clone()
+        };
+        FanoutMeasure(Arc::clone(&self.inner)).changed(&changed);
     }
 
     /// Whether the jobs are parked — the state a test reads.

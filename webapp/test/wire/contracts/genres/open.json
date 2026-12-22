@@ -1,0 +1,59 @@
+{
+  "action": "genres/open",
+  "web": "webapp/src/routes/Genres.svelte:1043 onMount (refresh, watchRelabel, loadConstruction, share status, loadCandidates)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "unordered": true,
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/genre/candidates",
+      "q": {
+        "limit": [
+          "40"
+        ]
+      },
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/construction",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/relabel",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/share/import",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/status",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

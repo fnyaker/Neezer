@@ -42,6 +42,7 @@ import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.ListWindow
+import fr.neezer.mobile.designsystem.NzPrimeWindow
 import fr.neezer.mobile.designsystem.NzAppearOnMount
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
@@ -80,6 +81,17 @@ internal fun ReportWindow(state: LazyListState, window: ListWindow, offset: Int)
             window.onVisible(start, start + count.coerceAtLeast(1) + WINDOW_OVERSCAN, scrolling)
         }
     }
+}
+
+/**
+ * [ReportWindow], and the visible page read before the first frame: the fresh
+ * answer over the device's copy, a role chip or a tab each bring a new, empty
+ * window, whose rows blinked for one frame ([NzPrimeWindow]).
+ */
+@Composable
+internal fun ShowWindow(state: LazyListState, window: ListWindow, offset: Int) {
+    NzPrimeWindow(window, state, offset, WINDOW_OVERSCAN)
+    ReportWindow(state, window, offset)
 }
 
 /** « Hors ligne · version mémorisée » — the copy is what is on screen (rule 3). */

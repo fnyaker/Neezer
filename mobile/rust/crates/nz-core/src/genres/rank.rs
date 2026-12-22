@@ -23,7 +23,7 @@ use appcore::fold::fold_into;
 /// punctuation, which made "hip hop" miss "Hip-hop" and sorted it after
 /// "Hip house". Where the two differ is outside the vocabulary: the table
 /// spells "ß" or "ø" out ("ss", "o") where the page's NFD leaves a space.
-fn fold(text: &str) -> String {
+pub(super) fn fold(text: &str) -> String {
     let mut folded = Vec::with_capacity(text.len());
     fold_into(text.as_bytes(), &mut folded);
     let mut out = String::with_capacity(folded.len());

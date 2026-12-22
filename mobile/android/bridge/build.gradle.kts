@@ -180,6 +180,8 @@ dependencies {
     testImplementation(libs.androidx.compose.ui)
     testImplementation(libs.androidx.activity.compose)
     testImplementation("androidx.test:core:1.7.0")
+    // `NzForegroundTest`: `pollBeat` on a virtual clock (the pin every module uses).
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     // `createAndroidComposeRule` hosts its content in an activity the test

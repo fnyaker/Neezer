@@ -30,6 +30,7 @@ pub struct Hit {
     pub method: String,
     /// The path with its query, as it arrived.
     pub path: String,
+    pub body: String,
 }
 
 impl Hit {
@@ -45,6 +46,8 @@ pub struct NowPlayingServer {
     address: String,
     log: Arc<Mutex<Vec<Hit>>>,
     broken: Arc<Mutex<Vec<String>>>,
+    /// The verdicts' generation: a tag set on another device moves it.
+    generation: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     connections: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
@@ -57,12 +60,14 @@ impl NowPlayingServer {
         let address = format!("http://{}", listener.local_addr().expect("its address"));
         let log = Arc::new(Mutex::new(Vec::new()));
         let broken = Arc::new(Mutex::new(Vec::new()));
+        let generation = Arc::new(AtomicUsize::new(1));
         let stop = Arc::new(AtomicBool::new(false));
         let connections = Arc::new(Mutex::new(Vec::new()));
         let accepted = Arc::new(AtomicUsize::new(0));
 
         let shared_log = Arc::clone(&log);
         let shared_broken = Arc::clone(&broken);
+        let shared_generation = Arc::clone(&generation);
         let stopping = Arc::clone(&stop);
         let shared_connections = Arc::clone(&connections);
         let counter = Arc::clone(&accepted);
@@ -72,11 +77,12 @@ impl NowPlayingServer {
                 counter.fetch_add(1, Ordering::SeqCst);
                 let log = Arc::clone(&shared_log);
                 let broken = Arc::clone(&shared_broken);
+                let generation = Arc::clone(&shared_generation);
                 let handle = std::thread::spawn(move || {
                     let Ok(mut stream) = stream.try_clone() else {
                         return;
                     };
-                    serve(&mut stream, &log, &broken);
+                    serve(&mut stream, &log, &broken, &generation);
                 });
                 shared_connections
                     .lock()
@@ -91,6 +97,7 @@ impl NowPlayingServer {
             address,
             log,
             broken,
+            generation,
             stop,
             thread: Some(thread),
             connections,
@@ -121,6 +128,16 @@ impl NowPlayingServer {
             .into_iter()
             .map(|hit| format!("{} {}", hit.method, hit.route()))
             .collect()
+    }
+
+    /// The bodies of the requests, in order.
+    pub fn bodies(&self) -> Vec<String> {
+        self.hits().into_iter().map(|hit| hit.body).collect()
+    }
+
+    /// Another device gave 9001 the genre « Hardcore ».
+    pub fn tag_elsewhere(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn forget(&self) {
@@ -166,7 +183,12 @@ impl Drop for NowPlayingServer {
 }
 
 /// One request, one answer, one closed connection (every client reopens).
-fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<String>>) {
+fn serve(
+    stream: &mut TcpStream,
+    log: &Mutex<Vec<Hit>>,
+    broken: &Mutex<Vec<String>>,
+    generation: &AtomicUsize,
+) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 2048];
     while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -186,13 +208,31 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<Strin
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_owned();
     let path = parts.next().unwrap_or_default().to_owned();
-    {
+    let length = lines
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while buffer.len() < split + length {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+        }
+    }
+    let body = String::from_utf8_lossy(&buffer[split..]).into_owned();
+    // How many times this was asked, this one included.
+    let nth = {
         let mut entries = log.lock().unwrap_or_else(|err| err.into_inner());
         entries.push(Hit {
             method: method.clone(),
             path: path.clone(),
+            body: body.clone(),
         });
-    }
+        entries
+            .iter()
+            .filter(|hit| hit.path == path && hit.body == body)
+            .count()
+    };
 
     let route = path.split('?').next().unwrap_or(&path).to_owned();
     let broken_status = broken
@@ -205,6 +245,9 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<Strin
         });
     let (status, answer) = match broken_status {
         Some(status) => (status, br#"{"error":"broken on purpose"}"#.to_vec()),
+        None if route == "/api/analyses" => {
+            (200, analyses(&body, nth, generation.load(Ordering::SeqCst)))
+        }
         None => answer_for(&method, &route),
     };
     let head = format!(
@@ -240,6 +283,34 @@ const TRACK_RADIO: &str = r#"{"tracks":[
   "duration":198,"artist":{"deezer_id":"42","name":"Fauve"},
   "album":{"deezer_id":"501","title":"Vieux frères","cover":"/api/cover/501"}}]}"#;
 
+/// `POST /api/analyses`: 9001 is measured, 9003 and 9004 (its published tempo
+/// first) are by the third question, 9002 stays pending, 9006 never gets more
+/// than its tempo, and nobody measures the others.
+fn analyses(body: &str, nth: usize, generation: usize) -> Vec<u8> {
+    let asked: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let id = asked["ids"][0].as_str().unwrap_or_default();
+    let tempo = serde_json::json!({"provisional": true, "bpm": 174.0});
+    let genre = |label: &str, bpm: f64| serde_json::json!({"style": label.to_lowercase(), "styleLabel": label, "bpm": bpm});
+    let verdict = match id {
+        "9001" if generation > 1 => Some(genre("Hardcore", 119.6)),
+        "9001" => Some(genre("Ambient", 119.6)),
+        "9003" | "9004" if nth > 2 => Some(genre("Hardtek", 170.0)),
+        "9004" | "9006" => Some(tempo),
+        _ => None,
+    };
+    let pending = match id {
+        "9002" | "9003" if verdict.is_none() => vec![id],
+        _ => vec![],
+    };
+    let mut analyses = serde_json::Map::new();
+    if let Some(verdict) = verdict {
+        analyses.insert(id.to_owned(), verdict);
+    }
+    serde_json::json!({"analyses": analyses, "pending": pending, "gen": generation})
+        .to_string()
+        .into_bytes()
+}
+
 fn answer_for(method: &str, route: &str) -> (u16, Vec<u8>) {
     let ok = |body: &str| (200, body.as_bytes().to_vec());
     match (method, route) {
@@ -251,7 +322,7 @@ fn answer_for(method: &str, route: &str) -> (u16, Vec<u8>) {
         ("GET", "/api/analysis/9001") => ok(
             r#"{"ready":true,"style":"ambient","styleLabel":"Ambient","bpm":119.6,"styleSource":"model"}"#,
         ),
-        ("GET", "/api/analysis/9002") => ok(r#"{"ready":false,"pending":["9002"]}"#),
+        ("GET", "/api/analysis/9007") => ok(r#"{"ready":false,"pending":["9007"]}"#),
         ("GET", "/api/radio/track/9001") => ok(TRACK_RADIO),
         ("GET", "/api/radio/track/9002") => ok(r#"{"tracks":[]}"#),
         _ => (404, br#"{"error":"not found"}"#.to_vec()),

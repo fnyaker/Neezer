@@ -101,13 +101,25 @@ fun QueueEditorList(
     editable: Boolean = true,
 ) {
     val colors = Sillon.colors
-    
-    val listState = rememberLazyListState()
+    // Opening on the queue shows the PLAYING row in its first quarter (the SPA's
+    // `followQueue`), from the first frame.
+    val landing = (index - ROWS_ABOVE_PLAYING).coerceAtLeast(0)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = landing)
     // The source is the player's own handle, adapted by `:designsystem`'s
     // `asRowSource`; a new version means Rust replaced it, so the window starts
     // again on the fresh one (`docs/agents/mobile.md`: re-window).
     val window: ListWindow? = remember(source, version) {
         source?.let { ListWindow(it) }
+    }
+
+    // Its visible page is read before the first frame, and the one the list lands
+    // on: filled by an effect, every edit blinked the whole queue.
+    if (window != null) {
+        NzPrimeWindow(window, listState, rows = VISIBLE_ROWS)
+        remember(window, landing) {
+            window.prime(landing, landing + VISIBLE_ROWS)
+            landing
+        }
     }
 
     // The window asks for the page under the viewport, and for the one ahead once
@@ -119,10 +131,9 @@ fun QueueEditorList(
                 engine.onVisible(first, first + VISIBLE_ROWS, scrolling)
             }
     }
-    // Opening on the queue shows the PLAYING row in its first quarter (the SPA's
-    // `followQueue`), and follows an advance.
+    // And it follows an advance.
     LaunchedEffect(index, version) {
-        if (index >= 0) listState.scrollToItem((index - 2).coerceAtLeast(0))
+        if (index >= 0) listState.scrollToItem(landing)
     }
 
     var dragFrom by remember { mutableStateOf<Int?>(null) }
@@ -242,6 +253,9 @@ fun QueueEditorList(
 
 /** How many rows a phone shows; the window's preload looks one page past it. */
 private const val VISIBLE_ROWS = 12
+
+/** The played rows kept in sight above the playing one. */
+private const val ROWS_ABOVE_PLAYING = 2
 
 /**
  * A row's `LazyColumn` key, stable across a removal.

@@ -1,0 +1,29 @@
+{
+  "action": "library/archive-favorites",
+  "web": "webapp/src/routes/Library.svelte archiveFavorites → actions.js#archiveTracks",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/download",
+      "q": {},
+      "b": [
+        "ids",
+        "why"
+      ],
+      "h": {}
+    }
+  ]
+}

@@ -116,6 +116,8 @@ struct State {
     extractor: Option<String>,
     /// The background explorer's switches, as `PUT /explorer` left them.
     explorer: (bool, bool, u32),
+    /// Tracks to measure whose archived file no decoder reads.
+    unreadable: u32,
 }
 
 impl Default for State {
@@ -140,6 +142,7 @@ impl Default for State {
             share_steps: 2,
             extractor: Some("discogs-effnet-bsdynamic-1.onnx".to_owned()),
             explorer: (true, false, 40),
+            unreadable: 0,
         }
     }
 }
@@ -346,6 +349,14 @@ impl GenreServer {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .no_labels = true;
+    }
+
+    /// `count` tracks to measure, whose files no decoder reads.
+    pub fn set_unreadable(&self, count: u32) {
+        self.state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .unreadable = count;
     }
 
     /// The tree's edges, as the fake has them now.
@@ -1069,10 +1080,23 @@ fn answer_for(
             ok(r#"{"track":"","tag":null,"scores":[]}"#.to_owned())
         }
         ("GET", "/api/analysis/todo") => {
-            // An empty page: the measure pass finishes at once, which is what a
-            // test needs to see the run's shape without a background job.
-            ok(r#"{"version":5,"tracks":[]}"#.to_owned())
+            // Nothing to measure unless the test says so: the pass then ends at
+            // once, which shows the run's shape without a background job.
+            let state = state.lock().unwrap_or_else(|err| err.into_inner());
+            let rows: Vec<String> = (0..state.unreadable)
+                .map(|i| format!(r#"{{"id":"row-{i}","ref":"{i}","title":"Titre {i}","need":{{"measure":true}}}}"#))
+                .collect();
+            ok(format!(r#"{{"version":5,"tracks":[{}]}}"#, rows.join(",")))
         }
+        ("GET", "/api/analysis/plan") => {
+            let state = state.lock().unwrap_or_else(|err| err.into_inner());
+            ok(format!(
+                r#"{{"unmeasured":{},"stale_measure":3}}"#,
+                state.unreadable
+            ))
+        }
+        // Not an audio file: the decoder refuses each one the same way.
+        ("GET", _) if route.starts_with("/api/stream/") => (200, vec![7; 4096]),
         _ => (
             404,
             format!("{{\"error\":\"pas de route {method} {route}\"}}").into_bytes(),

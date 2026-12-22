@@ -1,10 +1,11 @@
 package fr.neezer.mobile.feature.playlist
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -526,6 +527,35 @@ class PlaylistModelTest {
         val reads = harness.service.calls.count { it == "exportJob" }
         advanceTimeBy(60_000)
         assertEquals("no poll after the verdict", reads, harness.service.calls.count { it == "exportJob" })
+    }
+
+    /** An export's follow-up waits for the screen: no read in the background, one at once on return. */
+    @Test
+    fun an_export_is_not_polled_in_the_background() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.openExport()
+        advanceUntilIdle()
+        harness.service.job = harness.service.job.copy(running = true)
+        model.sendExport()
+        runCurrent()
+        val reads = { harness.service.calls.count { it == "exportJob" } }
+        val before = reads()
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("ten minutes away (old: 750 more)", before, reads())
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("one read at once", before + 1, reads())
+        } finally {
+            // A job that never ends would keep the virtual clock running for good.
+            harness.service.job = harness.service.job.copy(running = false)
+            NzForeground.report(true)
+        }
     }
 
     /** The public link: read, created, and the URL shared with its origin. */

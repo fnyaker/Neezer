@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.podcasts
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.bridge.screenFlow
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -38,8 +39,8 @@ import uniffi.nz_ffi.TranscriptSearchData
  *   never holds 2 000 of them;
  * - **the resume position** — read from the device's own map, so an episode
  *   resumes where it stopped with the link down (0 requests);
- * - **the transcription job** — started optimistically, then polled until it
- *   settles (`pollTranscript`), and the archive switch polled while its count
+ * - **the transcription job** — started optimistically, then followed by the page's
+ *   own re-read ([watchShowTranscripts]), and the archive switch polled while its count
  *   moves (`watchArchive`, the SPA's 6 s and its five-stall stop).
  *
  * Every call into the core runs on [io], never on the caller's thread: a sync
@@ -57,8 +58,6 @@ class ShowModel(
     private val debounceMs: Long = 300,
     /** The archive poll's period (`POLL_MS`). Tests drive `pollArchive` directly. */
     private val archivePollMs: Long = 6_000,
-    /** The transcript poll's period (`TRANSCRIPT_POLL_MS`). */
-    private val transcriptPollMs: Long = 10_000,
     /** Where every core call runs; a test passes its own dispatcher. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** Where a write runs, so it finishes after the page is left. */
@@ -81,6 +80,8 @@ class ShowModel(
     private val watchShow: Boolean = true,
     /** The session's settings, read once across shows (`lib/transcript.js`'s store). */
     private val settingsMemo: TranscribeSettingsMemo = TranscribeSettingsMemo.Session,
+    /** A failure's sentence; a JVM test has no core to ask for a typed one. */
+    private val causeText: (Throwable) -> String = { NzErrors.text(it) },
     /**
      * How a `429`'s `Retry-After` is waited out before the ONE retry
      * (`withRateLimitRetry`); a test passes its own clock.
@@ -132,6 +133,10 @@ class ShowModel(
         val search: TranscriptSearchData? = null,
         val searchBusy: Boolean = false,
         val searchFailure: String? = null,
+        /** [searchFailure] is a server nobody reached (`searchError.offline`), not its refusal. */
+        val searchOffline: Boolean = false,
+        /** Seconds before the server takes a search again (`searchRetryLeft`), 0 when it does. */
+        val searchRetryLeft: Int = 0,
         val searchFor: String = "",
         val chapters: Map<String, ChaptersData> = emptyMap(),
         val chapterBusy: Set<String> = emptySet(),
@@ -196,7 +201,8 @@ class ShowModel(
         val showSearch: Boolean
             get() = searchBusy || searchQuery.isNotEmpty() || cards.values.any { it.transcript?.ready == true }
 
-        val isSearching: Boolean get() = searchQuery.trim().isNotEmpty()
+        /** The hits take the list's place; a failed search gives it back (`searching = false`). */
+        val isSearching: Boolean get() = searchQuery.trim().isNotEmpty() && searchFailure == null
 
         /**
          * The list's key for row [index], unique whatever [cards] holds: the
@@ -223,7 +229,7 @@ class ShowModel(
     private var moreJob: Job? = null
     private var searchJob: Job? = null
     private var archiveJob: Job? = null
-    private var transcribeWatchJob: Job? = null
+    private var searchRetryJob: Job? = null
     private var showWatchJob: Job? = null
     private var settingsJob: Job? = null
     private var stalled = 0
@@ -240,7 +246,7 @@ class ShowModel(
         if (_state.value.id == id && loadJob?.isActive == true) return
         loadJob?.cancel()
         archiveJob?.cancel()
-        transcribeWatchJob?.cancel()
+        searchRetryJob?.cancel()
         showWatchJob?.cancel()
         lastWindow = null
         _state.value = State(id = id, epoch = _state.value.epoch + 1)
@@ -377,7 +383,7 @@ class ShowModel(
         showWatchJob = scope.launch {
             while (isActive && _state.value.id == id) {
                 if (!anyActiveTranscript(id)) break
-                delay(showPollMs)
+                pollBeat(showPollMs)
                 if (_state.value.id != id) break
                 // The archive poll re-reads the same page every 6 s meanwhile
                 // (`pollDelay`: one chain, never two).
@@ -574,7 +580,7 @@ class ShowModel(
 
     private suspend fun pollArchiveLoop() {
         while (scope.isActive && _state.value.archiving) {
-            delay(archivePollMs)
+            pollBeat(archivePollMs)
             pollArchiveOnce()
         }
     }
@@ -668,6 +674,17 @@ class ShowModel(
             waitRetry(seconds)
             call()
         }
+
+    /** The server's code of a refused start, all its `detail` holds (`wire.rs#start_refusal`). */
+    private fun startCode(error: Throwable): String? = when (error) {
+        is uniffi.nz_ffi.NzException.Server -> error.detail
+        is uniffi.nz_ffi.NzException.Conflict -> error.detail
+        else -> null
+    }
+
+    /** `transcribeError`: the web's sentence for a refused start. */
+    private fun startCause(error: Throwable): String =
+        PodcastsCopy.transcribeCause(startCode(error)) ?: causeText(error)
 
     private fun tooMany(seconds: Int) {
         _state.update {
@@ -806,7 +823,7 @@ class ShowModel(
             } catch (error: Throwable) {
                 _state.update { setTranscript(it, episodeId, before) }
                 _state.update {
-                    it.copy(message = NzErrors.text(error), version = it.version + 1)
+                    it.copy(message = startCause(error), version = it.version + 1)
                 }
             }
         }
@@ -814,8 +831,8 @@ class ShowModel(
 
     /**
      * `startBatch`: the newest eligible episodes, ONE request each, in order.
-     * A full queue (429) stops the batch — the SPA's rule — and the count that
-     * was accepted is what the toast says.
+     * A full queue stops the batch at once and a second 429 does too (the SPA's
+     * rule); the count that was accepted is what the toast says.
      */
     fun startBatch() {
         val state = _state.value
@@ -832,26 +849,33 @@ class ShowModel(
             var accepted = 0
             var skipped = 0
             var cause: String? = null
-            for (episode in wanted) {
+            for ((index, episode) in wanted.withIndex()) {
                 try {
                     withRateLimitRetry(onWait = ::tooMany) {
                         core { startTranscript(episode.id, language = null, force = false) }
                     }
                     accepted += 1
                 } catch (error: Throwable) {
-                    val already = error is uniffi.nz_ffi.NzException.Conflict &&
-                        error.detail.contains("already_running")
-                    if (already) {
+                    val code = startCode(error)
+                    if (code == "already_running") {
                         accepted += 1
                         _state.update { setTranscript(it, episode.id, QUEUED) }
                         continue
                     }
                     skipped += 1
-                    cause = cause ?: NzErrors.text(error)
+                    cause = cause ?: startCause(error)
                     _state.update { setTranscript(it, episode.id, previous[episode.id]) }
-                    val full = error is uniffi.nz_ffi.NzException.NotReady ||
+                    val full = code == "queue_full" || error is uniffi.nz_ffi.NzException.NotReady ||
                         (error is uniffi.nz_ffi.NzException.Server && error.status.toInt() == 429)
-                    if (full) break
+                    if (full) {
+                        // Never sent: these are not « En attente » (`Show.svelte:284`).
+                        _state.update { current ->
+                            wanted.drop(index + 1).fold(current) { next, rest ->
+                                setTranscript(next, rest.id, previous[rest.id])
+                            }
+                        }
+                        break
+                    }
                 }
             }
             _state.update {
@@ -899,7 +923,7 @@ class ShowModel(
                 watchShowTranscripts()
             } catch (error: Throwable) {
                 _state.update {
-                    it.copy(message = NzErrors.text(error), version = it.version + 1)
+                    it.copy(message = startCause(error), version = it.version + 1)
                 }
             }
         }
@@ -919,71 +943,22 @@ class ShowModel(
         }
     }
 
-    /**
-     * The panel's `poll`: one `limit=1` read that only asks for the STATE of a
-     * transcription in progress. Called by the panel while it is visible.
-     */
-    suspend fun pollTranscript(episodeId: String) {
-        val page = runCatching {
-            core { transcript(episodeId, limit = 1, offset = 0, at = null, q = null) }
-        }.getOrNull() ?: return
-        _state.update { current ->
-            val card = current.cards.values.firstOrNull { it.id == episodeId }
-            if (card == null) {
-                current
-            } else {
-                val info = card.transcript?.copy(
-                    status = page.status,
-                    progress = page.progress,
-                    percent = page.percent,
-                    language = page.language,
-                ) ?: uniffi.nz_ffi.TranscriptInfoData(
-                    status = page.status,
-                    progress = page.progress,
-                    percent = page.percent,
-                    language = page.language,
-                    source = null,
-                    segmentCount = page.total,
-                    errorCode = page.errorCode,
-                    active = page.active,
-                    ready = page.status == "ready",
-                )
-                current.copy(
-                    cards = current.cards + (indexOf(current, episodeId) to card.copy(transcript = info)),
-                    version = current.version + 1,
-                )
-            }
-        }
-    }
-
-    /** Starts the panel's poll loop, once the model is watching a job. */
-    fun watchTranscript(episodeId: String) {
-        transcribeWatchJob?.cancel()
-        transcribeWatchJob = scope.launch {
-            while (scope.isActive) {
-                val card = _state.value.cards.values.firstOrNull { it.id == episodeId } ?: break
-                val status = card.transcript?.status
-                if (status == "queued" || status == "running" || status == "leased") {
-                    delay(transcriptPollMs)
-                    pollTranscript(episodeId)
-                } else {
-                    break
-                }
-            }
-        }
-    }
-
     // -- the search inside the transcripts -----------------------------------
 
     fun setSearchQuery(query: String) {
         searchJob?.cancel()
         val term = query.trim()
+        if (term.length < PodcastsModel.MIN_CHARACTERS) searchRetryJob?.cancel()
         _state.update {
+            val short = term.length < PodcastsModel.MIN_CHARACTERS
+            // The server refused and said until when: the countdown stays, nothing is « en cours ».
+            val waiting = !short && it.searchRetryLeft > 0
             it.copy(
                 searchQuery = query,
-                searchFailure = null,
-                search = if (term.length < PodcastsModel.MIN_CHARACTERS) null else it.search,
-                searchBusy = term.length >= PodcastsModel.MIN_CHARACTERS,
+                searchFailure = if (waiting) it.searchFailure else null,
+                searchRetryLeft = if (short) 0 else it.searchRetryLeft,
+                search = if (short) null else it.search,
+                searchBusy = !short && !waiting,
                 version = it.version + 1,
             )
         }
@@ -1003,19 +978,36 @@ class ShowModel(
 
     fun clearSearch() {
         searchJob?.cancel()
+        searchRetryJob?.cancel()
         _state.update {
             it.copy(
                 searchQuery = "",
                 search = null,
                 searchBusy = false,
                 searchFailure = null,
+                searchRetryLeft = 0,
                 searchFor = "",
                 version = it.version + 1,
             )
         }
     }
 
+    /** `startSearchRetry`: a `429` counts down on screen, and [runSearch] sends nothing meanwhile. */
+    private fun startSearchRetry(seconds: Int) {
+        searchRetryJob?.cancel()
+        _state.update { it.copy(searchRetryLeft = seconds, version = it.version + 1) }
+        searchRetryJob = scope.launch {
+            while (_state.value.searchRetryLeft > 0) {
+                delay(1_000)
+                _state.update {
+                    it.copy(searchRetryLeft = (it.searchRetryLeft - 1).coerceAtLeast(0), version = it.version + 1)
+                }
+            }
+        }
+    }
+
     private suspend fun runSearch(term: String) {
+        if (_state.value.searchRetryLeft > 0) return
         _state.update { it.copy(searchBusy = true, searchFailure = null, version = it.version + 1) }
         try {
             val answer = core { showSearch(_state.value.id, term, SHOW_SEARCH_LIMIT) }
@@ -1029,14 +1021,21 @@ class ShowModel(
                     version = it.version + 1,
                 )
             }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
         } catch (error: Throwable) {
             if (_state.value.searchQuery.trim() != term) return
+            val wait = (error as? uniffi.nz_ffi.NzException.NotReady)?.retryAfterS?.toInt() ?: 0
+            if (wait > 0) startSearchRetry(wait)
             _state.update {
                 it.copy(
                     search = null,
                     searchBusy = false,
                     searchFor = term,
-                    searchFailure = NzErrors.text(error),
+                    searchFailure = causeText(error),
+                    // The web's status 0: no network, or no answer in time.
+                    searchOffline = error is uniffi.nz_ffi.NzException.Offline ||
+                        error is uniffi.nz_ffi.NzException.Timeout,
                     version = it.version + 1,
                 )
             }
@@ -1334,7 +1333,7 @@ class ShowModel(
         moreJob?.cancel()
         searchJob?.cancel()
         archiveJob?.cancel()
-        transcribeWatchJob?.cancel()
+        searchRetryJob?.cancel()
         showWatchJob?.cancel()
     }
 

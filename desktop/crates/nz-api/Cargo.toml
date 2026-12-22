@@ -18,6 +18,8 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 directories = { workspace = true }
+# Gzips a published queue. Already in both lockfiles (reqwest's `gzip` answers).
+flate2 = "1"
 nz-model = { path = "../nz-model" }
 # SC3's trust-on-first-use pin is a `rustls::client::danger::ServerCertVerifier`
 # of our own (`src/cert.rs`): reqwest's builder has no verifier hook, so the

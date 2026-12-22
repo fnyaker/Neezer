@@ -141,7 +141,7 @@ impl<'a> Store<'a> {
         if stored.entries.is_empty() {
             return None;
         }
-        let transport = self.load_transport().unwrap_or_default();
+        let transport = self.load_transport();
         let index = (stored.index.min(stored.entries.len() - 1)) as i64;
         Some(Snapshot {
             queue: stored.entries,
@@ -221,8 +221,36 @@ impl<'a> Store<'a> {
         }
     }
 
-    fn load_transport(&self) -> Option<Transport> {
-        self.cache.kv().get(KEY_TRANSPORT)
+    /// The transport as this app left it, else as the SPA did (rule 7: a device
+    /// that came from the web app has its four keys and no `player.transport`).
+    fn load_transport(&self) -> Transport {
+        let kv = self.cache.kv();
+        kv.get(KEY_TRANSPORT).unwrap_or_else(|| Transport {
+            shuffle: kv.get("player.shuffle").unwrap_or_default(),
+            repeat: kv.get("player.repeat").unwrap_or(Repeat::Off),
+            volume: kv
+                .get::<f64>("player.volume")
+                .map_or(1.0, |volume| volume.clamp(0.0, 1.0)),
+            muted: kv.get("player.muted").unwrap_or_default(),
+            ..Transport::default()
+        })
+    }
+
+    /// What a start with no queue restores: the transport alone.
+    pub fn empty_session(&self) -> Snapshot {
+        let transport = self.load_transport();
+        Snapshot {
+            queue: Vec::new(),
+            index: -1,
+            position: 0.0,
+            shuffle: transport.shuffle,
+            repeat: transport.repeat,
+            autoplay: false,
+            context: None,
+            volume: transport.volume,
+            muted: transport.muted,
+            orig: None,
+        }
     }
 }
 

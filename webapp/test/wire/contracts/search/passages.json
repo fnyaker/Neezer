@@ -1,0 +1,33 @@
+{
+  "action": "search/passages",
+  "web": "webapp/src/routes/Search.svelte:512 runTranscriptSearch → api.searchTranscripts",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/transcripts/search",
+      "q": {
+        "limit": [
+          "20"
+        ],
+        "q": [
+          "mémoire"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

@@ -905,11 +905,7 @@
       const res = await api.genreShareImport(shareFile, { head: shareHead, tags: shareTags });
       if (res.head) {
         toasts.push("Modèle importé — il est appliqué à toute la bibliothèque");
-        relabel = null;
-        try {
-          relabel = (await api.genreRelabel()) || null;
-          watchRelabel();
-        } catch {}
+        watchRelabel();
       }
       shareJob = shareTags ? res.job : null;
       cancelShare();
@@ -1123,7 +1119,7 @@
     </nav>
 
     {#if tab === "tree"}
-      <GenreTree />
+      <GenreTree on:change={refresh} />
     {/if}
 
     {#if tab === "tag"}

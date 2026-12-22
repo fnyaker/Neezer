@@ -34,6 +34,13 @@ const answered = (page, method, path) =>
     { timeout: 20000 },
   );
 
+/** The album of the first favourite: one the library holds. */
+const anAlbum = (page) =>
+  page.evaluate(async () => {
+    const r = await fetch("/api/me/favorites", { headers: { "X-NS": "1" } });
+    return (await r.json()).tracks[0].album.deezer_id;
+  });
+
 /** Two short real audio files the server can import: 2 s of pink noise
  *  each, as FLAC. */
 function audioFiles() {
@@ -144,13 +151,13 @@ export const actions = [
     name: "download-playlist",
     web: "webapp/src/routes/Playlist.svelte:613 downloadAll → actions.js#downloadTracks → offline.js#downloadOnce",
     server: ["--audio-all"],
-    // The covers: the page's own, and the one each download keeps
-    // (offline.js#cacheCover) — the native downloader keeps none (A35, still
-    // MISSING). The gains: ONE `POST /gains` per 100 titles of the set
-    // (actions.js#downloadTracks); the native app has no gain store to keep
-    // them in (A36, still MISSING — the player inventory's), so the phone
-    // sends none.
-    ignore: ["/api/cover/", "/api/gains"],
+    // The web awaits the loudness before the first title; the phone asks both
+    // at once, so a slow answer never holds the audio back.
+    unordered: true,
+    // Each picture of the set is kept once (offline.js#cacheCover), but when is
+    // each app's own: the web fetches it after each title and shares what the
+    // page painted; `a_download_keeps_its_sleeve_and_its_loudness` counts ours.
+    ignore: ["/api/cover/"],
     async setup({ page, base, ids }) {
       await page.goto(base + "/app/#/playlist/" + ids.small);
       await page.getByRole("heading", { level: 1, name: /^Playlist / }).waitFor();
@@ -159,6 +166,64 @@ export const actions = [
     async run({ page }) {
       await page.getByRole("button", { name: "Télécharger la playlist" }).click();
       await page.getByText(/téléchargé\(s\)$/).waitFor({ timeout: 60000 });
+    },
+  },
+  {
+    // [A23] An album page's « Télécharger »: the page's own titles, no read.
+    name: "download-album",
+    web: "webapp/src/routes/Album.svelte:44 downloadAll → actions.js#downloadTracks",
+    server: ["--audio-all"],
+    // The web awaits the loudness before the first title; the phone asks both
+    // at once, so a slow answer never holds the audio back.
+    unordered: true,
+    ignore: ["/api/cover/"],
+    async setup({ page, base }) {
+      await page.goto(base + "/app/#/album/" + (await anAlbum(page)));
+      await page.getByRole("button", { name: "Télécharger l'album" }).waitFor();
+      await page.waitForLoadState("networkidle");
+    },
+    async run({ page }) {
+      await page.getByRole("button", { name: "Télécharger l'album" }).click();
+      await page.getByText(/téléchargé\(s\)$/).waitFor({ timeout: 60000 });
+    },
+  },
+  {
+    // [A25] A playlist card's menu « Télécharger »: ONE read of the list, then
+    // its titles.
+    name: "download-card",
+    web: "webapp/src/lib/trackmenu.js:329 → actions.js#downloadEntity",
+    server: ["--audio-all"],
+    // The web awaits the loudness before the first title; the phone asks both
+    // at once, so a slow answer never holds the audio back.
+    unordered: true,
+    ignore: ["/api/cover/"],
+    async setup({ page, base }) {
+      await onPlaylists(page, base);
+      await page.waitForLoadState("networkidle");
+    },
+    async run({ page }) {
+      await page
+        .getByRole("tabpanel", { name: "Playlists" })
+        .getByRole("button", { name: /^Playlist 1 / })
+        .click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Télécharger", exact: true }).click();
+      await page.getByText(/téléchargé\(s\)$/).waitFor({ timeout: 60000 });
+    },
+  },
+  {
+    // [A3] « Télécharger la liste » of the favourites: `POST /download`, by lots.
+    name: "archive-favorites",
+    web: "webapp/src/routes/Library.svelte archiveFavorites → actions.js#archiveTracks",
+    ignore: ["/api/cover/"],
+    async setup({ page, base }) {
+      await page.goto(base + "/app/#/library/favorites");
+      await page.getByRole("button", { name: "Télécharger la liste" }).waitFor();
+      await page.waitForLoadState("networkidle");
+    },
+    async run({ page }) {
+      const sent = answered(page, "POST", "/api/download");
+      await page.getByRole("button", { name: "Télécharger la liste" }).click();
+      await sent;
     },
   },
   {

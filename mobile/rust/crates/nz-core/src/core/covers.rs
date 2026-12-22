@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use nz_api::Lane;
+use nz_api::{Api, Lane};
 
 use super::{Core, CoreError, TAG_COVER, Url};
 
@@ -29,6 +29,14 @@ use super::{Core, CoreError, TAG_COVER, Url};
 /// `nz-cache`'s own default; named here because the phone evicts inline (there
 /// is no `Bulk` worker yet to do it).
 pub const COVER_CAP_BYTES: i64 = nz_cache::covers::DEFAULT_CAP_BYTES;
+
+/// How many sleeves may be on the link at once. They travel on the `User` lane
+/// (they are on screen), which holds six requests in all: a grid of thirty used
+/// to take the six, and the title tapped meanwhile queued behind whole pictures
+/// (rule 1). Two slots are now never theirs — the web keeps the same distance
+/// with `lib/coverqueue.js` and the browser's own image priority. First asked,
+/// first served; a sleeve scrolled away leaves the queue with its future.
+pub(super) const COVERS_IN_FLIGHT: usize = 4;
 
 /// The provider's CDN. The SPA's `CarCovers` allow-list, unchanged: the
 /// configured origin or these hosts over HTTPS, nothing else.
@@ -89,29 +97,23 @@ impl Core {
                 detail: "Pochette sans adresse".to_owned(),
             });
         }
-        // The server names its own sleeves by a ROOT-RELATIVE path
-        // (`/api/cover/<album>`, the SPA's convention, in every payload a screen
-        // draws). It is the configured origin's by definition, so it is made
-        // absolute against that origin — which also keys the disk cache per
-        // server. Measured on v1.6.6 against perf_api: every home card handed
-        // `/api/cover/…` here, the allow-list refused it as "not an origin",
-        // and no cover was ever requested. `//host/…` is protocol-relative,
-        // another host, and stays refused below.
-        let absolute;
-        let url = if url.starts_with('/') && !url.starts_with("//") {
-            let origin = self.origin().ok_or_else(refused)?;
-            absolute = format!("{}{url}", origin.as_str());
-            absolute.as_str()
-        } else {
-            url
-        };
+        let url = self.absolute_cover(url)?;
+        let url = url.as_str();
         // A hit costs no request at all, which is what a scrolling list needs.
         if let Some(path) = self.cache().covers().get(url) {
             tracing::trace!(size_px, path = %path.display(), "cover hit");
             return Ok(path.display().to_string());
         }
 
-        let bytes = match self.cover_route(url)? {
+        let route = self.cover_route(url)?;
+        // Never closed, so never refused; held until the bytes are on the disk.
+        let _turn = self.cover_turns.acquire().await.ok();
+        // The same sleeve may have landed while this one waited its turn (an
+        // album's rows all ask for one picture).
+        if let Some(path) = self.cache().covers().get(url) {
+            return Ok(path.display().to_string());
+        }
+        let bytes = match route {
             CoverRoute::Api(path) => {
                 // Our own server: the session cookie goes with it, on the lane
                 // the visible item asked for.
@@ -131,6 +133,52 @@ impl Core {
             "cover stored"
         );
         Ok(path.display().to_string())
+    }
+
+    /// The server names its own sleeves by a ROOT-RELATIVE path
+    /// (`/api/cover/<album>`, the SPA's convention, in every payload a screen
+    /// draws). It is the configured origin's by definition, so it is made
+    /// absolute against that origin — which also keys the disk cache per
+    /// server. Measured on v1.6.6 against perf_api: every home card handed
+    /// `/api/cover/…` here, the allow-list refused it as "not an origin",
+    /// and no cover was ever requested. `//host/…` is protocol-relative,
+    /// another host, and stays refused below.
+    fn absolute_cover(&self, url: &str) -> Result<String, CoreError> {
+        if url.starts_with('/') && !url.starts_with("//") {
+            let origin = self.origin().ok_or_else(refused)?;
+            return Ok(format!("{}{url}", origin.as_str()));
+        }
+        Ok(url.to_owned())
+    }
+
+    /// A download's own copy of its sleeve (`offline.js#cacheCover`), pinned: no
+    /// LRU and no short disk takes it. The very address the row draws, so what a
+    /// screen already fetched costs 0 requests; else one, on `Lane::Bulk` — a
+    /// download is nobody's picture on screen.
+    pub(crate) async fn keep_cover(&self, api: &Api, url: &str) -> Result<(), CoreError> {
+        let url = self.absolute_cover(url.trim())?;
+        let covers = self.cache().covers();
+        if covers.file(&url).is_some() {
+            return Ok(covers.pin(&url)?);
+        }
+        let bytes = match self.cover_route(&url)? {
+            CoverRoute::Api(path) => api.bytes(Lane::Bulk, &path).await?,
+            CoverRoute::External => api.bytes_url(Lane::Bulk, &url).await?,
+        };
+        if bytes.is_empty() {
+            return Err(CoreError::Internal {
+                detail: "pochette vide".to_owned(),
+            });
+        }
+        self.meter().record(TAG_COVER, bytes.len() as u64, 0);
+        covers.put_pinned(&url, &bytes)?;
+        Ok(())
+    }
+
+    /// No download uses this sleeve any more: the LRU's again.
+    pub(crate) fn release_cover(&self, url: &str) -> Result<(), CoreError> {
+        let url = self.absolute_cover(url.trim())?;
+        Ok(self.cache().covers().unpin(&url)?)
     }
 
     /// Where a cover URL may be asked for, or the French cause why not.
@@ -222,9 +270,8 @@ impl Core {
     /// Keeps the cover directory inside its cap. Called after a store, so the
     /// list a person scrolls never pushes the disk past 300 MB.
     fn evict_covers(&self) -> Result<(), CoreError> {
-        let covers = self.cache().covers();
-        if covers.total_bytes()? > COVER_CAP_BYTES {
-            let removed = covers.evict_to(COVER_CAP_BYTES)?;
+        let removed = self.cache().covers().evict_to(COVER_CAP_BYTES)?;
+        if removed > 0 {
             tracing::debug!(removed, "covers evicted");
         }
         Ok(())
@@ -493,6 +540,75 @@ mod tests {
             assert_eq!(bytes.len(), sent_bytes, "{url}");
         }
         drop(silent);
+    }
+
+    /// A grid of sleeves never takes the whole `User` lane: with twelve asked and
+    /// not one answered, the title the person taps is still answered at once.
+    /// Before, the six slots all held a picture and the tap waited for one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_grid_of_sleeves_leaves_room_for_the_tapped_title() {
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::Duration;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let (holding, open) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (held, release) = (Arc::clone(&holding), Arc::clone(&open));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (held, release) = (Arc::clone(&held), Arc::clone(&release));
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut request = [0u8; 4096];
+                    let read = stream.read(&mut request).unwrap_or(0);
+                    if request[..read].starts_with(b"GET /api/cover/") {
+                        held.fetch_add(1, Ordering::SeqCst);
+                        while !release.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 17\r\n\r\n{\"version\":\"9.9\"}",
+                    );
+                });
+            }
+        });
+        let dir = TempDir::new("covers-grid");
+        let core = Arc::new(dir.core("test"));
+        core.set_server(&base).await.expect("server");
+
+        let grid: Vec<_> = (0..12)
+            .map(|n| {
+                let core = Arc::clone(&core);
+                tokio::spawn(async move { core.cover_path(&format!("/api/cover/{n}"), 128).await })
+            })
+            .collect();
+        // An event, bounded: the first pictures are on the link.
+        for _ in 0..2_000 {
+            if holding.load(Ordering::SeqCst) >= COVERS_IN_FLIGHT {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let api = core.api().expect("a client");
+        let tapped = tokio::time::timeout(
+            Duration::from_secs(5),
+            api.bytes(Lane::User, "/album/tapped"),
+        )
+        .await;
+        let on_the_link = holding.load(Ordering::SeqCst);
+        open.store(true, Ordering::SeqCst);
+        tapped
+            .expect("the tap waited behind the pictures")
+            .expect("an answer");
+        assert_eq!(on_the_link, COVERS_IN_FLIGHT);
+        for cover in grid {
+            cover.await.expect("the task").expect("every sleeve lands");
+        }
     }
 
     fn again_path(dir: &TempDir, url: &str) -> Option<String> {

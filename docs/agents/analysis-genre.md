@@ -718,6 +718,17 @@ Teachers* (2023); the Essentia discogs-effnet docs; Weng, *Learning with not Eno
 Genre Classification: A Semi-supervised Approach*; *A Hierarchical Approach To Automatic Musical
 Genre Classification*; *Transfer learning for music classification and regression tasks*.
 
+## The phone's side of a verdict
+
+- **A provisional verdict is never the last word.** The published tempo answers with no genre; kept as the title's verdict, it
+  hid the measured genre for good on that device. It is polled like a `pending` title (six questions in 72 s, then left alone
+  ten and five minutes), so the genre lands on the title that plays (`nowplaying/mod.rs`, `the_genre_follows_a_published_tempo`).
+- **A kept verdict names the generation that decided it** (`gen`). For a title in hand the phone asks the generation alone
+  (`POST /analyses {ids: []}`, at most every 30 s, at a change of title) and the title itself only when it moved: a tag set on
+  another device shows at the next play, with the requests the page makes.
+- **Only what the player prints is asked for.** The phone shows genre · BPM for the playing title: it does not prime the queue's
+  verdicts, and it sends no live summary (no rhythm analyser runs under native playback).
+
 ## What remains
 
 1. Compare the real extractor's vector, browser vs server, on a few real tracks (above).

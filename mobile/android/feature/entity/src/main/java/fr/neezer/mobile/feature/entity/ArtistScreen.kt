@@ -201,10 +201,10 @@ fun ArtistScreen(
 
         val rowOffset = if (state.tab == ArtistTab.Overview) 0 else 2
         if (state.tab == ArtistTab.Tracks) {
-            tracksWindow?.let { ReportWindow(listState, it, rowOffset) }
+            tracksWindow?.let { ShowWindow(listState, it, rowOffset) }
         }
         if (state.tab == ArtistTab.Credits) {
-            creditsWindow?.let { ReportWindow(listState, it, rowOffset) }
+            creditsWindow?.let { ShowWindow(listState, it, rowOffset) }
         }
 
         LazyColumn(

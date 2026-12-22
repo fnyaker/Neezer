@@ -1741,6 +1741,74 @@ async fn closing_the_endpoint_joins_the_only_task() {
     .await;
 }
 
+/// The port is free as soon as `close` returns, whoever still holds the endpoint or
+/// a connection: quinn kept the socket until the last handle went, so a node
+/// switched off still held a port of the network, and one switched back on fell back
+/// to an ephemeral port the firewall line does not name.
+#[tokio::test]
+async fn a_closed_endpoint_frees_its_port_whoever_holds_a_handle() {
+    bounded(
+        "a_closed_endpoint_frees_its_port_whoever_holds_a_handle",
+        async {
+            let subject = subject_of(0xb4);
+            let a = device("free-a", subject, (now() - 60, now() + 86_400));
+            let b = device("free-b", subject, (now() - 60, now() + 86_400));
+            let endpoint_a = node(Arc::clone(&a), trust(subject, None, None), "A");
+            let endpoint_b = node(Arc::clone(&b), trust(subject, None, None), "B");
+            let (client, accepted) = tokio::join!(
+                endpoint_a.connect(address(&endpoint_b)),
+                endpoint_b.accept()
+            );
+            let client = client.expect("authentifié");
+            let accepted = accepted.expect("accepté").expect("authentifié");
+
+            let port = endpoint_a.port();
+            endpoint_a.close().await;
+            let again = Endpoint::bind(
+                &tokio::runtime::Handle::current(),
+                port,
+                Arc::clone(&a),
+                trust(subject, None, None),
+                hello("A"),
+            )
+            .expect("un endpoint");
+            assert_eq!((again.port(), again.port_fallback()), (port, false));
+            again.close().await;
+            endpoint_b.close().await;
+            drop((client, accepted, endpoint_a));
+        },
+    )
+    .await;
+}
+
+/// A peer opens no one-way stream, whichever side dialled: the protocol has none, and
+/// the limit used to hold on the accepting side only.
+#[tokio::test]
+async fn neither_side_grants_a_one_way_stream() {
+    bounded("neither_side_grants_a_one_way_stream", async {
+        let subject = subject_of(0xb5);
+        let a = device("uni-a", subject, (now() - 60, now() + 86_400));
+        let b = device("uni-b", subject, (now() - 60, now() + 86_400));
+        let endpoint_a = node(Arc::clone(&a), trust(subject, None, None), "A");
+        let endpoint_b = node(Arc::clone(&b), trust(subject, None, None), "B");
+        let (client, accepted) = tokio::join!(
+            endpoint_a.connect(address(&endpoint_b)),
+            endpoint_b.accept()
+        );
+        let client = client.expect("authentifié");
+        let accepted = accepted.expect("accepté").expect("authentifié");
+        for conn in [&client, &accepted] {
+            // The limits crossed in the handshake: a granted stream opens at once.
+            let opened =
+                tokio::time::timeout(Duration::from_millis(200), conn.connection().open_uni());
+            assert!(opened.await.is_err(), "un flux à sens unique est accordé");
+        }
+        endpoint_a.close().await;
+        endpoint_b.close().await;
+    })
+    .await;
+}
+
 /// A preferred port that is taken makes the node bind an ephemeral one, and it says
 /// so: a screen that copied a firewall line for a port nobody listens on would be
 /// the bug this flag prevents.

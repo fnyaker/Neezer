@@ -585,26 +585,56 @@ test("the Rust reading and scene cost less than the JavaScript they replaced", a
   // every picture (the most expensive line of the old draw without a GPU
   // timer), and no closure or view allocated per picture. Held to "clearly
   // cheaper" on a second of use (94 frames and 60 pictures), not to a ratio
-  // per call, so a busy machine cannot fail it.
+  // per call.
+  //
+  // Judged on a LOADED machine too: the two run turn about, a second of use
+  // each. A turn is under a millisecond, shorter than what a scheduler lends,
+  // so most turns are not interrupted and the median pair is one of them. Three
+  // long runs one after the other compared one moment of the machine with
+  // another. (Not the CPU time: the kernel counts it in ticks of 4 ms.)
+  // Measured, quiet or with twelve busy processes on four cores: the reading
+  // 0.37 to 0.44 of the JavaScript, a second of use 0.57 to 0.60.
   const { frames, hop } = analyse("frenchcore-200", 60);
-  const best = (fn) => Math.min(fn(), fn(), fn());
-  const reading = (make) => () => {
-    const m = make();
-    for (let i = 0; i < 2000; i++) m.update(frames[i % frames.length], hop);
+  const cost = (turn) => {
     const t0 = process.hrtime.bigint();
-    for (let i = 0; i < 20000; i++) m.update(frames[i % frames.length], hop);
-    const us = Number(process.hrtime.bigint() - t0) / 1000 / 20000;
-    m.dispose?.();
-    return us;
+    turn();
+    return Number(process.hrtime.bigint() - t0) / 1000;
   };
-  const jsReading = best(reading(refMusical));
-  const rustReading = best(reading(createMusical));
+  const median = (list) => list.sort((x, y) => x - y)[list.length >> 1];
+  /** Medians over `turns` interleaved turns: [JavaScript µs, Rust µs, Rust / JavaScript]. */
+  const compare = (js, rust, turns) => {
+    for (let k = 0; k < turns / 2; k++) js(), rust(); // V8 has compiled both
+    const j = [];
+    const r = [];
+    const ratio = [];
+    for (let k = 0; k < turns; k++) {
+      // Who goes first alternates: the second finds the caches warm.
+      let cj;
+      let cr;
+      if (k & 1) (cr = cost(rust)), (cj = cost(js));
+      else (cj = cost(js)), (cr = cost(rust));
+      j.push(cj), r.push(cr), ratio.push(cr / cj);
+    }
+    return [median(j), median(r), median(ratio)];
+  };
+
+  const READS = 1000;
+  const reader = (m) => {
+    let i = 0;
+    return () => {
+      for (let n = 0; n < READS; n++) m.update(frames[i++ % frames.length], hop);
+    };
+  };
+  const musical = [refMusical(), createMusical()];
+  const [jsReading, rustReading, reading] = compare(...musical.map(reader), 200);
+  for (const m of musical) m.dispose?.();
 
   const quiet = () => ({
     lost: false, gpuMs: 0, program: () => ({ ready: true }), worldTarget: () => ({ dispose() {} }),
     dataTexture: () => ({ upload() {}, dispose() {} }), setSize() {}, setCover() {}, clear() {},
     beginFrame: () => true, drawWorld() {}, present() {},
   });
+  /** A scene, and a turn of it: one second of use (its frames, its pictures). */
   async function scene(factory) {
     let simT = 0;
     const preset = tierPreset("high");
@@ -615,47 +645,34 @@ test("the Rust reading and scene cost less than the JavaScript they replaced", a
     s.attach(quiet());
     s.resize(1600, 900, preset, geom.out, 1);
     s.update(frames[0], hop);
+    pal.update(frames[0], hop); // once: its cost is the same JavaScript in both
     await loadWorld("forge");
     await new Promise((r) => setImmediate(r));
-    let up = 0n;
-    let dr = 0n;
-    let nu = 0;
-    let nd = 0;
     let nextDraw = hop / 2;
-    for (let pass = 0; pass < 3; pass++)
-      for (let i = 1; i < frames.length; i++) {
-        const tu = (pass * frames.length + i) * hop;
+    let i = 1;
+    const turn = () => {
+      for (const end = simT + 1; simT < end; i++) {
+        const tu = i * hop;
         while (nextDraw < tu) {
           simT = nextDraw;
-          const t0 = process.hrtime.bigint();
           s.draw(null, 1600, 900, pal.out, geom.out);
-          if (pass) (dr += process.hrtime.bigint() - t0), nd++;
           nextDraw += 1 / 60;
         }
         simT = tu;
-        pal.update(frames[i], hop);
-        const t0 = process.hrtime.bigint();
-        s.update(frames[i], hop);
-        if (pass) (up += process.hrtime.bigint() - t0), nu++;
+        s.update(frames[i % frames.length], hop);
       }
-    s.dispose();
-    return { update: Number(up) / 1000 / nu, draw: Number(dr) / 1000 / nd };
+    };
+    return { turn, dispose: () => s.dispose() };
   }
-  const runs = { js: [], rust: [] };
-  for (let k = 0; k < 3; k++) {
-    runs.js.push(await scene(refGLScene));
-    runs.rust.push(await scene(createGLScene));
-  }
-  const least = (list, key) => Math.min(...list.map((r) => r[key]));
-  const js = { update: least(runs.js, "update"), draw: least(runs.js, "draw") };
-  const rust = { update: least(runs.rust, "update"), draw: least(runs.rust, "draw") };
-  const perSecond = (c) => 94 * c.update + 60 * c.draw;
+  const scenes = [await scene(refGLScene), await scene(createGLScene)];
+  const [jsScene, rustScene, second] = compare(...scenes.map((s) => s.turn), 200);
+  for (const s of scenes) s.dispose();
   console.log(
-    `# reading ${jsReading.toFixed(2)} -> ${rustReading.toFixed(2)} us; scene per frame ${js.update.toFixed(2)} -> ${rust.update.toFixed(2)} us, ` +
-      `per picture ${js.draw.toFixed(2)} -> ${rust.draw.toFixed(2)} us; a second of use ${perSecond(js).toFixed(0)} -> ${perSecond(rust).toFixed(0)} us`
+    `# reading ${(jsReading / READS).toFixed(2)} -> ${(rustReading / READS).toFixed(2)} us (${reading.toFixed(2)}x); ` +
+      `a second of use ${jsScene.toFixed(0)} -> ${rustScene.toFixed(0)} us (${second.toFixed(2)}x)`
   );
-  assert.ok(rustReading < jsReading * 0.85, `the reading: Rust ${rustReading.toFixed(2)} us against ${jsReading.toFixed(2)} us`);
-  assert.ok(perSecond(rust) < perSecond(js) * 0.85, `the scene: ${perSecond(rust).toFixed(0)} us a second against ${perSecond(js).toFixed(0)}`);
+  assert.ok(reading < 0.7, `the reading: Rust costs ${reading.toFixed(2)} of the JavaScript`);
+  assert.ok(second < 0.75, `the scene: Rust costs ${second.toFixed(2)} of the JavaScript`);
 });
 
 test("the rig's crossover: the subs pump on the kick, the horns on the offbeat hat", async () => {

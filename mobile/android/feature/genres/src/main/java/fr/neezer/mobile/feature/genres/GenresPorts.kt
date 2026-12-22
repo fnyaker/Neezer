@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.genres
 
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.designsystem.NzPageSource
 import uniffi.nz_ffi.GenreBulkApplied
 import uniffi.nz_ffi.GenreBulkPreview
 import uniffi.nz_ffi.GenreCandidates
@@ -22,36 +23,22 @@ import uniffi.nz_ffi.GenreStudio
 import uniffi.nz_ffi.GenreTrackSheet
 import uniffi.nz_ffi.GenreTraining
 import uniffi.nz_ffi.GenreTree
-import uniffi.nz_ffi.ListHandle
-import uniffi.nz_ffi.TrackRow
+import uniffi.nz_ffi.GenreTreeRow
+import uniffi.nz_ffi.GenreTreeRows
 
 /**
- * Les lignes d'un arbre, telles que l'écran les fenêtre (règle 4).
- *
- * Le vrai chemin est un `ListHandle` : 1 000 nœuds restent dans Rust et l'écran
- * demande la page qu'il va peindre. Un faux n'a pas de handle (la JVM d'un test
- * n'a pas de `.so`) et fenêtre sa propre source : c'est ce qui rend la mesure de
- * l'acceptation (« 1 000 nœuds à p95 ≤ 16,7 ms ») exécutable sur la JVM.
+ * Les lignes d'un arbre, telles que l'écran les fenêtre (règle 4) : 1 000 nœuds
+ * restent dans Rust et l'écran demande la page qu'il va peindre. Un test en
+ * fournit une source à lui (la JVM n'a pas de `.so`).
  */
-interface TreeRows {
-    /** Le vrai handle, ou `null` pour un faux. */
-    val handle: ListHandle?
+typealias TreeRows = NzPageSource<GenreTreeRow>
 
-    fun len(): Int
-
-    fun window(start: Int, count: Int): List<TrackRow>
-
-    fun version(): ULong
-}
-
-/** Le vrai handle de l'arbre, inchangé : les lignes ne traversent pas en entier. */
-class HandleTreeRows(override val handle: ListHandle) : TreeRows {
+/** Le handle du noyau, appelé par son nom (`ListHandle.asRowSource` dit pourquoi). */
+class HandleTreeRows(private val handle: GenreTreeRows) : TreeRows {
     override fun len(): Int = handle.len().toInt()
 
-    override fun window(start: Int, count: Int): List<TrackRow> =
+    override fun window(start: Int, count: Int): List<GenreTreeRow> =
         handle.window(start.coerceAtLeast(0).toUInt(), count.coerceAtLeast(0).toUInt())
-
-    override fun version(): ULong = handle.version()
 }
 
 /**
@@ -104,12 +91,16 @@ interface GenresService {
     fun treeList(expanded: List<String>, query: String): TreeRows
     suspend fun treeAdd(child: String, parent: String, weight: Double): GenreTree
     suspend fun treeCut(child: String, parent: String): GenreTree
-    suspend fun treeMove(
-        child: String,
-        parent: String,
-        oldParent: String?,
-        weight: Double,
-    ): GenreTree
+    suspend fun treeWeight(child: String, parent: String, weight: Double): GenreTree
+
+    /** Out of [from], under [parent]; `parent == null` makes the genre a root. */
+    suspend fun treeMove(child: String, parent: String?, from: String?): GenreTree
+    suspend fun treeCreate(name: String, parent: String?): GenreTree
+    suspend fun treeRename(genre: String, name: String): GenreTree
+    suspend fun treeRemove(genre: String): GenreTree
+
+    /** The genres [child] may go under, 40 at most (`GenreTree.svelte#choices`): no request. */
+    fun treeParents(child: String?, query: String): List<String>
     suspend fun treeUndo(): GenreTree
     suspend fun treeReset(): GenreTree
 
@@ -163,6 +154,9 @@ interface GenresService {
 
     /** Règle 1 : les deux travaux se garent pendant qu'un titre démarre. */
     fun setYielding(yielding: Boolean)
+
+    /** Music plays: the measure pass waits between two titles (`runner.js#paused`). */
+    fun setListening(listening: Boolean)
 }
 
 /** La seule implémentation réelle : les méthodes de ce lot dans `nz-ffi`. */
@@ -217,12 +211,22 @@ class NzGenresService(private val screens: uniffi.nz_ffi.Screens) : GenresServic
     override suspend fun treeCut(child: String, parent: String): GenreTree =
         screens.genreTreeCut(child, parent)
 
-    override suspend fun treeMove(
-        child: String,
-        parent: String,
-        oldParent: String?,
-        weight: Double,
-    ): GenreTree = screens.genreTreeMove(child, parent, oldParent, weight)
+    override suspend fun treeWeight(child: String, parent: String, weight: Double): GenreTree =
+        screens.genreTreeWeight(child, parent, weight)
+
+    override suspend fun treeMove(child: String, parent: String?, from: String?): GenreTree =
+        screens.genreTreeMove(child, parent, from)
+
+    override suspend fun treeCreate(name: String, parent: String?): GenreTree =
+        screens.genreTreeCreate(name, parent)
+
+    override suspend fun treeRename(genre: String, name: String): GenreTree =
+        screens.genreTreeRename(genre, name)
+
+    override suspend fun treeRemove(genre: String): GenreTree = screens.genreTreeRemove(genre)
+
+    override fun treeParents(child: String?, query: String): List<String> =
+        screens.genreTreeParents(child, query)
 
     override suspend fun treeUndo(): GenreTree = screens.genreTreeUndo()
 
@@ -304,6 +308,8 @@ class NzGenresService(private val screens: uniffi.nz_ffi.Screens) : GenresServic
     }
 
     override fun setYielding(yielding: Boolean) = screens.genreSetYielding(yielding)
+
+    override fun setListening(listening: Boolean) = screens.genreSetListening(listening)
 }
 
 /**

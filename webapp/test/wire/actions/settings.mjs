@@ -146,6 +146,38 @@ export const actions = [
     },
   },
   {
+    // [22] An import that ended with something new (`announce`): the hearts at
+    // once, the playlists 600 ms later. No Deezer on the bench, so only the
+    // account's LISTING is answered here ("running", then "3 titles added");
+    // what the contract holds is what the SPA then really asks the server.
+    name: "accounts-import-landed",
+    web: "webapp/src/components/MyAccounts.svelte:98 announce → invalidatePlaylists, loadFavorites(true)",
+    server: account,
+    // An intercepted page has no HTTP cache: its revalidation header is lost.
+    loose: ["If-None-Match"],
+    async setup(ctx) {
+      await openSettings(ctx);
+      let reads = 0;
+      await ctx.page.route("**/api/me/accounts", async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        const row = body.accounts[0];
+        reads += 1;
+        row.running = reads < 3 ? { phase: "connect" } : null;
+        row.last = { at: "2026-11-17T10:00:00", added: { tracks: 3 }, kept: {} };
+        await route.fulfill({ response, json: body });
+      });
+    },
+    ignore: ["/api/me/accounts", "/api/sources", "/api/access", "/api/settings", "/api/deezer/status", "/api/cover/"],
+    async run(ctx) {
+      const hearts = answered(ctx.page, "GET", "/api/me/favorite-ids");
+      const lists = answered(ctx.page, "GET", "/api/me/playlists");
+      await category(ctx.page, "Sources").click();
+      await hearts;
+      await lists;
+    },
+  },
+  {
     // [24] « Délier », then « Délier ? » (the two-tap confirm): DELETE, no
     // body, then `load()` = ONE `GET /me/accounts`.
     name: "accounts-unlink",

@@ -256,3 +256,34 @@ async fn explorer_opened_sends_what_the_web_sends() {
     bench.assert_wire(mark, "search/explorer-open");
     done(core, dir);
 }
+
+/// [S12] Explorer opened by a MEMBER: `SearchModel.start` asks once whether a
+/// transcript is ready; opened again it does not (the JVM test holds that half:
+/// `aMemberAsksForTheTranscriptsStatusOncePerSession`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_asks_the_transcripts_status_like_the_web() {
+    let bench = Bench::start(&["--podcasts", "--plain-bench"]);
+    let (core, dir) = booted(&bench).await;
+    let mark = bench.wire_mark();
+    let status = core.transcribe_status().await.expect("the status");
+    assert_eq!(status.ready, 1, "the seed's one ready transcript");
+    bench.assert_wire(mark, "search/member-explorer-twice");
+    done(core, dir);
+}
+
+/// [S10] The « Podcasts » chip, then a word: ONE
+/// `GET /transcripts/search?q=&limit=20`, no catalogue search.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_passages_send_what_the_web_sends() {
+    let bench = Bench::start(&["--podcasts", "--plain-bench"]);
+    let (core, dir) = booted(&bench).await;
+    let mark = bench.wire_mark();
+    let _ = core.cached_search("mémoire", Scope::Podcasts, true);
+    let answer = core
+        .search("mémoire", Scope::Podcasts, true)
+        .await
+        .expect("the passages");
+    assert!(!answer.transcripts.is_empty(), "the seed says « mémoire »");
+    bench.assert_wire(mark, "search/passages");
+    done(core, dir);
+}

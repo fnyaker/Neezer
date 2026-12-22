@@ -204,6 +204,22 @@ fn serve(
         );
         return;
     }
+    if path == "/api/gains" {
+        *hits
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry("gains".to_owned())
+            .or_default() += 1;
+        let body = r#"{"gains":{"101":-7.5,"102":null}}"#;
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        return;
+    }
     // Every stream request is counted, a refused one too: « Réessayer » is
     // proven by the requests it makes (and the ones it must not make).
     *hits
@@ -1306,5 +1322,121 @@ async fn a_failing_listener_never_stops_the_progress() {
         "the progress kept reaching the other listener: {} value(s)",
         counts.0.load(std::sync::atomic::Ordering::Relaxed)
     );
+    offline.shutdown();
+}
+
+/// [A35, A36, A37] A download keeps its sleeve and its loudness: ONE request per
+/// picture and one for the set, none at the next launch; neither the covers'
+/// LRU nor a system that empties the cache directory takes the sleeve. Taken
+/// back, the sleeve is the LRU's again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_keeps_its_sleeve_and_its_loudness() {
+    let scratch = Scratch::new("keep");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["101", "102", "8"], 4 * 1024),
+        playlist_json("42", "Nuit", &["101", "102"]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    offline
+        .add_set("playlist", "42", "", "", "")
+        .await
+        .expect("queued");
+    let sleeve = format!("{}/api/cover/8", server.base);
+    let kept = |core: &Core| core.cache().covers().file(&sleeve);
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            offline
+                .progress("playlist", "42")
+                .is_some_and(|set| set.complete())
+                && kept(&core).is_some()
+                && core.kept_gain("101").is_some()
+        })
+        .await,
+        "set {:?}, sleeve {:?}, gain {:?}",
+        offline.progress("playlist", "42"),
+        kept(&core),
+        core.kept_gain("101")
+    );
+    assert_eq!(core.kept_gain("101"), Some(-7.5));
+    assert_eq!(core.kept_gain("102"), None, "a null invents nothing");
+    core.cache().covers().evict_to(0).expect("a full LRU");
+    std::fs::remove_dir_all(core.cache().covers_dir()).expect("the system's clean-up");
+    std::fs::create_dir_all(core.cache().covers_dir()).expect("the directory");
+    assert!(kept(&core).is_some(), "the download's sleeve stays");
+
+    // The next launch reads them off the disk.
+    offline.shutdown();
+    core.set_kept_gains(HashMap::new());
+    let offline = Offline::start(Arc::clone(&core));
+    assert_eq!(core.kept_gain("101"), Some(-7.5), "from the first frame");
+    offline.start_session().await;
+    offline.inner.keep_bell.ring();
+    assert!(
+        wait_until(Duration::from_secs(30), || offline.is_downloaded("101")).await,
+        "the store is read"
+    );
+    offline.remove_set("playlist", "42").await.expect("back");
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            let _ = core.cache().covers().evict_to(0);
+            kept(&core).is_none()
+        })
+        .await,
+        "a sleeve no download uses goes back to the LRU"
+    );
+    assert_eq!(server.hits("8"), 1, "one request per picture, ever");
+    assert_eq!(server.hits("gains"), 1, "one per hundred titles, ever");
+    offline.shutdown();
+    assert!(
+        keep::load_gains(core.cache(), ["playlist:42".to_owned()].iter()).is_empty(),
+        "nothing of the set is left"
+    );
+}
+
+/// Rule 7: the downloads of an older build (their files, their labels, no
+/// sleeve and no loudness of their own) are all still there, and get both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_downloads_of_an_older_build_stay_and_get_their_sleeves() {
+    let scratch = Scratch::new("keep-upgrade");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["101", "102", "8"], 4 * 1024),
+        playlist_json("42", "Nuit", &["101", "102"]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    offline
+        .add_set("playlist", "42", "", "", "")
+        .await
+        .expect("queued");
+    let sleeve = format!("{}/api/cover/8", server.base);
+    let settled =
+        || core.cache().covers().file(&sleeve).is_some() && core.kept_gain("101").is_some();
+    assert!(wait_until(Duration::from_secs(30), settled).await);
+    offline.shutdown();
+    // What the older build left: neither key nor pinned picture.
+    core.cache()
+        .kv()
+        .delete("offline.gain.playlist:42")
+        .expect("no loudness");
+    core.cache().covers().clear().expect("no sleeve");
+    core.set_kept_gains(HashMap::new());
+
+    let offline = Offline::start(Arc::clone(&core));
+    offline.start_session().await;
+    assert!(
+        wait_until(Duration::from_secs(30), || offline.is_downloaded("101")
+            && offline.is_downloaded("102"))
+        .await,
+        "both titles are still on the device"
+    );
+    let (path, _) = offline.local("101").expect("its file");
+    assert_eq!(std::fs::metadata(path).expect("the file").len(), 4 * 1024);
+    // Without waiting START_DELAY.
+    offline.inner.keep_bell.ring();
+    assert!(wait_until(Duration::from_secs(30), settled).await);
+    assert_eq!(server.hits("101"), 1, "no title is fetched again");
     offline.shutdown();
 }

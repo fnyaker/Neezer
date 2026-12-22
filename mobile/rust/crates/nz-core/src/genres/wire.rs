@@ -19,7 +19,7 @@
 //!
 //! One JSON file per account, `genres-<hash>.json` in the CACHE directory
 //! (evictable, never the app's own data), holding the vocabulary, the tree, the
-//! relabel and embed states, and one page of candidates per sort order. A warm
+//! relabel state, and one page of candidates per sort order. A warm
 //! open of the studio therefore paints before any request, and a dead link still
 //! shows the vocabulary it last had. Two details keep it honest, both MB17's for
 //! the same reason:
@@ -370,31 +370,41 @@ pub(super) async fn tree(api: &Api) -> Result<GenreTree, CoreError> {
     Ok(api.genre_tree().await?)
 }
 
-/// `POST /api/genre/tree/edge` (add), `DELETE` (cut), `POST /api/genre/tree/move`.
+/// `POST /api/genre/tree/edge` (add), `PATCH` (weight), `DELETE` (cut),
+/// `POST /api/genre/tree/move`.
 ///
 /// **Every tree write answers the WHOLE tree** (`webui/genre.py#_tree_answer`), so
 /// the answer is read as one: a second `GET /genre/tree` would be a request the
 /// page does not make.
 pub(super) async fn tree_edit(
     api: &Api,
-    kind: TreeEdit,
+    edit: TreeEdit<'_>,
     child: &str,
-    parent: &str,
-    old_parent: Option<&str>,
-    weight: f64,
 ) -> Result<GenreTree, CoreError> {
-    let answer = match kind {
-        TreeEdit::Add => {
+    let answer = match edit {
+        TreeEdit::Add { parent, weight } => {
             api.genre_tree_edge(child, parent, weight, Method::POST)
-                .await?
+                .await
         }
-        TreeEdit::Cut => api.genre_tree_cut(child, parent).await?,
-        TreeEdit::Move => {
-            api.genre_tree_move(child, parent, old_parent, weight)
-                .await?
+        TreeEdit::Weight { parent, weight } => {
+            api.genre_tree_edge(child, parent, weight, Method::PATCH)
+                .await
         }
+        TreeEdit::Cut { parent } => api.genre_tree_cut(child, parent).await,
+        TreeEdit::Move { parent, from } => api.genre_tree_move(child, parent, from, 1.0).await,
     };
-    tree_of(answer)
+    tree_of(answer.map_err(refused_link)?)
+}
+
+/// A link the server refuses because it closes a loop, in the page's words
+/// (`GenreTree.svelte#run`): the server's own cause is the bare word « cycle ».
+fn refused_link(error: nz_api::ApiError) -> CoreError {
+    match CoreError::from(error) {
+        CoreError::Conflict { detail } if detail.contains("cycle") => CoreError::Conflict {
+            detail: "Impossible : ce genre est déjà sous celui-là.".to_owned(),
+        },
+        other => other,
+    }
 }
 
 /// The answer of a tree write, as the tree it is.
@@ -405,11 +415,26 @@ fn tree_of(answer: Value) -> Result<GenreTree, CoreError> {
 }
 
 /// Which tree write a row asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TreeEdit {
-    Add,
-    Cut,
-    Move,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum TreeEdit<'a> {
+    /// One more parent, beside the ones it has.
+    Add {
+        parent: &'a str,
+        weight: f64,
+    },
+    /// How strong an existing link is.
+    Weight {
+        parent: &'a str,
+        weight: f64,
+    },
+    Cut {
+        parent: &'a str,
+    },
+    /// Out of `from`, under `parent` — or a root without one.
+    Move {
+        parent: Option<&'a str>,
+        from: Option<&'a str>,
+    },
 }
 
 /// `POST /api/genre/tree/undo` — the last edit, undone (its answer is the tree).
@@ -674,8 +699,6 @@ pub(super) struct Snapshot {
     pub tree: Option<GenreTree>,
     #[serde(default)]
     pub relabel: Option<GenreRelabel>,
-    #[serde(default)]
-    pub embed: Option<GenreEmbed>,
     #[serde(default)]
     pub construction: Option<GenreConstruction>,
 }

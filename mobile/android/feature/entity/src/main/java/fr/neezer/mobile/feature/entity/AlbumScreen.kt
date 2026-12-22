@@ -148,7 +148,7 @@ fun AlbumScreen(
         val page = state.data
         val listState = rememberLazyListState()
         val window = page?.tracks?.let { source -> remember(source, state.id) { windowFor(source) } }
-        window?.let { ReportWindow(listState, it, offset = 1) }
+        window?.let { ShowWindow(listState, it, offset = 1) }
 
         LazyColumn(
             state = listState,

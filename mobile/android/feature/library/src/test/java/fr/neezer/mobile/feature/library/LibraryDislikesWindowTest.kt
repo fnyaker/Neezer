@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 /**
  * « Je n'aime pas » is a windowed leaf (rule 4): a thousand dismissed titles
  * compose the rows on screen, not a thousand rows in one lazy item. The old
- * leaf drew `DislikedSection` (a `Column` over every row) as ONE item, so all
+ * leaf drew one `Column` over every row as ONE item, so all
  * 1 000 « Retirer » existed in the tree; the windowed leaf holds a screenful.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -35,8 +35,14 @@ class LibraryDislikesWindowTest {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
-    private fun host(count: Int) {
-        val state = LibraryModel.State(
+    private val dislikes = androidx.compose.runtime.mutableStateOf(emptyList<uniffi.nz_ffi.TrackRow>())
+
+    /** Pages the newest rows had been read for when the composition was applied. */
+    private var windowsAtApply = -1
+
+    private fun host(count: Int, level: NzMotionLevel = NzMotionLevel.Off) {
+        dislikes.value = LibraryFixtures.rows(count)
+        val base = LibraryModel.State(
             leaf = LibraryLeaf.Dislikes,
             favorites = ScreenState.Ready(FakeRows(emptyList())),
             artists = ScreenState.Ready(LibraryFixtures.artists()),
@@ -44,12 +50,16 @@ class LibraryDislikesWindowTest {
             tree = ScreenState.Ready(LibraryFixtures.tree()),
             local = ScreenState.Ready(FakeRows(emptyList())),
             unavailable = ScreenState.Ready(FakeRows(emptyList())),
-            dislikes = ScreenState.Ready(FakeRows(LibraryFixtures.rows(count))),
             usage = LibraryFixtures.usage(),
             foldersSupported = true,
         )
         rule.setContent {
-            NzTheme(motion = NzMotionLevel.Off) {
+            val rows = androidx.compose.runtime.remember(dislikes.value) { FakeRows(dislikes.value) }
+            val state = base.copy(dislikes = ScreenState.Ready(rows))
+            // What a layout straight after the apply finds: on a device the effects
+            // run only after it (here they run before, so frames alone prove nothing).
+            androidx.compose.runtime.SideEffect { windowsAtApply = rows.windows }
+            NzTheme(motion = level) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
                     LibraryScreen(state = state, actions = LibraryActions())
                 }
@@ -75,5 +85,26 @@ class LibraryDislikesWindowTest {
         rule.onNodeWithText("Sinnerman 999").assertIsDisplayed()
         val composed = rule.onAllNodesWithText("Retirer").fetchSemanticsNodes().size
         assertTrue("rows composed at the end: $composed", composed in 1..24)
+    }
+
+    /**
+     * « Retirer »: the rows that stay are there in every frame, so they move up.
+     * Old: the new list's window was empty for one frame and the page blinked.
+     */
+    @Test
+    fun aRemovalKeepsEveryOtherRowInEveryFrame() {
+        host(30, NzMotionLevel.Full)
+        rule.onNodeWithText("Sinnerman 3").assertExists()
+        rule.mainClock.autoAdvance = false
+        rule.runOnUiThread { dislikes.value = dislikes.value.filter { it.key != "k-1" } }
+        val blank = (1..6).filter {
+            rule.mainClock.advanceTimeByFrame()
+            rule.onAllNodesWithText("Sinnerman 3").fetchSemanticsNodes().isEmpty()
+        }
+        assertTrue("frames without the rows that stay: $blank", blank.isEmpty())
+        assertTrue("the page is read before the first layout: $windowsAtApply", windowsAtApply >= 1)
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        rule.onNodeWithText("Sinnerman 1").assertDoesNotExist()
     }
 }

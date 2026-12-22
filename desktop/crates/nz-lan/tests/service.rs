@@ -16,6 +16,7 @@
 //! | two nodes enrol, find each other on `found`, connect once, exchange `Hello`, replicate inventories, snapshot with name/relation/RTT | `two_nodes_enrol_find_each_other_and_replicate_their_inventories` |
 //! | a gossiped revocation list makes BOTH peers refuse the revoked device | `a_revoked_device_is_refused_by_both_peers_through_gossip` |
 //! | `set_active(all false)` closes everything and **0 packets** leave (counter) | `a_paused_node_closes_everything_and_sends_nothing` |
+//! | an enrolment under way ends with the switch, and with the logout | `an_enrolment_answered_after_the_switch_off_opens_nothing`, `an_enrolment_answered_after_the_logout_keeps_no_key` |
 //! | `enabled = false` stops everything; the last-known address brings it back | `switching_the_feature_off_stops_everything` |
 //! | `Feature::Lan` absent → nothing started (`Err(Unsupported)`, no file, no thread) | `a_server_without_the_feature_starts_nothing` |
 //! | a server that loses the feature → `LanState::Unsupported`, stopped | `a_server_that_loses_the_feature_stops_the_node` |
@@ -269,8 +270,42 @@ struct ServerState {
     devices: Vec<DeviceRow>,
 }
 
+/// Holds the enrolments at the server's door: what a slow server does, decided by
+/// the test.
+#[derive(Default)]
+struct Door {
+    /// Whether it is shut, and how many enrolments reached it.
+    state: Mutex<(bool, usize)>,
+    moved: std::sync::Condvar,
+}
+
+impl Door {
+    fn shut(&self, shut: bool) {
+        self.state.lock().expect("door").0 = shut;
+        self.moved.notify_all();
+    }
+
+    fn pass(&self) {
+        let mut state = self.state.lock().expect("door");
+        state.1 += 1;
+        self.moved.notify_all();
+        drop(self.moved.wait_while(state, |state| state.0));
+    }
+
+    /// Blocks until `count` enrolments reached the door.
+    fn reached(&self, count: usize) {
+        let state = self.state.lock().expect("door");
+        let (_state, late) = self
+            .moved
+            .wait_timeout_while(state, Duration::from_secs(40), |state| state.1 < count)
+            .expect("door");
+        assert!(!late.timed_out(), "l'inscription n'est jamais partie");
+    }
+}
+
 struct Fake {
     port: u16,
+    door: Arc<Door>,
     state: Arc<Mutex<ServerState>>,
     hits: Arc<Mutex<Vec<Hit>>>,
 }
@@ -290,15 +325,23 @@ impl Fake {
         let hits: Arc<Mutex<Vec<Hit>>> = Arc::new(Mutex::new(Vec::new()));
         let shared = Arc::clone(&state);
         let recorded = Arc::clone(&hits);
+        let door = Arc::new(Door::default());
+        let entrance = Arc::clone(&door);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let state = Arc::clone(&shared);
                 let hits = Arc::clone(&recorded);
-                std::thread::spawn(move || serve(stream, &state, &hits));
+                let door = Arc::clone(&entrance);
+                std::thread::spawn(move || serve(stream, &state, &hits, &door));
             }
         });
-        Fake { port, state, hits }
+        Fake {
+            port,
+            door,
+            state,
+            hits,
+        }
     }
 
     fn base(&self) -> String {
@@ -351,7 +394,7 @@ impl Fake {
     }
 }
 
-fn serve(mut stream: TcpStream, state: &Mutex<ServerState>, hits: &Mutex<Vec<Hit>>) {
+fn serve(mut stream: TcpStream, state: &Mutex<ServerState>, hits: &Mutex<Vec<Hit>>, door: &Door) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -402,6 +445,9 @@ fn serve(mut stream: TcpStream, state: &Mutex<ServerState>, hits: &Mutex<Vec<Hit
     }
     let body = String::from_utf8_lossy(&buffer[header_end..header_end + length]).into_owned();
 
+    if method == "POST" && path == "/api/lan/enroll" {
+        door.pass();
+    }
     let mut state = state.lock().expect("state");
     let (status, headers, response) = route(&method, &path, &body, &if_none_match, &mut state);
     // Taken BEFORE the answer is written: a lane's quiet window is measured from
@@ -1201,6 +1247,76 @@ async fn switching_the_feature_off_stops_everything() {
 
     a.lan.shutdown();
     b.lan.shutdown();
+}
+
+/// Nothing for a second after the server answered: the bound IS the measure of an
+/// absence (the answer used to be applied within milliseconds).
+async fn the_late_answer_changes_nothing(node: &Node, fake: &Fake) {
+    fake.door.shut(false);
+    let mut events = node.lan.events();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while tokio::time::timeout_at(deadline, events.changed())
+        .await
+        .is_ok()
+    {}
+    let snapshot = node.lan.snapshot();
+    assert_eq!(snapshot.key_until, None, "aucune clé : {snapshot:?}");
+    assert_eq!(snapshot.port, 0, "aucune prise ouverte : {snapshot:?}");
+}
+
+/// **Switched off while the server was still answering, the node stays off.** The
+/// answer used to open the socket and the announcements again, behind a switch the
+/// screen showed off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enrolment_answered_after_the_switch_off_opens_nothing() {
+    let _one = only_node();
+    let fixture = Fixture::new("off-enrolling");
+    let fake = Fake::start();
+    let api = api_for(&fake, &fixture.root.join("api"));
+    fake.door.shut(true);
+    let node = start_node(&fixture, "a", "PC", &api, &[]);
+    fake.door.reached(1);
+
+    let on = node.lan.settings();
+    node.lan.set_settings(LanSettings {
+        enabled: false,
+        ..on.clone()
+    });
+    until("l'extinction", &node.lan, || {
+        node.lan.snapshot().state == LanState::Off
+    })
+    .await;
+    the_late_answer_changes_nothing(&node, &fake).await;
+    assert_eq!(node.lan.snapshot().state, LanState::Off);
+
+    // The one that was cut does not hold the next one back.
+    node.lan.set_settings(on);
+    enrolled(&node).await;
+}
+
+/// **Logged out while the server was still answering, no key comes back.** It was
+/// written to the disk of a device nobody is logged in on any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enrolment_answered_after_the_logout_keeps_no_key() {
+    let _one = only_node();
+    let fixture = Fixture::new("logout-enrolling");
+    let fake = Fake::start();
+    let api = api_for(&fake, &fixture.root.join("api"));
+    fake.door.shut(true);
+    let node = start_node(&fixture, "a", "PC", &api, &[]);
+    fake.door.reached(1);
+
+    let before = *node.lan.events().borrow();
+    node.lan.forget();
+    until("l'oubli", &node.lan, || {
+        fake.count("DELETE", "/api/lan/devices/self") == 1 && *node.lan.events().borrow() > before
+    })
+    .await;
+    the_late_answer_changes_nothing(&node, &fake).await;
+    let lan = fixture.root.join("a").join("lan");
+    let store = nz_lan::store::Store::open(&lan).expect("store");
+    assert!(nz_lan::enroll::load_cached(&lan, &store, now()).is_none());
+    assert!(!lan.join("device.key").exists(), "la clé est revenue");
 }
 
 /// **A server without the route starts NOTHING** — no thread, no socket, and the

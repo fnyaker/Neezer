@@ -125,6 +125,9 @@ fun ReleaseShelfScreen(
             val page = (state.screen as? ScreenState.Ready)?.data ?: return@NzSwap
             val window = rememberShelfWindow(page, state)
             val listState = rememberLazyListState()
+            // The model's page is the first one: this reads only for a person who
+            // scrolled past it when the shelf is replaced.
+            fr.neezer.mobile.designsystem.NzPrimeWindow(window, listState, SHELF_HEAD_ITEMS, SHELF_VISIBLE_ROWS)
             LaunchedEffect(window) {
                 snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
                     .collect { (first, scrolling) ->

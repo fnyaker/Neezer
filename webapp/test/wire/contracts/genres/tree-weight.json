@@ -1,0 +1,28 @@
+{
+  "action": "genres/tree-weight",
+  "web": "webapp/src/components/GenreTree.svelte:202 setWeight",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PATCH",
+      "p": "/api/genre/tree/edge",
+      "q": {},
+      "b": [
+        "child",
+        "parent",
+        "weight"
+      ],
+      "h": {}
+    }
+  ]
+}

@@ -359,7 +359,7 @@ impl Api {
         self.get_value("/genre/tree").await
     }
 
-    /// `POST|DELETE /api/genre/tree/edge` — add a link, or cut one.
+    /// `POST|PATCH /api/genre/tree/edge` — add a link, or change its weight.
     pub async fn genre_tree_edge(
         &self,
         child: &str,
@@ -379,11 +379,11 @@ impl Api {
     }
 
     /// `POST /api/genre/tree/move` — reparent a node, optionally from a known
-    /// old parent.
+    /// old parent. No `parent` (`null` on the wire) makes it a root.
     pub async fn genre_tree_move(
         &self,
         child: &str,
-        parent: &str,
+        parent: Option<&str>,
         old_parent: Option<&str>,
         weight: f64,
     ) -> Result<Value, ApiError> {

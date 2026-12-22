@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.SolidColor
@@ -107,6 +108,8 @@ class LibraryActions(
     val shuffleLeaf: (LibraryLeaf) -> Unit = {},
     /** « Exporter » of the favourites: the export sheet on `favorites:me` (`Library.svelte`). */
     val openExport: () -> Unit = {},
+    /** « Télécharger la liste » of the favourites: the server archives it. */
+    val archiveFavorites: () -> Unit = {},
     val playFrom: (TrackRow) -> Unit = {},
     val queueNext: (TrackRow) -> Unit = {},
     val more: (TrackRow) -> Unit = {},
@@ -249,6 +252,8 @@ fun LibraryScreen(
             (if (imports.busy) 1 else 0) +
             (if (podcasts != null) 1 else 0) +
             (if (state.leaf == LibraryLeaf.Unavailable) 1 else 0)
+        // A removal is a new window: its rows are there from its first frame.
+        fr.neezer.mobile.designsystem.NzPrimeWindow(listWindow, listState, above)
         ReportWindow(listState, listWindow, above)
     }
 
@@ -681,7 +686,7 @@ private fun LeafTools(
                     // (optimistic), « 12 / 200 » while it runs, « Téléchargé »,
                     // « Réessayer » with the cause — on the offline worker, never
                     // in front of what plays (rule 1).
-                    DownloadButton(context = FAVORITES_DOWNLOAD_CONTEXT, label = "Télécharger la liste")
+                    DownloadButton(context = FAVORITES_DOWNLOAD_CONTEXT, label = "Télécharger")
                 }
                 NzSearchField(
                     value = state.favoriteFilter,
@@ -689,11 +694,32 @@ private fun LeafTools(
                     placeholder = "Rechercher dans cette liste…",
                     label = "Filtrer dans cette liste",
                 )
-                SortDoor(
-                    sort = state.favoriteSort,
-                    descending = state.favoriteDescending,
-                    onClick = openSort,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        SortDoor(
+                            sort = state.favoriteSort,
+                            descending = state.favoriteDescending,
+                            onClick = openSort,
+                        )
+                    }
+                    // The playlist's own archive button (`.tb:disabled`, a fast fade).
+                    val dim by androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = if (state.archiving) 0.5f else 1f,
+                        animationSpec = Sillon.motion.tween(fr.neezer.mobile.designsystem.NzDur.Fast),
+                        label = "favorites-archive-busy",
+                    )
+                    NzIconButton(
+                        glyph = NzGlyph.Download,
+                        contentDescription = "Télécharger la liste",
+                        outlined = true,
+                        enabled = !state.archiving,
+                        onClick = actions.archiveFavorites,
+                        modifier = Modifier.alpha(dim),
+                    )
+                }
             }
             LibraryLeaf.Artists -> {
                 NzSearchField(
@@ -1115,7 +1141,7 @@ private fun LazyListScope.leaf(
                 rows == null -> item(key = "skeleton") {
                     Skeleton(kind = NzSkeletonKind.List, count = 4, modifier = side)
                 }
-                rows.len() == 0 -> item(key = "empty") {
+                rows.len() <= state.dislikesGone.size -> item(key = "empty") {
                     EmptyState(
                         title = "Aucun pour l'instant",
                         glyph = NzGlyph.ThumbsDown,
@@ -1125,7 +1151,7 @@ private fun LazyListScope.leaf(
                 }
                 window != null -> dislikedRows(
                     window = window,
-                    busy = state.busy != null,
+                    gone = state.dislikesGone,
                     onRemove = actions.removeDislike,
                     onMore = actions.more,
                     pane = pane,
@@ -1369,40 +1395,6 @@ private fun <T> LazyListScope.gridItems(
 }
 
 /**
- * « Je n'aime pas » (`DislikedTracks.svelte`) as its own card.
- *
- * The SPA draws it in Réglages → Découverte; the phone's library draws it as a
- * windowed leaf ([dislikedRows]), and MB16's Réglages can place this card, which
- * draws every row: use it only where the list is known to be short.
- */
-@Composable
-fun DislikedSection(
-    rows: LibraryRows,
-    busy: Boolean,
-    onRemove: (TrackRow) -> Unit,
-    onMore: (TrackRow) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val window = windowFor(rows)
-    // Nothing else reports a viewport for this card (no `ReportWindow`): the
-    // window loads its pages here, or every row stays « not loaded » and is skipped.
-    LaunchedEffect(window) {
-        window.onVisible(0, (window.len - 1).coerceAtLeast(0), false)
-    }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = NzSpacing.pageX),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        for (index in 0 until window.len) {
-            val row = window.rowAt(index) ?: continue
-            DislikedRow(row = row, busy = busy, onRemove = onRemove, onMore = onMore)
-        }
-    }
-}
-
-/**
  * The library's « Je n'aime pas » leaf, one lazy item per title: a person who
  * dismissed a thousand titles composes the dozen on screen, not a thousand in
  * one item (rule 4). The leaf's `ReportWindow` loads the pages the viewport
@@ -1410,7 +1402,7 @@ fun DislikedSection(
  */
 internal fun LazyListScope.dislikedRows(
     window: ListWindow,
-    busy: Boolean,
+    gone: Set<String>,
     onRemove: (TrackRow) -> Unit,
     onMore: (TrackRow) -> Unit,
     pane: NzPaneEnter,
@@ -1421,10 +1413,9 @@ internal fun LazyListScope.dislikedRows(
         val row = window.rowAt(index)
         if (row == null) {
             SkeletonRow(modifier = enter)
-        } else {
+        } else if (row.key !in gone) {
             DislikedRow(
                 row = row,
-                busy = busy,
                 onRemove = onRemove,
                 onMore = onMore,
                 modifier = enter
@@ -1439,7 +1430,6 @@ internal fun LazyListScope.dislikedRows(
 @Composable
 private fun DislikedRow(
     row: TrackRow,
-    busy: Boolean,
     onRemove: (TrackRow) -> Unit,
     onMore: (TrackRow) -> Unit,
     modifier: Modifier = Modifier,
@@ -1487,7 +1477,6 @@ private fun DislikedRow(
             text = "Retirer",
             onClick = { onRemove(row) },
             kind = NzButtonKind.Ghost,
-            enabled = !busy,
         )
         NzIconButton(
             glyph = NzGlyph.More,

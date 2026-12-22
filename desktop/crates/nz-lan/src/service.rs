@@ -614,8 +614,8 @@ enum Command {
 /// What a child task tells the driver.
 #[derive(Debug)]
 enum Internal {
-    Enrolled(Box<Enrolled>),
-    EnrolFailed(Box<LanError>),
+    /// The answer of the enrolment carrying that number.
+    Enrolment(u64, Box<Result<Enrolled, LanError>>),
     Accepted(Box<PeerConn>),
     AcceptFailed(Box<LanError>),
     Dialed {
@@ -1376,8 +1376,9 @@ struct Driver {
     identity: Option<Arc<Identity>>,
     /// Whether the discovery is announcing and browsing right now.
     running: bool,
-    /// One enrolment at a time, whatever the app asks.
-    enrolment_running: bool,
+    /// One enrolment at a time, whatever the app asks: its number and its task.
+    enrolment: Option<(u64, tokio::task::JoinHandle<()>)>,
+    enrolments: u64,
 }
 
 async fn driver(
@@ -1397,7 +1398,8 @@ async fn driver(
         endpoint: None,
         identity: None,
         running: false,
-        enrolment_running: false,
+        enrolment: None,
+        enrolments: 0,
     };
     // The local inventory first: a peer that connects during the enrolment gets a
     // complete answer, not an empty one.
@@ -1477,7 +1479,7 @@ async fn driver(
                 driver.refresh_index().await;
             }
             _ = daily.tick(), if awake && enrolled => {
-                driver.enrol(&mut tasks, &internal);
+                driver.enrol(&internal);
             }
             _ = sample.tick(), if connected => {
                 driver.sample_wire();
@@ -1529,20 +1531,21 @@ impl Driver {
         self.shared
             .publish(|view| view.state = LanState::NotEnrolled);
         if self.active() {
-            self.enrol(tasks, internal);
+            self.enrol(internal);
         }
     }
 
     /// Asks the server for (or renews) the credential, on a child task: an HTTP
     /// round trip must never hold the driver.
-    fn enrol(&mut self, tasks: &mut JoinSet<()>, internal: &mpsc::UnboundedSender<Internal>) {
-        if self.enrolment_running {
+    fn enrol(&mut self, internal: &mpsc::UnboundedSender<Internal>) {
+        if self.enrolment.is_some() {
             return;
         }
-        self.enrolment_running = true;
+        self.enrolments += 1;
+        let number = self.enrolments;
         let shared = Arc::clone(&self.shared);
         let internal = internal.clone();
-        tasks.spawn(async move {
+        let task = tokio::spawn(async move {
             let now = auth::now_seconds();
             // A device that already holds a credential syncs first: the roster and
             // the revocation list move between renewals, and one conditional request
@@ -1573,15 +1576,23 @@ impl Driver {
                 ),
             )
             .await;
-            let message = match answer {
-                Ok(Ok(enrolled)) => Internal::Enrolled(Box::new(enrolled)),
-                Ok(Err(error)) => Internal::EnrolFailed(Box::new(error)),
-                Err(_) => Internal::EnrolFailed(Box::new(LanError::Server(
+            let answer = answer.unwrap_or_else(|_| {
+                Err(LanError::Server(
                     "le serveur n'a pas répondu dans les temps".to_owned(),
-                ))),
-            };
-            let _ = internal.send(message);
+                ))
+            });
+            let _ = internal.send(Internal::Enrolment(number, Box::new(answer)));
         });
+        self.enrolment = Some((number, task));
+    }
+
+    /// Ends the enrolment under way and waits for it: once the person switched the
+    /// feature off, or logged out, its answer must open no socket and write no key.
+    async fn cancel_enrolment(&mut self) {
+        if let Some((_, task)) = self.enrolment.take() {
+            task.abort();
+            let _ = task.await;
+        }
     }
 
     /// An identity, its trust and its hashes: what a node needs before it can open
@@ -1839,7 +1850,7 @@ impl Driver {
                 // one HTTP round trip on the Bulk lane, never a LAN packet, so it
                 // does not need the app to be in the foreground.
                 if self.shared.settings_now().enabled {
-                    self.enrol(tasks, internal);
+                    self.enrol(internal);
                 }
             }
             Command::Forget => self.forget(tasks).await,
@@ -1870,6 +1881,7 @@ impl Driver {
         if !settings.enabled {
             // « Échanger avec mes appareils à proximité » is off: no socket, no
             // announcement, no hash, nothing.
+            self.cancel_enrolment().await;
             self.sleep_now().await;
             self.close_endpoint().await;
             self.stop_hashing();
@@ -1893,6 +1905,7 @@ impl Driver {
 
     /// Logout: the key, the credential and the roster go, and so does every peer.
     async fn forget(&mut self, tasks: &mut JoinSet<()>) {
+        self.cancel_enrolment().await;
         self.sleep_now().await;
         self.stop_hashing();
         enroll::forget(
@@ -2066,13 +2079,20 @@ impl Driver {
         internal: &mpsc::UnboundedSender<Internal>,
     ) {
         match message {
-            Internal::Enrolled(enrolled) => {
-                self.enrolment_running = false;
-                self.apply_enrolled(*enrolled, tasks, internal).await;
-            }
-            Internal::EnrolFailed(error) => {
-                self.enrolment_running = false;
-                match *error {
+            Internal::Enrolment(number, answer) => {
+                // An answer already queued when its enrolment was cancelled.
+                if self.enrolment.as_ref().is_none_or(|(id, _)| *id != number) {
+                    return;
+                }
+                self.enrolment = None;
+                let error = match *answer {
+                    Ok(enrolled) => {
+                        self.apply_enrolled(enrolled, tasks, internal).await;
+                        return;
+                    }
+                    Err(error) => error,
+                };
+                match error {
                     // Rule 7: the server has no such feature (or its admin turned
                     // it off): nothing runs, no screen mentions it.
                     LanError::Unsupported => {
@@ -2294,6 +2314,7 @@ impl Driver {
             self.feed.as_discovery().stop();
             self.running = false;
         }
+        self.cancel_enrolment().await;
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
         let drained: Vec<DevicePub> = {

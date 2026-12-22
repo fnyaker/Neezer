@@ -237,6 +237,14 @@ impl Core {
         self.adopt_account(&api, answer?).await
     }
 
+    /// `MyAccounts.svelte#announce`: an import ended and brought something in.
+    /// The hearts are read again at once and the playlists by their debounced
+    /// refetch, so what came in shows everywhere without a restart.
+    pub async fn import_landed(&self) {
+        self.invalidate_playlists();
+        self.reload_hearts().await;
+    }
+
     /// `GET /api/me/accounts/<id>/library/<kind>` — what that account lists,
     /// for « Choisir ce qui est importé ». The server answers its last listing
     /// at once and refreshes it on ONE worker behind (`refreshing`): the sheet

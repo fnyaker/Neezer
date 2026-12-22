@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.library
 
+import fr.neezer.mobile.bridge.NzForeground
 import fr.neezer.mobile.bridge.ScreenState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -243,9 +244,22 @@ class LibraryModelTest {
             return freshDislikes
         }
 
-        override suspend fun removeDislike(reference: String) {
+        var gateDislike: CompletableDeferred<Unit>? = null
+
+        override suspend fun removeDislike(key: String) {
+            removed += key
+            gateDislike?.await()
             failRemoveDislike?.let { throw it }
-            removed += reference
+        }
+
+        var archiveRefs: List<String> = emptyList()
+        val archived = mutableListOf<List<String>>()
+
+        override suspend fun favoritesArchiveRefs(): List<String> = archiveRefs
+
+        override suspend fun archiveTracks(ids: List<String>): uniffi.nz_ffi.ArchiveLot {
+            archived += ids
+            return uniffi.nz_ffi.ArchiveLot(queued = ids.size.toUInt(), dropped = 0u, busy = false)
         }
 
         override suspend fun cachedUnavailable(): LibraryRows? = cachedUnavailable
@@ -283,6 +297,13 @@ class LibraryModelTest {
         val replaced = mutableListOf<Pair<String, String>>()
         val replaceStatuses = mutableListOf<String>()
 
+        /** What a status read throws (a restarted server answers 404), and how many times. */
+        var failReplaceStatus: Throwable? = null
+        var replaceStatusFailures = Int.MAX_VALUE
+
+        /** How many status reads still say « running ». */
+        var replaceRunningReads = 0
+
         override suspend fun bestReplacements(key: String, n: Int): List<uniffi.nz_ffi.ReplaceCandidate> {
             bestAsked += key to n
             bestInFlight++
@@ -303,6 +324,8 @@ class LibraryModelTest {
 
         override suspend fun replaceStatus(job: String): uniffi.nz_ffi.MutationReport {
             replaceStatuses += job
+            failReplaceStatus?.let { if (replaceStatusFailures-- > 0) throw it }
+            if (replaceRunningReads-- > 0) return report(job = job, running = true)
             return report(job = job, running = false, ok = true).copy(playlists = 2u, favorites = 1u)
         }
 
@@ -647,6 +670,77 @@ class LibraryModelTest {
         toasts.clear()
         model.pickSuggestion(dead[1], candidate(title = "Autre chose", album = ""))
         assertEquals("« Autre chose » remplace « ${dead[1].title} »", toasts.first())
+    }
+
+    /** The job's follow-up waits for the screen: its bounded reads are not spent in the background. */
+    @Test
+    fun aReplacementIsNotPolledInTheBackground() = kotlinx.coroutines.test.runTest {
+        val dispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)
+        val dead = LibraryFixtures.rows(2).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        service.replaceRunningReads = 1
+        val toasts = mutableListOf<String>()
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(dispatcher),
+            io = dispatcher,
+            toast = { toasts += it },
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        model.pickSuggestion(dead[0], candidate(title = dead[0].title, album = "Le matin"))
+        testScheduler.runCurrent()
+        assertEquals(1, service.replaceStatuses.size)
+        try {
+            NzForeground.report(false)
+            testScheduler.advanceTimeBy(10 * 60_000L)
+            assertEquals("away (old: read, and its toast lost)", 1, service.replaceStatuses.size)
+            NzForeground.report(true)
+            testScheduler.runCurrent()
+            assertEquals("one read at once", 2, service.replaceStatuses.size)
+            assertEquals("Mis à jour dans 2 playlists et favoris", toasts.last())
+        } finally {
+            NzForeground.report(true)
+        }
+    }
+
+    private fun replacing(service: FakeLibrary, toasts: MutableList<String>, dead: TrackRow) {
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = { toasts += it },
+            replacePollMs = 0,
+            causeText = { (it as? NzException.Server)?.detail ?: "Hors ligne" },
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        model.pickSuggestion(dead, candidate(title = dead.title, album = "Le matin"))
+    }
+
+    /** `followJobToEnd`: a job the server forgot is asked once, and said; a lost read is only retried. */
+    @Test
+    fun aForgottenReplacementStopsAtOnceAndSaysSo() {
+        val dead = LibraryFixtures.rows(2).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        service.failReplaceStatus = NzException.Server(404u, "unknown job")
+        val toasts = mutableListOf<String>()
+        replacing(service, toasts, dead[0])
+        assertEquals("old: 40 reads", 1, service.replaceStatuses.size)
+        assertEquals(
+            "Le résultat n'a pas pu être lu : unknown job",
+            toasts.last(),
+        )
+
+        val blip = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        blip.failReplaceStatus = NzException.Offline()
+        blip.replaceStatusFailures = 2
+        toasts.clear()
+        replacing(blip, toasts, dead[0])
+        assertEquals("a tunnel is not a verdict", 3, blip.replaceStatuses.size)
+        assertEquals("Mis à jour dans 2 playlists et favoris", toasts.last())
     }
 
     /** With the provider off, the server cannot verify: the toast says so. */
@@ -1465,29 +1559,51 @@ class LibraryModelTest {
         assertEquals("Import Deezer", harness.state.sections.single().rows.single().title)
     }
 
-    /** « Je n'aime pas »: one removal, then the list is read again. */
+    /** « Je n'aime pas » (`DislikedTracks.svelte#remove`): the row leaves at the tap, one write, no read. */
     @Test
-    fun removingADislikeAsksOneMutationThenReadsTheList() {
+    fun removingADislikeTakesTheRowOutAtOnceAndReadsNothing() {
         val service = FakeLibrary()
+        service.gateDislike = CompletableDeferred()
         val harness = Harness(service = service).loaded()
         harness.model.selectLeaf(LibraryLeaf.Dislikes)
-        assertEquals(1, service.dislikeCalls)
+        val (first, second) = List(2) { LibraryFixtures.row("Trop fort", it, "Bruit") }
 
-        harness.model.removeDislike(LibraryFixtures.row("Trop fort", 0, "Bruit"))
-        assertEquals(listOf("row-0"), service.removed)
-        assertEquals("the list is read again after the mutation", 2, service.dislikeCalls)
+        harness.model.removeDislike(first)
+        harness.model.removeDislike(first)
+        harness.model.removeDislike(second)
+        assertEquals("before the server answered", setOf(first.key, second.key), harness.state.dislikesGone)
+        service.gateDislike?.complete(Unit)
+        assertEquals("one write a title", listOf(first.key, second.key), service.removed)
+        assertEquals(1, service.dislikeCalls)
+        assertEquals(setOf(first.key, second.key), harness.state.dislikesGone)
     }
 
     @Test
-    fun aRefusedRemovalSaysSoAndReadsTheListAgain() {
+    fun aRefusedRemovalSaysSoAndPutsTheRowBack() {
         val service = FakeLibrary()
         service.failRemoveDislike = IllegalStateException("Hors ligne")
         val harness = Harness(service = service).loaded()
         harness.model.selectLeaf(LibraryLeaf.Dislikes)
 
         harness.model.removeDislike(LibraryFixtures.row("Trop fort", 0, "Bruit"))
-        assertTrue(harness.toasts.any { it.contains("Impossible de retirer ce titre") })
-        assertEquals(2, service.dislikeCalls)
+        assertTrue(harness.toasts.any { it == "Impossible de retirer ce titre : Hors ligne" })
+        assertEquals(emptySet<String>(), harness.state.dislikesGone)
+        assertEquals(1, service.dislikeCalls)
+    }
+
+    /** [A3] « Télécharger la liste » of the favourites: lots of 2 000, one press at a time. */
+    @Test
+    fun theFavouritesAreArchivedByLots() {
+        val service = FakeLibrary()
+        service.archiveRefs = List(4_500) { "t$it" }
+        val harness = Harness(service = service).loaded()
+
+        harness.model.archiveFavorites()
+
+        assertEquals(listOf(2_000, 2_000, 500), service.archived.map { it.size })
+        assertEquals(service.archiveRefs, service.archived.flatten())
+        assertEquals("Téléchargement de 4500 titres lancé", harness.toasts.last())
+        assertFalse(harness.state.archiving)
     }
 
     /** Rule 7: an older server hides the folder affordances, and a doubt hides

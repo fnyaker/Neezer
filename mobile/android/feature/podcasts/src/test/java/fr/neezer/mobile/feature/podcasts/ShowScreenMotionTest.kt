@@ -178,4 +178,33 @@ class ShowScreenMotionTest {
             1f,
         )
     }
+
+    /** Row 14: a `429` shows the seconds left and no button; once over, « Réessayer ». */
+    @Test
+    fun aRateLimitedSearchCountsDownThenOffersARetry() {
+        state = initialState().copy(searchQuery = "maison", searchFailure = "refusé", searchRetryLeft = 12)
+        host(NzMotionLevel.Off)
+        rule.onNodeWithText("Trop de recherches. Réessayez dans 12 s.").assertExists()
+        rule.onNodeWithText("Réessayer").assertDoesNotExist()
+        state = state.copy(searchRetryLeft = 0)
+        rule.waitForIdle()
+        rule.onNodeWithText("La recherche a échoué.").assertExists()
+        rule.onNodeWithText("Réessayer").assertExists()
+    }
+
+    /** `Show.svelte:958`: the unreachable server's sentence, never « aucun passage » beside a failure. */
+    @Test
+    fun anUnreachableServerIsNotARefusedSearch() {
+        state = initialState().copy(searchQuery = "maison", searchFailure = "Hors ligne", searchOffline = true)
+        host(NzMotionLevel.Off)
+        rule.onNodeWithText(PodcastsCopy.SEARCH_OFFLINE).assertExists()
+        rule.onNodeWithText("La recherche a échoué.").assertDoesNotExist()
+        rule.onNodeWithText("Réessayer").assertExists()
+        rule.onNodeWithText(PodcastsCopy.noHit("maison")).assertDoesNotExist()
+        rule.onNodeWithText("Épisode 0").assertExists()
+        state = state.copy(searchFailure = "panne", searchOffline = false)
+        rule.waitForIdle()
+        rule.onNodeWithText("La recherche a échoué.").assertExists()
+        rule.onNodeWithText(PodcastsCopy.SEARCH_OFFLINE).assertDoesNotExist()
+    }
 }

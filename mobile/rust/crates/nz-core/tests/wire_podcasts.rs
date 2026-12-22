@@ -259,6 +259,51 @@ async fn the_show_search_sends_what_the_web_sends() {
     done(core, dir);
 }
 
+/// [33] The panel open on a running episode: `TranscriptModel.pollStatus`, every
+/// 10 s ONE `GET …/transcript?offset=0&limit=1` (the beat is the JVM test's).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_panel_polls_a_running_transcript_like_the_web() {
+    let bench = Bench::start(&["--podcasts"]);
+    let (core, dir) = phone(&bench).await;
+    let running = id(&bench, "running");
+
+    let mark = bench.wire_mark();
+    // `service.transcript(episodeId, 1, 0, null, null)`.
+    let page = core
+        .transcript(&running, 1, Some(0), None, None)
+        .await
+        .expect("the state");
+    assert_eq!(page.status, "running");
+    assert!(page.done_ms > 0, "what the panel loads its first lines on");
+    bench.assert_wire(mark, "podcasts/panel-poll");
+    done(core, dir);
+}
+
+/// [37] « Relancer » in a language: `ShowModel.restartTranscript(id, "auto")` →
+/// ONE `POST …/transcribe {force, language}`; "auto" is SENT, as the web does,
+/// so it overrides the show's language, and the old pages are forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relaunching_a_transcript_sends_what_the_web_sends() {
+    let bench = Bench::start(&["--podcasts"]);
+    let (core, dir) = phone(&bench).await;
+    let ready = id(&bench, "ready");
+    core.transcript(&ready, 200, Some(0), None, None)
+        .await
+        .expect("the text");
+    assert!(core.cached_transcript(&ready, 200, 0, None).is_some());
+
+    let mark = bench.wire_mark();
+    core.start_transcript(&ready, Some("auto"), true)
+        .await
+        .expect("relaunched");
+    bench.assert_wire(mark, "podcasts/transcript-relaunch");
+    assert!(
+        core.cached_transcript(&ready, 200, 0, None).is_none(),
+        "the text it replaces is not shown again"
+    );
+    done(core, dir);
+}
+
 /// [18] The show page left open while an episode transcribes: 15 s after the
 /// open ONE `GET /api/podcast/<id>?limit=50` (`ShowModel.watchShowTranscripts`
 /// → `Core::show_status`), revalidated (`If-None-Match`, like the browser's).

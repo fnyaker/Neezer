@@ -397,6 +397,31 @@ impl AudioFx {
         (trim, trim_db)
     }
 
+    /// The equaliser, the bass lift and the normalisation as the card shows them:
+    /// a migrated curve was drawn ON over an engine that stayed flat.
+    pub(crate) fn stored_chain(kv: &nz_cache::Kv<'_>, audio: AudioSettings) -> AudioSettings {
+        let enabled = kv.get::<bool>(KEY_EQ_ENABLED);
+        let bass = kv.get::<f64>(KEY_BASS);
+        let level = kv.get::<String>(KEY_NORMALIZE);
+        let chain = FxSettings {
+            eq_enabled: enabled.unwrap_or(false),
+            bands: kv
+                .get::<Vec<f32>>(KEY_EQ_BANDS)
+                .unwrap_or_else(|| vec![0.0; BANDS]),
+            bass: bass.unwrap_or(0.0) as f32,
+            normalization: level.clone().unwrap_or_default(),
+            ..FxSettings::default()
+        }
+        .clamped()
+        .to_audio(&audio);
+        AudioSettings {
+            eq_db: enabled.map_or(audio.eq_db, |_| chain.eq_db),
+            bass_db: bass.map_or(audio.bass_db, |_| chain.bass_db),
+            normalization: level.map_or(audio.normalization, |_| chain.normalization),
+            ..audio
+        }
+    }
+
     /// Write one setting and apply it. The screen answers from what was written.
     pub fn save(&self, settings: FxSettings) -> FxSettings {
         let settings = settings.clamped();
@@ -457,7 +482,16 @@ impl AudioFx {
 
     /// This device's own presets, in the card's order.
     pub fn custom_presets(&self) -> Vec<Preset> {
-        let stored = self.core.cache().kv().get::<String>(KEY_PRESETS);
+        // The card keeps JSON text; the SPA's store, and so a migration, the list.
+        let stored = self
+            .core
+            .cache()
+            .kv()
+            .get::<serde_json::Value>(KEY_PRESETS)
+            .map(|stored| match stored {
+                serde_json::Value::String(text) => text,
+                list => list.to_string(),
+            });
         presets::parse_presets(stored.as_deref())
     }
 

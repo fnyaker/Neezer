@@ -197,6 +197,21 @@ async fn importing_now_sends_what_the_web_sends() {
     done(core, dir);
 }
 
+/// [22] An import that ended with something new: `SettingsModel.follow` →
+/// `Core::import_landed`: the hearts at once, the playlists 600 ms later. The
+/// old phone asked nothing: what came in showed at the next launch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_that_landed_reads_what_the_web_reads() {
+    let bench = bench();
+    let (core, dir) = signed_in(&bench).await;
+    open_sources(&core).await;
+
+    let mark = bench.wire_mark();
+    core.import_landed().await;
+    bench.assert_wire(mark, "settings/accounts-import-landed");
+    done(core, dir);
+}
+
 /// [24] « Délier » → « Délier ? »: `SettingsModel.unlinkAccount` →
 /// `DELETE /me/accounts/<id>` (no body), then `GET /me/accounts`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

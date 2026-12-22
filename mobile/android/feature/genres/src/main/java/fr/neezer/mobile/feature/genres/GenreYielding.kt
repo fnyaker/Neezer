@@ -13,7 +13,8 @@ import uniffi.nz_ffi.PlayerSnapshot
  * machine à deux cœurs n'a pas de marge : quand la personne vient de toucher un
  * titre, le mixer passe avant l'arithmétique. L'écran écoute donc l'ÉTAT du
  * lecteur et lève le drapeau tant qu'il tamponne — le desktop fait la même chose
- * avec `current_time() < 8 s` (D16).
+ * avec `current_time() < 8 s` (D16). Et tant que la musique JOUE, la mesure
+ * (télécharger puis décoder des titres) attend, comme celle de la page.
  *
  * Un seul abonnement pour tout le processus : le studio est une page, la coque
  * peut la rouvrir, et un second abonnement doublerait les appels au noyau.
@@ -30,6 +31,7 @@ internal object GenreYielding {
                 override fun onSnapshot(snapshot: PlayerSnapshot) {
                     // Un fil de Rust : un drapeau, pas du travail.
                     service.setYielding(snapshot.state == PlayState.BUFFERING)
+                    service.setListening(snapshot.state == PlayState.PLAYING)
                 }
 
                 override fun onQueueChanged(version: ULong) = Unit

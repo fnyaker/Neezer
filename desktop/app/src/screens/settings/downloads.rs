@@ -1086,12 +1086,17 @@ mod tests {
     use super::*;
     use crate::wiring::offline::Labels;
 
-    /// The picker offers the four rungs `nz-audio` decodes, in the order the
-    /// screen draws them and with the names the bar prints.
+    /// The picker offers the web's six qualities (`Settings.svelte`), in the
+    /// order the screen draws them and with the names the bar prints.
     #[test]
-    fn the_quality_picker_offers_the_engines_four_rungs() {
+    fn the_quality_picker_offers_the_webs_six() {
         let labels: Vec<&str> = QUALITIES.iter().map(|(_, label, _)| *label).collect();
-        assert_eq!(labels, ["FLAC", "Opus 320", "Opus 128", "Opus 64"]);
+        assert_eq!(
+            labels,
+            [
+                "FLAC", "Opus 320", "Opus 256", "Opus 192", "Opus 128", "Opus 64"
+            ]
+        );
         for (quality, label, _) in QUALITIES {
             assert_eq!(quality_label(quality), label);
         }

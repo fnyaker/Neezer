@@ -1,0 +1,28 @@
+{
+  "action": "genres/tree-second-parent",
+  "web": "webapp/src/components/GenreTree.svelte:196 addParent",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/genre/tree/edge",
+      "q": {},
+      "b": [
+        "child",
+        "parent",
+        "weight"
+      ],
+      "h": {}
+    }
+  ]
+}

@@ -1,0 +1,208 @@
+{
+  "action": "library/download-card",
+  "web": "webapp/src/lib/trackmenu.js:329 → actions.js#downloadEntity",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "unordered": true,
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/playlist/98bc8026-ef38-49c6-beba-cff0a07eac98",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/1015e283-00ff-5d55-8dc7-91d2c78960bd",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/47c0bc35-3af2-5a2b-aa30-21c9d8f1ca7e",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/68c8363e-b7b1-52b5-a024-99da0d1929d0",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/1653368e-2c7d-53b7-b7ab-f8598373781d",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/13349d9d-1c66-54ea-bf12-e3b45072cc85",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/770aab2a-7697-5b74-8627-c547e70e5c12",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/c66ac510-8095-5876-9ed1-bc9f1ae4004f",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/7070dae9-78df-59ae-9cb1-c210103d3bf1",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/21408a08-d175-53a4-a02d-733a7bc83812",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/39abfe6b-dd00-54de-8b26-13d0cf8be3cd",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/8e88d2dd-f8bd-545a-a8e9-14a7897e4bb3",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/89e80170-adc3-5d61-9266-df93e520230f",
+      "q": {
+        "q": [
+          "OPUS_320"
+        ]
+      },
+      "b": null,
+      "h": {
+        "X-NS-Background": "1",
+        "X-NS-Download": "1"
+      }
+    },
+    {
+      "m": "POST",
+      "p": "/api/gains",
+      "q": {},
+      "b": [
+        "ids"
+      ],
+      "h": {
+        "X-NS-Background": "1"
+      }
+    }
+  ]
+}

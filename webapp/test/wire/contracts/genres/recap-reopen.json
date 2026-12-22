@@ -1,0 +1,26 @@
+{
+  "action": "genres/recap-reopen",
+  "web": "webapp/src/routes/Recap.svelte:219 fetchYear (the browser's own HTTP cache)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/recap/2026",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

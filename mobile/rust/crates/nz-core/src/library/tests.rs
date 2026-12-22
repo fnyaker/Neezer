@@ -639,13 +639,45 @@ async fn every_leaf_costs_one_request_cold_and_none_warm() {
     assert_eq!(ids.disliked, ["7001"], "a dislike is not a star");
     assert!(core.cached_favorite_ids().is_some());
 
-    // A dislike removal is ONE mutation and it drops the kept list.
+    // A dislike removal is ONE mutation, and the title leaves the kept list.
     server.forget();
     core.remove_dislike("7001").await.expect("removed");
     assert_eq!(server.routes(), ["POST /api/dislike"]);
+    assert_eq!(
+        core.cached_dislikes().map(|rows| rows.len()),
+        Some(0),
+        "the kept copy paints the next visit without the title"
+    );
+
+    // [A3] « Télécharger la liste » of the favourites: the list in hand.
+    server.forget();
+    assert_eq!(core.favorites_archive_refs().len(), 0, "never opened");
+    core.favorites().await.expect("the favourites");
+    server.forget();
+    assert_eq!(core.favorites_archive_refs().len(), FAVORITES_ROWS);
     assert!(
-        core.cached_dislikes().is_none(),
-        "the kept copy cannot resurrect the row"
+        server.routes().is_empty(),
+        "no request: {:?}",
+        server.routes()
+    );
+}
+
+/// [A5, A20] The end of a Deezer sync reads the hearts again, then the playlists
+/// (`actions.js#runDeezerSync`); while it runs, only its status is asked.
+#[tokio::test]
+async fn the_end_of_a_sync_reads_the_hearts_again() {
+    let (server, _dir, core) = configured().await;
+    core.deezer_sync_start().await.expect("started");
+    assert!(!core.deezer_sync_running().await.expect("its status"));
+    let routes = server.routes();
+    assert_eq!(
+        &routes[..3],
+        [
+            "POST /api/sync",
+            "GET /api/sync/status",
+            "GET /api/me/favorite-ids"
+        ],
+        "{routes:?}"
     );
 }
 

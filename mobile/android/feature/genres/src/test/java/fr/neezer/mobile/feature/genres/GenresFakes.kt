@@ -33,7 +33,7 @@ import uniffi.nz_ffi.GenreTagRow
 import uniffi.nz_ffi.GenreTrackSheet
 import uniffi.nz_ffi.GenreTraining
 import uniffi.nz_ffi.GenreTree
-import uniffi.nz_ffi.TrackRow
+import uniffi.nz_ffi.GenreTreeRow
 
 /**
  * Le studio sans noyau : un faux service pour `GenresModelTest` et pour les
@@ -69,6 +69,13 @@ class FakeGenresService(
 
     var failures = mutableMapOf<String, String>()
 
+    /** How many status reads still find the extractor's probe running. */
+    var checkingReads = 0
+
+    /** What a read of the extractor's check answers before anyone runs it. */
+    var extractorIdle = GenreExtractorTest(running = false, ok = null, error = null, progress = emptyList())
+    private var extractorChecked = false
+
     /** The server runs the extractor check on a thread: its start answers `running`. */
     var extractorStartsRunning = false
     var caches = false
@@ -89,6 +96,7 @@ class FakeGenresService(
         current = "",
         causes = emptyList(),
         stopped = null,
+        paused = false,
     )
 
     var tree: GenreTree = GenreTree(
@@ -99,12 +107,12 @@ class FakeGenresService(
         edges = 5u,
         roots = listOf("Hardcore", "Hardhouse"),
     )
-    var treeRows: List<TrackRow> = listOf(
-        treeRow("Hardcore", null, 0u, 3u, open = true, branch = true),
-        treeRow("Frenchcore", "Hardcore", 1u, 0u, open = false, branch = false),
-        treeRow("Gabber", "Hardcore", 1u, 1u, open = false, branch = true),
-        treeRow("Hardtek", "Hardcore", 1u, 0u, open = false, branch = false),
-        treeRow("Hardhouse", null, 0u, 1u, open = false, branch = true),
+    var treeRows: List<GenreTreeRow> = listOf(
+        treeRow("Hardcore", null, 0u, 3u, open = true),
+        treeRow("Frenchcore", "Hardcore", 1u, 0u, open = false),
+        treeRow("Gabber", "Hardcore", 1u, 1u, open = false),
+        treeRow("Hardtek", "Hardcore", 1u, 0u, open = false),
+        treeRow("Hardhouse", null, 0u, 1u, open = false),
     )
 
     var relabelJob = GenreRelabelJob(
@@ -132,7 +140,6 @@ class FakeGenresService(
     var modelTab: GenreModelTab = GenreModelTab(
         model = null,
         relabel = relabelJob,
-        embed = embedJob,
         construction = GenreConstruction(labelled = 74u, measured = 50u, missing = 2u),
     )
 
@@ -162,7 +169,7 @@ class FakeGenresService(
     var gateCandidates: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     override suspend fun candidates(sort: String, last: String?): GenreCandidates {
-        calls += "GET /genre/candidates?sort=$sort"
+        calls += "GET /genre/candidates?sort=$sort" + (last?.let { "&last=$it" } ?: "")
         gateCandidates?.await()
         fail("candidates")
         return candidatesNow(sort)
@@ -248,11 +255,11 @@ class FakeGenresService(
         val edges = treeEdges ?: return FakeTreeRows(treeRows)
         // The nucleus's flattening (`view::tree_rows`), for the tests that need
         // rows to follow `expanded`: a closed row hides its children.
-        val out = mutableListOf<TrackRow>()
+        val out = mutableListOf<GenreTreeRow>()
         fun walk(name: String, parent: String?, path: String, depth: UInt) {
             val kids = edges[name].orEmpty()
             val open = path in expanded
-            out += treeRow(name, parent, depth, kids.size.toUInt(), open, kids.isNotEmpty())
+            out += treeRow(name, parent, depth, kids.size.toUInt(), open)
                 .copy(key = path)
             if (open) for (kid in kids) walk(kid, name, "$path/$kid", depth + 1u)
         }
@@ -279,17 +286,41 @@ class FakeGenresService(
         return tree
     }
 
-    override suspend fun treeMove(
-        child: String,
-        parent: String,
-        oldParent: String?,
-        weight: Double,
-    ): GenreTree {
-        calls += "POST /genre/tree/move"
+    /** The arguments of every tree edit, in order. */
+    val treeEdits = mutableListOf<List<Any?>>()
+
+    private fun treeEdit(route: String, vararg what: Any?): GenreTree {
+        calls += route
+        treeEdits += what.toList()
         fail("tree")
         tree = tree.copy(canUndo = true, defaultTree = false)
         return tree
     }
+
+    override suspend fun treeWeight(child: String, parent: String, weight: Double): GenreTree =
+        treeEdit("PATCH /genre/tree/edge", child, parent, weight)
+
+    override suspend fun treeMove(child: String, parent: String?, from: String?): GenreTree =
+        treeEdit("POST /genre/tree/move", child, parent, from)
+
+    override suspend fun treeCreate(name: String, parent: String?): GenreTree {
+        calls += "POST /genre/tags"
+        if (parent != null) calls += "POST /genre/tree/edge"
+        return treeEdit("GET /genre/tree", name, parent)
+    }
+
+    override suspend fun treeRename(genre: String, name: String): GenreTree {
+        calls += "PATCH /genre/tags"
+        return treeEdit("GET /genre/tree", genre, name)
+    }
+
+    override suspend fun treeRemove(genre: String): GenreTree {
+        calls += "DELETE /genre/tags"
+        return treeEdit("GET /genre/tree", genre)
+    }
+
+    override fun treeParents(child: String?, query: String): List<String> =
+        treeRows.map { it.name }.filter { it != child && it.contains(query, ignoreCase = true) }
 
     override suspend fun treeUndo(): GenreTree {
         calls += "POST /genre/tree/undo"
@@ -377,7 +408,7 @@ class FakeGenresService(
         return GenreBulkApplied(applied = tracks.size.toUInt(), missing = 0u)
     }
 
-    /** Quand il est posé, les trois lectures ATTENDENT : la copie peint avant. */
+    /** Quand il est posé, les lectures ATTENDENT : la copie peint avant. */
     var gateModelTab: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     override fun cachedModelTab(): GenreModelTab = modelTab
@@ -385,7 +416,6 @@ class FakeGenresService(
     override suspend fun modelTab(): GenreModelTab {
         gateModelTab?.await()
         calls += "GET /genre/relabel"
-        calls += "GET /genre/embed"
         calls += "GET /genre/construction"
         fail("model")
         return modelTab
@@ -420,12 +450,15 @@ class FakeGenresService(
 
     override suspend fun extractorTest(): GenreExtractorTest {
         calls += "GET /genre/extractor/test"
+        fail("extractor-read")
+        if (!extractorChecked) return extractorIdle
         return GenreExtractorTest(running = false, ok = true, error = null, progress = emptyList())
     }
 
     override suspend fun extractorTestStart(): GenreExtractorTest {
         calls += "POST /genre/extractor/test"
         fail("extractor")
+        extractorChecked = true
         return GenreExtractorTest(running = extractorStartsRunning, ok = null, error = null, progress = emptyList())
     }
 
@@ -460,7 +493,12 @@ class FakeGenresService(
         disabledHead = true
     }
 
-    override fun measure(): GenreMeasure = measureState
+    var measureReads = 0
+
+    override fun measure(): GenreMeasure {
+        measureReads += 1
+        return measureState
+    }
 
     override suspend fun measureStart() {
         calls += "measure"
@@ -481,6 +519,8 @@ class FakeGenresService(
     override fun setYielding(yielding: Boolean) {
         this.yielding += yielding
     }
+
+    override fun setListening(listening: Boolean) = Unit
 
     // --- the model file, the extractor file, the explorer -----------------------
 
@@ -637,6 +677,7 @@ class FakeGenresService(
                 listOf(GenreCause(reason = cause, count = failed.toUInt()))
             },
             stopped = null,
+            paused = false,
         )
         measureListeners.forEach { it.changed(measureState) }
     }
@@ -675,7 +716,7 @@ class FakeGenresService(
             modelUrl = "https://essentia.upf.edu/models/discogs-effnet-bsdynamic-1.onnx",
             runtime = true,
             reason = null,
-            sessionState = "ok",
+            sessionState = if (calls.count { it == "GET /genre/status" } <= checkingReads) "checking" else "ok",
             sessionError = null,
         ),
     )
@@ -734,23 +775,15 @@ class FakeGenresService(
             depth: UInt,
             children: UInt,
             open: Boolean,
-            branch: Boolean,
-        ): TrackRow = TrackRow(
+            weight: UInt = 100u,
+        ) = GenreTreeRow(
             key = if (parent == null) name else "$parent/$name",
-            id = name,
-            title = name,
-            artists = parent ?: "",
-            album = "",
-            albumId = null,
-            durationS = children,
-            cover = null,
-            explicit = false,
-            liked = false,
-            disliked = false,
-            unavailable = false,
-            downloaded = open,
-            source = if (depth == 0u) "root" else if (branch) "branch" else "leaf",
-            position = depth,
+            name = name,
+            parent = parent,
+            weight = weight,
+            depth = depth,
+            children = children,
+            open = open,
         )
 
         fun idleTraining() = GenreTraining(
@@ -798,22 +831,18 @@ class FakeGenresService(
 }
 
 /** Le faux handle : sa propre source, puisqu'un test n'a pas de `.so`. */
-class FakeTreeRows(private val rows: List<TrackRow>) : TreeRows {
+class FakeTreeRows(private val rows: List<GenreTreeRow>) : TreeRows {
     /** Le nombre d'appels à `window` — la mesure d'un défilement. */
     var windows: Int = 0
         private set
 
-    override val handle = null
-
     override fun len(): Int = rows.size
 
-    override fun window(start: Int, count: Int): List<TrackRow> {
+    override fun window(start: Int, count: Int): List<GenreTreeRow> {
         windows += 1
         if (start >= rows.size) return emptyList()
         return rows.subList(start, (start + count).coerceAtMost(rows.size))
     }
-
-    override fun version(): ULong = 1uL
 }
 
 /**

@@ -1,7 +1,7 @@
 package fr.neezer.mobile.feature.admin
 
+import fr.neezer.mobile.bridge.pollBeat
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 
 /**
  * How long a job's poll waits before its next read: the job's own cadence while
@@ -30,6 +30,7 @@ const val JOB_POLL_MAX_MS: Long = 30_000
  *   stop because a phone lost its link. [onMiss] receives the CAUSE (so the card
  *   says why its numbers stopped moving) and the loop tries again after
  *   [jobPollDelay] — a bounded backoff, not a storm.
+ * - In the background it asks nothing, and reads at once on return ([pollBeat]).
  * - A cancelled screen is not a failure: [CancellationException] is rethrown,
  *   never folded into a miss (a `runCatching` here would have turned « the
  *   screen closed » into « the job ended »).
@@ -42,7 +43,7 @@ suspend fun <T> pollJob(
 ) {
     var misses = 0
     while (true) {
-        delay(jobPollDelay(cadenceMs, misses))
+        pollBeat(jobPollDelay(cadenceMs, misses))
         val answer = try {
             read()
         } catch (e: CancellationException) {

@@ -92,7 +92,9 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   rows while the song plays), so its box is ALWAYS three lines tall (`MobileNowPlaying`,
   `DesktopNowPlaying`), empty included, and its swap animates opacity and transform only. Notices
   and the "serveur ne répond pas" banner float under the top bar (`Notices.svelte`, `App.svelte`)
-  instead of entering the page's flow. Measured (`test/ui/run.mjs`, `SHIFT_ONLY=1`, six lines with
+  instead of entering the page's flow. On a phone a notice floats above the mini player instead, and
+  the page ends `--notices-h` later: under the top bar it hid the genre studio's tabs at 360 px, and no
+  scroll brings out what the TOP of a page has under it (`test/genretree/run.mjs`). Measured (`test/ui/run.mjs`, `SHIFT_ONLY=1`, six lines with
   an empty one and a three-row one): the carousel's top went from 118.1 px with an empty line to
   161.8 px with a three-row one (43.8 px of jump at 412x915, 42.4 px at 360x640, a one-row line
   133.6) and the transport moved with it, CLS **0.0643 / 0.0825**; after, every box is still and
@@ -1034,6 +1036,7 @@ main bundle **656 kB → 457 kB** (223 → 158 kB gzipped), CSS **128 kB → 85 
   gain that still arrives late is applied only within `GAIN_LATE_GRACE` of the track's start;
   past that it is cached for next time rather than jumped in. The one deliberate exception is the
   user changing the normalization level, which may move it now.
+  A download's priming (`primeGains(…, { background: true })`) carries `X-NS-Background`: it belongs to a bulk job.
 - Cover art: a cached blob (`offlineCovers`, keyed resolution-independently by `coverKey`) is the
   **preferred** source in `Cover.svelte`, not a fallback — it's the server's archived 1000px art, so
   waiting for a CDN request to fail first is pure delay. Anything you play caches its cover

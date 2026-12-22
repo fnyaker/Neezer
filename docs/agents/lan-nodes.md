@@ -1937,7 +1937,7 @@ unless said otherwise):
 | replica memory | **48.0 B/item** — 384 096 B for 8 000 tracks, 6 145 536 B for 16 × 8 000 | same, and `memory_is_capped_for_sixteen_peers_of_eight_thousand_tracks` |
 | a tap (decision) | **11.8 µs**, **0** requests, 16 replicas of 8 000 tracks | `cargo test -p nz-lan --test fetch memory_is_capped -- --nocapture` |
 | `decide` alone, 16 candidates | **1.45 µs** per call over 10 000 runs | `cargo test -p nz-lan --lib decide -- --nocapture` |
-| a 200 MiB fetch over loopback | **74 MB/s** debug; **450 MB/s** release | `cargo test -p nz-lan --test fetch a_two_hundred_megabyte -- --nocapture` and `--release` (skipped when `CI` is set: a shared runner reads 36 MB/s, run 45349175425) |
+| a big fetch over loopback | **74 MB/s** debug; **450 MB/s** release on a quiet machine, printed only. Asserted (64 MiB, runs on CI too): each byte read and written ONCE, 64 KiB at a time, 1 451 B a datagram, ≥ 8 datagrams a system call (9.6), ≤ 1.4x the CPU of bare QUIC (1.0 to 1.2) | `cargo test -p nz-lan --test fetch a_big_fetch -- --nocapture` |
 | a `Play` fetch beside a capped `Bulk` one | **4.8 ms** for 256 KiB while 1 MiB is paced at 64 KiB/s and holds the one Bulk lane | `a_bulk_fetch_holds_the_one_bulk_lane_and_a_play_never_waits` |
 | the whole LN9 file | **11 tests**, 3.1 s debug (10.7 s with `--test-threads=1`) | `cargo test -p nz-lan --test fetch` |
 
@@ -2760,3 +2760,15 @@ first.
 - `lan::end_session` efface la clé, la confiance et les pairs, puis envoie `DELETE /devices/self`. `Core::logout` doit l'appeler AVANT `api.logout()`.
 - Pourquoi : sur un téléphone partagé, le compte B héritait de l'attestation et des pairs de A. Test : 2 inscriptions pour 2 comptes.
 - Un écouteur inscrit avant le nœud (`LanHost.install`) démarre le fil `nz-lan-watch` dès `LanCore::start`. Sinon NSD annonçait l'ancien port.
+
+## Off means closed (2026-12-22)
+
+- **The socket has one owner** (`socket.rs`): `Endpoint::close` closes it. quinn keeps its own until the last
+  `Connection` clone goes, so « Éteint » was shown over a bound port (30 runs in 40 of
+  `switching_the_feature_off_stops_everything`; 0 in 40 since), and switching back on fell back to a port the
+  firewall line does not name.
+- **An enrolment under way is cancelled by the switch AND by the logout** (`cancel_enrolment`, and its answer
+  carries a number). Its late answer opened the socket again behind a switch shown off, and wrote a key back
+  on a device nobody was logged in on. Any new task that ends in `apply_enrolled` follows the same rule.
+- The transport limits (64 streams, none one-way) are set on BOTH configurations: the dialling side ran on
+  quinn's defaults.

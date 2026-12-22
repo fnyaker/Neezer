@@ -27,7 +27,10 @@ impl Api {
     /// `mode = "browser" if data.get("mode") == "browser" else "arl"`). The
     /// doc used to name `"shared"`/`"personal"`, which the server never read.
     pub async fn link_deezer(&self, arl: &str, mode: Option<&str>) -> Result<Value, ApiError> {
-        let body = serde_json::json!({ "arl": arl, "mode": mode });
+        let body = match mode {
+            Some(mode) => serde_json::json!({ "arl": arl, "mode": mode }),
+            None => serde_json::json!({ "arl": arl }),
+        };
         self.send_json(Method::POST, "/me/accounts/deezer", &body)
             .await
     }

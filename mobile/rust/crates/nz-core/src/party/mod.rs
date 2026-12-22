@@ -54,7 +54,7 @@
 mod guest;
 mod host;
 pub(crate) mod sinks;
-mod store;
+pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 mod views;

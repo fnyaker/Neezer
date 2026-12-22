@@ -60,6 +60,14 @@ mod testing;
 
 pub use speed::SPEEDS;
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use tokio::sync::broadcast;
+
+use crate::actions::reference_of;
 use crate::core::{Core, CoreError};
 use crate::lists::Row;
 
@@ -115,6 +123,55 @@ pub struct TrackStyle {
     pub bpm: u32,
 }
 
+/// When the header's verdict is asked again (`lib/analysis.js`).
+struct Cadence {
+    /// While the server measures: `POLL_DELAYS`, its last one twice, as `pollDue`
+    /// walks them — six questions in 72 s.
+    polls: [Duration; 6],
+    /// `REVALIDATE_MS`: a verdict in hand asks for the generation alone, at most
+    /// this often.
+    revalidate: Duration,
+}
+
+const CADENCE: Cadence = Cadence {
+    polls: [
+        Duration::from_millis(1_500),
+        Duration::from_secs(3),
+        Duration::from_secs(6),
+        Duration::from_secs(12),
+        Duration::from_secs(25),
+        Duration::from_secs(25),
+    ],
+    revalidate: Duration::from_secs(30),
+};
+
+/// How long a verdict is believed, a title with none, and one with only its
+/// published tempo (`VERDICT_TTL`, `MISS_TTL`, `REASK_MS`).
+const VERDICT_TTL: Duration = Duration::from_secs(24 * 3600);
+const MISS_TTL: Duration = Duration::from_secs(5 * 60);
+const REASK: Duration = Duration::from_secs(10 * 60);
+
+/// What this process remembers of the verdicts it asked for. A restart asks
+/// again, as the page's reload does.
+#[derive(Default)]
+struct Asked {
+    /// The titles with no genre, and until when they are left alone.
+    misses: HashMap<PathBuf, Instant>,
+    /// When each account last heard its generation.
+    heard: HashMap<PathBuf, Instant>,
+}
+
+fn asked() -> MutexGuard<'static, Asked> {
+    static ASKED: LazyLock<Mutex<Asked>> = LazyLock::new(Mutex::default);
+    ASKED.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// The verdicts that a genre chosen on this device just moved.
+fn moved() -> &'static broadcast::Sender<PathBuf> {
+    static MOVED: LazyLock<broadcast::Sender<PathBuf>> = LazyLock::new(|| broadcast::channel(16).0);
+    &MOVED
+}
+
 /// What one tag spent, as `nz-api` counts it (SC3): requests really sent, and the
 /// response bodies' bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -166,33 +223,180 @@ impl Core {
 
     // -- the genre of a title --------------------------------------------------
 
-    /// The genre as this device last saw it — disk only, **0 requests**.
+    /// The genre as this device last saw it — disk only, **0 requests**. One
+    /// decided under an older generation is over.
     pub fn cached_style(&self, key: &str) -> Option<TrackStyle> {
-        wire::style(&store::read(self, store::STYLE, key)?)
-            .ok()
-            .flatten()
+        let body = store::read(self, store::STYLE, reference_of(key))?;
+        let known = self.style_generation();
+        if known.is_some() && wire::generation_of(&body) != known {
+            return None;
+        }
+        match wire::verdict(&body) {
+            Ok(wire::Verdict::Measured(style)) => Some(style),
+            _ => None,
+        }
     }
 
-    /// `GET /api/analysis/<id>` — ONE request on the `User` lane. A verdict is
-    /// kept for the next visit; `{"ready": false}` (the server is measuring) is
-    /// an empty style and is NOT kept, so the next opening asks again. A server
-    /// without the route is `Unsupported`, which the header shows as nothing.
+    /// The genre and tempo of a title (`lib/analysis.js#primeAnalyses`): `POST
+    /// /api/analyses {ids: [<id>]}`, the verdict kept for the next visit.
+    ///
+    /// - Known already: at most one empty question per 30 s, for the generation
+    ///   alone; the title is asked again only if it moved, so a tag set on
+    ///   another device shows at the next play and not a day later.
+    /// - Being measured, or known by its published tempo only: asked again at
+    ///   the page's widening delays, for as long as the header waits (the
+    ///   caller's cancellation ends it), so the genre lands on the playing title.
+    /// - Nobody measures it: left alone for five minutes.
+    ///
+    /// A failure gives back what the device kept.
     pub async fn track_style(&self, key: &str) -> Result<TrackStyle, CoreError> {
+        self.track_style_at(key, &CADENCE)
+            .await
+            .or_else(|cause| self.cached_style(key).ok_or(cause))
+    }
+
+    async fn track_style_at(&self, key: &str, cadence: &Cadence) -> Result<TrackStyle, CoreError> {
+        let id = reference_of(key);
+        let title = store::path(self, store::STYLE, id);
         let api = self.api()?.with_tag(TAG_NOWPLAYING);
         let before = totals(&api);
-        let answer = async {
-            let body = wire::fetch_analysis(&api, key).await?;
-            match wire::style(&body)? {
-                Some(style) => {
-                    keep(self, store::STYLE, key, &body);
-                    Ok(style)
+        if self.style_known(id, &title) {
+            let account = store::path(self, store::GENERATION, "");
+            let due = {
+                let mut asked = asked();
+                let due = asked
+                    .heard
+                    .get(&account)
+                    .is_none_or(|at| at.elapsed() > cadence.revalidate);
+                if due {
+                    asked.heard.insert(account, Instant::now());
                 }
-                None => Ok(TrackStyle::default()),
+                due
+            };
+            if due && let Ok(answer) = wire::fetch_analyses(&api, None).await {
+                self.hear_generation(answer.generation);
+            }
+            // Still known: the generation did not move.
+            if self.style_known(id, &title) {
+                book(self, &api, before);
+                return Ok(self.cached_style(id).unwrap_or_default());
             }
         }
-        .await;
+        let mut verdict = self.read_style(&api, id).await;
+        for wait in cadence.polls {
+            if !matches!(
+                verdict,
+                Ok(wire::Verdict::Pending | wire::Verdict::Provisional(_))
+            ) {
+                break;
+            }
+            tokio::time::sleep(wait).await;
+            verdict = match (self.read_style(&api, id).await, verdict) {
+                // A lost question says nothing about the title: it counts, and
+                // the next one is later. A published tempo stays until better.
+                (Err(_), held) => held,
+                (Ok(wire::Verdict::Pending | wire::Verdict::Nothing), held)
+                    if matches!(held, Ok(wire::Verdict::Provisional(_))) =>
+                {
+                    held
+                }
+                (fresh, _) => fresh,
+            };
+        }
         book(self, &api, before);
-        answer
+        let (style, silence) = match verdict? {
+            wire::Verdict::Measured(style) => return Ok(style),
+            wire::Verdict::Provisional(style) => (style, REASK),
+            wire::Verdict::Pending | wire::Verdict::Nothing => (TrackStyle::default(), MISS_TTL),
+        };
+        store::forget(self, store::STYLE, id);
+        let mut asked = asked();
+        asked.misses.retain(|_, until| *until > Instant::now());
+        asked.misses.insert(title, Instant::now() + silence);
+        Ok(style)
+    }
+
+    /// Whether the title needs no question of its own now.
+    fn style_known(&self, id: &str, title: &Path) -> bool {
+        (self.cached_style(id).is_some() && store::fresh(self, store::STYLE, id, VERDICT_TTL))
+            || asked()
+                .misses
+                .get(title)
+                .is_some_and(|until| *until > Instant::now())
+    }
+
+    fn style_generation(&self) -> Option<u64> {
+        store::read(self, store::GENERATION, "")?.parse().ok()
+    }
+
+    /// `noteGeneration`: a generation that moved ends every verdict kept under
+    /// the last one, and every miss with them.
+    fn hear_generation(&self, heard: Option<u64>) {
+        let Some(heard) = heard else { return };
+        let known = self.style_generation();
+        let mut asked = asked();
+        asked
+            .heard
+            .insert(store::path(self, store::GENERATION, ""), Instant::now());
+        if known == Some(heard) {
+            return;
+        }
+        if known.is_some() {
+            asked.misses.clear();
+        }
+        keep(self, store::GENERATION, "", &heard.to_string());
+    }
+
+    async fn read_style(&self, api: &nz_api::Api, id: &str) -> Result<wire::Verdict, CoreError> {
+        let answer = wire::fetch_analyses(api, Some(id)).await?;
+        self.hear_generation(answer.generation);
+        let verdict = wire::verdict(&answer.body)?;
+        if matches!(verdict, wire::Verdict::Measured(_)) {
+            keep(self, store::STYLE, id, &answer.body);
+        }
+        Ok(verdict)
+    }
+
+    /// The verdict of a title whose genre was just chosen on this device
+    /// (`GenreTagSheet.svelte#refreshVerdict`): asked whatever was known before,
+    /// and told to the header ([`Core::style_changed`]).
+    pub(crate) async fn refresh_style(&self, key: &str) -> Result<(), CoreError> {
+        let id = reference_of(key);
+        let api = self.api()?.with_tag(TAG_NOWPLAYING);
+        let before = totals(&api);
+        let answer = wire::fetch_analysis(&api, id).await;
+        book(self, &api, before);
+        let body = answer?;
+        let title = store::path(self, store::STYLE, id);
+        asked().misses.remove(&title);
+        if matches!(wire::verdict(&body)?, wire::Verdict::Measured(_)) {
+            let decided = wire::decided_under(&body, self.style_generation());
+            keep(self, store::STYLE, id, &decided);
+        } else {
+            // No verdict any more (the genre was removed): the kept one is over.
+            store::forget(self, store::STYLE, id);
+        }
+        // Nobody listens when no player is open.
+        let _ = moved().send(title);
+        Ok(())
+    }
+
+    /// Waits until the title's genre is changed on this device, and gives the new
+    /// one (empty when it was removed). No request: `onAnalysis`, for the header.
+    pub async fn style_changed(&self, key: &str) -> TrackStyle {
+        let mut changes = moved().subscribe();
+        let title = store::path(self, store::STYLE, reference_of(key));
+        loop {
+            match changes.recv().await {
+                Ok(changed) if changed != title => continue,
+                // `Lagged`: it may have been one of the lost ones.
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    return self.cached_style(key).unwrap_or_default();
+                }
+                // The sender is a static: it never closes.
+                Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+            }
+        }
     }
 
     // -- what sounds like the playing title -----------------------------------
@@ -305,15 +509,22 @@ mod tests {
     ///
     /// The bytes are the server's own answer sizes, so the PR's figures are the
     /// ones this test holds.
-    /// **The header's genre: one request, kept; a title still being measured is
-    /// empty and NOT kept**, so the next opening asks again (the SPA polls the
-    /// pending id the same way, `lib/analysis.js`).
+    fn quick(revalidate: Duration) -> Cadence {
+        Cadence {
+            polls: [Duration::from_millis(1); 6],
+            revalidate,
+        }
+    }
+
+    const ASK: &str = "POST /api/analyses";
+
     #[tokio::test]
-    async fn the_genre_costs_one_request_and_a_pending_one_is_asked_again() {
+    async fn the_genre_costs_one_request_and_is_kept() {
         let (server, _dir, core) = testing::configured().await;
         server.forget();
-        let style = core.track_style("9001").await.expect("the verdict");
-        assert_eq!(server.count(), 1);
+        // The player's key and the tag sheet's bare id name ONE title.
+        let style = core.track_style("deezer:9001").await.expect("the verdict");
+        assert_eq!(server.routes(), [ASK]);
         assert_eq!(
             style,
             TrackStyle {
@@ -321,21 +532,130 @@ mod tests {
                 bpm: 120
             }
         );
-        server.forget();
-        assert_eq!(
-            core.cached_style("9001"),
-            Some(style),
-            "kept for the next opening"
-        );
-        assert_eq!(server.count(), 0, "a warm read asks nothing");
+        assert_eq!(core.cached_style("9001"), Some(style.clone()));
+        assert_eq!(core.track_style("9001").await, Ok(style.clone()));
+        assert_eq!(server.count(), 1, "just heard: nothing is asked");
 
-        let pending = core.track_style("9002").await.expect("not ready");
-        assert_eq!(pending, TrackStyle::default());
-        assert_eq!(
-            core.cached_style("9002"),
-            None,
-            "a pending verdict is not kept"
+        // A day later it is asked again, and a lost link gives the kept one back.
+        let kept = store::path(&core, store::STYLE, "9001");
+        let old = std::time::SystemTime::now() - VERDICT_TTL - Duration::from_secs(60);
+        std::fs::File::options()
+            .append(true)
+            .open(&kept)
+            .and_then(|file| file.set_modified(old))
+            .expect("an old copy");
+        core.track_style("9001").await.expect("asked again");
+        assert_eq!(server.count(), 2);
+        core.set_network(crate::core::NetworkState::None);
+        assert_eq!(core.track_style("9001").await, Ok(style));
+    }
+
+    /// `primeAnalyses` on a title in hand: one empty question, and the title's own
+    /// only when a tag set elsewhere moved the generation.
+    #[tokio::test]
+    async fn a_tag_set_elsewhere_shows_at_the_next_play() {
+        let (server, _dir, core) = testing::configured().await;
+        let soon = quick(Duration::ZERO);
+        core.track_style("9001").await.expect("the verdict");
+        core.track_style_at("9005", &soon).await.expect("no genre");
+        server.forget();
+        let same = core.track_style_at("9001", &soon).await;
+        assert_eq!(same.expect("kept").label, "Ambient");
+        assert_eq!(server.bodies(), [r#"{"ids":[]}"#]);
+
+        server.tag_elsewhere();
+        server.forget();
+        let tagged = core.track_style_at("9001", &soon).await;
+        assert_eq!(tagged.expect("asked").label, "Hardcore");
+        assert_eq!(server.bodies(), [r#"{"ids":[]}"#, r#"{"ids":["9001"]}"#]);
+        // A copy an older build kept says no generation: it is asked again once.
+        keep(&core, store::STYLE, "9001", r#"{"ready":true,"style":"x"}"#);
+        assert_eq!(core.cached_style("9001"), None);
+        // The titles that had no genre are asked again too.
+        server.forget();
+        core.track_style("9005").await.expect("asked");
+        assert_eq!(server.bodies(), [r#"{"ids":["9005"]}"#]);
+    }
+
+    /// `lib/analysis.js#pollDue`: a title being measured is asked again until its
+    /// genre lands, a limited number of times, then left alone for five minutes.
+    #[tokio::test]
+    async fn a_title_being_measured_is_followed_to_its_genre() {
+        let (server, _dir, core) = testing::configured().await;
+        let cadence = quick(CADENCE.revalidate);
+        server.forget();
+        let style = core.track_style_at("9003", &cadence).await;
+        assert_eq!(style.expect("the genre").label, "Hardtek");
+        assert_eq!(server.routes(), [ASK; 3]);
+        assert!(core.cached_style("9003").is_some(), "kept once measured");
+
+        server.forget();
+        let nothing = core.track_style_at("9002", &cadence).await;
+        assert_eq!(nothing, Ok(TrackStyle::default()));
+        assert_eq!(server.count(), 7, "one read, six questions, no more");
+        assert_eq!(core.cached_style("9002"), None);
+        core.track_style("9002").await.expect("nothing yet");
+        assert_eq!(server.count(), 7, "a miss is not asked again at once");
+    }
+
+    /// The published tempo is not the last word: the genre is waited for, on the
+    /// title that plays, and the tempo itself is never kept — kept, it hid the
+    /// measured genre for good on this device.
+    #[tokio::test]
+    async fn the_genre_follows_a_published_tempo() {
+        let (server, _dir, core) = testing::configured().await;
+        let cadence = quick(CADENCE.revalidate);
+        server.forget();
+        let style = core.track_style_at("9004", &cadence).await;
+        assert_eq!(style.expect("the genre").label, "Hardtek");
+        assert_eq!(server.routes(), [ASK; 3]);
+
+        let tempo = core.track_style_at("9006", &cadence).await.expect("tempo");
+        assert_eq!((tempo.label.as_str(), tempo.bpm), ("", 174));
+        assert_eq!(core.cached_style("9006"), None);
+        // A copy an older build kept is not believed either.
+        keep(
+            &core,
+            store::STYLE,
+            "9006",
+            r#"{"ready":true,"provisional":true,"bpm":174}"#,
         );
+        assert_eq!(core.cached_style("9006"), None);
+    }
+
+    /// The tag sheet over the player: the header takes the new genre with no
+    /// request of its own, and nobody else's.
+    #[tokio::test]
+    async fn a_genre_chosen_here_reaches_the_open_player() {
+        let (server, _dir, core) = testing::configured().await;
+        let waiting = core.style_changed("deezer:9001");
+        tokio::pin!(waiting);
+        assert!(futures_poll(&mut waiting).await.is_none());
+        core.refresh_style("9007").await.expect("another title");
+        assert!(futures_poll(&mut waiting).await.is_none());
+        server.forget();
+        core.refresh_style("9001").await.expect("this title");
+        assert_eq!(waiting.await.label, "Ambient");
+        assert_eq!(server.routes(), ["GET /api/analysis/9001"]);
+
+        // Kept like any verdict: a tag set elsewhere later ends it too.
+        core.track_style("9005").await.expect("the generation");
+        core.refresh_style("9001").await.expect("again");
+        assert!(core.cached_style("9001").is_some());
+        server.tag_elsewhere();
+        core.track_style_at("9001", &quick(Duration::ZERO))
+            .await
+            .expect("asked");
+        assert_eq!(core.cached_style("9001").expect("kept").label, "Hardcore");
+    }
+
+    /// The future's value if it has one now.
+    async fn futures_poll<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
+        tokio::select! {
+            biased;
+            value = future => Some(value),
+            () = std::future::ready(()) => None,
+        }
     }
 
     #[tokio::test]

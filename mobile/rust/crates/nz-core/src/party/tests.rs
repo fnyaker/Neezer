@@ -339,6 +339,11 @@ fn serve(
             *hosted.lock().unwrap_or_else(|err| err.into_inner()) = None;
             (200, r#"{"ok":true}"#.to_owned())
         }
+        ("POST", route) if route.contains(GONE) => (404, r#"{"error":"not found"}"#.to_owned()),
+        // The server's answer to a room at `MAX_LISTENERS`.
+        ("POST", route) if route.ends_with("/join") && body.contains("Recalé") => {
+            (429, r#"{"error":"party full"}"#.to_owned())
+        }
         ("POST", route) if route.ends_with("/join") => {
             (200, r#"{"lid":"listener-abc"}"#.to_owned())
         }
@@ -662,6 +667,52 @@ fn the_party_costs_the_pages_requests_and_never_more() {
         party.leave().await.expect("leaving is a request");
         assert_eq!(party.view().phase, Phase::Left);
         println!("MEASURE party leave: 1 request (the seat goes), phase Left");
+        // The request goes out behind the screen: it must have landed before the
+        // next guest's requests are counted.
+        for _ in 0..500 {
+            if server.routes().iter().filter(|route| **route == leave).count() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let left = server.routes();
+        assert_eq!(left.iter().filter(|route| **route == leave).count(), 2, "{left:?}");
+    });
+
+    // --- a room with no seat left costs the seat, never the music (P11): the
+    // guest reads the party all the same, and has no seat to give back.
+    runtime.block_on(async {
+        server.forget();
+        let view = party.join(LIVE, "Recalé").await.expect("listening goes on");
+        assert!(
+            matches!(view.phase, Phase::Joining | Phase::Live),
+            "{:?}",
+            view.phase
+        );
+        assert!(
+            wait_route(
+                &server,
+                &format!("GET /api/party/{LIVE}"),
+                Duration::from_secs(20)
+            ),
+            "the seatless guest never read the party: {:?}",
+            server.routes()
+        );
+        party.leave().await.expect("leaving");
+        assert_eq!(party.view().phase, Phase::Left);
+
+        // Only a party that is gone refuses the guest.
+        let gone = party.join(GONE, "Salon").await;
+        assert!(gone.is_err(), "{gone:?}");
+        assert_eq!(party.view().phase, Phase::Missing);
+        assert!(
+            !server
+                .routes()
+                .iter()
+                .any(|route| route.ends_with("/leave")),
+            "no seat, nothing to give back: {:?}",
+            server.routes()
+        );
     });
 
     // --- the seam the drivers rely on: the service is the process's ONE.

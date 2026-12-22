@@ -576,10 +576,10 @@ internal fun PlayerHeader(
     }
 }
 
-/** The title, the names, and the heart (MB10's own optimistic `like`/`unlike`). */
 /** What a reader hears on the player's title: a long press opens its « À propos ». */
 internal const val TITLE_INFO_LABEL = "À propos du titre"
 
+/** The title, the names, and the heart (MB10's own optimistic `like`/`unlike`). */
 @Composable
 private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav: NzNavigator) {
     val colors = Sillon.colors

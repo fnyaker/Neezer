@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.podcasts
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -214,6 +215,64 @@ class TranscriptModelTest {
     }
 
     /**
+     * `goPage` while it plays: the page asked stays (old: the next second's tick
+     * brought the voice's page back, two loads a press) until « Revenir à la lecture ».
+     */
+    @Test
+    fun `another page stays while the episode plays until it is rejoined`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "ready")
+        runCurrent()
+        model.followVoice(100.0)
+        service.calls.clear()
+
+        model.next()
+        runCurrent()
+        repeat(5) {
+            model.followVoice(101.0 + it)
+            runCurrent()
+        }
+        assertEquals(listOf("transcript:ep-0:200:|at=-"), service.calls.filter { it.startsWith("transcript:") })
+        assertEquals(2, model.state.value.page)
+        assertFalse(model.state.value.follow)
+
+        // Paused: no tick comes, the button alone brings the voice's page.
+        model.rejoin()
+        runCurrent()
+        assertEquals(1, service.count("transcript:ep-0:-1:|at=105.0"))
+        assertEquals(1, model.state.value.page)
+        assertTrue(model.state.value.follow)
+    }
+
+    /** `if (isCurrent) follow = false`: browsing an episode not playing changes nothing. */
+    @Test
+    fun `another page of an episode not playing keeps following`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "ready")
+        runCurrent()
+        model.followVoice(null)
+        model.next()
+        // `if (loading) return`: a second press while it loads asks nothing.
+        model.next()
+        runCurrent()
+        assertTrue(model.state.value.follow)
+        assertEquals(1, service.count("transcript:ep-0:200:"))
+    }
+
+    /** The voice left the page while it was loading, then paused: the page still turns. */
+    @Test
+    fun `a page that lands behind the voice turns by itself`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "ready")
+        model.followVoice(3_010.0)
+        runCurrent()
+        assertEquals(1, service.count("transcript:ep-0:-1:|at=3010.0"))
+    }
+
+    /**
      * `poll` (row 33): a job still running whose text has started (`done_ms`)
      * shows its first lines at the next poll, not « en cours » alone.
      */
@@ -245,6 +304,30 @@ class TranscriptModelTest {
         val tail = transcriptPage("ep-0", 200, 200).segments
         assertEquals("a seek back", 10.0, pageTurnAt(tail, 200, 240, 10.0)!!, 0.0)
         assertNull("the first page has nothing before it", pageTurnAt(page, 0, 240, -10.0))
+    }
+
+    /** Row 33 (`TranscriptPanel.svelte:434`): the panel's poll skips the background. */
+    @Test
+    fun `the panel polls nothing in the background and reads at once on return`() = runTest {
+        val service = FakePodcastService()
+        // No text started: the poll's own read, not the page load it would trigger.
+        service.transcripts["ep-0"] = transcriptPage("ep-0", 0, 200)
+            .copy(status = "running", segments = emptyList(), total = 0u, doneMs = 0uL)
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "running")
+        runCurrent()
+        service.calls.clear()
+        try {
+            NzForeground.report(false)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("ten minutes away (old: 60)", 0, service.count("transcript:"))
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("one read at once", 1, service.count("transcript:"))
+        } finally {
+            NzForeground.report(true)
+        }
     }
 }
 

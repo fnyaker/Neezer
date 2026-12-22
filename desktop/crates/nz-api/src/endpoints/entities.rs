@@ -217,13 +217,15 @@ impl Api {
         skipped: &[String],
         exclude: &[String],
     ) -> Result<TrackList, ApiError> {
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "seed": seed,
-            "n": n,
             "recent": recent,
             "skipped": skipped,
             "exclude": exclude,
         });
+        if let Some(n) = n {
+            body["n"] = n.into();
+        }
         self.send_json(Method::POST, "/radio/next", &body).await
     }
 
@@ -349,7 +351,7 @@ impl Api {
 
     /// A GET on the Prefetch lane: data for the screen that comes next. Same
     /// routes, same cache, off the link while somebody waits.
-    pub async fn prefetch_get<T: serde::de::DeserializeOwned>(
+    pub async fn prefetch_get<T: serde::de::DeserializeOwned + Send>(
         &self,
         path: &str,
     ) -> Result<T, ApiError> {

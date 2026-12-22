@@ -316,11 +316,12 @@ class ShareSheetModel(
     fun close() {
         linkJob?.cancel()
         waveJob?.cancel()
-        stopPreview()
-        runCatching { preview.release() }
+        _state.update { it.copy(closed = true) }
+        // The stream first: a decoder blocked on a dead link holds its player.
         source?.let { runCatching { it.close() } }
         source = null
-        _state.update { it.copy(closed = true) }
+        stopPreview()
+        runCatching { preview.release() }
     }
 
     // -- the clip ---------------------------------------------------------------
@@ -428,6 +429,7 @@ class ShareSheetModel(
         // A stop can land before `previewJob` is even assigned (a dispatcher that
         // runs the launch in place): the generation tells it apart from the job.
         val generation = ++previewGeneration
+        val before = previewJob
         previewJob = scope.launch {
             try {
                 val stream = source ?: withContext(io) {
@@ -439,6 +441,9 @@ class ShareSheetModel(
                     }
                     source = opened
                 }
+                // The one stopped just before may still be opening: its late
+                // player is let go before this one starts, never after.
+                before?.join()
                 val started = try {
                     withContext(io) { preview.play(stream, from, volume()) }
                 } catch (e: CancellationException) {
@@ -489,7 +494,6 @@ class ShareSheetModel(
         stopAt = null
         previewGeneration++
         previewJob?.cancel()
-        previewJob = null
         runCatching { preview.pause() }
         if (_state.value.clip.previewing || _state.value.clip.previewLoading) {
             _state.update { it.copy(clip = it.clip.copy(previewing = false, previewLoading = false)) }

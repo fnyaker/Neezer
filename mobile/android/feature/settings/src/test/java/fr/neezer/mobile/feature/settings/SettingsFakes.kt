@@ -354,6 +354,8 @@ class FakeSettingsService(
         return accounts
     }
 
+    override suspend fun importLanded() = record("importLanded")
+
     /** `kind` → what the account lists; `refreshingReads` reads answer « refreshing ». */
     var listings: MutableMap<String, List<uniffi.nz_ffi.AccountItemData>> = mutableMapOf(
         "artists" to listOf(

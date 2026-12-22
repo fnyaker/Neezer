@@ -113,9 +113,9 @@ export function startController() {
   watchTrack();
   watchSettings();
   onRemoteEnded(end);
-  window.addEventListener("online", () => pollNow());
+  window.addEventListener("online", () => pollAfresh());
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) pollNow();
+    if (!document.hidden) pollAfresh();
   });
   tickTimer = setInterval(tick, TICK_MS);
   poll();
@@ -298,8 +298,18 @@ function watchSettings() {
 
 // -- reading -------------------------------------------------------------------
 
+// ONE read at a time: two answers on a slow link could land in the wrong order,
+// and the older one put back what the person had just changed. A read asked for
+// meanwhile (every tap asks for one) follows the one under way.
+let reading = null; // the read under way
+let asked = null; // ms: the soonest read asked for since it left
+
 function schedulePoll(ms) {
   if (ended) return;
+  if (reading) {
+    asked = Math.min(asked ?? ms, ms);
+    return;
+  }
   clearTimeout(pollTimer);
   pollTimer = setTimeout(poll, ms);
 }
@@ -308,19 +318,42 @@ function pollNow() {
   if (!ended) schedulePoll(0);
 }
 
+/** The link is new (back online, page shown again): a read left on the old one may
+ * hang until its timeout, so it is dropped rather than waited for. */
+function pollAfresh() {
+  reading = asked = null;
+  pollNow();
+}
+
 async function poll() {
   pollTimer = null;
   if (ended) return;
+  const mine = (reading = {});
+  const stale = () => ended || reading !== mine;
+  let next = POLL_MS;
+  try {
+    next = await read(stale);
+  } finally {
+    if (!stale()) {
+      const sooner = asked;
+      reading = asked = null;
+      schedulePoll(sooner === null ? next : Math.min(next, sooner));
+    }
+  }
+}
+
+/** Reads the controlled player once; answers when to read again, in ms. */
+async function read(stale) {
   const t0 = Date.now();
   const r = await wire("/api/remote/state?sv=" + encodeURIComponent(sv ?? ""), { timeout: 6000 });
   const t1 = Date.now();
-  if (ended) return;
+  if (stale()) return;
   if (r.status === 401) return end(r.data && r.data.error === "remote ended" ? r.data.restored : null);
   if (!r.ok || !r.data) {
     failures += 1;
     remoteStatus.update((s) => ({ ...s, phase: "reconnecting" }));
-    schedulePoll(Math.min(RETRY_MAX_MS, 500 * 2 ** Math.min(failures, 4)));
-    return;
+    asked = null; // the link is down: the back-off decides, not the taps
+    return Math.min(RETRY_MAX_MS, 500 * 2 ** Math.min(failures, 4));
   }
   failures = 0;
   const d = r.data;
@@ -337,16 +370,18 @@ async function poll() {
   }));
   if (d.settings) applySettings(d.settings, d.sv);
   if (d.state) {
-    if (d.state.qv !== qv) await loadQueue(d.state.qv);
+    if (d.state.qv !== qv) await loadQueue(d.state.qv, stale);
+    if (stale()) return;
     applyState(d.state, d.ack || 0);
   }
   const hidden = typeof document !== "undefined" && document.hidden;
-  schedulePoll(hidden ? POLL_HIDDEN_MS : Date.now() < fastUntil ? POLL_FAST_MS : POLL_MS);
+  return hidden ? POLL_HIDDEN_MS : Date.now() < fastUntil ? POLL_FAST_MS : POLL_MS;
 }
 
 let queue = [];
-async function loadQueue(want) {
+async function loadQueue(want, stale) {
   const r = await wire("/api/remote/queue", { timeout: 10000 });
+  if (stale()) return;
   if (!r.ok || !r.data || !Array.isArray(r.data.queue)) return;
   queue = r.data.queue;
   qv = r.data.qv;

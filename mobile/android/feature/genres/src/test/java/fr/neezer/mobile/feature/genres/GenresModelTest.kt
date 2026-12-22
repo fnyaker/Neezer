@@ -1,10 +1,12 @@
 package fr.neezer.mobile.feature.genres
 
+import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -247,25 +249,185 @@ class GenresModelTest {
     @Test
     fun aTreeWritePaintsTheServersAnswer() = runTest {
         val service = FakeGenresService()
-        val model = model(service, this)
-        model.open()
-        service.calls.clear()
-        model.selectTab(GenresCopy.TAB_TREE)
-        advanceUntilIdle()
-        service.calls.clear()
-        model.treeAdd("Hardstyle", "Hardcore")
+        val toasts = mutableListOf<String>()
+        val model = treeOpen(service, toasts)
+        val row = service.treeRows[1]
+        model.openTreeSheet(GenresModel.TreeSheet.Under(row))
+        assertTrue("never under itself", "Frenchcore" !in model.state.treeParents)
+        model.treeSecondParent(row, "Hardhouse")
         advanceUntilIdle()
         assertEquals(listOf("POST /genre/tree/edge"), service.calls)
         assertEquals(6u, model.state.tree.data?.edges)
         assertTrue(model.state.tree.data?.canUndo == true)
+        assertNull("the picker closes with the choice", model.state.treeSheet)
+        assertEquals(listOf("Hardhouse ajouté comme second parent"), toasts)
+    }
+
+    /** Ranger, une racine, le poids, retirer le lien : UNE requête chacun, depuis le parent de la ligne. */
+    @Test
+    fun everyTreeEditIsOneWriteFromItsOwnRow() = runTest {
+        val service = FakeGenresService()
+        val toasts = mutableListOf<String>()
+        val model = treeOpen(service, toasts)
+        val row = service.treeRows[1]
+        model.treeMove(row, "Hardhouse")
+        advanceUntilIdle()
+        model.treeMove(row, null)
+        advanceUntilIdle()
+        model.treeWeight(row, 0.35)
+        advanceUntilIdle()
+        model.treeCut(row)
+        advanceUntilIdle()
+        assertEquals(
+            listOf("POST /genre/tree/move", "POST /genre/tree/move", "PATCH /genre/tree/edge", "DELETE /genre/tree/edge"),
+            service.calls,
+        )
+        assertEquals(
+            listOf<List<Any?>>(
+                listOf("Frenchcore", "Hardhouse", "Hardcore"),
+                listOf("Frenchcore", null, "Hardcore"),
+                listOf("Frenchcore", "Hardcore", 0.35),
+            ),
+            service.treeEdits,
+        )
+        assertEquals(
+            listOf("Frenchcore rangé sous Hardhouse", "Frenchcore est une racine", "lien retiré"),
+            toasts,
+        )
+    }
+
+    /** Un genre créé, renommé ou supprimé dans l'arbre : le vocabulaire du studio suit. */
+    @Test
+    fun aTreeEditOfTheGenresThemselvesRereadsTheVocabulary() = runTest {
+        val service = FakeGenresService()
+        val model = treeOpen(service, mutableListOf())
+        model.openTreeSheet(GenresModel.TreeSheet.Create)
+        model.treeCreate(" Speedcore ", "Hardcore")
+        advanceUntilIdle()
+        assertEquals(
+            listOf("POST /genre/tags", "POST /genre/tree/edge", "GET /genre/tree", "GET /genre/status"),
+            service.calls,
+        )
+        assertEquals(listOf<Any?>("Speedcore", "Hardcore"), service.treeEdits.last())
+        assertNull(model.state.treeSheet)
+        service.calls.clear()
+        model.treeRename(service.treeRows[1], "French core")
+        advanceUntilIdle()
+        model.treeRemove(service.treeRows[1])
+        advanceUntilIdle()
+        assertEquals(
+            listOf(
+                "PATCH /genre/tags", "GET /genre/tree", "GET /genre/status",
+                "DELETE /genre/tags", "GET /genre/tree", "GET /genre/status",
+            ),
+            service.calls,
+        )
+        service.calls.clear()
+        model.treeRename(service.treeRows[1], "Frenchcore")
+        advanceUntilIdle()
+        assertTrue("the same name writes nothing", service.calls.isEmpty())
+    }
+
+    /** « Créer » refusé garde la feuille ouverte : la phrase du serveur, et on retente. */
+    @Test
+    fun aRefusedCreationKeepsTheForm() = runTest {
+        val service = FakeGenresService()
+        val toasts = mutableListOf<String>()
+        val model = treeOpen(service, toasts)
+        service.failures["tree"] = "Impossible : ce genre est déjà sous celui-là."
+        model.openTreeSheet(GenresModel.TreeSheet.Create)
+        model.treeCreate("Speedcore", "Hardcore")
+        advanceUntilIdle()
+        assertEquals(GenresModel.TreeSheet.Create, model.state.treeSheet)
+        assertEquals(listOf("Impossible : ce genre est déjà sous celui-là."), toasts)
+        assertNotNull("the tree stays drawn", model.state.tree.data)
+    }
+
+    /** The page mounts its tree each time: back on the tab, it is read again behind what is drawn. */
+    @Test
+    fun backOnTheTreeReadsItAgainWithoutBlanking() = runTest {
+        val service = FakeGenresService()
+        val model = treeOpen(service, mutableListOf())
+        model.selectTab(GenresCopy.TAB_TAG)
+        model.selectTab(GenresCopy.TAB_TREE)
+        assertNotNull(model.state.tree.data)
+        assertTrue(!model.state.tree.loading)
+        advanceUntilIdle()
+        assertEquals(listOf("GET /genre/tree"), service.calls)
+    }
+
+    private fun TestScope.treeOpen(service: FakeGenresService, toasts: MutableList<String>): GenresModel {
+        val model = model(service, this, toasts)
+        model.open()
+        model.selectTab(GenresCopy.TAB_TREE)
+        advanceUntilIdle()
+        service.calls.clear()
+        return model
+    }
+
+    /** The probe of the extractor outlives the first status: read again every 2 s, 8 times at most. */
+    @Test
+    fun aCheckingExtractorIsReadAgainUntilItsVerdict() = runTest {
+        val service = FakeGenresService()
+        service.checkingReads = 2
+        val model = model(service, this)
+        model.open()
+        advanceTimeBy(1_999)
+        assertEquals(1, service.calls.count { it == "GET /genre/status" })
+        advanceUntilIdle()
+        assertEquals(3, service.calls.count { it == "GET /genre/status" })
+        assertEquals("ok", model.state.studio.data?.extractor?.sessionState)
+        assertEquals(4_000, testScheduler.currentTime)
+
+        val stuck = FakeGenresService().apply { checkingReads = Int.MAX_VALUE }
+        model(stuck, this).open()
+        advanceUntilIdle()
+        assertEquals(9, stuck.calls.count { it == "GET /genre/status" })
+    }
+
+    /** « Désactiver » asks first, then: the relabel and the status, nothing else. */
+    @Test
+    fun disablingTheModelAsksThenRereadsTheRelabelAndTheStatus() = runTest {
+        val service = FakeGenresService()
+        val model = model(service, this)
+        model.open()
+        model.selectTab(GenresCopy.TAB_MODEL)
+        advanceUntilIdle()
+        service.calls.clear()
+        model.askDisableHead()
+        advanceUntilIdle()
+        assertTrue(service.calls.isEmpty())
+        model.confirmAsk()
+        advanceUntilIdle()
+        assertEquals("DELETE /genre/model", service.calls.first())
+        assertEquals(listOf("GET /genre/relabel", "GET /genre/status"), service.calls.drop(1).sorted())
+    }
+
+    /** `watchRelabel`: 1.2 s between two reads, and only while it runs. */
+    @Test
+    fun theRelabelIsPolledAtThePagesCadence() = runTest {
+        val service = FakeGenresService()
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        service.calls.clear()
+        model.relabelNow()
+        advanceTimeBy(3_601)
+        assertEquals(
+            listOf("POST /genre/relabel", "GET /genre/relabel", "GET /genre/relabel", "GET /genre/relabel"),
+            service.calls,
+        )
+        service.relabelJob = service.relabelJob.copy(running = false)
+        advanceUntilIdle()
+        assertEquals(5, service.calls.size)
     }
 
     /**
-     * Le modèle : la copie peint d'abord, puis TROIS lectures (reclassement, job
-     * d'empreintes, couverture) — les trois cartes de la page.
+     * Le modèle : la copie peint d'abord, puis DEUX lectures (reclassement,
+     * couverture) — les deux cartes que l'onglet montre.
      */
     @Test
-    fun theModelTabPaintsTheCopyThenReadsThree() = runTest {
+    fun theModelTabPaintsTheCopyThenReadsTwo() = runTest {
         val service = FakeGenresService()
         val model = model(service, this)
         model.open()
@@ -274,12 +436,15 @@ class GenresModelTest {
         model.selectTab(GenresCopy.TAB_MODEL)
         advanceUntilIdle()
         // Plus ONE read of the model file's import (a job started elsewhere is
-        // followed, rule 2): four reads, once.
+        // followed, rule 2): three reads, once.
         assertEquals(
-            listOf("GET /genre/construction", "GET /genre/embed", "GET /genre/relabel", "GET /genre/share/import"),
+            listOf("GET /genre/construction", "GET /genre/relabel", "GET /genre/share/import"),
             service.calls.sorted(),
         )
-        assertEquals(1u, model.state.model.data?.embed?.failed)
+        model.selectTab(GenresCopy.TAB_TAG)
+        model.selectTab(GenresCopy.TAB_MODEL)
+        advanceUntilIdle()
+        assertEquals("the page asks once, at its opening", 3, service.calls.size)
         val again = model(service, this)
         again.open()
         advanceUntilIdle()
@@ -294,7 +459,7 @@ class GenresModelTest {
         assertTrue("the copy is flagged as one", again.state.model.stale)
         gate.complete(Unit)
         advanceUntilIdle()
-        assertEquals(4, service.calls.size)
+        assertEquals(3, service.calls.size)
         assertTrue("the fresh answer replaced the copy", !again.state.model.stale)
     }
 
@@ -653,7 +818,7 @@ class GenresModelTest {
             service.reportMeasure(
                 GenreMeasure(
                     running = true, done = 2u, failed = 0u, total = 9u, current = "x",
-                    causes = emptyList(), stopped = null,
+                    causes = emptyList(), stopped = null, paused = false,
                 ),
             )
         }
@@ -946,7 +1111,12 @@ class GenresModelTest {
         model.selectTab(GenresCopy.TAB_TAG)
         model.selectTab(GenresCopy.TAB_LIBRARY)
         advanceUntilIdle()
-        assertEquals(listOf("GET /explorer"), service.calls)
+        assertEquals(
+            listOf("GET /explorer", "GET /genre/embed", "GET /genre/extractor/test"),
+            service.calls.sorted(),
+        )
+        assertNull("nothing was ever checked: nothing to show", model.state.extractorTest)
+        assertEquals(1u, model.state.embed?.failed)
         service.calls.clear()
         model.setExplorerArchive(true)
         assertEquals(true, model.state.explorer?.archive)
@@ -1056,5 +1226,65 @@ class GenresModelTest {
         model.reloadCandidates()
         advanceUntilIdle()
         assertTrue("a failure is not « toujours rien »: $toasts", GenresCopy.STILL_NOTHING !in toasts)
+    }
+
+    /** Les suivis de travaux n'interrogent rien en arrière-plan, puis lisent une fois au retour. */
+    @Test
+    fun lesTravauxNeSontPasSondesEnArrierePlan() = runTest {
+        val service = FakeGenresService()
+        service.extractorStartsRunning = true
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        service.calls.clear()
+        val watched = listOf("GET /genre/relabel", "GET /genre/embed", "GET /genre/extractor/test")
+        try {
+            NzForeground.report(false)
+            model.relabelNow()
+            model.startEmbed()
+            model.testExtractor()
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("absent dix minutes", emptyList<String>(), service.calls.filter { it in watched })
+            service.relabelJob = service.relabelJob.copy(running = false)
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("une lecture chacun, aussitôt", watched.sorted(), service.calls.filter { it in watched }.sorted())
+        } finally {
+            service.relabelJob = service.relabelJob.copy(running = false)
+            NzForeground.report(true)
+        }
+        advanceUntilIdle()
+    }
+
+    /** L'import des étiquettes attend le retour à l'écran ; la mesure locale n'est jamais sondée. */
+    @Test
+    fun lImportDesEtiquettesEtLaMesureNeSontPasSondesEnArrierePlan() = runTest {
+        val service = FakeGenresService()
+        val files = FakeGenreFiles(names = mutableMapOf("content://f" to "modele.nsgenre.json"))
+        val model = filesModel(service, this, mutableListOf())
+        model.pickShare(files, "content://f")
+        advanceUntilIdle()
+        try {
+            NzForeground.report(false)
+            model.importShare(files)
+            model.startMeasure()
+            runCurrent()
+            val shares = { service.calls.count { it == "GET /genre/share/import" } }
+            assertTrue(model.state.shareJob!!.running)
+            val started = service.measureReads
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals("absent dix minutes", 0, shares())
+            assertEquals("la mesure n'est pas relue", started, service.measureReads)
+            NzForeground.report(true)
+            runCurrent()
+            assertEquals("une lecture, aussitôt", 1, shares())
+            assertEquals("le noyau pousse la mesure : aucune sonde", started, service.measureReads)
+        } finally {
+            service.measureStop()
+            NzForeground.report(true)
+        }
+        advanceUntilIdle()
     }
 }

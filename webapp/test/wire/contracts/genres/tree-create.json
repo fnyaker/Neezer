@@ -1,0 +1,57 @@
+{
+  "action": "genres/tree-create",
+  "web": "webapp/src/components/GenreTree.svelte:236 create → Genres.svelte on:change refresh",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/genre/tags",
+      "q": {},
+      "b": [
+        "archetype",
+        "color",
+        "name"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/genre/tree/edge",
+      "q": {},
+      "b": [
+        "child",
+        "parent",
+        "weight"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/tree",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/status",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

@@ -26,6 +26,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import uniffi.nz_ffi.GenreRankedTag
+import uniffi.nz_ffi.GenreTreeRow
 
 /**
  * Le studio de genres, rendu et VERIFIED : les douze puces de genre
@@ -163,6 +164,43 @@ class GenresChipsGoldenTest {
     fun bulkReviewAt360() {
         renderBulk(review = true)
         rule.capture("genres-lot-apercu-360dp-f1.0.png")
+        scope.cancel()
+    }
+
+    /** The sheets of a tree row: what it offers, its link's weight, where it may go. */
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 1.3f)
+    fun treeActionsAt360At130Percent() =
+        shotTreeSheet("actions", 1.3f) { GenresModel.TreeSheet.Actions(it) }
+
+    @Test
+    fun treeWeightAt360() = shotTreeSheet("poids", 1f) { GenresModel.TreeSheet.Weight(it) }
+
+    @Test
+    fun treeUnderAt360() = shotTreeSheet("ranger", 1f) { GenresModel.TreeSheet.Under(it) }
+
+    private fun shotTreeSheet(
+        name: String,
+        scale: Float,
+        sheet: (GenreTreeRow) -> GenresModel.TreeSheet,
+    ) {
+        val model = GenresModel(service(), scope, io = Dispatchers.Main, toast = {})
+        model.open()
+        model.selectTab(GenresCopy.TAB_TREE)
+        shadowOf(Looper.getMainLooper()).idle()
+        val row = FakeGenresService
+            .treeRow("Hardtek", "Hardcore", depth = 1u, children = 0u, open = false, weight = 40u)
+        model.openTreeSheet(sheet(row))
+        rule.setContent(scale) {
+            NzTheme(kind = NzThemeKind.Encre, accent = null, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    GenresPage(nav = null, model = model)
+                }
+            }
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        rule.composeRule.waitForIdle()
+        rule.capture("genres-arbre-$name-360dp-f$scale.png")
         scope.cancel()
     }
 

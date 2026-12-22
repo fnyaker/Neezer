@@ -1,0 +1,27 @@
+{
+  "action": "genres/tree-cut",
+  "web": "webapp/src/components/GenreTree.svelte:207 cut",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/genre/tree/edge",
+      "q": {},
+      "b": [
+        "child",
+        "parent"
+      ],
+      "h": {}
+    }
+  ]
+}

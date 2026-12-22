@@ -441,6 +441,44 @@ fn a_failed_gains_request_is_asked_again() {
     player.shutdown();
 }
 
+/// [A36] A downloaded title plays at its level with nobody asked: the loudness
+/// was kept with the download (`offline/keep.rs`). In a plane it used to play
+/// as recorded, louder or quieter than its neighbours.
+#[test]
+fn a_kept_loudness_is_applied_with_no_request() {
+    let dir = TempDir::new("gains-kept");
+    let bench = Bench::start();
+    let tone = Fixture::Tone440.write(dir.path());
+    bench.track("a", &tone);
+    let unity = rms(&reference_frames(&tone, 0.5));
+
+    let player = player_for(&dir, bench.base());
+    player
+        .core
+        .set_kept_gains([("a".to_owned(), 0.0)].into_iter().collect());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let mut audio = player.audio();
+    audio.normalization = crate::player::Normalization::High;
+    player.set_audio(audio);
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let _ = pump(&mut sink, 0.05);
+    let delta_db = 20.0 * (rms(&pump(&mut sink, 0.5)) / unity).log10();
+    assert!(
+        (-11.5..=-9.5).contains(&delta_db),
+        "-10.4 dB for 0 LUFS at High: {delta_db:+.2} dB"
+    );
+    assert_eq!(gains_asked(&bench), 0, "nobody was asked");
+    player.shutdown();
+}
+
 /// USER-VOLUME: the volume bar and the mute change the SOUND at once, not only
 /// the number on screen. Before, `SetVolume`/`ToggleMute` updated the machine
 /// and nothing pushed them to the mixer (measured: the level unchanged at 0.3).

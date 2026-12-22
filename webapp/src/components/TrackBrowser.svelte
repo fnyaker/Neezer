@@ -3,8 +3,7 @@
   import { filterField } from "../lib/fieldkeys.js";
   import TrackList from "./TrackList.svelte";
   import Icon from "./Icon.svelte";
-  import { api, failureCause } from "../lib/api.js";
-  import { toasts } from "../lib/stores.js";
+  import { archiveTracks } from "../lib/actions.js";
   import { onDestroy } from "svelte";
   import { SORTS, createProjector } from "../lib/tracklist.js";
   import { animate, DUR, EASE_CSS } from "../lib/motion.js";
@@ -49,41 +48,11 @@
     animate(results, [{ opacity: 0 }, { opacity: 1 }], { duration: DUR.fast, easing: EASE_CSS.enter });
   }
 
-  // The server takes at most 2 000 ids a request (webui download(): the rest
-  // was dropped without a word) and fewer when its archive queue is full
-  // (`dropped`): a 4 000-title playlist is sent in lots, one after the other,
-  // and the toast says what was really queued.
-  const LOT = 2000;
   async function downloadAll() {
     if (dlBusy) return;
-    // Server-side pre-archive is for Deezer tracks (numeric ids). Local/uploaded
-    // files (UUID ids) are already on the server's disk, so filter them out —
-    // sending them made the server queue nothing and report "0 titres".
-    const ids = tracks.filter((t) => !t.local && !t.podcast && t.source !== "youtube").map(trackRef);
-    if (!ids.length) {
-      toasts.push("Rien à archiver (fichiers déjà locaux)");
-      return;
-    }
     dlBusy = true;
-    let queued = 0;
-    let dropped = 0;
     try {
-      for (let i = 0; i < ids.length; i += LOT) {
-        const r = await api.download(ids.slice(i, i + LOT));
-        queued += r?.queued || 0;
-        dropped += r?.dropped || 0;
-        // A full queue will not take the next lot either.
-        if (r?.busy) {
-          dropped += Math.max(0, ids.length - i - LOT);
-          break;
-        }
-      }
-      const n = (k) => `${k} titre${k > 1 ? "s" : ""}`;
-      if (dropped) toasts.push(`Archivage : ${n(queued)} en file, ${n(dropped)} refusé${dropped > 1 ? "s" : ""} (file d'archivage pleine)`, "error");
-      else toasts.push(`Téléchargement de ${n(queued)} lancé`);
-    } catch (e) {
-      const done = queued ? ` (${queued} déjà en file)` : "";
-      toasts.push(`Téléchargement impossible${done} : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
+      await archiveTracks(tracks);
     } finally {
       dlBusy = false;
     }

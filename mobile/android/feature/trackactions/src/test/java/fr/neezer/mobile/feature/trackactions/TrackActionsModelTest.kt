@@ -1,7 +1,9 @@
 package fr.neezer.mobile.feature.trackactions
 
+import fr.neezer.mobile.bridge.NzForeground
 import fr.neezer.mobile.bridge.NzLikes
 import fr.neezer.mobile.bridge.NzNavigator
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -13,12 +15,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
-import kotlin.coroutines.CoroutineContext
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -434,7 +435,7 @@ class TrackActionsModelTest {
     }
 
     /** « Écouter »'s player: what it was asked to play, and at which level. */
-    private class FakeAudition : ClipPreview {
+    private open class FakeAudition : ClipPreview {
         val log = mutableListOf<String>()
         var starts = true
         var playing = false
@@ -1143,7 +1144,7 @@ class TrackActionsModelTest {
         deadHarness.model.openReplace()
         deadHarness.model.commitReplace(TrackActionsFixtures.candidate())
         assertEquals(
-            "Le travail continue sur le serveur ; son résultat n'a pas pu être lu : réseau coupé",
+            "Le résultat n'a pas pu être lu : réseau coupé",
             deadHarness.toasts.last().text,
         )
     }
@@ -1490,6 +1491,30 @@ class TrackActionsModelTest {
         assertEquals("nothing once it ended", 3, service.statuses.size)
     }
 
+    /** Away, the watch asks nothing and loses no verdict: one read on return says it. */
+    @Test
+    fun a_job_is_not_polled_in_the_background() {
+        val test = TestScope()
+        val service = FakeService()
+        service.jobsLeft = 3
+        val model = timed(test, service)
+        model.openReplace()
+        test.testScheduler.runCurrent()
+        model.commitReplace(TrackActionsFixtures.candidate())
+        test.testScheduler.runCurrent()
+        try {
+            NzForeground.report(false)
+            test.testScheduler.advanceTimeBy(10 * 60_000L)
+            test.testScheduler.runCurrent()
+            assertEquals("away (old: 3)", 0, service.statuses.size)
+            NzForeground.report(true)
+            test.testScheduler.runCurrent()
+            assertEquals("one read at once", 1, service.statuses.size)
+        } finally {
+            NzForeground.report(true)
+        }
+    }
+
     /** `lib/jobpoll.js`: a failed read waits `every × 2^failures` (15 s at most),
      *  and the sixth failure in a row ends the watch — reads at 1, 3, 7, 15, 30
      *  and 45 s. Old: 3 reads, at 0, 1 and 2 s. */
@@ -1661,5 +1686,76 @@ class TrackActionsModelTest {
         assertEquals(listOf("Import impossible : réseau coupé"), cut.toasts.texts())
         assertEquals(2, picked.deleted.size)
         assertEquals(0, cut.closed)
+    }
+
+    /// Closing on a dead link: the stream stops BEFORE its player is let go. Old: after.
+    @Test
+    fun stopping_a_candidate_stops_its_stream_before_its_player() {
+        lateinit var harness: Harness
+        val order = mutableListOf<Int>()
+        val audition = object : FakeAudition() {
+            override fun release() {
+                order += harness.service.sources.last().closed
+                super.release()
+            }
+        }
+        harness = Harness(audition = audition)
+        harness.model.openReplace()
+        harness.model.toggleAudition(TrackActionsFixtures.candidate())
+        harness.model.close()
+        assertEquals(listOf(1), order)
+    }
+
+    /// A stop while the decoder still opens: the player it ends up starting is
+    /// released, not only paused. Old: "pause" last, one leaked `MediaPlayer`.
+    @Test
+    fun a_player_that_starts_after_the_stop_is_released() {
+        lateinit var harness: Harness
+        val audition = object : FakeAudition() {
+            override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean {
+                harness.model.stopAudition()
+                return super.play(source, fromSeconds, volume)
+            }
+        }
+        harness = Harness(audition = audition)
+        harness.model.openReplace()
+        harness.model.toggleAudition(TrackActionsFixtures.candidate())
+        assertEquals(listOf("play from 0.0 at 1.00", "pause", "release"), audition.log.takeLast(3))
+    }
+
+    /// A second candidate tapped while the first still opens: the first's late
+    /// player is let go before the second starts, never on top of it.
+    @Test
+    fun a_second_candidate_waits_for_the_first_to_let_go() {
+        lateinit var harness: Harness
+        val second = TrackActionsFixtures.candidate(key = "deezer:9", id = "9", title = "Autre", source = "deezer", local = false)
+        val opened = java.util.concurrent.CountDownLatch(1)
+        val secondPlays = java.util.concurrent.CountDownLatch(1)
+        val plays = java.util.concurrent.atomic.AtomicInteger()
+        val lateRelease = java.util.concurrent.CountDownLatch(2)
+        val audition = object : FakeAudition() {
+            override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean {
+                val first = plays.getAndIncrement() == 0
+                if (first) opened.await() else secondPlays.countDown()
+                return super.play(source, fromSeconds, volume)
+            }
+            override fun release() {
+                super.release()
+                lateRelease.countDown()
+            }
+        }
+        val within = java.util.concurrent.TimeUnit.SECONDS
+        harness = Harness(audition = audition, io = Dispatchers.IO)
+        harness.model.openReplace()
+        // The candidates' own reads run on `io` too: the sheet is there once drawn.
+        harness.model.toggleAudition(TrackActionsFixtures.candidate())
+        while (plays.get() == 0) Thread.sleep(5)
+        harness.model.toggleAudition(second)
+        // Old: the second plays here, over a first that still opens.
+        assertFalse("starts over the first", secondPlays.await(300, java.util.concurrent.TimeUnit.MILLISECONDS))
+        opened.countDown()
+        assertTrue("the first is let go", lateRelease.await(10, within))
+        assertTrue("then the second plays", secondPlays.await(10, within))
+        assertEquals(second.key, harness.model.state.value.replace!!.previewing)
     }
 }

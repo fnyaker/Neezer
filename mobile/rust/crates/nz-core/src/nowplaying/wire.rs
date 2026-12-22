@@ -63,17 +63,58 @@ pub(super) async fn fetch_lyrics(api: &Api, key: &str) -> Result<String, CoreErr
     fetch_text(api, &format!("/lyrics/{}", seg(reference_of(key)))).await
 }
 
-/// `GET /api/analysis/<id>` — the server's verdict for one title.
-pub(super) async fn fetch_analysis(api: &Api, key: &str) -> Result<String, CoreError> {
-    fetch_text(api, &format!("/analysis/{}", seg(reference_of(key)))).await
+/// `GET /api/analysis/<id>` — the server's verdict for one title, read again
+/// after its genre was chosen here.
+pub(super) async fn fetch_analysis(api: &Api, id: &str) -> Result<String, CoreError> {
+    fetch_text(api, &format!("/analysis/{}", seg(id))).await
 }
 
-/// `neezer/webui/analysis.py#track_analysis`: `{"ready": false}`, or
-/// `{"ready": true, "style": …, "styleLabel": …, "bpm": …}`.
+/// `POST /api/analyses {ids}` for one title, or for none: only the generation is
+/// asked then.
+pub(super) struct Analyses {
+    /// The title's verdict, in the shape of the read above.
+    pub body: String,
+    /// `gen`: it moves when a tag or a new head may have changed any verdict.
+    pub generation: Option<u64>,
+}
+
+pub(super) async fn fetch_analyses(api: &Api, id: Option<&str>) -> Result<Analyses, CoreError> {
+    let ids: Vec<&str> = id.into_iter().collect();
+    let mut answer: serde_json::Value = api
+        .send(
+            Lane::User,
+            nz_api::Method::POST,
+            "/analyses",
+            Some(&serde_json::json!({ "ids": ids })),
+        )
+        .await?
+        .unwrap_or_default();
+    let generation = answer["gen"].as_u64();
+    let mut verdict = id.map_or(serde_json::Value::Null, |id| answer["analyses"][id].take());
+    if let Some(fields) = verdict.as_object_mut() {
+        fields.insert("ready".to_owned(), true.into());
+        // Which generation decided it: another one makes this copy worthless.
+        fields.insert("gen".to_owned(), generation.into());
+    } else {
+        verdict = serde_json::json!({ "ready": false, "pending": answer["pending"] });
+    }
+    Ok(Analyses {
+        body: verdict.to_string(),
+        generation,
+    })
+}
+
+/// `neezer/webui/analysis.py#track_analysis`: `{"ready": false, "pending": […]}`,
+/// or `{"ready": true, "style": …, "styleLabel": …, "bpm": …}`, `provisional`
+/// when it is only the published tempo while the server measures.
 #[derive(serde::Deserialize)]
 struct AnalysisBody {
     #[serde(default)]
     ready: bool,
+    #[serde(default)]
+    provisional: bool,
+    #[serde(default)]
+    pending: Vec<serde_json::Value>,
     #[serde(default)]
     style: Option<String>,
     #[serde(default, rename = "styleLabel")]
@@ -82,11 +123,40 @@ struct AnalysisBody {
     bpm: Option<f64>,
 }
 
-/// `/api/analysis/<id>`'s body: `None` while the server has no verdict.
-pub(super) fn style(body: &str) -> Result<Option<super::TrackStyle>, CoreError> {
+/// What one read of a title's verdict said.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Verdict {
+    /// The server's last word: worth keeping.
+    Measured(super::TrackStyle),
+    /// The published tempo, shown now and never kept: the genre follows.
+    Provisional(super::TrackStyle),
+    /// On the server's queue: ask again in a moment.
+    Pending,
+    /// Nobody measures it.
+    Nothing,
+}
+
+/// `body` as decided under `generation`: the single read does not say it.
+pub(super) fn decided_under(body: &str, generation: Option<u64>) -> String {
+    let mut verdict: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    verdict["gen"] = generation.into();
+    verdict.to_string()
+}
+
+/// The generation a kept body was decided under, when it says so.
+pub(super) fn generation_of(body: &str) -> Option<u64> {
+    serde_json::from_str::<serde_json::Value>(body).ok()?["gen"].as_u64()
+}
+
+/// The body of `/api/analysis/<id>`, read.
+pub(super) fn verdict(body: &str) -> Result<Verdict, CoreError> {
     let parsed: AnalysisBody = parse("/analysis", body)?;
     if !parsed.ready {
-        return Ok(None);
+        return Ok(if parsed.pending.is_empty() {
+            Verdict::Nothing
+        } else {
+            Verdict::Pending
+        });
     }
     let label = parsed
         .style_label
@@ -98,7 +168,12 @@ pub(super) fn style(body: &str) -> Result<Option<super::TrackStyle>, CoreError> 
         .filter(|b| b.is_finite() && *b >= 20.0 && *b <= 400.0)
         .map(|b| b.round() as u32)
         .unwrap_or(0);
-    Ok(Some(super::TrackStyle { label, bpm }))
+    let style = super::TrackStyle { label, bpm };
+    Ok(if parsed.provisional {
+        Verdict::Provisional(style)
+    } else {
+        Verdict::Measured(style)
+    })
 }
 
 /// `GET /api/radio/track/<id>` — a radio seeded from the playing title.

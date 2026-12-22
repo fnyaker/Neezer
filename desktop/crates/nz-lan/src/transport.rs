@@ -49,6 +49,7 @@ use crate::cred::{Credential, Revocations, Roster, TrustKeys};
 use crate::keys::DeviceKey;
 use crate::proto;
 use crate::scope::Scope;
+use crate::socket::LanSocket;
 use crate::types::{DevicePub, Kid, LanError, Relation, Subject};
 
 /// The ALPN both peers must offer and accept.
@@ -187,6 +188,9 @@ pub struct Endpoint {
     /// `None` for [`Endpoint::default`], the unbound endpoint of the shape tests:
     /// every operation on it refuses.
     inner: Option<quinn::Endpoint>,
+    /// The UDP socket under `inner`, which only [`Endpoint::close`] closes in time:
+    /// quinn's own handles outlive it.
+    socket: Option<Arc<LanSocket>>,
     /// The port actually bound (the preferred one, or an ephemeral fallback).
     port: u16,
     /// Whether the preferred port was taken and an ephemeral one was used: the
@@ -203,6 +207,7 @@ impl Default for Endpoint {
     fn default() -> Self {
         Endpoint {
             inner: None,
+            socket: None,
             port: 0,
             port_fallback: false,
             identity: RwLock::new(None),
@@ -238,10 +243,14 @@ impl Endpoint {
         ));
         let mut server = server;
         server.transport_config(Arc::new(transport_config()));
-        let client = quinn::ClientConfig::new(Arc::new(
+        let mut client = quinn::ClientConfig::new(Arc::new(
             quinn::crypto::rustls::QuicClientConfig::try_from(client_tls)
                 .map_err(|error| LanError::Internal(format!("TLS client : {error}")))?,
         ));
+
+        // The same limits whichever side dialled: the dialler ran on quinn's own
+        // defaults, 100 streams of each kind for a peer that may open 64 and none.
+        client.transport_config(Arc::new(transport_config()));
 
         let (socket, port_fallback) = match bind_socket(port) {
             Ok(socket) => (socket, false),
@@ -261,10 +270,14 @@ impl Endpoint {
         let bound = socket
             .local_addr()
             .map_err(|error| LanError::Internal(format!("adresse UDP : {error}")))?;
-        let mut inner = quinn::Endpoint::new(
+        let socket = Arc::new(
+            LanSocket::new(socket)
+                .map_err(|error| LanError::Internal(format!("socket UDP : {error}")))?,
+        );
+        let mut inner = quinn::Endpoint::new_with_abstract_socket(
             quinn::EndpointConfig::default(),
             Some(server),
-            socket,
+            Arc::clone(&socket) as Arc<dyn quinn::AsyncUdpSocket>,
             Arc::new(quinn::TokioRuntime),
         )
         .map_err(|error| LanError::Internal(format!("endpoint QUIC : {error}")))?;
@@ -272,6 +285,7 @@ impl Endpoint {
 
         Ok(Endpoint {
             inner: Some(inner),
+            socket: Some(socket),
             port: bound.port(),
             port_fallback,
             identity: RwLock::new(Some(id)),
@@ -533,8 +547,8 @@ impl Endpoint {
         *current = Some(id);
     }
 
-    /// Closes the endpoint and waits for its tasks: nothing outlives the runtime
-    /// it borrowed.
+    /// Closes the endpoint, waits for its connections to end, then closes the UDP
+    /// socket: when this returns the port is free, whoever still holds a handle.
     pub async fn close(&self) {
         let Some(inner) = self.inner.as_ref() else {
             return;
@@ -543,11 +557,13 @@ impl Endpoint {
         // is emptied so a later `connections()` cannot report a peer that is gone.
         self.table.close_all(0);
         inner.close(VarInt::from_u32(0), b"");
-        // quinn's driver task is the crate's only task; this is where it is
-        // joined. A peer that will not answer the close must not hold the app's
-        // shutdown for ever, hence the deadline.
+        // The connections say their goodbye here. A peer that will not answer the
+        // close must not hold the app's shutdown for ever, hence the deadline.
         if timeout(SHUTDOWN_DEADLINE, inner.wait_idle()).await.is_err() {
             debug!("a LAN endpoint did not idle before the shutdown deadline");
+        }
+        if let Some(socket) = self.socket.as_ref() {
+            socket.release();
         }
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -100,9 +101,11 @@ class LibraryFavoritesExportTest {
     @Test
     fun theToolbarHasExportAndTheDownload() {
         rule.setContent { Host() }
-        listOf("Tout lire", "Mélanger", "Exporter", "Télécharger la liste").forEach { label ->
+        listOf("Tout lire", "Mélanger", "Exporter", "Télécharger").forEach { label ->
             rule.onNode(hasText(label) and hasClickAction()).assertIsDisplayed()
         }
+        // The server's archive, the web's icon button beside the sort.
+        rule.onNodeWithContentDescription("Télécharger la liste").assertIsDisplayed()
     }
 
     @Test
@@ -158,7 +161,7 @@ class LibraryFavoritesExportTest {
         rule.setContent { Host() }
         rule.waitForIdle()
         val row = rule.onNodeWithTag(FAVORITES_ACTIONS_TAG).getUnclippedBoundsInRoot()
-        listOf("Tout lire", "Mélanger", "Exporter", "Télécharger la liste").forEach { label ->
+        listOf("Tout lire", "Mélanger", "Exporter", "Télécharger").forEach { label ->
             val text = rule.onNode(hasText(label), useUnmergedTree = true)
             // The width the label needs on one line, against the width it got.
             // (The layout's own `didOverflowWidth` is not the frame's: FlowRow's

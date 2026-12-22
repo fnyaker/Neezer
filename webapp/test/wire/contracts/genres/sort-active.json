@@ -1,0 +1,33 @@
+{
+  "action": "genres/sort-active",
+  "web": "webapp/src/routes/Genres.svelte:263 switchSort",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/genre/candidates",
+      "q": {
+        "limit": [
+          "40"
+        ],
+        "sort": [
+          "active"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

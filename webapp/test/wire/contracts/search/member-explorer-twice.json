@@ -1,0 +1,33 @@
+{
+  "action": "search/member-explorer-twice",
+  "web": "webapp/src/routes/Search.svelte:631 onMount → lib/transcript.js loadTranscribeStatus",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/explorer/",
+    "/api/recommend",
+    "/api/discover/",
+    "/api/flow/",
+    "/api/releases",
+    "/api/me/",
+    "/api/moods"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/transcribe/status",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

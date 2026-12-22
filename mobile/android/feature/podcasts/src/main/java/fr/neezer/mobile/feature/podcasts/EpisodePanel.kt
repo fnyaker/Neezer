@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.podcasts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,10 +27,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -37,6 +42,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.NzButton
@@ -146,7 +152,7 @@ fun EpisodePanelSheet(
         LaunchedEffect(model, episode) { model?.open(episode.id, episode.transcript?.status, openAt) }
         // While it plays, the page turns with the voice (`pageTurnAt`).
         LaunchedEffect(model, isCurrent, positionS.toLong()) {
-            if (isCurrent) model?.followVoice(positionS)
+            model?.followVoice(if (isCurrent) positionS else null)
         }
 
         EpisodePanelBody(
@@ -755,6 +761,8 @@ class TranscriptModel(
         val searchLocal: Boolean = false,
         val page: Int = 1,
         val pages: Int = 1,
+        /** `follow`: the page turns and scrolls with the voice, until the person browses. */
+        val follow: Boolean = true,
         val version: Long = 0,
     ) {
         val hasText: Boolean get() = segments.isNotEmpty()
@@ -856,22 +864,50 @@ class TranscriptModel(
                     )
                 }
             }
+            // The voice may have left this page while it was loading, with no
+            // tick to come (paused): the web's reactive turn re-runs here too.
+            followVoice(voice)
         }
     }
 
-    /** The next page of lines (`loadPage({ offset: next })`). */
+    /** The next page of lines (`goPage(1)`). */
     fun next() {
         val state = _state.value
+        if (state.loading) return
         val next = state.offset + state.segments.size
         if (next >= state.total) return
+        browse()
         load(offset = next, at = null)
     }
 
     /** The previous page. */
     fun previous() {
         val state = _state.value
+        if (state.loading || state.offset <= 0) return
         val previous = (state.offset - pageSize).coerceAtLeast(0)
+        browse()
         load(offset = previous, at = null)
+    }
+
+    /**
+     * `goPage`: another page while the episode plays stops following the voice
+     * (it would turn straight back); « Revenir à la lecture » ([rejoin]) resumes.
+     */
+    private fun browse() {
+        if (voice != null) pauseFollow()
+    }
+
+    /** `pauseFollow`: a finger scrolls the lines. */
+    fun pauseFollow() = _state.update { it.copy(follow = false) }
+
+    /** `seek`: a line or a passage tapped follows the voice again. */
+    fun resumeFollow() = _state.update { it.copy(follow = true) }
+
+    /** `rejoin`, « Revenir à la lecture »: follows again, on the voice's page at once. */
+    fun rejoin() {
+        resumeFollow()
+        turnFrom = -1
+        followVoice(voice)
     }
 
     /**
@@ -943,22 +979,29 @@ class TranscriptModel(
      * episode playing: once the voice is past the page's last line (its end +
      * 2 s) with lines after it, or before its first line on a later page, ONE
      * `GET …/transcript?limit=200&at=<s>` for the page that holds it — once
-     * per page (`turnFrom`), never while a page or a search is loading.
+     * per page (`turnFrom`), never while a page or a search is loading, nor
+     * once the person browses on their own (`follow`). `null`: another episode
+     * is playing, or none.
      */
-    fun followVoice(seconds: Double) {
+    fun followVoice(seconds: Double?) {
+        voice = seconds
+        if (seconds == null) return
         val state = _state.value
         if (state.loading || state.searching2 || !state.hasText) return
         val turn = pageTurnAt(state.segments, state.offset, state.total, seconds) ?: run {
             turnFrom = -1
             return
         }
-        if (turnFrom == state.offset) return
+        if (!state.follow || turnFrom == state.offset) return
         turnFrom = state.offset
         load(offset = state.offset, at = turn)
     }
 
     /** The page a turn was asked from (`turnFrom`): one request per page left. */
     private var turnFrom = -1
+
+    /** Where the voice is, while this episode is the one playing. */
+    private var voice: Double? = null
 
     /** The panel's `poll`: the status only (`limit=1`). */
     fun pollStatus() {
@@ -988,7 +1031,7 @@ class TranscriptModel(
         watchJob = scope.launch {
             while (true) {
                 if (!active(_state.value.status)) break
-                delay(TRANSCRIPT_POLL_MS)
+                pollBeat(TRANSCRIPT_POLL_MS)
                 pollStatus()
             }
         }
@@ -1175,7 +1218,10 @@ private fun TranscriptBlock(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = NzMinTouchTarget)
-                                    .clickable(role = Role.Button) { onSeek(hit.start) },
+                                    .clickable(role = Role.Button) {
+                                        model.resumeFollow()
+                                        onSeek(hit.start)
+                                    },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -1196,21 +1242,7 @@ private fun TranscriptBlock(
                     }
                 }
             } else if (state.hasText) {
-                val activeIndex = if (isCurrent) indexAt(state.segments, positionS) else -1
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    state.segments.forEachIndexed { index, segment ->
-                        TranscriptLine(
-                            segment = segment,
-                            active = index == activeIndex,
-                            onClick = { onSeek(segment.start) },
-                        )
-                    }
-                }
+                TranscriptLines(state, model, isCurrent, positionS, onSeek)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1220,7 +1252,7 @@ private fun TranscriptBlock(
                         text = "Précédent",
                         onClick = { model.previous() },
                         kind = NzButtonKind.Ghost,
-                        enabled = state.offset > 0,
+                        enabled = !state.loading && state.offset > 0,
                     )
                     Text(
                         text = "page ${state.page} sur ${state.pages}",
@@ -1231,7 +1263,7 @@ private fun TranscriptBlock(
                         text = "Suivant",
                         onClick = { model.next() },
                         kind = NzButtonKind.Ghost,
-                        enabled = state.offset + state.segments.size < state.total,
+                        enabled = !state.loading && state.offset + state.segments.size < state.total,
                     )
                 }
                 if (state.fromCache) {
@@ -1300,11 +1332,92 @@ private fun TranscriptSearchField(state: TranscriptModel.State, model: Transcrip
     )
 }
 
+/** `scrollToRow(index, 0.35)`: the line heard sits a third down the list. */
+private const val VOICE_RATIO = 0.35f
+
+/**
+ * One page of lines. While the panel follows the voice the line heard is brought
+ * a third down the list; a finger on the lines stops that (`pauseFollow`), and
+ * « Revenir à la lecture » floats over their foot: nothing under it moves.
+ */
 @Composable
-private fun TranscriptLine(segment: TranscriptSegmentData, active: Boolean, onClick: () -> Unit) {
+private fun TranscriptLines(
+    state: TranscriptModel.State,
+    model: TranscriptModel,
+    isCurrent: Boolean,
+    positionS: Double,
+    onSeek: (Double) -> Unit,
+) {
+    val moves = Sillon.motion.moves
+    val scroll = rememberScrollState()
+    val tops = remember(state.segments) { IntArray(state.segments.size) }
+    // Past the page's last line, or before its first: the line heard is on
+    // another page, so none of these is the current one.
+    val activeIndex = when {
+        !isCurrent -> -1
+        pageTurnAt(state.segments, state.offset, state.total, positionS) != null -> -1
+        else -> indexAt(state.segments, positionS)
+    }
+    LaunchedEffect(scroll) {
+        scroll.interactionSource.interactions.collect { if (it is DragInteraction.Start) model.pauseFollow() }
+    }
+    // `applySegments`: another page starts at its top, or on the line heard.
+    val shown = remember { intArrayOf(state.offset) }
+    LaunchedEffect(state.offset, state.segments.size, activeIndex, state.follow) {
+        val turned = shown[0] != state.offset
+        shown[0] = state.offset
+        if (state.follow && activeIndex >= 0) {
+            withFrameNanos {} // the lines are placed by now
+            val top = tops.getOrElse(activeIndex) { 0 } - (scroll.viewportSize * VOICE_RATIO).toInt()
+            if (moves && !turned) scroll.animateScrollTo(top.coerceAtLeast(0)) else scroll.scrollTo(top.coerceAtLeast(0))
+        } else if (turned) {
+            scroll.scrollTo(0)
+        }
+    }
+    val away = isCurrent && !state.follow
+    Box(Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 360.dp)
+                .testTag(TRANSCRIPT_LINES_TAG)
+                .verticalScroll(scroll),
+        ) {
+            state.segments.forEachIndexed { index, segment ->
+                TranscriptLine(
+                    segment = segment,
+                    active = index == activeIndex,
+                    onClick = {
+                        model.resumeFollow()
+                        onSeek(segment.start)
+                    },
+                    modifier = Modifier.onPlaced { tops[index] = it.positionInParent().y.toInt() },
+                )
+            }
+            // The last line can be scrolled clear of the pill.
+            if (away) Spacer(Modifier.height(NzMinTouchTarget + NzSpacing.m))
+        }
+        NzAppear(
+            visible = away,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = NzSpacing.s),
+        ) {
+            NzButton(text = "Revenir à la lecture", onClick = { model.rejoin() }, glyph = NzGlyph.Play)
+        }
+    }
+}
+
+internal const val TRANSCRIPT_LINES_TAG = "transcript-lines"
+
+@Composable
+private fun TranscriptLine(
+    segment: TranscriptSegmentData,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = Sillon.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(if (active) colors.s1 else colors.bg)
             .clickable(role = Role.Button, onClick = onClick)

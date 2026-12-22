@@ -513,6 +513,16 @@ async fn a_link_is_created_listed_and_cut_with_one_request_each_async() {
     );
     let after = remote.links().await.expect("la liste");
     assert!(after.is_empty(), "le lien coupé n'est plus listé");
+
+    // A link the server no longer knows is cut already (R11): no error, and its
+    // row goes.
+    let link = remote
+        .create_link("read", "1h", Some("Léa"))
+        .await
+        .expect("la création");
+    fake.forget_links();
+    remote.revoke_link(&link.id).await.expect("déjà coupé");
+    assert!(remote.cached_links().is_empty(), "sa ligne reste à l'écran");
 }
 
 /// **Claim and leave hand the account back.**

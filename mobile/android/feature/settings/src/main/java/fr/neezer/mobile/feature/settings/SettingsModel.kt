@@ -280,6 +280,7 @@ class SettingsModel(
                     fresh = { withContext(io) { service.accounts() } },
                 ).collect { screen ->
                     state = state.copy(accounts = screen.asSection())
+                    if (screen is ScreenState.Ready && !screen.stale) follow(screen.data)
                     // An import started elsewhere (another device, the daily
                     // sync, before the screen closed) is watched too — only on
                     // the server's own answer, a copy saying « en cours » may be
@@ -429,6 +430,8 @@ class SettingsModel(
     fun importNow(account: AccountData) = serverWrite {
         val answered = Section(service.importAccount(account.id, emptyList()))
         state = state.copy(accounts = answered)
+        // `importNow`: its end is announced even when no read ever sees it run.
+        watchedImports += account.id
         pollImports(force = true)
     }
 
@@ -452,10 +455,32 @@ class SettingsModel(
                 read = { withContext(io) { service.accounts() } },
                 onAnswer = { fresh ->
                     state = state.copy(accounts = Section(fresh), importsLag = null)
+                    follow(fresh)
                     importsRunning(fresh)
                 },
                 onMiss = { e -> state = state.copy(importsLag = POLL_LAG_PREFIX + NzErrors.text(e)) },
             )
+        }
+    }
+
+    /** Accounts seen importing (`MyAccounts.svelte#watching`): their end is announced, once. */
+    private val watchedImports = mutableSetOf<String>()
+
+    /**
+     * `adopt` + `announce`: an account that was importing and no longer is says
+     * what it did, and what it brought in shows everywhere (the hearts, the
+     * playlists), not only at the next launch.
+     */
+    private fun follow(data: AccountsData) {
+        for (account in data.accounts) {
+            if (account.runningPhase != null) {
+                watchedImports += account.id
+                continue
+            }
+            if (!watchedImports.remove(account.id)) continue
+            importEnded(account)?.let(toast)
+            // Its own job: leaving *Sources* must not lose the hearts.
+            if (account.lastAdded.isNotEmpty()) scope.launch { runCatching { withContext(io) { service.importLanded() } } }
         }
     }
 
@@ -527,7 +552,10 @@ class SettingsModel(
         state = state.copy(picker = null)
         scope.launch {
             val fresh = withContext(io) { runCatching { service.accounts() } }
-            fresh.getOrNull()?.let { state = state.copy(accounts = Section(it)) }
+            fresh.getOrNull()?.let {
+                state = state.copy(accounts = Section(it))
+                follow(it)
+            }
             pollImports()
         }
     }

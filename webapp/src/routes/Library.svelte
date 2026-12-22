@@ -27,6 +27,7 @@
     loadMyFavorites,
     loadUploadUsage,
     runDeezerSync,
+    archiveTracks,
     upsertPlaylistLocal,
     deleteFolder,
     reorderFolders,
@@ -575,19 +576,9 @@
   let dlBusy = false;
   async function archiveFavorites() {
     if (dlBusy) return;
-    // Server-side pre-archive is for Deezer tracks: local/uploaded files are
-    // already on the disk, and YouTube keeps its own Opus.
-    const ids = (favorites || []).filter((t) => !t.local && !t.podcast && t.source !== "youtube").map(trackRef);
-    if (!ids.length) {
-      toasts.push("Rien à archiver (fichiers déjà locaux)");
-      return;
-    }
     dlBusy = true;
     try {
-      const r = await api.download(ids);
-      toasts.push(`Téléchargement de ${r.queued} titres lancé`);
-    } catch {
-      toasts.push("Téléchargement impossible", "error");
+      await archiveTracks(favorites || []);
     } finally {
       dlBusy = false;
     }

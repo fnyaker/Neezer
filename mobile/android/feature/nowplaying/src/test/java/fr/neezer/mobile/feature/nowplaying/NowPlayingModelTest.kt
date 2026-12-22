@@ -1,6 +1,9 @@
 package fr.neezer.mobile.feature.nowplaying
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -471,10 +474,47 @@ class NowPlayingModelTest {
         assertEquals(1, asked)
         model.loadStyle("a", playing = true)
         assertEquals("known: no second request", 1, asked)
-        model.loadStyle("b", playing = true)
+        model.loadStyle("b", playing = false)
         assertEquals("the copy, no request", "Jazz", model.state.value.style)
         assertEquals(1, asked)
         assertEquals("b", model.state.value.styleKey)
+        model.loadStyle("b", playing = true)
+        assertNull("its genre was taken away elsewhere", model.state.value.style)
+        assertEquals(2, asked)
         assertNull(styleLine(uniffi.nz_ffi.TrackStyleData(" ", 90u)))
+    }
+
+    /** The genre lands on the title that plays, and a tag given over the player at once. */
+    @Test
+    fun the_genre_line_follows_the_title_while_it_plays() = runTest {
+        val measured = CompletableDeferred<uniffi.nz_ffi.TrackStyleData>()
+        val tags = Channel<uniffi.nz_ffi.TrackStyleData>()
+        val service = object : NowPlayingService by FakeService() {
+            override suspend fun cachedStyle(key: String): uniffi.nz_ffi.TrackStyleData? = null
+
+            override suspend fun trackStyle(key: String) = measured.await()
+
+            override suspend fun styleChanged(key: String) = tags.receive()
+        }
+        val model = NowPlayingModel(
+            player = FakePlayerPort(),
+            service = service,
+            scope = this,
+            io = StandardTestDispatcher(testScheduler),
+            toast = {},
+        )
+        val header = launch { model.loadStyle("a", playing = true) }
+        advanceUntilIdle()
+        assertNull(model.state.value.style)
+        measured.complete(uniffi.nz_ffi.TrackStyleData("Ambient", 120u))
+        advanceUntilIdle()
+        assertEquals("Ambient · 120 BPM", model.state.value.style)
+        tags.send(uniffi.nz_ffi.TrackStyleData("Hardtek", 120u))
+        advanceUntilIdle()
+        assertEquals("Hardtek · 120 BPM", model.state.value.style)
+        tags.send(uniffi.nz_ffi.TrackStyleData("", 0u))
+        advanceUntilIdle()
+        assertNull("removed", model.state.value.style)
+        header.cancel()
     }
 }

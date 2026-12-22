@@ -666,4 +666,26 @@ class ShareSheetModelTest {
         val running: StateFlow<ShareFileJobs.Running?> = jobs.state
         assertEquals(ShareFileJobs.Running("1", send = true, fileName = "a.flac"), running.value)
     }
+
+    /**
+     * Closing on a dead link: the stream stops BEFORE its player is let go (a
+     * decoder blocked in `readAt` holds the player up to 20 s). Old: after.
+     */
+    @Test
+    fun closingStopsTheStreamBeforeThePlayer() {
+        lateinit var harness: Harness
+        val closedAt = mutableListOf<String>()
+        val preview = object : FakePreview() {
+            override fun position(): Double? = 1.0
+            override fun release() {
+                closedAt += "release, stream closed ${harness.port.auditions.single().closed}"
+                super.release()
+            }
+        }
+        harness = Harness(preview = preview, tickMs = 60_000)
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        harness.model.togglePreview()
+        harness.model.close()
+        assertEquals(listOf("release, stream closed 1"), closedAt)
+    }
 }

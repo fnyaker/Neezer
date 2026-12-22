@@ -119,6 +119,8 @@ pub struct MeasureState {
     pub causes: BTreeMap<String, u32>,
     /// Why the run ended early, when it did.
     pub stopped: Option<String>,
+    /// It waits while music plays (« En pause : vous écoutez de la musique. »).
+    pub paused: bool,
 }
 
 /// One row of `/genre/labelled`, read the way `nz-analysis`'s trainer takes it.
@@ -151,10 +153,18 @@ async fn read_matrix(api: &nz_api::Api, self_train: bool) -> Result<Matrix, Core
         .labelled
         .iter()
         .filter_map(|row| nz_model::decode::from_value::<Labelled>(row.clone()).ok())
+        .filter(|row| row.tag.is_some())
         .collect();
-    if rows.is_empty() {
+    // Before a single vector travels (≈ 1 MB per batch): one genre trains
+    // nothing (`Genres.svelte#buildMatrix`, its words).
+    let genres: std::collections::BTreeSet<&str> = rows
+        .iter()
+        .filter_map(|row| row.tag.as_ref())
+        .map(|tag| tag.name.as_str())
+        .collect();
+    if genres.len() < 2 {
         return Err(CoreError::Invalid {
-            detail: "aucun titre étiqueté : étiquetez d'abord quelques titres".to_owned(),
+            detail: "il faut au moins deux genres étiquetés".to_owned(),
         });
     }
     let mut vectors: std::collections::HashMap<String, Vec<f32>> = std::collections::HashMap::new();
@@ -401,6 +411,7 @@ pub fn run_measure(
     runner.join();
     let mut state = state.lock().unwrap_or_else(|err| err.into_inner());
     state.running = false;
+    state.paused = false;
     state.done = done;
     state.failed = failed;
     state.total = total;
@@ -467,16 +478,20 @@ mod tests {
     /// A server that answers the matrix's three routes and records whether each
     /// request announced itself as background (`X-NS-Background: 1`, which
     /// `nz-api` sends for the Prefetch and Bulk lanes and never for User).
-    fn matrix_server() -> (String, Arc<std::sync::Mutex<Vec<Seen>>>) {
+    fn matrix_server(second: &str) -> (String, Arc<std::sync::Mutex<Vec<Seen>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let base = format!("http://{}", listener.local_addr().expect("an address"));
         let seen = Arc::new(std::sync::Mutex::new(Vec::<Seen>::new()));
         let log = Arc::clone(&seen);
+        let labelled = format!(
+            r#"{{"labelled":[{{"id":"1","title":"Un","artist":"A","tag":{{"name":"Techno"}}}},{{"id":"2","title":"Deux","artist":"B","tag":{{"name":"{second}"}}}}]}}"#
+        );
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let log = Arc::clone(&log);
+                let labelled = labelled.clone();
                 std::thread::spawn(move || {
                     loop {
                         let mut head = Vec::new();
@@ -517,9 +532,7 @@ mod tests {
                             background,
                         });
                         let answer = match (method.as_str(), route.as_str()) {
-                            ("GET", "/api/genre/labelled") => {
-                                r#"{"labelled":[{"id":"1","title":"Un","artist":"A","tag":{"name":"Techno"}},{"id":"2","title":"Deux","artist":"B","tag":{"name":"House"}}]}"#
-                            }
+                            ("GET", "/api/genre/labelled") => labelled.as_str(),
                             ("POST", "/api/genre/embeddings") => r#"{"embeddings":{}}"#,
                             ("GET", "/api/genre/pool") => r#"{"ids":[]}"#,
                             _ => r#"{}"#,
@@ -546,7 +559,7 @@ mod tests {
     /// MOBILERS03-01; the desktop's studio already sends them on Bulk).
     #[tokio::test]
     async fn the_training_matrix_is_read_on_the_bulk_lane() {
-        let (base, seen) = matrix_server();
+        let (base, seen) = matrix_server("House");
         let api = nz_api::Api::builder(base).build().expect("a client");
         // The vectors are absent, so preparing fails after the reads: what this
         // test measures is the reads themselves.
@@ -572,6 +585,19 @@ mod tests {
         assert!(
             foreground.is_empty(),
             "the training matrix went on the User lane: {foreground:?}"
+        );
+    }
+
+    /// One genre trains nothing: it is said before a megabyte of vectors travels.
+    #[tokio::test]
+    async fn a_single_genre_asks_for_no_vector() {
+        let (base, seen) = matrix_server("Techno");
+        let api = nz_api::Api::builder(base).build().expect("a client");
+        assert!(read_matrix(&api, true).await.is_err());
+        let seen = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(
+            seen.iter().all(|hit| hit.path != "/api/genre/embeddings"),
+            "{seen:?}"
         );
     }
 

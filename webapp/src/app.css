@@ -633,7 +633,7 @@ h2 {
 }
 @media (max-width: 640px) {
   .layout:has(> .back) .notices {
-    padding-left: 36px;
+    padding-left: 0;
   }
 }
 

@@ -129,8 +129,11 @@ interface NowPlayingService {
     /** The header's genre as the device has it — disk only, 0 requests. */
     suspend fun cachedStyle(key: String): uniffi.nz_ffi.TrackStyleData? = null
 
-    /** `GET /api/analysis/<id>` — the genre and tempo; an empty label while measured. */
+    /** The genre and tempo; while the server measures the title, it answers when the genre lands. */
     suspend fun trackStyle(key: String): uniffi.nz_ffi.TrackStyleData? = null
+
+    /** Suspends until the title's genre is changed on this device — no request; `null` = never. */
+    suspend fun styleChanged(key: String): uniffi.nz_ffi.TrackStyleData? = null
 
     /** `POST /api/podcast/episode/<id>/markers` — one marker at [positionMs]. */
     suspend fun addMarker(episodeId: String, positionMs: Int) {}
@@ -198,6 +201,8 @@ class NzNowPlayingService(private val screens: Screens) : NowPlayingService {
     override suspend fun cachedStyle(key: String): uniffi.nz_ffi.TrackStyleData? = screens.cachedStyle(key)
 
     override suspend fun trackStyle(key: String): uniffi.nz_ffi.TrackStyleData? = screens.trackStyle(key)
+
+    override suspend fun styleChanged(key: String): uniffi.nz_ffi.TrackStyleData = screens.styleChanged(key)
 
     override suspend fun cachedChapters(episodeId: String): uniffi.nz_ffi.ChaptersData? =
         screens.cachedPodcastChapters(episodeId)

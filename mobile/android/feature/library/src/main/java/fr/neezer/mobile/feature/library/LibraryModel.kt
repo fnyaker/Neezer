@@ -6,6 +6,7 @@ import fr.neezer.mobile.bridge.NzWrites
 
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
@@ -51,8 +52,7 @@ enum class LibraryLeaf(val id: String, val label: String) {
      *
      * The SPA draws this card in Réglages → Découverte; the phone keeps it beside
      * « Indisponibles », because both are the library's rare "manage these" lists
-     * and a person manages their collection from the library. The same card is
-     * `DislikedSection`, so MB16's Réglages can place it too.
+     * and a person manages their collection from the library.
      */
     Dislikes("dislikes", "Je n'aime pas"),
     ;
@@ -257,6 +257,10 @@ class LibraryModel(
         /** The rows an inline replacement took out of the list (`drop`). */
         val deadDropped: Set<String> = emptySet(),
         val dislikes: ScreenState<LibraryRows> = ScreenState.Loading,
+        /** The rows « Retirer » took out of the list, by key: not drawn. */
+        val dislikesGone: Set<String> = emptySet(),
+        /** « Télécharger la liste » of the favourites is being sent (`dlBusy`). */
+        val archiving: Boolean = false,
         /** `Some(false)` hides the folder affordances (an older server, rule 7). */
         val foldersSupported: Boolean? = null,
         val folderSheet: FolderSheet? = null,
@@ -767,6 +771,7 @@ class LibraryModel(
      * costs nothing; it reads fresh when it opens).
      */
     fun afterSync() {
+        fr.neezer.mobile.bridge.NzLikes.reread()
         if (_state.value.favoriteRows != null) loadFavorites(force = true)
         if (_state.value.treeData != null) loadTree(force = true)
     }
@@ -1388,16 +1393,25 @@ class LibraryModel(
         }
     }
 
-    /** `lib/replace.js#watchJob`: [REPLACE_POLLS] reads at most, then its end said. */
+    /**
+     * `lib/replace.js#watchJob`: [REPLACE_POLLS] reads at most, then its end said. A
+     * job the server no longer knows (`404`: it restarted), or a session that ended,
+     * is asked nothing more (`followJobToEnd`), and the person is told, as the
+     * track menu's own watch does.
+     */
     private suspend fun watchReplacement(job: String) {
         repeat(REPLACE_POLLS) { attempt ->
-            if (attempt > 0) kotlinx.coroutines.delay(replacePollMs)
+            if (attempt > 0) pollBeat(replacePollMs)
             val report = try {
                 withContext(io) { service.replaceStatus(job) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                return@repeat
+            } catch (e: Exception) {
+                val lost = e is NzException.Session ||
+                    (e is NzException.Server && e.status.toInt() in setOf(401, 403, 404))
+                if (!lost) return@repeat
+                toast("Le résultat n'a pas pu être lu : ${causeText(e)}")
+                return
             }
             if (report.running) return@repeat
             if (report.ok) {
@@ -1440,20 +1454,16 @@ class LibraryModel(
                 fresh = { withContext(io) { service.dislikes() } },
             ).collect { screen ->
                 if (force && screen !is ScreenState.Ready) return@collect
-                _state.update { it.copy(dislikes = screen) }
+                _state.update {
+                    // A list read again is the server's word, but for a removal
+                    // it has not heard of yet.
+                    val gone = if (screen is ScreenState.Ready) it.dislikesGone intersect dislikesLeaving else it.dislikesGone
+                    it.copy(dislikes = screen, dislikesGone = gone)
+                }
             }
         }
     }
 
-    /**
-     * « Retirer » on « Je n'aime pas » (`DislikedTracks.svelte#remove`): ONE
-     * `POST /api/dislike {on:false}`, then the list is re-read.
-     *
-     * The re-read after a success is this port's one deliberate difference from
-     * the SPA: a `ListHandle` is immutable by contract (MB2's list; MB10 owns the
-     * mutation that patches every open list), so the list is read again instead
-     * of being spliced locally — one `User`-lane request per removal.
-     */
     /** Whether [row] shows a filled heart: the person's last tap, else the row. */
     fun liked(row: TrackRow): Boolean =
         fr.neezer.mobile.bridge.NzLikes.liked(row.key, _state.value.likedOverride[row.key] ?: row.liked)
@@ -1488,31 +1498,52 @@ class LibraryModel(
         }
     }
 
+    /** The removals on their way to the server. */
+    private val dislikesLeaving = HashSet<String>()
+
+    /**
+     * « Retirer » on « Je n'aime pas » (`DislikedTracks.svelte#remove`): the row
+     * leaves at once, ONE `POST /api/dislike {on:false}`, no read after it. A
+     * refusal puts the row back where it was and says why. One removal never
+     * waits for another.
+     */
     fun removeDislike(row: TrackRow) {
-        if (_state.value.busy != null) return
-        _state.update { it.copy(busy = "dislike:${row.key}") }
+        if (!dislikesLeaving.add(row.key)) return
+        _state.update { it.copy(dislikesGone = it.dislikesGone + row.key) }
         scope.launch {
             try {
-                withContext(io) { service.removeDislike(row.id) }
-                _state.update { it.copy(busy = null) }
+                withContext(io) { service.removeDislike(row.key) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(busy = null) }
-                toast("Impossible de retirer ce titre : ${NzErrors.text(e)}. Réessayer.")
+                _state.update { it.copy(dislikesGone = it.dislikesGone - row.key) }
+                toast("Impossible de retirer ce titre : ${NzErrors.text(e)}")
+            } finally {
+                dislikesLeaving.remove(row.key)
             }
-            reloadDislikes()
         }
     }
 
-    private fun reloadDislikes() {
-        dislikesJob?.cancel()
-        dislikesJob = scope.launch {
-            runCatching { withContext(io) { service.dislikes() } }
-                .onSuccess { rows -> _state.update { it.copy(dislikes = ScreenState.Ready(rows)) } }
-                .onFailure { cause ->
-                    if (cause is CancellationException) throw cause
+    /**
+     * « Télécharger la liste » of the favourites (`Library.svelte#archiveFavorites`):
+     * the SERVER archives the whole list, whatever the search shows.
+     */
+    fun archiveFavorites() {
+        if (_state.value.archiving) return
+        _state.update { it.copy(archiving = true) }
+        scope.launch {
+            try {
+                val outcome = withContext(io) {
+                    fr.neezer.mobile.feature.playlist.archiveInLots(
+                        ids = service.favoritesArchiveRefs(),
+                        send = service::archiveTracks,
+                        cause = { NzErrors.text(it) },
+                    )
                 }
+                toast(outcome.text)
+            } finally {
+                _state.update { it.copy(archiving = false) }
+            }
         }
     }
 

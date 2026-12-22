@@ -4,13 +4,19 @@
   // newer Android build. They sit above the content, stack quietly, and stay
   // until resolved or dismissed.
   //
-  // Motion (F2): `rise` from −8 px — the strip hangs under the top bar, so a
-  // notice comes DOWN into its place — and `flipSmall` when the stack closes
+  // On a phone they sit above the player instead (App.svelte): under the top bar
+  // they hid a page's own title and tabs for as long as they stayed, and no
+  // scroll brings those out. What the bottom of a page has under them does come
+  // out: `--notices-h` is the room the page adds at its end.
+  //
+  // Motion (F2): `rise` from the edge the strip hangs on (−8 px, or 8 px on a
+  // phone), so a notice comes INTO its place — and `flipSmall` when the stack closes
   // the gap a dismissed one leaves. The transform is on the notice, never on
   // `.notices`: the strip is `position: fixed`, and a transform on it would
   // hand it a new containing block and move the whole stack with the card.
   import { rise, flipSmall, MOVE } from "../lib/motion.js";
   import { notices } from "../lib/stores.js";
+  import { isMobile } from "../lib/viewport.js";
   import Icon from "./Icon.svelte";
 
   const ICONS = { info: "info", warn: "alert", error: "alert" };
@@ -23,6 +29,22 @@
     } finally {
       notices.dismiss(n.id);
     }
+  }
+
+  /** Tells the page how much of its end the strip covers. */
+  function measured(strip) {
+    const root = document.documentElement.style;
+    const watch = new ResizeObserver(() => {
+      const height = strip.offsetHeight;
+      root.setProperty("--notices-h", height ? `${height + 8}px` : "0px");
+    });
+    watch.observe(strip);
+    return {
+      destroy() {
+        watch.disconnect();
+        root.removeProperty("--notices-h");
+      },
+    };
   }
 
   function run(n) {
@@ -42,9 +64,9 @@
      count went 1 → 0 between two frames). `class:has` is what tells the empty
      strip from a live one: without it the fixed box would claim taps on the
      page under it. -->
-<div class="notices" class:has={$notices.length > 0} role="status" aria-live="polite">
+<div class="notices" class:has={$notices.length > 0} role="status" aria-live="polite" use:measured>
   {#each $notices as n (n.id)}
-    <div class="notice {n.kind}" transition:rise={{ y: -MOVE.m }} animate:flipSmall>
+    <div class="notice {n.kind}" transition:rise={{ y: isMobile() ? MOVE.m : -MOVE.m }} animate:flipSmall>
       <span class="ico"><Icon name={ICONS[n.kind] || "info"} size={17} /></span>
       <span class="msg">{n.message}</span>
       {#if n.action}

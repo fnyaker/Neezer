@@ -70,6 +70,8 @@ class FakePodcastService(
     var activeAnswer: Int = 0
     /** Failures `startTranscript` throws, in order, before it accepts. */
     var startFailures: MutableList<Throwable> = mutableListOf()
+    /** How many starts the server's queue takes before it answers « full », `null` for all. */
+    var queueRoom: Int? = null
 
     override suspend fun cachedShows(): List<ShowData>? {
         calls += "cachedShows"
@@ -289,6 +291,11 @@ class FakePodcastService(
     override suspend fun startTranscript(episodeId: String, language: String?, force: Boolean) {
         calls += "startTranscript:$episodeId:$force"
         if (startFailures.isNotEmpty()) throw startFailures.removeAt(0)
+        queueRoom?.let { room ->
+            // The server's 503 has no `Retry-After`: it crosses with its code.
+            if (room == 0) throw uniffi.nz_ffi.NzException.Server(503u, "queue_full")
+            queueRoom = room - 1
+        }
     }
 
     override suspend fun stopTranscript(episodeId: String) {
