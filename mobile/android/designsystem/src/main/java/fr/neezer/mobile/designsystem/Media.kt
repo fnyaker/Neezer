@@ -7,14 +7,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.platform.testTag
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -530,45 +526,6 @@ fun nzDuration(seconds: Int): String {
 
 /** A numbered list's first column: the web's 44 px `--play-col` under a finger. */
 val NzTrackNumberCol = 44.dp
-
-/** Tag of a numbered list's headings, for goldens and their assertions. */
-const val NZ_TRACK_HEADS_TAG = "track-list-heads"
-
-/**
- * The headings of a numbered list (`TrackList.svelte`'s `.heads` on a phone):
- * « # » centred over the numbers, « TITRE » over the sleeve and the names, in
- * `labelMono` (11 sp, 0.08 em), dim, a hairline under them. Album, quality and
- * duration have no column at this width, so no heading either. Decorative for
- * TalkBack (the web's `aria-hidden`): each row already says what it is.
- *
- * It lines up with a row drawn on the web's phone grid: 8 dp of side padding,
- * the 44 dp number column, an 8 dp gap, then the sleeve.
- */
-@Composable
-fun NzTrackListHeads(modifier: Modifier = Modifier) {
-    val colors = Sillon.colors
-    val style = Sillon.type.labelMono
-    Column(modifier.fillMaxWidth().testTag(NZ_TRACK_HEADS_TAG).clearAndSetSemantics { }) {
-        Row(
-            modifier = Modifier.padding(start = NzSpacing.s, end = NzSpacing.s, bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.width(NzTrackNumberCol), contentAlignment = Alignment.Center) {
-                Text("#", style = style, color = colors.dim)
-            }
-            Text("TITRE", style = style, color = colors.dim)
-        }
-        Box(
-            Modifier
-                .padding(horizontal = NzSpacing.s)
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(colors.ln),
-        )
-        Spacer(Modifier.height(4.dp))
-    }
-}
 
 /**
  * A numbered row's first cell (`TrackRow.svelte`'s `.play`): the position in

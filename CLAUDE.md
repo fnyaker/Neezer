@@ -100,14 +100,14 @@ And the architecture's own rules, detailed in the area notes:
   Playwright script on `tools/perf_api.py --serve`) and LOOKED at on desktop, phone and the
   player's narrow side panel. What a bench can hold gets a check, run once against the old code
   to see it fail.
-- **Tests say how it behaves in real conditions**: real ffmpeg, real audio, counts not times, waits
-  on events not clocks. → [testing.md](docs/agents/testing.md)
+- **Tests say how it behaves in real conditions**: real ffmpeg, real audio, waits on events. **No
+  tight time limit** (owner): count, or compare with a control in the same run. → [testing.md](docs/agents/testing.md)
 - **Upgrade path tested** (rule 7) and **background work yields** (rule 1) when relevant.
 
 ## CI and merging
 
 Ten workflows (`tests`, `webapp`, `docker`, `network`, `android`, `desktop`, `mobile`, `release`,
-`bughunt`, `security`). There is no visual-judge gate any more (removed 2026-12-08: its orchestrator is gone).
+`bughunt`, `security`). There is no visual-judge gate any more.
 **Fully green means every job of every workflow that ran, including the security scanners.** `security.yaml`
 (CodeQL, Semgrep, Bandit, Trivy, Gitleaks) is `continue-on-error`, so its check can show green with
 findings: read each job's log and fix every finding the change introduced (or mark a false positive

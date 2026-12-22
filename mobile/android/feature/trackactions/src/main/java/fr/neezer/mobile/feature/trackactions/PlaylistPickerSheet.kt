@@ -53,6 +53,7 @@ import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzKeyboardActions
 import uniffi.nz_ffi.PlaylistChoice
 
@@ -136,7 +137,7 @@ fun PlaylistPickerSheet(
 
             if (queue != null) {
                 Text(
-                    text = "${queue.size} titre${if (queue.size > 1) "s" else ""} dans la file",
+                    text = nzCount(queue.size, "titre") + " dans la file",
                     style = Sillon.type.mono,
                     color = colors.dim,
                 )
@@ -263,7 +264,7 @@ private fun PlaylistRow(
     onClick: () -> Unit,
 ) {
     val colors = Sillon.colors
-    val count = "${choice.nbTracks} titre" + if (choice.nbTracks > 1u) "s" else ""
+    val count = nzCount(choice.nbTracks, "titre")
     val subtitle = if (!choice.role.isNullOrEmpty() && choice.role != "owner" && !choice.owner.isNullOrEmpty()) {
         "$count · ${choice.owner}"
     } else {

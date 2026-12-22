@@ -33,6 +33,12 @@ class WrongGeolocation(DeezerError):
 class APIError(DeezerError):
     """Base class for Deezer api exceptions"""
 
+class QuotaExceeded(APIError, DeezerUnavailable):
+    """The public API still refuses us ("Quota limit exceeded", "Service busy")
+    after the bounded retries. That is Deezer not answering, not Deezer saying
+    something about what was asked: a job that walks a list must stop there, and
+    a page must not become a "not found"."""
+
 class ItemsLimitExceededException(APIError):
     pass
 

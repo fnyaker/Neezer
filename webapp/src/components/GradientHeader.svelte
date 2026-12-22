@@ -1,7 +1,12 @@
+<script>
+  /** What holding the band (or a right click) opens. */
+  export let onmenu = null;
+</script>
+
 <!-- The header band of a show, an import job and a credits page: the SAME band as
      the album, artist and playlist pages (`--s2`, a hairline). It used to be a
      violet or sleeve-tinted gradient that stayed dark on Papier, under ink. -->
-<header class="gh">
+<header class="gh" data-hold={onmenu ? "" : undefined} on:contextmenu={(e) => onmenu?.(e)}>
   <slot />
 </header>
 

@@ -35,7 +35,6 @@ internal object GenresCopy {
     const val SKIP = "Passer"
     const val BACK = "Précédent"
     const val LABEL_SENT = "étiqueté"
-    const val TAGGED_COUNT = "titres étiquetés"
     const val PREVIEW = "Écouter un extrait"
     const val PREVIEW_STOP = "Arrêter l'extrait"
 

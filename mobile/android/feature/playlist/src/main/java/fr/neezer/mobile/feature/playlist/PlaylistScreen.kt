@@ -48,6 +48,7 @@ import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzDragGrip
 import fr.neezer.mobile.designsystem.NzDragLift
+import fr.neezer.mobile.designsystem.NzFacts
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzListTools
@@ -60,7 +61,6 @@ import fr.neezer.mobile.designsystem.NzSecondAct
 import fr.neezer.mobile.designsystem.NzSortSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
-import fr.neezer.mobile.designsystem.NzTrackListHeads
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.SwipeRow
@@ -68,6 +68,7 @@ import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDragRowHeight
 import fr.neezer.mobile.designsystem.nzDragSlot
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.designsystem.nzHold
 import fr.neezer.mobile.designsystem.nzIsPlaying
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberListWindow
@@ -259,16 +260,11 @@ private fun Band(state: PlaylistModel.State, actions: PlaylistActions) {
                 url = meta?.cover,
                 sizeDp = if (state.editing) 80.dp else 96.dp,
                 seed = state.id,
-                modifier = Modifier.semantics { contentDescription = "Pochette de ${state.displayTitle}" },
+                modifier = nzHold(actions.openMore)
+                    .semantics { contentDescription = "Pochette de ${state.displayTitle}" },
             )
             Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs), modifier = Modifier.weight(1f)) {
-                Text(
-                    text = factsLine(state),
-                    style = Sillon.type.mono,
-                    color = colors.dim,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                NzFacts(factsLine(state))
                 // The name of a list the person may manage is the way to rename it (Spotify's
                 // « Modifier les infos » opens on the title too); anyone else reads plain text.
                 Text(
@@ -278,13 +274,15 @@ private fun Band(state: PlaylistModel.State, actions: PlaylistActions) {
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = if (state.canManage) {
-                        Modifier.clickable(
+                        Modifier.combinedClickable(
                             onClickLabel = PLAYLIST_RENAME_LABEL,
                             role = Role.Button,
+                            onLongClickLabel = PLAYLIST_MENU_LABEL,
+                            onLongClick = actions.openMore,
                             onClick = actions.openMeta,
                         )
                     } else {
-                        Modifier
+                        nzHold(actions.openMore)
                     },
                 )
             }
@@ -354,6 +352,9 @@ private fun Band(state: PlaylistModel.State, actions: PlaylistActions) {
         }
     }
 }
+
+/** What a reader hears on the title: held, it opens what « … » opens. */
+internal const val PLAYLIST_MENU_LABEL = "Options de la playlist"
 
 /** The facts line, assembled as ONE string (the SPA's own rule). */
 internal fun factsLine(state: PlaylistModel.State): String {
@@ -506,12 +507,10 @@ private fun Tracks(
     // A row's insert / remove plays X0's `itemSpecs()`: no mount fade (M4), a
     // 200 ms placement, a 140 ms fade-out (the removal is the person's own act).
     val specs = Sillon.motion.itemSpecs()
-    // The lazy index of row 0: the band, and the column heads outside edit mode.
-    val headItems = playlistHeadItems(state.trackCount, state.editing)
     // A write brings a new, empty window: read before the first frame, or every
     // row blinks instead of the ones below moving.
-    fr.neezer.mobile.designsystem.NzPrimeWindow(window, listState, headItems, VISIBLE_ROWS)
-    LaunchedEffect(window, state.wake, headItems) {
+    fr.neezer.mobile.designsystem.NzPrimeWindow(window, listState, PLAYLIST_HEAD_ITEMS, VISIBLE_ROWS)
+    LaunchedEffect(window, state.wake) {
         snapshotFlow {
             Triple(
                 listState.firstVisibleItemIndex,
@@ -519,7 +518,7 @@ private fun Tracks(
                 listState.isScrollInProgress,
             )
         }.collect { (first, shown, scrolling) ->
-            val (from, to) = visibleRowRange(first, shown, headItems)
+            val (from, to) = visibleRowRange(first, shown)
             window.onVisible(from, to, scrolling)
         }
     }
@@ -531,7 +530,7 @@ private fun Tracks(
         version = state.wake,
         range = 0..<state.trackCount,
         window = window,
-        head = headItems,
+        head = PLAYLIST_HEAD_ITEMS,
         keyAt = { at -> window.rowAt(at)?.key },
         onMove = actions.move,
     )
@@ -579,10 +578,6 @@ private fun Tracks(
                         )
                     }
                 }
-            }
-            if (state.trackCount > 0 && !state.editing) {
-                // `<TrackList … numbered headers />` on the web's playlist page.
-                item(key = "heads", contentType = "heads") { NzTrackListHeads(enter) }
             }
             items(count = state.trackCount, key = { index -> window.itemKey(index) }) { index ->
                 val row = window.rowAt(index)
@@ -953,17 +948,16 @@ private fun RecommendationRow(
 /** How many rows a 600 dp viewport shows: what the window asks for per report. */
 private const val VISIBLE_ROWS = 12
 
-/** The `LazyColumn` items above row 0: the band, plus the column heads outside edit mode. */
-internal fun playlistHeadItems(trackCount: Int, editing: Boolean): Int =
-    if (trackCount > 0 && !editing) 2 else 1
+/** The `LazyColumn` items above row 0: the band. */
+internal const val PLAYLIST_HEAD_ITEMS = 1
 
 /**
  * The ROW range the window is told about: the lazy indices minus the header items
  * (audit MOBILEKT07-02), as many rows as the list really shows on a tall screen,
  * never fewer than [VISIBLE_ROWS].
  */
-internal fun visibleRowRange(firstLazy: Int, shownItems: Int, headItems: Int): Pair<Int, Int> {
-    val from = (firstLazy - headItems).coerceAtLeast(0)
+internal fun visibleRowRange(firstLazy: Int, shownItems: Int): Pair<Int, Int> {
+    val from = (firstLazy - PLAYLIST_HEAD_ITEMS).coerceAtLeast(0)
     return from to from + maxOf(shownItems, VISIBLE_ROWS)
 }
 

@@ -4,6 +4,7 @@ from time import monotonic, sleep
 import json
 from deezerpy.utils import map_artist_album, map_user_track, map_user_playlist
 from deezerpy.errors import GWAPIError, DeezerUnavailable
+from deezerpy._memo import Memo
 from deezerpy._throttle import limiter
 
 # Wall-clock budget for ONE logical gateway call, retries included — see the
@@ -15,6 +16,20 @@ NET_RETRY_DELAY = 1.5
 # a fresh retry budget each time, so a gateway stuck on "invalid api token"
 # looped until the stack (or the worker) gave out.
 MAX_REPLAYS = 3
+# The catalogue reads one answer serves for a few seconds (_memo.py). Never a
+# track's own record (its token is the stream's: see provider.get_track_info),
+# never the session, never the account. What somebody may be editing: shorter.
+MEMO_TTL = {
+    'deezer.pageAlbum': 60.0,
+    'song.getListByAlbum': 60.0,
+    'album.getData': 60.0,
+    'artist.getData': 60.0,
+    'deezer.pageArtist': 60.0,
+    'album.getDiscography': 60.0,
+    'deezer.pagePlaylist': 20.0,
+    'playlist.getSongs': 20.0,
+    'deezer.pageShow': 20.0,
+}
 
 
 class PlaylistStatus():
@@ -41,8 +56,16 @@ class GW:
         self.http_headers = headers
         self.session = session
         self.api_token = None
+        self.memo = Memo()
 
-    def api_call(self, method, args=None, params=None, _net_retries=2, _replays=MAX_REPLAYS):
+    def api_call(self, method, args=None, params=None):
+        ttl = MEMO_TTL.get(method)
+        if ttl is None or params:
+            return self._api_call(method, args, params)
+        key = method + " " + json.dumps(args or {}, sort_keys=True, default=str)
+        return self.memo.read(key, ttl, lambda: self._api_call(method, args))
+
+    def _api_call(self, method, args=None, params=None, _net_retries=2, _replays=MAX_REPLAYS):
         if args is None: args = {}
         if params is None: params = {}
         if not self.api_token and method != 'deezer.getUserData': self.api_token = self._get_token()

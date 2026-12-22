@@ -5,6 +5,8 @@
   import { player, isAdmin, openGenreBulk, dislikedArtists } from "../lib/stores.js";
   import { toggleEntityFavorite, entityHeart, watchEntityHeart, entityMeta, startArtistRadio, toggleArtistDislike } from "../lib/actions.js";
   import { artistDislikeItem } from "../lib/trackmenu.js";
+  import FactLine from "../components/FactLine.svelte";
+  import { counted } from "../lib/format.js";
   import Avatar from "../components/Avatar.svelte";
   import Card from "../components/Card.svelte";
   import TrackList from "../components/TrackList.svelte";
@@ -176,24 +178,22 @@
   $: latest = ((disco?.all && disco.all.length ? disco.all : albums) || [])
     .slice(0, 5)
     .map((r) => ({ ...r, subtitle: releaseSubtitle(r) }));
-  // One string, not a sentence split around {#if}s (the compiler trims the
-  // spaces at a block's edges).
+  let actions;
   $: facts = data?.artist
     ? [
         "Artiste",
         allTracks !== null
-          ? `${allTracks.length} titre${allTracks.length > 1 ? "s" : ""}`
+          ? counted(allTracks.length, "titre")
           : data.artist.nb_fan
-            ? `${data.artist.nb_fan.toLocaleString("fr-FR")} fans`
+            ? counted(data.artist.nb_fan, "fan")
             : null,
       ]
-        .filter(Boolean)
-        .join(" · ")
-    : "";
+    : [];
 </script>
 
 {#snippet acts()}
   <CollectionActions
+    bind:this={actions}
     play={{ context: null, action: playTop }}
     second={{ label: "Radio", icon: "radio", action: startRadio }}
     heart={CAN_KEEP ? { on: fav, action: toggleFav, name: "Suivre", title: fav ? "Ne plus suivre" : "Suivre" } : null}
@@ -221,10 +221,10 @@
   <div in:fadeIn>
     <!-- §6: a plain `--s2` band under a hairline, not a gradient. The photo is
          round and 168 px, the name set at 88 in Bricolage 800. -->
-    <header class="banner gh">
+    <header class="banner gh" data-hold on:contextmenu={(e) => actions?.bandMenu(e)}>
       <div class="art"><Avatar src={data.artist.picture} name={data.artist.name} size="100%" /></div>
       <div class="meta">
-        <span class="kind">{facts}</span>
+        <FactLine {facts} />
         <h1>{data.artist.name}</h1>
         {#if !phone}{@render acts()}{/if}
       </div>
@@ -275,7 +275,7 @@
         <div class="bar">
           <button class="btn btn-primary" on:click={playAllTracks}><Icon name="play" size={15} /> Tout lire</button>
           <button class="btn btn-ghost" on:click={shuffleAllTracks}><Icon name="shuffle" size={16} /> Mélanger</button>
-          <span class="count label-mono">{allTracks.length} titres</span>
+          <span class="count label-mono">{counted(allTracks.length, "titre")}</span>
         </div>
         <TrackList tracks={allTracks} context={{ kind: "artist", id }} numbered />
       {/if}
@@ -362,12 +362,6 @@
     gap: 10px;
     min-width: 0;
   }
-  .kind {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    letter-spacing: 0.04em;
-    color: var(--dim);
-  }
   h1 {
     margin: 0;
     font-family: var(--font-display);
@@ -444,9 +438,6 @@
     }
     .meta {
       gap: 6px;
-    }
-    .kind {
-      line-height: 1.5;
     }
     .latest {
       display: flex;

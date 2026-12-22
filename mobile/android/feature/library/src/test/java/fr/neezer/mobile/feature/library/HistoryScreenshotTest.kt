@@ -26,7 +26,7 @@ import java.time.LocalDate
 
 /**
  * « Historique » at a phone's 360 dp, as `History.svelte` draws it: the glass
- * summary card (« 30 derniers jours », « TON ÉCOUTE », « Mon récap »), its three
+ * summary card (« 30 derniers jours », « Mon récap »), its three
  * figures, the tops (an artist cell opens the artist), the day dividers and the
  * events with their verdict pill — and no ⋯ on a row: the menu is the long-press,
  * like the web's context menu.
@@ -70,7 +70,7 @@ class HistoryScreenshotTest {
         val c = rule.composeRule
         c.waitForIdle()
         c.onNodeWithText("30 derniers jours").assertExists()
-        c.onNodeWithText("TON ÉCOUTE").assertExists()
+        c.onNodeWithText("TON ÉCOUTE").assertDoesNotExist()
         c.onNodeWithText("ARTISTES LES PLUS ÉCOUTÉS").assertExists()
         assertEquals(
             "no ⋯ on a history row",

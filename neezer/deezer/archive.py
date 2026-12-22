@@ -94,6 +94,13 @@ def ensure_archived(provider, track: Track) -> None:
     if os.path.isfile(track.path):
         _stamp_published(provider, track)
         return
+    # Somebody is hearing it for the first time right now, and that very
+    # download becomes the archive: wait for it instead of fetching the same
+    # FLAC again beside it (a heart pressed during a first play did). Before
+    # the lock, which that download takes to publish.
+    live = _live_lookup(_live_key(provider, track))
+    if live is not None and live.running:
+        live.wait_done()
 
     with provider.track_lock(track.deezer_id):
         if os.path.isfile(track.path):
@@ -601,6 +608,14 @@ class _LiveArchive:
         with self._cond:
             return self._done
 
+    def wait_done(self) -> None:
+        """Until this download ends, published or not. It always does: it stops
+        ``LIVE_REUSE_SECONDS`` after its last listener left, and a source that
+        goes silent runs into the read timeout."""
+        with self._cond:
+            while self._started and not self._done:
+                self._cond.wait(1.0)
+
     def listen(self):
         """A response body: what this track sounds like, from its first byte."""
         return self._read()
@@ -928,6 +943,23 @@ def import_playlist_tracks(provider, playlist_id) -> list[Track]:
 # -- cover art fallback for not-yet-archived Deezer entities -------------
 
 
+#: How long "this album has no picture", once Deezer has ANSWERED it, is taken
+#: as the answer: every paint of its card asked again. Never kept for a failure.
+NO_ART_TTL = 3600.0
+_no_art: dict = {}
+
+
+def said_no_art(album_id) -> bool:
+    until = _no_art.get(str(album_id))
+    return until is not None and time.monotonic() < until
+
+
+def remember_no_art(album_id) -> None:
+    if len(_no_art) >= 4096:
+        _no_art.clear()
+    _no_art[str(album_id)] = time.monotonic() + NO_ART_TTL
+
+
 def cover_md5(album, provider):
     """The album's art hash, repaired from the provider when the row has none.
 
@@ -938,8 +970,8 @@ def cover_md5(album, provider):
     written once, is what makes those sleeves load again.
 
     A failed call is NOT a verdict about the album: the row is left exactly as
-    it was and the next request asks again (the response is cached by the
-    caller, so that is once per cover, never a storm).
+    it was and the next request asks again. An ANSWER without a picture is taken
+    as such for ``NO_ART_TTL``: nothing cached it, so every paint asked again.
     """
     md5 = str(album.cover_md5 or "").strip()
     if md5 and set(md5) != {"0"}:
@@ -947,15 +979,18 @@ def cover_md5(album, provider):
     if not album.deezer_id:
         return None
     get_album = getattr(provider, "get_album", None)
-    if get_album is None:
+    if get_album is None or said_no_art(album.id):
         return None
     try:
         page = get_album(album.deezer_id) or {}
     except Exception:  # a provider failure says nothing about this album
         logger.debug("Album art lookup failed", exc_info=True)
         return None
-    found = str((page if isinstance(page, dict) else {}).get("ALB_PICTURE") or "").strip()
+    page = page if isinstance(page, dict) else {}
+    found = str(page.get("ALB_PICTURE") or "").strip()
     if not found or set(found) == {"0"}:
+        if page:
+            remember_no_art(album.id)
         return None
     album.cover_md5 = found
     album.save(only=[Album.cover_md5])

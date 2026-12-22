@@ -56,6 +56,7 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzArtistLine
 import fr.neezer.mobile.designsystem.SwipeRow
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import fr.neezer.mobile.feature.trackactions.ListContext
@@ -476,7 +477,7 @@ private fun ReleaseGroupCard(
                 )
             }
             NzButton(
-                text = if (open) "Masquer" else "Les ${group.trackCount} titre${if (group.trackCount > 1u) "s" else ""}",
+                text = if (open) "Masquer" else if (group.trackCount > 1u) "Les ${nzCount(group.trackCount, "titre")}" else "Le titre",
                 kind = NzButtonKind.Ghost,
                 glyph = if (open) NzGlyph.ChevronUp else NzGlyph.ChevronDown,
                 onClick = onToggle,

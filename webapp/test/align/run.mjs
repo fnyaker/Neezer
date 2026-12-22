@@ -5,7 +5,11 @@
 //     (the browser gives a bare button 6 px of padding);
 //   · the side panel has ONE left edge, from its head to the queue's covers;
 //   · each heading of a track table starts where its column does;
+//   · a page's band held down (a right click) opens what its « … » opens, a
+//     show's description unfolds under a tap, a phone's titles have no lone heading;
 //   · a dismissed notice leaves from its place, never over the player and tabs;
+//   · the facts over a title break between two facts, no dot left at the wrap;
+//   · a new toast waits for its place, a leaving one goes under;
 //   · Réglages' job cards are readable on the light theme.
 //
 // And three touches only a real page shows: the wheel over the volume, the tab's
@@ -16,7 +20,7 @@ import { join } from "node:path";
 import { loadPlaywright, startServer, silence, login, checker } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
-const { base, ids, stop } = await startServer();
+const { base, ids, stop } = await startServer(["--podcasts"]);
 const { check, state } = checker();
 const WAV = silence(60);
 const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
@@ -93,6 +97,50 @@ const spread = (xs) => (xs.includes(null) ? Infinity : Math.max(...xs) - Math.mi
   await page.waitForSelector(".tools .count", { timeout: 3000 }).catch(() => {});
   const kept = await page.locator(".tools .count").allTextContents();
   check(/^\d+ playlists?$/.test((kept[0] || "").replace(/\s/g, " ")), "playlists: a search says how many it kept", kept.join());
+  for (const [tab, name, what] of [["artists", "Rechercher un artiste", "artiste"], ["albums", "Rechercher un album", "album"]]) {
+    await go(page, `/library/${tab}`, ".tools input");
+    check((await page.locator(".tools .count").count()) === 0 && (await page.locator(".head .counts").innerText()).includes(what), `${tab}: counted once, in the page's head`);
+    await page.locator(`input[aria-label="${name}"]`).fill("Nuit");
+    await page.waitForSelector(".tools .count", { timeout: 3000 }).catch(() => {});
+    const found = (await page.locator(".tools .count").allTextContents()).join();
+    check(new RegExp(`^\\d+\\s${what}s?$`).test(found), `${tab}: a search says how many it kept`, found);
+  }
+  await ctx.close();
+}
+{ // the bands: held down, and the description
+  const { ctx, page } = await open(PHONE);
+  for (const [name, hash, first] of [["playlist", `/playlist/${ids.small}`, null], ["artist", `/artist/${ids.artist}`, null], ["show", `/podcast/${ids.podcast.show}`, null]]) {
+    await go(page, hash, ".gh h1");
+    const more = page.locator('.actions button[aria-label^="Plus d\'actions"]');
+    await more.click();
+    await page.waitForSelector('[role="menu"] [role="menuitem"]');
+    const wanted = await page.locator('[role="menuitem"]').allInnerTexts();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector('[role="menu"]'));
+    await page.locator(".gh .art").dispatchEvent("contextmenu", { button: 2, clientX: 60, clientY: 130 });
+    await page.waitForSelector('[role="menu"] [role="menuitem"]', { timeout: 3000 }).catch(() => {});
+    const held = await page.locator('[role="menuitem"]').allInnerTexts();
+    check(held.length > 0 && String(held) === String(wanted), `${name}: its band held down opens the menu of « … »`, held.join(" | "));
+    await page.keyboard.press("Escape");
+  }
+  await page.route("**/api/podcast/**", async (r) => {
+    const reply = await r.fetch();
+    const body = await reply.json().catch(() => null);
+    if (body?.title) body.description = "Une heure de récits, découpée en chapitres. ".repeat(12);
+    await r.fulfill({ response: reply, json: body });
+  });
+  await go(page, `/podcast/${ids.podcast.show}`, ".gh .desc");
+  const tall = () => page.locator(".gh .desc").evaluate((el) => el.clientHeight);
+  const shut = await tall();
+  await page.locator(".gh .desc").click();
+  await page.waitForTimeout(400); // it unfolds over 200 ms
+  const full = await tall();
+  await shot(page, "show-unfolded");
+  await page.locator(".gh .desc").click();
+  await page.waitForTimeout(400);
+  check(full > shut * 1.5 && (await tall()) === shut, "show: a tap unfolds the description, another folds it", `${shut} → ${full} → ${await tall()}`);
+  await go(page, `/playlist/${ids.small}`, ".row.track");
+  check(!(await page.locator(".heads").isVisible()), "phone: no lone « Titre » over the titles");
   await ctx.close();
 }
 { // phone: the full player, and a notice that leaves
@@ -111,6 +159,38 @@ const spread = (xs) => (xs.includes(null) ? Infinity : Math.max(...xs) - Math.mi
     return tops.map(Math.round);
   });
   check(path.length > 2 && spread(path) <= 12, "phone: a dismissed notice leaves from its place", path.join(" "));
+  const facts = await page.evaluate(() => {
+    const line = document.querySelector(".facts");
+    if (!line) return null;
+    const left = (el) => { const r = document.createRange(); r.selectNodeContents(el.lastChild); return Math.round(r.getBoundingClientRect().left); };
+    const lines = new Map();
+    for (const el of line.children) if (!lines.has(el.offsetTop)) lines.set(el.offsetTop, left(el));
+    return [left(document.querySelector(".meta h1")), ...lines.values()];
+  });
+  check(facts?.length > 2 && spread(facts) <= 1, "phone: the facts wrap, each line opens on a fact at the title's edge", String(facts));
+  await shot(page, "phone-facts");
+
+  await page.evaluate(() => {
+    window.__toasts = [];
+    const look = () => {
+      const slots = [...document.querySelectorAll(".tslot")].map((el) => ({ r: el.getBoundingClientRect(), o: +getComputedStyle(el).opacity, z: getComputedStyle(el).zIndex, out: el.inert }));
+      for (const a of slots) for (const b of slots) if (a !== b && a.r.top < b.r.top && a.r.bottom - b.r.top > 2 && Math.min(a.o, b.o) > 0.1) window.__toasts.push(a.out || b.out ? (Math.min(+a.z || 0, +b.z || 0) < 0 ? "under" : "leaving over") : "arriving over");
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  const heart = (i) => page.locator(".row.track button.fav").nth(i);
+  await heart(0).click();
+  await page.waitForSelector(".toast");
+  await page.waitForTimeout(300); // its own entrance
+  await heart(1).click();
+  await page.waitForFunction(() => document.querySelectorAll(".tslot").length > 1);
+  await page.waitForTimeout(400); // the second one's
+  await page.locator(".toast").last().click();
+  await page.waitForFunction(() => !document.querySelector(".tslot[inert]") && document.querySelectorAll(".tslot").length < 2);
+  const over = await page.evaluate(() => window.__toasts);
+  check(!over.some((x) => x.endsWith("over")), "phone: two toasts never show through each other", over.join());
+
   await page.locator(".row.track .titles").first().click();
   await page.locator("button.now").click();
   await page.waitForSelector("div.info button.t");
@@ -118,6 +198,12 @@ const spread = (xs) => (xs.includes(null) ? Infinity : Math.max(...xs) - Math.mi
   const text = await lefts(page, ["div.info button.t", "div.info .a"]);
   check(spread(text) <= 1, "phone player: the title and the artist share an edge", text.join(" / "));
   await shot(page, "phone-player");
+  await page.locator(".m .footer .fb.file").click();
+  await page.waitForSelector(".sheet .qrow");
+  await page.waitForTimeout(600); // the sheet's entrance
+  const sheet = await lefts(page, [".sheet-h span", ".sheet .qcount", ".sheet .qrow .cover"]);
+  check(spread(sheet) <= 1, "phone queue: one left edge from its title to the covers", sheet.join(" / "));
+  await shot(page, "phone-queue");
   await ctx.close();
 }
 for (const [name, view] of [["phone", PHONE], ["desktop", DESKTOP]]) { // the home's « Nouveautés »

@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.discovery
 
 import androidx.compose.foundation.background
+import fr.neezer.mobile.designsystem.NzFacts
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzRowSleeve
 import fr.neezer.mobile.designsystem.NzRowSource
@@ -280,11 +281,7 @@ private fun Banner(page: ShelfPage, back: () -> Unit, stale: Boolean) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             NzIconButton(glyph = NzGlyph.ChevronLeft, contentDescription = "Retour aux nouveautés", onClick = back)
-            Text(
-                page.facts + if (page.totalDurationS > 0u) " · ${discDuration(page.totalDurationS.toLong())}" else "",
-                style = type.label,
-                color = colors.dim,
-            )
+            NzFacts(page.facts + if (page.totalDurationS > 0u) " · ${discDuration(page.totalDurationS.toLong())}" else "")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.m), verticalAlignment = Alignment.CenterVertically) {
             Mosaic(covers = page.mosaic, seed = page.key, size = 96.dp)

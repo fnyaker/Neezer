@@ -819,6 +819,7 @@
 </div>
 
 <div class="bar">
+  <span class="bar-ic" aria-hidden="true"><Icon name="search" size={16} /></span>
   <!-- svelte-ignore a11y-autofocus -->
   <input
     bind:this={inputEl}
@@ -1170,7 +1171,16 @@
     gap: 8px;
     margin: 16px 0 14px;
   }
+  .bar-ic {
+    position: absolute;
+    left: 14px;
+    top: 14px;
+    display: grid;
+    color: var(--dim);
+    pointer-events: none;
+  }
   .bar {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -1181,7 +1191,7 @@
     min-width: 0;
     max-width: 560px;
     height: 44px;
-    padding: 0 18px;
+    padding: 0 18px 0 40px;
     border-radius: 999px;
     border: 1px solid var(--ln);
     background: var(--s1);

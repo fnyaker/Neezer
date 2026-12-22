@@ -58,7 +58,7 @@ class PlaylistWindowTest {
         }
         rule.waitForIdle()
         // The band and the column heads, then row 100.
-        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(102)
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(PLAYLIST_HEAD_ITEMS + 100)
         rule.waitForIdle()
 
         rows.starts.clear()

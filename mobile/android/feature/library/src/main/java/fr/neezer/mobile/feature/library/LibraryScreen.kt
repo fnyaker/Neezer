@@ -842,7 +842,7 @@ private fun LazyListScope.leaf(
                     onAdd = actions.add,
                     onLike = actions.like,
                     likedOverride = state.likedOverride,
-                    // `<TrackList … numbered headers />` on the web's « Titres ».
+                    // `<TrackList … numbered />` on the web's « Titres ».
                     numbered = true,
                 )
             }

@@ -841,7 +841,9 @@ private fun ReleasesShelf(releases: uniffi.nz_ffi.ReleasesCardData, actions: Hom
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
         // `Home.svelte`'s `.section-head`, on ONE line: the title, what is new,
         // then the total where it fits whole; then the actions — the outlined ▶
-        // (`.btn-ghost`, label hidden under 640 px) and « Tout afficher » in `--dim`.
+        // (`.btn-ghost`, label hidden under 640 px) and « Tout afficher » in `--dim`,
+        // « Tout » where large text would leave no room for what is new.
+        val narrow = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < SHORT_SEE_ALL_DP
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             FlowRow(
                 Modifier.weight(1f),
@@ -892,7 +894,7 @@ private fun ReleasesShelf(releases: uniffi.nz_ffi.ReleasesCardData, actions: Hom
                 size = 16.dp,
                 outlined = true,
             )
-            SeeAll(tag = HOME_RELEASES_ALL_TAG) { actions.openReleases() }
+            SeeAll(tag = HOME_RELEASES_ALL_TAG, short = narrow) { actions.openReleases() }
         }
         BoxWithConstraints {
             val columns = when {
@@ -1022,6 +1024,9 @@ private fun ArtistsRow(data: HomeData, actions: HomeActions) {
 /** « Tout afficher » of the « Nouveautés » shelf (the page has two). */
 const val HOME_RELEASES_ALL_TAG = "home-releases-all"
 
+/** Under this width at the reader's own text size, « Tout afficher » is « Tout ». */
+private const val SHORT_SEE_ALL_DP = 300
+
 /** `Home.svelte .home { gap }` under 640 px. */
 private val HOME_SECTION_GAP = 28.dp
 
@@ -1047,7 +1052,7 @@ private fun HomeSectionHead(title: String, onSeeAll: () -> Unit) {
 }
 
 @Composable
-private fun SeeAll(tag: String? = null, onClick: () -> Unit) {
+private fun SeeAll(tag: String? = null, short: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier
             .then(if (tag != null) Modifier.testTag(tag) else Modifier)
@@ -1057,7 +1062,12 @@ private fun SeeAll(tag: String? = null, onClick: () -> Unit) {
             .padding(horizontal = NzSpacing.xs),
         contentAlignment = Alignment.Center,
     ) {
-        Text("Tout afficher", style = Sillon.type.label, color = Sillon.colors.dim)
+        Text(
+            if (short) "Tout" else "Tout afficher",
+            style = Sillon.type.label,
+            color = Sillon.colors.dim,
+            modifier = if (short) Modifier.semantics { contentDescription = "Tout afficher" } else Modifier,
+        )
     }
 }
 
@@ -1232,7 +1242,7 @@ private fun RecapPanel(card: uniffi.nz_ffi.RecapCardData, actions: HomeActions) 
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${card.listens} écoute${if (card.listens > 1u) "s" else ""} · ${card.minutes} minutes",
+                    "${nzCount(card.listens, "écoute")} · ${nzCount(card.minutes, "minute")}",
                     style = Sillon.type.bodySmall,
                     color = colors.dim,
                     maxLines = 1,
@@ -1312,7 +1322,7 @@ private fun MoodTile(
     val label = if (busy) {
         "Préparation du mix ${mood.name}"
     } else {
-        "Lancer le mix ${mood.name} : ${mood.subtitle}, ${mood.tracks} titres"
+        "Lancer le mix ${mood.name} : ${mood.subtitle}, ${nzCount(mood.tracks, "titre")}"
     }
     Column(
         modifier
@@ -1346,7 +1356,7 @@ private fun MoodTile(
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (mood.tracks > 1u) "${mood.tracks} titres" else "${mood.tracks} titre",
+                nzCount(mood.tracks, "titre"),
                 style = Sillon.type.mono,
                 color = colors.dim,
                 modifier = Modifier.weight(1f),

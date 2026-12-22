@@ -671,8 +671,8 @@ two library leaves had no search or sort at all.
   no duration, and **no ⋮ when the row carries its heart and « + »** — the menu is a long press
   (`combinedClickable`, `onLongClickLabel` « Plus d'actions pour … » for TalkBack), the grid gap 8 dp.
   Measured at 360 dp: number + heart + « + » + ⋮ at 16 dp gaps left the names ~36 dp (« L'hom… »);
-  without the ⋮ at 8 dp, 128 dp. A numbered list (favourites, playlist, album, artist) draws
-  `NzTrackListHeads` (« # » / « TITRE », `labelMono`, hairline) above its rows. A golden of a list
+  without the ⋮ at 8 dp, 128 dp. A numbered list has no « # » / « TITRE »
+  row above it: one column has nothing to tell apart (the web's `.heads` is hidden under 640 px too). A golden of a list
   renders the APP's wiring (`add = {}`, `like = {}`), or it pictures a row nobody sees (lot D2).
 - **A message that comes and goes never moves a control** (reported 2026-12-17: the saturation
   warning was inserted above the equaliser's bands, so the band under the finger jumped by the
@@ -11299,10 +11299,15 @@ The web's `podcastProgress.js#whereToStart` is the same rule: change both. `epis
 - **An unnumbered row starts on the page's margin.** `LibraryTrackRow` in a full-bleed list pads 20 dp at its start
   (« Téléchargés » drew its sleeves at 8 dp under tools at 20); in a section that is already padded the row takes
   `Modifier.nzBleed(NzSpacing.s)` (Search, credits), so the sleeve stands under the title and only the press goes past
-  it. A numbered row keeps its 8 dp: `NzTrackListHeads` lines up on it.
+  it. A numbered row keeps its 8 dp.
 - **`nzCount(n, "titre")` and `nzSpan(seconds)`** (`Words.kt`, the twins of `format.js#counted` / `#span`): never
   « titre(s) » in a screen (`WordsTest` reads every module's sources). A UI test reads the narrow no-break space
   U+202F in « 8 000 » and U+00A0 before « min ».
+- **The facts over a title are `NzFacts`** (`Facts.kt`, the twin of `FactLine.svelte`): a dot stands only between two
+  facts of one line, read by TalkBack as one sentence. A page's sleeve and title held down open its « … » (`nzHold`);
+  a label only where no button opens that menu, or the accessibility check asks 48 dp of a title.
+- **At large text « Tout afficher » says « Tout »** (under 300 dp of real width, TalkBack hears it whole), or the
+  « Nouveautés 60 » pill is pushed out. « Créer une carte » appears with the words it needs, never greyed beside a reason.
 
 ## Lists, screens and large font, after the native audit (2026-12-22)
 

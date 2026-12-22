@@ -1409,6 +1409,14 @@ start again from the careful default.
 - **A leaving card of a strip hung by its BOTTOM needs its own place**: `animate:` makes it `absolute`, the strip
   collapses, and the phone's notice jumped 120 px down over the player and the tabs. `Notices.svelte` writes each card's
   `bottom` (or `top`) ahead; it counts only once the card is absolute.
+- **The facts over a title are `FactLine.svelte`** (playlist, album, artist, show, release shelf, credits), given as a
+  list: each fact carries the dot before it and the one that opens a line is clipped. Joined into one sentence, a
+  phone kept « 15 titres · » over « 1 h 06 ».
+- **A band held down (or right clicked) opens its page's « … »** (`CollectionActions#bandMenu`, `data-hold`), a show's
+  description unfolds under a tap, and a list of one column has no heading row (`.heads`, 640 px and under).
+- **A count is said once**: the library's head counts, the tools say only what a search KEPT.
+- **Two toasts never show through each other**: the new one waits `DUR.instant` for the stack to move, a leaving slot
+  goes under (`.tslot[inert]`). All of these in `test/align/run.mjs`.
 - **`counted(n, "titre")`** (`format.js`) for a count and its noun, never « titre(s) »; **`span(sec)`** for how long
   a LIST lasts (« 1 h 05 », « 286 h »); a track keeps `duration`. Native: `nzCount`, `nzSpan` (`Words.kt`).
 - **« À suivre · 24 titres · 1 h 35 »** (`QueueHead`, `lib/queuelength.js`): the sum of what FOLLOWS. The length is a

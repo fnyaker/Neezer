@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
+import fr.neezer.mobile.designsystem.NzFacts
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
@@ -78,7 +79,7 @@ data class CreditsActions(
  *
  * What one person wrote, composed or produced among the library's titles — not
  * what they performed (that is their artist page). The round plaque, the name,
- * « N titres de la bibliothèque », then « Tout lire » and one chip per role; the
+ * « Crédits · N titres », then « Tout lire » and one chip per role; the
  * chips NARROW the list already on the device, so choosing one costs no request.
  *
  * ONE request opens the page (`/credits/person?name=`), and the list is windowed:
@@ -221,17 +222,13 @@ private fun CreditsBand(state: PersonModel.State, wide: Boolean) {
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
         ) {
-            FactsLine("Crédits")
+            NzFacts(listOf("Crédits", state.countLabel).filter { it.isNotEmpty() }.joinToString(" · "))
             Text(
                 text = name,
                 style = if (wide) Sillon.type.display else Sillon.type.displaySmall,
                 color = colors.tx,
                 maxLines = 3,
             )
-            val count = page?.count ?: 0
-            if (count > 0) {
-                MutedNote("$count titre" + (if (count > 1) "s" else "") + " de la bibliothèque")
-            }
         }
     }
 }

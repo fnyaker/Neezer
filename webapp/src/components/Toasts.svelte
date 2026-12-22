@@ -12,7 +12,7 @@
   // module's level decides, so this file has no matchMedia of its own. The
   // stack reorders through `flipSmall`, which is allowed here because a screen
   // never holds more than a handful of toasts (M4: ≤ 5).
-  import { rise, flipSmall, MOVE } from "../lib/motion.js";
+  import { rise, flipSmall, DUR, MOVE } from "../lib/motion.js";
   import { toasts, playlistPicker, immersiveOpen } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
 
@@ -33,7 +33,13 @@
   // Where the toast comes from: the side it sits on (`anchorTop` is the top of
   // the screen, so −8 px), and never a `duration: 0` branch of its own — the
   // level in lib/motion.js already gives eco the instant path.
-  const slide = () => ({ y: anchorTop ? -MOVE.m : MOVE.m, stacked: true });
+  // Where others stand, the new one lets them move first: it appeared under the
+  // pill still sitting in its place, one text over the other.
+  const slide = () => ({
+    y: anchorTop ? -MOVE.m : MOVE.m,
+    stacked: true,
+    wait: $toasts.length > 1 && !anchorTop ? DUR.instant : 0,
+  });
 
   function act(t) {
     toasts.dismiss(t.id);
@@ -104,6 +110,11 @@
     display: flex;
     justify-content: center;
     max-width: min(92vw, 520px);
+  }
+  /* A leaving slot (Svelte makes it inert) goes under the one that takes its
+     place: the solid pill covers it, two sentences never show through. */
+  .tslot:global([inert]) {
+    z-index: -1;
   }
   .toast {
     pointer-events: auto;

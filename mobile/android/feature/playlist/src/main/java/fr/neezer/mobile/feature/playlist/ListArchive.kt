@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.playlist
 
+import fr.neezer.mobile.designsystem.nzCount
 import uniffi.nz_ffi.ArchiveLot
 
 /**
@@ -61,4 +62,4 @@ suspend fun archiveInLots(
     }
 }
 
-private fun titles(count: Int): String = "$count titre${if (count > 1) "s" else ""}"
+private fun titles(count: Int): String = nzCount(count, "titre")

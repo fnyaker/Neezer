@@ -7,7 +7,7 @@
   import { onDestroy, onMount } from "svelte";
   import { readSort, saveSort } from "../lib/listsort.js";
   import { player } from "../lib/stores.js";
-  import { span } from "../lib/format.js";
+  import { counted, span } from "../lib/format.js";
   import { SORTS, createProjector } from "../lib/tracklist.js";
   import {
     SHELF_COPY,
@@ -15,6 +15,7 @@
     loadReleasesFeed,
     readReleasesFeed,
   } from "./Releases.svelte";
+  import FactLine from "../components/FactLine.svelte";
   import Cover from "../components/Cover.svelte";
   import Icon from "../components/Icon.svelte";
   import CollectionActions from "../components/CollectionActions.svelte";
@@ -49,12 +50,14 @@
   $: tracks = view.tracks;
   $: releases = view.releases;
   $: total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
+  // The sleeve and the title already carry the band; on a phone the `wide` ones
+  // are the two facts that push the line to a second row.
   $: facts = [
-    `${tracks.length} titre${tracks.length > 1 ? "s" : ""}`,
-    `${releases.length} sortie${releases.length > 1 ? "s" : ""}`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+    { text: "Nouveautés", wide: true },
+    counted(tracks.length, "titre"),
+    counted(releases.length, "sortie"),
+    total && { text: span(total), wide: true },
+  ];
   const failureText = "Cette sélection n'a pas pu être chargée.";
   $: shown = project(tracks, sort, dir, query);
   $: searching = !!query.trim();
@@ -116,7 +119,7 @@
         {/each}
       </div>
       <div class="meta">
-        <span class="kind"><span class="prefix">Nouveautés · </span>{facts}{#if total}<span class="total"> · {span(total)}</span>{/if}</span>
+        <FactLine {facts} />
         <h1>{copy.title}</h1>
       </div>
     </header>
@@ -197,13 +200,6 @@
     min-width: 0;
     max-width: 62ch;
   }
-  .kind {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    letter-spacing: 0.04em;
-    color: var(--dim);
-    min-width: 0;
-  }
   h1 {
     margin: 0;
     font-family: var(--font-display);
@@ -253,15 +249,6 @@
     }
     .meta {
       gap: 6px;
-    }
-    .kind {
-      line-height: 1.5;
-    }
-    .kind .prefix,
-    .kind .total {
-      /* The sleeve and the title already carry the band; on a phone those are
-         the two facts that push the line to a second row. */
-      display: none;
     }
   }
 </style>

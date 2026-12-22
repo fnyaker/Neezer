@@ -8,6 +8,8 @@ import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.designsystem.nzCount
+import fr.neezer.mobile.designsystem.nzNumber
 import fr.neezer.mobile.feature.trackactions.JobEnd
 import fr.neezer.mobile.feature.trackactions.followJobToEnd
 import fr.neezer.mobile.feature.trackactions.sentence
@@ -1803,8 +1805,7 @@ internal fun rootFolderOption(state: LibraryModel.State): FolderOptionView =
 internal fun deletionToasts(deleted: Int, kept: List<uniffi.nz_ffi.KeptTitle>, failed: List<String>): List<String> {
     val out = mutableListOf<String>()
     if (deleted > 0) {
-        val s = if (deleted > 1) "s" else ""
-        out += "$deleted titre$s retiré$s de la bibliothèque"
+        out += nzCount(deleted, "titre retiré", "titres retirés") + " de la bibliothèque"
     }
     val why = mapOf("archived" to "archivé sur le serveur", "playable" to "de nouveau lisible sur Deezer")
     val playable = kept.filter { it.reason in why }
@@ -1812,13 +1813,12 @@ internal fun deletionToasts(deleted: Int, kept: List<uniffi.nz_ffi.KeptTitle>, f
         out += if (playable.size == 1) {
             "1 titre conservé : ${why.getValue(playable[0].reason)}"
         } else {
-            "${playable.size} titres conservés : ils sont en fait lisibles"
+            "${nzNumber(playable.size)} titres conservés : ils sont en fait lisibles"
         }
     }
     val causes = kept.filter { it.reason !in why }.map { keptCause(it.reason) } + failed
     for ((cause, n) in causes.groupingBy { it }.eachCount()) {
-        val s = if (n > 1) "s" else ""
-        out += "$n titre$s non supprimé$s : $cause"
+        out += nzCount(n, "titre non supprimé", "titres non supprimés") + " : $cause"
     }
     return out
 }

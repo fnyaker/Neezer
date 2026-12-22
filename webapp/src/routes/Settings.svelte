@@ -70,7 +70,7 @@
   let aheadDraft = null;
   $: aheadShown = aheadDraft ?? $prefetchCount;
   $: aheadPct = PREFETCH_MAX > 1 ? (aheadShown - 1) / (PREFETCH_MAX - 1) : 0;
-  const titresLabel = (n) => `${n} titre${n > 1 ? "s" : ""}`;
+  const titresLabel = (n) => counted(n, "titre");
   function aheadInput(e) {
     aheadDraft = Math.round(+e.currentTarget.value) || 1;
   }
@@ -920,7 +920,7 @@
 
   <div class="gauge-txt">
     <span><strong>{fmtBytes($downloadsSize)}</strong> utilisés sur cet appareil</span>
-    <span class="muted">{items.length} titre{items.length > 1 ? "s" : ""}</span>
+    <span class="muted">{titresLabel(items.length)}</span>
   </div>
 
   <button class="toggle" role="switch" aria-checked={$offlineOnlyDownloaded} on:click={() => offlineOnlyDownloaded.set(!$offlineOnlyDownloaded)}>
@@ -997,7 +997,7 @@
   <span class="sub-txt">
     <span class="sub-title">Titres téléchargés</span>
     <span class="sub-hint muted">
-      {items.length} titre{items.length > 1 ? "s" : ""} · {fmtBytes($downloadsSize)} sur cet appareil
+      {titresLabel(items.length)} · {fmtBytes($downloadsSize)} sur cet appareil
     </span>
   </span>
   <Icon name="chevronRight" size={20} />

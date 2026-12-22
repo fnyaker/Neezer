@@ -47,7 +47,6 @@ import fr.neezer.mobile.designsystem.NzRowSleeve
 import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.NzSortChoices
 import fr.neezer.mobile.designsystem.NzSpacing
-import fr.neezer.mobile.designsystem.NzTrackListHeads
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.SwipeRow
@@ -550,13 +549,6 @@ internal fun LazyListScope.trackRows(
     likedOverride: Map<String, Boolean> = emptyMap(),
     numbered: Boolean = false,
 ) {
-    if (numbered) {
-        // `TrackList.svelte`'s headings on a phone: « # » over the numbers,
-        // « Titre » over the names, a hairline under both.
-        item(key = "heads", contentType = "heads") {
-            NzTrackListHeads(if (pane == null) Modifier else Modifier.nzPaneEnter(pane))
-        }
-    }
     items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
         val row = window.rowAt(index)
         val enter = if (pane == null) Modifier else Modifier.nzPaneEnter(pane)

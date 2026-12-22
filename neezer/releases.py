@@ -5,7 +5,7 @@
 
 """The releases of favourite artists, and the artists close to them.
 
-Every few hours (``every``, 6 by default) a background thread asks each
+Once a night (``every``, 24 hours by default) a background thread asks each
 provider that can answer (capability ``related``) what the artists people have
 starred put out lately, and keeps it in ``artist_release``. Once a week per
 favourite it also reads the artists the provider lists as close
@@ -19,8 +19,12 @@ artists very close to the favourites.
 The rules are the house's:
 
 * **Never in a click.** Screens read the tables; only this thread asks.
-* **Spread and polite.** Each artist is due ``every`` hours after ITS last check,
-  not all at once; one call at a time, a pause between them, the thread
+* **One round for the whole server.** The artists of every ACTIVE account, each
+  asked once however many people follow it (``active_users``). A round of a day
+  or more starts at ``ROUND_HOUR``: releases come out at midnight, so the
+  morning has them. An account nobody uses costs nothing; whoever comes back has
+  its artists asked at the next tick.
+* **Polite.** One call at a time, a pause between them, the thread
   reniced, background work yielding to a foreground archive.
 * **A failure is not a verdict.** A provider that does not answer stops the run
   with nothing marked: what was not checked is still due and is asked at the
@@ -51,12 +55,16 @@ KEY_EVERY = "rel.every"
 KEY_CLOSE = "rel.close"
 KEY_WINDOW = "rel.window"
 KEY_LISTENED = "rel.listened"
-#: Defaults: on, every 6 hours, 2 close artists per favourite, releases of the
+#: Defaults: on, once a night, 2 close artists per favourite, releases of the
 #: last 90 days, and the 30 artists each person listens to most (Release Radar
 #: covers "the artists you follow and listen to most", ListenBrainz's fresh
 #: releases the artists a person listened to).
-DEFAULTS = {KEY_ON: True, KEY_EVERY: 6, KEY_CLOSE: 2, KEY_WINDOW: 90, KEY_LISTENED: 30}
+DEFAULTS = {KEY_ON: True, KEY_EVERY: 24, KEY_CLOSE: 2, KEY_WINDOW: 90, KEY_LISTENED: 30}
 BOUNDS = {KEY_EVERY: (1, 168), KEY_CLOSE: (0, 5), KEY_WINDOW: (7, 365), KEY_LISTENED: (0, 200)}
+#: When a round of a day or more starts, on the server's clock.
+ROUND_HOUR = 4
+#: An account unused for longer is not watched for (nothing of it is forgotten).
+ACTIVE_FOR = datetime.timedelta(days=30)
 #: Listened artists whose close artists are also read (on top of favourites).
 LINKS_OF_LISTENED = 20
 #: Watched artists at most, all people together.
@@ -157,6 +165,33 @@ def _meta_put(key, value):
 
 
 # -- who is watched -----------------------------------------------------------------
+
+
+def active_users() -> list:
+    """The accounts somebody uses: seen or heard within ``ACTIVE_FOR``. One with
+    no date at all is counted in: not knowing is not a reason to leave it out."""
+    from .db import User
+
+    since = now() - ACTIVE_FOR
+    return [
+        uid
+        for uid, seen, heard in User.select(User.id, User.last_login, User.last_play_date)
+        .where(~User.disabled)
+        .tuples()
+        if (seen is None and heard is None) or max(d for d in (seen, heard) if d) >= since
+    ]
+
+
+def due_before(every_hours, at=None):
+    """An artist last checked before this moment is asked again."""
+    at = at or now()
+    if every_hours < 24:
+        return at - datetime.timedelta(hours=every_hours)
+    start = at.replace(hour=ROUND_HOUR, minute=0, second=0, microsecond=0)
+    if start > at:
+        start -= datetime.timedelta(days=1)
+    return start - datetime.timedelta(hours=every_hours - 24)
+
 
 
 def favourite_refs(provider_id, users=None) -> dict:
@@ -600,8 +635,14 @@ def _fill_tracklists(provider, since, stats):
             raise _Stop()
         stats["asked"] = stats.get("asked", 0) + 1
         try:
-            album = provider.get_album(ref) or {}
-            packed = _pack_tracks(album.get("tracks") or [])
+            # The titles are all that is read of it: a provider that can give
+            # them without the album's page is asked for them alone.
+            titles = getattr(provider, "album_tracks", None)
+            if titles is not None:
+                hits = titles(ref)
+            else:
+                hits = (provider.get_album(ref) or {}).get("tracks")
+            packed = _pack_tracks(hits or [])
         except (ProviderUnavailable, ProviderHeld) as exc:
             raise _Stop() from exc
         except (Gone, NotFound):
@@ -626,15 +667,16 @@ def run_once(app, force=False, stats=None) -> dict:
     if not conf["on"]:
         stats["skipped"] = "off"
         return stats
-    every = datetime.timedelta(hours=conf["every"])
+    before = due_before(conf["every"])
+    users = active_users()
     today = now().date()
     since = (today - datetime.timedelta(days=conf["window"])).isoformat()
     quiet = False  # an open service did not answer: the rest of them waits a week
     for provider in _providers(app):
         pid = provider.id
         try:
-            favs = favourite_refs(pid)
-            heard = {r: nm for r, nm in listened_refs(pid).items() if r not in favs}
+            favs = favourite_refs(pid, users)
+            heard = {r: nm for r, nm in listened_refs(pid, users).items() if r not in favs}
             # 1. the favourites' neighbourhood, weekly
             linked = {
                 r: at
@@ -681,8 +723,12 @@ def run_once(app, force=False, stats=None) -> dict:
                 wanted.setdefault(ref, name)
             for ref, (name, _pic) in close.items():
                 wanted.setdefault(ref, name)
+            # An absent person's artists keep their row (and the date of their
+            # weekly read) and wait; one nobody follows any more leaves.
+            absent = set(favourite_refs(pid)) | set(listened_refs(pid))
             ArtistWatch.delete().where(
-                (ArtistWatch.provider == pid) & ArtistWatch.ref.not_in(list(wanted) or [""])
+                (ArtistWatch.provider == pid)
+                & ArtistWatch.ref.not_in(list(absent.union(wanted)) or [""])
             ).execute()
             # One read for the whole watch, not one per artist (up to
             # WATCH_MAX at every tick): only a new or renamed artist is written.
@@ -700,9 +746,11 @@ def run_once(app, force=False, stats=None) -> dict:
             )
             if not force:
                 due = due.where(
-                    ArtistWatch.checked.is_null(True) | (ArtistWatch.checked < now() - every)
+                    ArtistWatch.checked.is_null(True) | (ArtistWatch.checked < before)
                 )
             for ref, name in list(due.order_by(ArtistWatch.checked).tuples()):
+                if ref not in wanted:
+                    continue
                 got = _ask(provider, "artist_releases", ref, stats)
                 if got is not None:
                     stats["releases"] += _store_releases(pid, ref, name, got, since)

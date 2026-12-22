@@ -65,7 +65,7 @@ fn offline_a_play_queues_only_what_the_device_holds() {
     assert_eq!(snapshot.current.map(|c| c.id).as_deref(), Some("b"));
     assert_eq!(
         faults.0.lock().unwrap().as_slice(),
-        ["Hors-ligne : lecture des 1 titre(s) disponibles"]
+        ["Hors ligne : lecture du seul titre disponible"]
     );
 
     // Nothing playable: the queue is left as it was, and the person is told.
@@ -73,7 +73,7 @@ fn offline_a_play_queues_only_what_the_device_holds() {
     assert_eq!(player.snapshot().len, 1, "an empty result replaces nothing");
     assert_eq!(
         faults.0.lock().unwrap().last().map(String::as_str),
-        Some("Aucun titre disponible hors-ligne")
+        Some("Aucun titre disponible hors ligne")
     );
 
     // « Lecture aléatoire » goes through the same filter.
@@ -125,5 +125,5 @@ fn online_or_with_the_setting_off_every_title_is_queued() {
 
 /// The two sentences `Player::command`'s offline filter says (the web's wording).
 fn is_filter_toast(cause: &str) -> bool {
-    cause.starts_with("Hors-ligne :") || cause == "Aucun titre disponible hors-ligne"
+    cause.starts_with("Hors ligne :") || cause == "Aucun titre disponible hors ligne"
 }

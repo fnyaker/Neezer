@@ -107,32 +107,15 @@ fun LyricsSheet(
         val lyricsState by model.state.collectAsState()
         Column(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
             LyricsView(lyricsState, Modifier.weight(1f), onSeek)
-            Row(
-                Modifier.fillMaxWidth().padding(top = NzSpacing.s),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            ) {
+            // Only where there are words, as on the web: greyed out it needed a
+            // reason beside it, and that reason was the panel's own sentence again.
+            NzAppear(visible = lyricsState.canCreate) {
                 NzButton(
                     text = "Créer une carte",
                     onClick = onCard,
                     kind = NzButtonKind.Secondary,
-                    enabled = lyricsState.canCreate,
+                    modifier = Modifier.padding(top = NzSpacing.s),
                 )
-                val reason = when {
-                    lyricsState.canCreate -> ""
-                    lyricsState.none -> ""
-                    lyricsState.screen is ScreenState.Failed -> ""
-                    lyricsState.lyrics == null -> "Chargement des paroles…"
-                    else -> "Paroles indisponibles pour ce titre."
-                }
-                // The reason beside the button changes with the phase: swapped in
-                // place, never cut in (the button holds the row's 48 dp).
-                NzSwap(targetState = reason, label = "lyrics-card-reason") { shown ->
-                    val said = shown as String
-                    if (said.isNotBlank()) {
-                        Text(said, style = Sillon.type.bodySmall, color = colors.dim)
-                    }
-                }
             }
             NzAppear(visible = lyricsState.notice.isNotBlank()) {
                 Text(lyricsState.notice, style = Sillon.type.bodySmall, color = colors.acText)

@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount } from "svelte";
   import { api, failureCause } from "../lib/api.js";
+  import { counted, formatCount } from "../lib/format.js";
   import { pollJob } from "../lib/jobpoll.js";
   import { toasts } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
@@ -96,8 +97,8 @@
       {#if job && !job.enabled}
         Désactivé dans la configuration ([enrich] enabled).
       {:else if job?.coverage?.tried}
-        {foundTotal} titre{foundTotal > 1 ? "s" : ""} complété{foundTotal > 1 ? "s" : ""}{byMethod ? ` (${byMethod})` : ""},
-        {job.coverage.untried} pas encore essayé{job.coverage.untried > 1 ? "s" : ""}.
+        {counted(foundTotal, "titre")} complété{foundTotal > 1 ? "s" : ""}{byMethod ? ` (${byMethod})` : ""},
+        {formatCount(job.coverage.untried)} pas encore essayé{job.coverage.untried > 1 ? "s" : ""}.
       {/if}
     </span>
   {/if}

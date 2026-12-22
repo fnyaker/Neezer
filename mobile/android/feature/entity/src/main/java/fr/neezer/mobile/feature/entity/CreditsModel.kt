@@ -184,12 +184,11 @@ class PersonModel(
         val stale: Boolean get() = screen.keptAfterFailure
         val tracks: NzRowSource? get() = shown ?: data?.tracks
 
-        /** The header's subtitle: « 3 titres de la bibliothèque ». */
+        /** The header's subtitle: « 3 titres ». */
         val countLabel: String
             get() {
                 val count = data?.count ?: 0
-                if (count <= 0) return ""
-                return "$count titre" + (if (count > 1) "s" else "")
+                return if (count > 0) titresLabel(count) else ""
             }
     }
 

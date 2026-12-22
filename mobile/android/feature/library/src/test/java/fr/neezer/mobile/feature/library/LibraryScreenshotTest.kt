@@ -1,8 +1,6 @@
 package fr.neezer.mobile.feature.library
 
 import androidx.compose.foundation.background
-import fr.neezer.mobile.designsystem.NZ_TRACK_HEADS_TAG
-import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -95,20 +93,13 @@ class LibraryGoldenTest {
      * numbers).
      */
     @Test
-    fun theFavouritesAreNumberedUnderTheirHeadings() {
+    fun theFavouritesAreNumberedWithNoLoneHeading() {
         render(favoritesState()) {
             LibraryScreen(state = favoritesState(), actions = LibraryActions(add = {}, like = {}))
         }
-        rule.composeRule.onNodeWithTag(NZ_TRACK_HEADS_TAG).assertExists()
+        rule.composeRule.onNodeWithText("TITRE", useUnmergedTree = true).assertDoesNotExist()
         rule.composeRule.onNodeWithText("1", useUnmergedTree = true).assertExists()
         rule.composeRule.onAllNodesWithContentDescription("Retirer Ouverture 0 des favoris").assertCountEquals(1)
-        val heads = rule.composeRule.onNodeWithTag(NZ_TRACK_HEADS_TAG).getUnclippedBoundsInRoot()
-        val one = rule.composeRule.onNodeWithText("1", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        assertTrue("the headings sit above row 1", heads.bottom.value <= one.top.value + 0.5f)
-        val title = rule.composeRule.onNodeWithText("TITRE", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val name = rule.composeRule.onNodeWithText("Ouverture 0", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        // 8 + 44 + 8 dp: « TITRE » starts over the sleeve, 40 + 12 dp before the name.
-        assertEquals("« TITRE » starts over the sleeve", name.left.value - 52f, title.left.value, 1f)
     }
 
     /**

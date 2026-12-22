@@ -268,7 +268,7 @@ export function createMotion({ eco = null, still = null, reduceMq = null } = {})
   }
 
   /** A run's config: the level is read HERE, once, at the start (M2/M13/M14). */
-  const run = (direction, { enter, exit, css, reduced: reducedCss }) => {
+  const run = (direction, { enter, exit, delay, css, reduced: reducedCss }) => {
     const now = level();
     if (now === "off") return OFF;
     const isIn = direction === "in";
@@ -276,6 +276,7 @@ export function createMotion({ eco = null, still = null, reduceMq = null } = {})
     const duration = now === "reduced" ? Math.min(base, DUR.fast) : base;
     return {
       duration,
+      ...(isIn && delay && now === "full" ? { delay } : null),
       easing: isIn ? EASE.enter : EASE.exit,
       css: now === "reduced" && reducedCss ? reducedCss : css,
     };
@@ -310,6 +311,7 @@ export function createMotion({ eco = null, still = null, reduceMq = null } = {})
    * `stacked`: the item also carries `animate:` — Svelte pins a leaving item
    * with an INLINE transform, which a `transform` keyframe overrules (the toast
    * jumped 40 px down as it left), so the move goes through `translate` there.
+   * `wait`: ms the arriving item leaves to the others to make room for it.
    */
   function rise(node, params = {}) {
     const y = NUMBER(params.y, MOVE.m);
@@ -318,6 +320,7 @@ export function createMotion({ eco = null, still = null, reduceMq = null } = {})
       run(direction, {
         enter: params.duration,
         exit: params.out,
+        delay: params.wait,
         css: (t, u) => `opacity: ${t}; ${move(u)}`,
         reduced: (t) => `opacity: ${t}`,
       });

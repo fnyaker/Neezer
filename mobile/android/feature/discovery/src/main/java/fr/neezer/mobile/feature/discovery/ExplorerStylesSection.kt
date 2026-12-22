@@ -57,6 +57,7 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzBleed
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzGroove
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.StationRowData
@@ -379,7 +380,7 @@ internal fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
                     Text("DÉCOUVERTE PAR STYLE", style = type.labelMono, color = colors.dim)
                     Text(tile.name, style = type.titleSmall, modifier = Modifier.semantics { heading() })
                     Text(
-                        "${tile.countLabel} dans votre historique · playlists et titres vérifiés chez Deezer",
+                        "${tile.countLabel} dans ton historique · playlists et titres vérifiés chez Deezer",
                         style = type.bodySmall,
                         color = colors.dim,
                     )
@@ -508,7 +509,7 @@ private fun StationsSheet(model: ExplorerModel, state: ExplorerModel.State) {
                     if (state.allRows is ScreenState.Ready) {
                         val count = state.allRows.data.size
                         Text(
-                            "$count style${if (count == 1) "" else "s"}",
+                            nzCount(count, "style"),
                             style = type.bodySmall,
                             color = colors.dim,
                         )

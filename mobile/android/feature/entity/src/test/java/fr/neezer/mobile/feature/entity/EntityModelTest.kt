@@ -881,13 +881,6 @@ class EntityModelTest {
     }
 
     @Test
-    fun aCountIsWrittenLikeTheSpa() {
-        assertEquals("1\u202F204", frenchCount(1204))
-        assertEquals("43\u202F120", frenchCount(43120))
-        assertEquals("999", frenchCount(999))
-    }
-
-    @Test
     fun anIsoDateBecomesTheFrenchSentenceAndAnythingElseIsLeftAlone() {
         assertEquals("12 mars 2001", frenchDate("2001-03-12"))
         assertEquals("1 janvier 2024", frenchDate("2024-01-01"))

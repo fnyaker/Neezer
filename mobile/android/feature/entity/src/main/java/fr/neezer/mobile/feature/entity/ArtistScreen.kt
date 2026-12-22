@@ -31,6 +31,7 @@ import fr.neezer.mobile.designsystem.NzActionLine
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzChip
+import fr.neezer.mobile.designsystem.NzFacts
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzItemSpecs
@@ -39,6 +40,8 @@ import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.nzCount
+import fr.neezer.mobile.designsystem.nzHold
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.nzSideScroll
 import fr.neezer.mobile.designsystem.rememberNzListPlace
@@ -272,10 +275,12 @@ private fun ArtistBand(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (wide) NzSpacing.l else 14.dp),
         ) {
+            val held = nzHold(actions.menu)
             Avatar(
                 name = data.name,
                 sizeDp = if (wide) 140.dp else 104.dp,
                 url = data.picture,
+                modifier = held,
             )
             // `Artist.svelte` under 640 px: the facts, the name AND the actions
             // share the column beside the 104 px disc (6 px apart).
@@ -283,11 +288,12 @@ private fun ArtistBand(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                FactsLine(artistFacts(state, data))
+                NzFacts(artistFacts(state, data))
                 Text(
                     text = data.name,
                     style = if (wide) Sillon.type.display else Sillon.type.displaySmall,
                     color = colors.tx,
+                    modifier = held,
                 )
                 if (wide) ArtistActionLine(state, data, actions)
             }
@@ -368,8 +374,8 @@ internal fun HeartButton(favorite: Boolean, followed: Boolean, onClick: () -> Un
 private fun artistFacts(state: ArtistModel.State, data: ArtistData): String {
     val count = state.trackCount
     val second = when {
-        count != null -> "$count titre" + if (count > 1) "s" else ""
-        (data.fans ?: 0u) > 0u -> "${frenchCount((data.fans ?: 0u).toInt())} fans"
+        count != null -> titresLabel(count)
+        (data.fans ?: 0u) > 0u -> nzCount(data.fans ?: 0u, "fan")
         else -> null
     }
     return listOfNotNull("Artiste", second).joinToString(" · ")

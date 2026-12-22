@@ -24,6 +24,7 @@
   import { measureTrack, measureParallelism, releaseMeasurer } from "../lib/genre/measure.js";
   import { train, release } from "../lib/genre/trainer.js";
   import { rankTags, searchTags, recentTags, noteRecent } from "../lib/genre/rank.js";
+  import { counted, formatCount } from "../lib/format.js";
   import { fadeIn } from "../lib/motion.js";
   import { MIN_EXAMPLES, prepare, canGroup, vectorKey, assess, suspects as findSuspects } from "../lib/genre/health.js";
   import Icon from "../components/Icon.svelte";
@@ -1170,12 +1171,12 @@
     {#if tab === "tag"}
       <section class="card tagger" in:fadeIn>
         <div class="tag-head">
-          <h2><Icon name="mic" size={18} /> Étiquetage</h2>
+          <h2><Icon name="tag" size={18} /> Étiquetage</h2>
           <div class="stats">
-            <span><strong>{labelled}</strong> étiquetés</span>
+            <span><strong>{formatCount(labelled)}</strong> étiqueté{labelled > 1 ? "s" : ""}</span>
             {#if candidates.length}
               <span class="sep">·</span>
-              <span>{Math.max(0, candidates.length - cursor)} en file</span>
+              <span>{formatCount(Math.max(0, candidates.length - cursor))} en file</span>
             {/if}
           </div>
         </div>
@@ -1221,7 +1222,6 @@
             {:else}
               <p>Aucun titre ne porte encore d'empreinte.</p>
               <button class="primary" on:click={() => (tab = "library")}>
-                <Icon name={extractor.available ? "activity" : "download"} size={16} />
                 Ouvrir la bibliothèque
               </button>
             {/if}
@@ -1426,7 +1426,7 @@
         <div class="ready">
           <div class="ready-head">
             <strong>{eligible.length} genre{eligible.length > 1 ? "s" : ""} prêt{eligible.length > 1 ? "s" : ""}</strong>
-            <span class="muted small">{labelled} titres étiquetés · {MIN_EXAMPLES} minimum par genre</span>
+            <span class="muted small">{counted(labelled, "titre étiqueté", "titres étiquetés")} · {MIN_EXAMPLES} minimum par genre</span>
           </div>
           {#if readiness.length}
             <ul class="ready-list">

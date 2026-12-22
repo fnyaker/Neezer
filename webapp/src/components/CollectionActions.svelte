@@ -8,6 +8,7 @@
   // title was under the mini player.
   import { onDestroy, onMount, tick } from "svelte";
   import { openMenu } from "../lib/stores.js";
+  import { keepNativeMenu, openMenuAt } from "../lib/trackmenu.js";
   import { onMobileChange, isMobile } from "../lib/viewport.js";
   import { shortCount } from "../lib/setdownload.js";
   import { swap } from "../lib/motion.js";
@@ -62,11 +63,21 @@
   });
   $: (phone, play.label, second?.label, !!download, !!heart, menu.length, rowEl && fit());
 
+  $: rows = menu.map((x) => (x === "divider" ? x : { label: x.label, icon: x.icon, danger: x.danger, action: x.action }));
+
+  /** The page's band held down, or right clicked: the same menu as « … ». Its
+   *  links and buttons keep their own press, but for the title that renames. */
+  export function bandMenu(e) {
+    const own = e.target.closest?.("a, button");
+    if (!rows.length || keepNativeMenu(e) || (own && !own.closest("h1"))) return;
+    openMenuAt(e, rows);
+  }
+
   function openMore(e) {
     const r = e.currentTarget.getBoundingClientRect();
     openMenu(
       { preventDefault() {}, stopPropagation() {}, currentTarget: e.currentTarget, clientX: r.left, clientY: r.bottom + 4 },
-      menu.map((x) => (x === "divider" ? x : { label: x.label, icon: x.icon, danger: x.danger, action: x.action }))
+      rows
     );
   }
 </script>

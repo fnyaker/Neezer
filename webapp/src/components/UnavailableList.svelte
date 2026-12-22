@@ -19,7 +19,7 @@
   import { invalidatePlaylists, loadFavorites, buildTrackMenu } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
   import { previewing, togglePreview, applyReplacement, deleteInChunks } from "../lib/replace.js";
-  import { artistLine, duration as fmtDuration } from "../lib/format.js";
+  import { artistLine, counted, duration as fmtDuration } from "../lib/format.js";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import { iconOf, offMain, sourceTitle } from "../lib/sources.js";
@@ -293,7 +293,7 @@
       </div>
     {:else}
       <span class="bar-txt muted">
-        {tracks.length} titre{tracks.length > 1 ? "s" : ""}{desktop ? " · Maj+clic pour une plage" : ""}
+        {counted(tracks.length, "titre")}{desktop ? " · Maj+clic pour une plage" : ""}
       </span>
     {/if}
   </div>
