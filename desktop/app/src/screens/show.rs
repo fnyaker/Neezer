@@ -3909,7 +3909,7 @@ pub fn transcribe_cause(error: &ApiError) -> SharedString {
 
 /// A typed GET on a chosen lane: `Api::get_value` is the `User` lane, and a poll
 /// must not take a `User` slot while the person browses (rule 1).
-async fn get<T: serde::de::DeserializeOwned>(
+async fn get<T: serde::de::DeserializeOwned + Send>(
     api: &Api,
     lane: Lane,
     path: &str,
