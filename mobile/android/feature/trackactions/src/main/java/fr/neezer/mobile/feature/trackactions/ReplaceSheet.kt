@@ -49,7 +49,7 @@ import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzDuration
-import fr.neezer.mobile.designsystem.nzKeyboardActions
+import fr.neezer.mobile.designsystem.nzSearchActions
 import uniffi.nz_ffi.ReplaceCandidate
 
 /** The label the device test waits for. */
@@ -246,10 +246,10 @@ private fun ReplaceSearch(
             value = text,
             onValueChange = { text = it },
             singleLine = true,
+            keyboardOptions = NzSearchKeyboard,
+            keyboardActions = nzSearchActions { if (!loading && text.isNotBlank()) onSearch(text) },
             textStyle = Sillon.type.body.copy(color = colors.tx),
             cursorBrush = SolidColor(colors.acText),
-            keyboardOptions = NzSearchKeyboard,
-            keyboardActions = nzKeyboardActions(),
             modifier = Modifier
                 .weight(1f)
                 .semantics { contentDescription = "Chercher un autre remplaçant" },

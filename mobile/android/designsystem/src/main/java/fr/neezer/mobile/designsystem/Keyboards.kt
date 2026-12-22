@@ -38,3 +38,19 @@ fun nzKeyboardActions(onDone: (() -> Unit)? = null): KeyboardActions {
         onDone = { if (onDone != null) onDone() else focus.clearFocus() },
     )
 }
+
+/**
+ * The magnifier of a field that ASKS (a server, or a paused search): [onSearch] at
+ * once, as Enter on the web, then the keyboard goes away over the results. A field
+ * that only filters what is already on screen keeps [nzKeyboardActions].
+ */
+@Composable
+fun nzSearchActions(onSearch: () -> Unit): KeyboardActions {
+    val focus = LocalFocusManager.current
+    return KeyboardActions(
+        onSearch = {
+            onSearch()
+            focus.clearFocus()
+        },
+    )
+}

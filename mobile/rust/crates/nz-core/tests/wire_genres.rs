@@ -333,6 +333,136 @@ async fn disabling_the_model_rereads_the_relabel_and_the_status() {
     open.done();
 }
 
+/// [G8] `GenreBulkHost`: the vocabulary, the review, then the ticked titles in
+/// one write (`GenresModel.openBulkPick`, `chooseBulkTag`, `applyBulk`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_playlist_is_tagged_after_its_review() {
+    let open = Open::new().await;
+    let page = open
+        .core
+        .playlist(&open.bench.small_playlist())
+        .await
+        .expect("the playlist");
+    let tracks: Vec<String> = page.rows.iter().map(|row| row.id.clone()).collect();
+    let mark = open.bench.wire_mark();
+    open.studio.studio().await.expect("the vocabulary");
+    let review = open
+        .studio
+        .bulk_preview_scope(&tracks, None, "Hardtek")
+        .await
+        .expect("the review");
+    let ticked: Vec<String> = review
+        .rows
+        .iter()
+        .filter(|row| row.disagree.is_empty() && !row.same)
+        .map(|row| row.reference.clone())
+        .collect();
+    let done = open.studio.bulk_apply(&ticked, "Hardtek").await;
+    assert_eq!(done.expect("tagged").applied as usize, ticked.len());
+    open.bench.assert_wire(mark, "genres/bulk-playlist");
+    open.done();
+}
+
+/// [G8] An artist is named, never listed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_artist_is_reviewed_by_name() {
+    let open = Open::new().await;
+    let page = open
+        .core
+        .playlist(&open.bench.small_playlist())
+        .await
+        .expect("the playlist");
+    let artist = page.rows[0].artist_refs[0].id.as_str();
+    let mark = open.bench.wire_mark();
+    open.studio.studio().await.expect("the vocabulary");
+    let review = open
+        .studio
+        .bulk_preview_scope(&[], Some(artist), "Hardtek")
+        .await
+        .expect("the review");
+    assert!(!review.rows.is_empty(), "the artist has titles here");
+    open.bench.assert_wire(mark, "genres/bulk-artist");
+    open.done();
+}
+
+/// [G12] `GenresModel.exportShare`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_model_file_is_one_read() {
+    let open = Open::new().await;
+    let file = open.dir.join("banc.nsgenre.json");
+    let mark = open.bench.wire_mark();
+    open.studio
+        .share_export(&file.to_string_lossy())
+        .await
+        .expect("the file");
+    open.bench.assert_wire(mark, "genres/share-export");
+    open.done();
+}
+
+/// [G12] `pickShare`, `runImport` and `watchShare`, the labels alone: the job is
+/// followed once a second and the studio read again at its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_labels_of_a_file_are_imported_and_followed() {
+    let open = Open::new().await;
+    let file = open.dir.join("banc.nsgenre.json");
+    let file = file.to_string_lossy();
+    open.studio.share_export(&file).await.expect("the file");
+    open.studio.studio().await.expect("the status");
+    let mark = open.bench.wire_mark();
+    let review = open.studio.share_preview(&file, "banc").await;
+    assert!(review.expect("the review").tags_total > 0);
+    let sent = open.studio.share_import(&file, false, true).await;
+    let mut job = sent.expect("imported").job.expect("its job");
+    open.studio.studio().await.expect("the status");
+    while job.running {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        job = open.studio.share_status().await.expect("the job");
+    }
+    open.studio.studio().await.expect("the status, again");
+    open.bench.assert_wire(mark, "genres/share-import-tags");
+    open.done();
+}
+
+/// [G12] The model alone (`runImport`, then `watchRelabel` and `loadStudio`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_model_of_a_file_is_put_in_service() {
+    let open = Open::new().await;
+    let api = common::raw_client(&open.bench, "bench").await;
+    api.genre_model_put(&serde_json::json!({
+        "labels": ["Hardtek", "Ambient"],
+        // `genres.mjs#REAL_HEAD`: 7 682 float16 zeros.
+        "weights": format!("{}AA==", "A".repeat(20_484)),
+        "dim": 3840,
+        "kind": "linear",
+        "hidden": 0,
+        "metrics": {},
+    }))
+    .await
+    .expect("a model in service");
+    while api.genre_relabel().await.expect("the relabel").running {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let file = open.dir.join("banc.nsgenre.json");
+    let file = file.to_string_lossy();
+    open.studio.share_export(&file).await.expect("the file");
+    open.studio.studio().await.expect("the status");
+    let mark = open.bench.wire_mark();
+    let review = open.studio.share_preview(&file, "banc").await;
+    assert!(review.expect("the review").head.expect("a head").compatible);
+    let sent = open.studio.share_import(&file, true, false).await;
+    assert!(sent.expect("imported").head);
+    open.studio.relabel().await.expect("the relabel");
+    open.studio.studio().await.expect("the status");
+    open.bench.assert_wire(mark, "genres/share-import-head");
+    let read = open.bench.wire_since(mark, 0);
+    assert!(
+        read.iter()
+            .any(|wire| wire.m == "GET" && wire.p == "/api/genre/relabel"),
+        "the relabel is followed"
+    );
+    open.done();
+}
+
 /// [G14] `GenresModel.saveExplorer`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_explorer_is_one_write() {

@@ -693,6 +693,15 @@ class PlaylistModelTest {
         assertEquals(1, harness.service.calls.count { it.startsWith("search:") })
         assertEquals(1, model.state.value.add!!.rows.size)
 
+        // The keyboard's magnifier: at once, and never the same term twice.
+        model.submitAddTerm()
+        model.onAddTerm("moby")
+        model.submitAddTerm()
+        runCurrent()
+        assertEquals(2, harness.service.calls.count { it.startsWith("search:") })
+        advanceUntilIdle()
+        assertEquals("the box's beat was dropped", 2, harness.service.calls.count { it.startsWith("search:") })
+
         // The fake's hit is already in the 4 000-row page: shown, not addable.
         model.addFromSheet(model.state.value.add!!.rows.first())
         advanceUntilIdle()

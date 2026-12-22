@@ -248,6 +248,7 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     AddTracksSheet(
         state = state,
         onTerm = model::onAddTerm,
+        onSearch = model::submitAddTerm,
         onAdd = model::addFromSheet,
         onDismiss = model::closeAddTracks,
     )

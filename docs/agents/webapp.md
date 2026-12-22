@@ -186,8 +186,11 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   remote-control chips, the public playlist's sticky bar, the projector's chips, and each notice card
   (tint AND blur: the strip floats over the page, and the tint alone let the page's title read
   through the card at 390 px); the notices' strip itself has no fill, so the ground shows around the cards;
-  **tier 3** the same fill + `var(--glass-filter-3)` (`blur(22px) saturate(155 %)`) — every `.sheet`
-  and `.dialog` (the app's eighteen modal components), over the 60 % veil their own scrim paints.
+  **tier 3** `--glass-bg-3` + `var(--glass-filter-3)` (`blur(22px) saturate(155 %)`) — every `.sheet`
+  and `.dialog` (the app's eighteen modal components), over the 60 % veil their own scrim paints. The
+  fill is tier 2's, except Papier's 88 %: its veil shows as grey through a white sheet, and the
+  picker's 11 px counts measured **3.95:1** at 78 % (4.96:1 now). That override stands AFTER the
+  ladder's `:root`: `[data-theme]` has the same specificity, so written above it, it does nothing.
   A fourth step, `--glass-bg-strong` (93 %, still no blur), is the sticky TOP BAR and the notices'
   strip: the only surfaces a row scrolls BEHIND (at 82 % the library's leaf tabs ghosted under the
   search field; 93 % hides them and still shows the ground). **The thick step is the only tier that
@@ -203,7 +206,7 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   the radius on each side (Will Chan; Dimensa measured one header's blur costing 29 → 61 fps;
   Jaeyonging went 20 → 60 fps by dropping 12 of 16 of them), so a 96-card grid would be 96 passes.
   It is allowed on the two OVERLAY tiers only, and only one overlay is open at a time — measured
-  `1` `backdrop-filter` + the ground's single image, never 2. The scrims under sheets used to run
+  `1` `backdrop-filter` + the ground's single image, never 2 (a notice card, when there is one, adds its own). The scrims under sheets used to run
   their own `blur(2px)`/`blur(6px)`, i.e. ten implementations of the same work *under* a blurred
   sheet: they are flat veils now. **No `backdrop-filter` expression is left in `src/`** — the app
   had 19 declarations in 16 files with 7 distinct pixel values (2, 6, 8, 10, 14, 16, 18 px) and now
@@ -213,6 +216,9 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   constant `brightness()` on the glass was measured and **dropped**: it cannot know the picture, so it
   darkens a bright page's neighbour and does nothing for a dark one. The IMAGE is normalised instead
   — next bullet.
+- **A head over a list on glass stands ABOVE the scroller, never sticky inside it** (`QueueHead.svelte`).
+  Sticky with no fill, the played titles read through « À suivre · N titres » (**1.32:1**, 5.55:1 now);
+  with a fill, it paints a rectangle on the frosted panel.
 - **The image behind the glass is normalised, never multiplied** (`lib/color.js#levelFactor`, applied
   by `components/GlobalBackdrop.svelte` and `lib/backdrop.js` → `DesktopNowPlaying`/
   `MobileNowPlaying`). Sleeves are all over the place: a white cover made the ground a pale wash, a

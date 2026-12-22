@@ -403,6 +403,8 @@ export const actions = [
     name: "genre-tag",
     web: "webapp/src/components/GenreTagSheet.svelte:66 load (Promise.all) + :117 apply → :146 refreshVerdict",
     ignore: ["/api/cover/"],
+    // The status and the title's own genres leave in one tick.
+    unordered: true,
     async setup({ page, base, ids }) {
       await openPlaylist(page, base, ids.small);
     },

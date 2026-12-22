@@ -1,0 +1,44 @@
+{
+  "action": "genres/bulk-playlist",
+  "web": "webapp/src/components/GenreBulkSheet.svelte:80 loadTags, :101 choose, :140 apply",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/genre/status",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/genre/bulk/preview",
+      "q": {},
+      "b": [
+        "tag",
+        "tracks"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/genre/bulk",
+      "q": {},
+      "b": [
+        "tag",
+        "tracks"
+      ],
+      "h": {}
+    }
+  ]
+}

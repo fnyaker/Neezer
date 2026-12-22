@@ -186,14 +186,18 @@ const PAGE_HELPERS = () => {
   };
 
   // Glyphs out of the way: what is left is the surface itself.
+  // The element itself is held: the list around it may repaint meanwhile, and
+  // « the smallest text » would then be another line, or none.
   window.__hideText = (el) => {
     const before = el.getAttribute("style");
+    window.__held = el;
     el.style.setProperty("-webkit-text-fill-color", "transparent");
     el.style.setProperty("color", "transparent");
     el.style.setProperty("text-shadow", "none");
     return before;
   };
-  window.__restore = (el, before) => {
+  window.__restore = (before) => {
+    const el = window.__held;
     if (before === null) el.removeAttribute("style");
     else el.setAttribute("style", before);
   };
@@ -251,6 +255,15 @@ const PAGE_HELPERS = () => {
 async function pixels(page, rect) {
   const buf = await page.screenshot({ clip: rect, animations: "disabled" });
   return page.evaluate((b64) => window.__pixels(b64), buf.toString("base64"));
+}
+
+// Nothing of the bench's own gestures on the surface: the pointer stays where
+// the last click left it (a card was read halfway through its hover tint, 0.64
+// → 0.80), and the toast of a refused play is opaque and passes over the cards
+// for a few seconds (#b2b1ab where the card's tint was expected).
+async function clear(page) {
+  await page.mouse.move(0, 0);
+  await page.waitForFunction(() => !document.querySelector(".toast"), null, WAIT);
 }
 
 // ── one surface, measured on the painted pixels ──────────────────────────────
@@ -332,13 +345,24 @@ async function measure(page, key, depth = 0) {
     return depth < 2 ? measure(page, key, depth + 1) : null;
   }
   // B: the same box with the surface out of the way — what it is a tint OF.
-  await page.evaluate(({ sel }) => (document.querySelector(sel).style.visibility = "hidden"), { sel });
-  const ground = await pixels(page, info.text.rect);
-  await page.evaluate(({ sel, texts, prev }) => {
+  // A blurred tier is a tint of the BLURRED page: only its fill is taken away,
+  // its own backdrop-filter stays (beside a purple sleeve, the sharp page gave
+  // the notice an expected tint 6/255 off, on a card that was right).
+  await page.evaluate(({ sel }) => {
     const root = document.querySelector(sel);
-    root.style.visibility = "";
-    window.__restore(window.__textEl(root, texts), prev);
-  }, { sel, texts, prev });
+    if ((getComputedStyle(root).backdropFilter || "none") === "none") root.style.visibility = "hidden";
+    else {
+      // "important": the tint's arrival animation holds the property otherwise.
+      root.style.transition = "none";
+      root.style.setProperty("background-color", "transparent", "important");
+    }
+  }, { sel });
+  const ground = await pixels(page, info.text.rect);
+  await page.evaluate(({ sel, prev }) => {
+    const root = document.querySelector(sel);
+    if (root) for (const k of ["visibility", "backgroundColor", "transition"]) root.style[k] = "";
+    window.__restore(prev);
+  }, { sel, prev });
 
   info.behind = worst(behind, info.text.color);
   info.ground = mean(ground);
@@ -452,7 +476,11 @@ async function boot(page, theme, { eco = false } = {}) {
   // 4 000-title queue (the phone leg plays one) makes a reload slower than
   // Playwright's 30 s default on a loaded machine.
   await page.reload({ timeout: 60000 });
-  await page.waitForSelector(".topbar", WAIT);
+  await page.waitForSelector(".topbar", WAIT).catch(async (e) => {
+    // Seen once in some 60 boots, never again in 250: say what the page shows.
+    console.log(`note : coquille absente après 60 s — ${await page.evaluate(() => `${location.href} « ${document.body.innerText.slice(0, 300)} »`)}`);
+    throw e;
+  });
   // The eco attribute is written by the shell once `viz.eco` (and the rest of
   // the boot) has been read: wait for the attribute itself, not for a clock.
   if (eco) {
@@ -470,12 +498,15 @@ async function boot(page, theme, { eco = false } = {}) {
 
 // The ladder's rule, from the DOM: a `backdrop-filter` is allowed ONLY on the
 // tier-2/tier-3 overlay classes, and only one overlay is open at a time. A
-// card, a bar or a scrim that blurs its own backdrop is an offender.
+// card, a bar or a scrim that blurs its own backdrop is an offender. A notice
+// card is tier 2 as well (it floats over the page: Notices.svelte), but it stays
+// up under a menu or a sheet, so it is told apart: its own list, its own blur.
 const OVERLAY_SRC = "(^|\\s)(menu|sheet|dialog|glass-2|glass-3)(\\s|$)";
 async function audit(page) {
   return page.evaluate((overlaySrc) => {
     const overlay = new RegExp(overlaySrc);
     const allowed = [];
+    const notices = [];
     const offenders = [];
     const blurred = [];
     const cards = [];
@@ -483,14 +514,15 @@ async function audit(page) {
       const cs = getComputedStyle(el);
       const cls = typeof el.className === "string" ? el.className : "";
       if (cs.backdropFilter && cs.backdropFilter !== "none") {
-        (overlay.test(cls) ? allowed : offenders).push(`${cls || el.tagName} → ${cs.backdropFilter}`);
+        const kind = overlay.test(cls) ? allowed : el.matches(".notices > .notice") ? notices : offenders;
+        kind.push(`${cls || el.tagName} → ${cs.backdropFilter}`);
       }
       if (cls.split(/\s+/).includes("card") && cs.backdropFilter !== "none") cards.push(cls);
       if ((cs.filter || "none").includes("blur(") && (el.tagName === "IMG" || cs.backgroundImage !== "none")) {
         blurred.push(`${cls || el.tagName} → ${cs.filter}`);
       }
     }
-    return { allowed, offenders, blurred, cards, eco: document.documentElement.dataset.eco || null };
+    return { allowed, notices, offenders, blurred, cards, eco: document.documentElement.dataset.eco || null };
   }, OVERLAY_SRC);
 }
 
@@ -567,12 +599,19 @@ for (const [label, size, phone] of [
     await page.waitForTimeout(900);
     await page.goto(base + "/app/#/library/albums");
     await page.waitForSelector(".card", WAIT);
+    await clear(page);
     await page.waitForTimeout(450);
     await take("sidebar");
     await take("mobiletab");
     await take("topbar");
     await take("card");
     await take("notice");
+    // The close button on the message's own line, never alone on the next one.
+    const closeAt = await page.evaluate(() => {
+      const [m, x] = [".msg", ".x"].map((k) => document.querySelector(`.notices .notice ${k}`)?.getBoundingClientRect());
+      return m && x ? { right: x.left >= m.right - 1, level: x.top < m.bottom && x.bottom > m.top, x: Math.round(x.x), y: Math.round(x.y - m.y) } : null;
+    });
+    check(closeAt?.right && closeAt?.level, `${tag} · notice : la croix est au bout de la ligne`, JSON.stringify(closeAt));
     lightCheck(tag, "carte", await light(page, ".card"));
     await shoot(page, `glass-${label}-${theme}-screen`);
 
@@ -705,6 +744,11 @@ for (const [label, size, phone] of [
     const over = await overflow(page);
 
     check(blur.offenders.length === 0, `${tag} · blur réservé aux overlays`, `${blur.offenders.length} — ${blur.offenders.join(" | ")}`);
+    check(
+      blur.notices.length <= 1 && blur.notices.every((v) => /blur\(14px\)/.test(v)),
+      `${tag} · avertissement : une passe, palier 2 (14 px)`,
+      `${blur.notices.length} — ${blur.notices.join(" | ")}`
+    );
     check(blur.allowed.length <= 1, `${tag} · une seule passe de blur ouverte`, `${blur.allowed.length} — ${blur.allowed.join(" | ")}`);
     check(blur.cards.length === 0, `${tag} · une carte ne floute pas son fond`, `${blur.cards.length}`);
     check(blur.blurred.length <= 1, `${tag} · ≤ 1 couche d'image floutée`, `${blur.blurred.length} — ${blur.blurred.join(" | ")}`);
@@ -741,12 +785,7 @@ for (const [label, size, phone] of [
           return el ? window.__hideText(el) : null;
         }, which);
         await page.screenshot({ path: `/tmp/glass-fail-${tag.replace(/ /g, "-")}-${key}.png`, clip: m.text.rect }).catch(() => {});
-        await page.evaluate((w) => {
-          const root = document.querySelector(w.sel);
-          if (!root) return;
-          const el = window.__textEl(root, w.texts);
-          if (el) window.__restore(el, w.prev);
-        }, { ...which, prev });
+        await page.evaluate((before) => window.__held && window.__restore(before), prev);
       }
       // The tint is exactly the token's: a·S + (1−a)·B, B measured from the
       // same box with the surface removed. Only where the line of type sits on
@@ -769,9 +808,9 @@ for (const [label, size, phone] of [
     check(ecoBlur.eco === "1", `${tag} · éco pose data-eco="1"`, `${ecoBlur.eco}`);
     check(ecoBlur.blurred.length === 0, `${tag} · éco : aucune image floutée`, `${ecoBlur.blurred.length} — ${ecoBlur.blurred.join(" | ")}`);
     check(
-      ecoBlur.allowed.length + ecoBlur.offenders.length === 0,
+      ecoBlur.allowed.length + ecoBlur.notices.length + ecoBlur.offenders.length === 0,
       `${tag} · éco : aucun backdrop-filter`,
-      `${ecoBlur.allowed.length + ecoBlur.offenders.length} — ${[...ecoBlur.allowed, ...ecoBlur.offenders].join(" | ")}`
+      [...ecoBlur.allowed, ...ecoBlur.notices, ...ecoBlur.offenders].join(" | ")
     );
     const ecoFound = {};
     for (const key of ["sidebar", "mobiletab", "topbar", "card", "notice"]) {
@@ -950,8 +989,11 @@ for (const [label, size, phone] of [
   // The absolute bounds sit above the SwiftShader baseline measured on this
   // machine (the same open, blur forced off); what the material itself costs is
   // the PAIRED difference, which is what these two checks hold.
-  check(menu < 320, `${label} · menu sous 320 ms à ${THROTTLE}× (rendu logiciel)`, `${menu.toFixed(1)} ms`);
-  check(sheet < 400, `${label} · feuille sous 400 ms à ${THROTTLE}× (rendu logiciel)`, `${sheet.toFixed(1)} ms`);
+  // A shared CI runner is another machine: it holds the paired ones only.
+  if (!process.env.CI) {
+    check(menu < 320, `${label} · menu sous 320 ms à ${THROTTLE}× (rendu logiciel)`, `${menu.toFixed(1)} ms`);
+    check(sheet < 400, `${label} · feuille sous 400 ms à ${THROTTLE}× (rendu logiciel)`, `${sheet.toFixed(1)} ms`);
+  }
   check(menu - menuOff < 80, `${label} · le flou du menu coûte < 80 ms`, `${(menu - menuOff).toFixed(1)} ms`);
   check(sheet - sheetOff < 120, `${label} · le flou de la feuille coûte < 120 ms`, `${(sheet - sheetOff).toFixed(1)} ms`);
   await ctx.close();

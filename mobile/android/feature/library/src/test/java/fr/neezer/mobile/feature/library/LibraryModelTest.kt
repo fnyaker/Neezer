@@ -690,8 +690,8 @@ class LibraryModelTest {
         model.load(LibraryLeaf.Favorites)
         model.selectLeaf(LibraryLeaf.Unavailable)
         model.pickSuggestion(dead[0], candidate(title = dead[0].title, album = "Le matin"))
-        testScheduler.runCurrent()
-        assertEquals(1, service.replaceStatuses.size)
+        testScheduler.advanceTimeBy(1_001)
+        assertEquals("the first read, one beat after the write", 1, service.replaceStatuses.size)
         try {
             NzForeground.report(false)
             testScheduler.advanceTimeBy(10 * 60_000L)
@@ -741,6 +741,37 @@ class LibraryModelTest {
         replacing(blip, toasts, dead[0])
         assertEquals("a tunnel is not a verdict", 3, blip.replaceStatuses.size)
         assertEquals("Mis à jour dans 2 playlists et favoris", toasts.last())
+    }
+
+    /** The track menu's watch, shared: a dead link is asked six times, further and further apart, then said. */
+    @Test
+    fun aReplacementTheLinkLostBacksOffThenSaysSo() = kotlinx.coroutines.test.runTest {
+        val dispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)
+        val dead = LibraryFixtures.rows(2).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        service.failReplaceStatus = NzException.Offline()
+        val toasts = mutableListOf<String>()
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(dispatcher),
+            io = dispatcher,
+            toast = { toasts += it },
+            causeText = { "Hors ligne" },
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        val start = testScheduler.currentTime
+        model.pickSuggestion(dead[0], candidate(title = dead[0].title, album = "Le matin"))
+        val at = mutableListOf<Long>()
+        repeat(240) {
+            testScheduler.runCurrent()
+            while (at.size < service.replaceStatuses.size) at += testScheduler.currentTime - start
+            testScheduler.advanceTimeBy(500)
+        }
+        // Before: 40 reads, one a second from the write on, then silence.
+        assertEquals(listOf(1_000L, 3_000L, 7_000L, 15_000L, 30_000L, 45_000L), at)
+        assertEquals("Le résultat n'a pas pu être lu : Hors ligne", toasts.last())
     }
 
     /** With the provider off, the server cannot verify: the toast says so. */

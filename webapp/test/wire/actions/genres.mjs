@@ -1,5 +1,5 @@
-// The genre studio (routes/Genres.svelte, GenreTree.svelte, GenreLibrary.svelte)
-// and the Récap's second visit, as the SPA does them (the reference), recorded
+// The genre studio (routes/Genres.svelte, GenreTree.svelte, GenreLibrary.svelte,
+// GenreBulkSheet.svelte) and the Récap's second visit, as the SPA does them (the reference), recorded
 // by test/wire/run.mjs. The native half: nz-core/tests/wire_genres.rs.
 //
 // Inventory: docs/parity/08-party-remote-misc.md section 5 (the row numbers in
@@ -87,6 +87,38 @@ async function openModel(ctx) {
   await ctx.page.waitForFunction(async () => !(await (await fetch("/api/genre/relabel")).json()).running);
   await openStudio(ctx);
   await tab(ctx.page, "Modèle").click();
+}
+
+/** The same head at the width this server reads, so its file is importable here. */
+const REAL_HEAD = { ...HEAD, dim: 3840, weights: Buffer.alloc((2 * 3840 + 2) * 2).toString("base64") };
+
+/** The server's own model file, made while [head] was in service (or none). */
+async function modelFile(page, head) {
+  if (head) await send(page, "PUT", "/genre/model", head);
+  await page.waitForFunction(async () => !(await (await fetch("/api/genre/relabel")).json()).running);
+  const text = await page.evaluate(async () => (await fetch("/api/genre/share/export")).text());
+  return { name: "banc.nsgenre.json", mimeType: "application/json", buffer: Buffer.from(text) };
+}
+
+async function openShare(ctx) {
+  await openStudio(ctx);
+  await tab(ctx.page, "Modèle").click();
+  await ctx.page.getByRole("button", { name: "Importer un fichier" }).waitFor();
+}
+
+/** The file chosen, its review on screen. */
+async function pickFile(page, file) {
+  const read = answered(page, "POST", "/api/genre/share/preview");
+  await page.locator('.share-actions input[type="file"]').setInputFiles(file);
+  await read;
+  await page.locator(".share-review").waitFor();
+}
+
+/** « Étiqueter Hardtek » reviewed in the sheet that just opened. */
+async function reviewBulk(page) {
+  const read = answered(page, "POST", "/api/genre/bulk/preview");
+  await page.locator(".sheet .chip").filter({ hasText: /^\s*Hardtek\s*$/ }).click();
+  await read;
 }
 
 export const actions = [
@@ -271,6 +303,98 @@ export const actions = [
       await page.getByRole("button", { name: "Désactiver" }).click();
       const over = Promise.all([answered(page, "GET", "/api/genre/relabel"), answered(page, "GET", "/api/genre/status")]);
       await page.getByRole("alertdialog").getByRole("button", { name: "Désactiver" }).click();
+      await over;
+    },
+  },
+  {
+    // [G8] A playlist tagged at once: the vocabulary, the review, one write.
+    name: "bulk-playlist",
+    web: "webapp/src/components/GenreBulkSheet.svelte:80 loadTags, :101 choose, :140 apply",
+    server: SCORES,
+    async setup({ page, base, ids }) {
+      await page.goto(base + "/app/#/playlist/" + ids.small);
+      await page.getByRole("heading", { level: 1, name: /^Playlist / }).waitFor();
+      await page.waitForLoadState("networkidle");
+    },
+    async run({ page }) {
+      await page.getByRole("main").getByRole("button", { name: /^Plus d'actions/ }).click();
+      await page.getByRole("menuitem", { name: "Donner un genre" }).click();
+      await reviewBulk(page);
+      const written = answered(page, "POST", "/api/genre/bulk");
+      await page.getByRole("button", { name: /^Étiqueter \d/ }).click();
+      await written;
+    },
+  },
+  {
+    // [G8] An artist: the review names the artist, not a list of titles.
+    name: "bulk-artist",
+    web: "webapp/src/components/GenreBulkSheet.svelte:96 scopeBody",
+    server: SCORES,
+    async setup({ page, base, ids }) {
+      // One the library holds: the seed's own `ids.artist` may have no title here.
+      const id = await page.evaluate(
+        async (playlist) => (await (await fetch("/api/playlist/" + playlist)).json()).tracks[0].artist.deezer_id,
+        ids.small,
+      );
+      await page.goto(base + "/app/#/artist/" + id);
+      await page.getByRole("button", { name: "Donner un genre à l'artiste" }).waitFor();
+      await page.waitForLoadState("networkidle");
+    },
+    // The sheet's picture, retried by the bench's own missing art.
+    ignore: ["/api/cover/"],
+    async run({ page }) {
+      await page.getByRole("button", { name: "Donner un genre à l'artiste" }).click();
+      await reviewBulk(page);
+    },
+  },
+  {
+    // [G12] « Exporter ».
+    name: "share-export",
+    web: "webapp/src/routes/Genres.svelte:824 exportShare",
+    server: SCORES,
+    setup: openShare,
+    async run({ page }) {
+      const read = answered(page, "GET", "/api/genre/share/export");
+      await page.getByRole("button", { name: "Exporter", exact: true }).click();
+      await read;
+    },
+  },
+  {
+    // [G12] « Importer un fichier », then the labels alone: the job is followed
+    // once a second, and the studio read again at its end.
+    name: "share-import-tags",
+    web: "webapp/src/routes/Genres.svelte:853 pickShare, :900 importShare, :887 watchShare",
+    server: SCORES,
+    async setup(ctx) {
+      ctx.file = await modelFile(ctx.page);
+      await openShare(ctx);
+    },
+    async run({ page, file }) {
+      await pickFile(page, file);
+      const over = answered(page, "GET", "/api/genre/share/import");
+      await page.getByRole("button", { name: "Importer", exact: true }).click();
+      await over;
+    },
+  },
+  {
+    // [G12] The model alone, over the one in service: confirmed, then the relabel
+    // followed and the studio read. How often the relabel is read is how long the
+    // SERVER takes, so its count is not in the contract; that it is read is what
+    // `run` waits for here, and what the native half asserts.
+    name: "share-import-head",
+    web: "webapp/src/routes/Genres.svelte:900 importShare",
+    server: SCORES,
+    ignore: ["/api/genre/relabel"],
+    async setup(ctx) {
+      ctx.file = await modelFile(ctx.page, REAL_HEAD);
+      await openShare(ctx);
+    },
+    async run({ page, file }) {
+      await pickFile(page, file);
+      await page.locator(".share-opt").filter({ hasText: "Ajouter les étiquettes" }).locator("input").uncheck();
+      await page.getByRole("button", { name: "Importer", exact: true }).click();
+      const over = Promise.all([answered(page, "GET", "/api/genre/relabel"), answered(page, "GET", "/api/genre/status")]);
+      await page.getByRole("alertdialog").getByRole("button", { name: "Remplacer" }).click();
       await over;
     },
   },

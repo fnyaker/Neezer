@@ -72,11 +72,13 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.NzSkeletonKind
+import fr.neezer.mobile.designsystem.nzSearchActions
 import uniffi.nz_ffi.AccountOptions
 import uniffi.nz_ffi.ArtistCard
 import uniffi.nz_ffi.ImportJob
@@ -617,8 +619,8 @@ private fun SearchField(
         singleLine = true,
         textStyle = Sillon.type.body.copy(color = colors.tx),
         cursorBrush = SolidColor(colors.acText),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+        keyboardOptions = NzSearchKeyboard,
+        keyboardActions = nzSearchActions(onSubmit),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = NzMinTouchTarget)

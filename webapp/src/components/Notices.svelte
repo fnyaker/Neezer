@@ -197,10 +197,15 @@
       flex-wrap: wrap;
       row-gap: 8px;
     }
+    /* The icon, the text and the close button share the first line; the action
+       takes the second. The room left out is the icon, the 44 px button and
+       the two gaps: at 84 px the button did not fit and fell alone on a line
+       of its own, under the icon. */
     .msg {
-      flex-basis: calc(100% - 84px);
+      flex-basis: calc(100% - 96px);
     }
     .act {
+      order: 1;
       margin-left: 40px;
     }
   }

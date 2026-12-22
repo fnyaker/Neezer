@@ -297,3 +297,64 @@ jobs:
         run: node test/share/run.mjs
       - name: Shared playlist link (queue, loudness, download, no Opus)
         run: node test/sharedplaylist/run.mjs
+
+  # The one glass ladder on the painted pixels: contrast of the smallest line on
+  # every surface, one blur at a time, none in eco, three themes, desktop and
+  # phone. Nothing ran it, and two texts had gone under 4.5:1 unseen (1.32:1 in
+  # the queue's head). Its own job: 5.5 min would not fit in `phone-benches`.
+  glass-bench:
+    name: glass bench (contrast, blur, eco)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: test
+    defaults:
+      run:
+        working-directory: webapp
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+
+      # test/harness.mjs runs `tools/perf_api.py` itself, with the repo's own
+      # python3: what that script imports is the server's runtime, so the job
+      # installs it the way the test job does.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the server's runtime
+        working-directory: .
+        run: pip install -r ci-requirements.txt
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      # measure.wasm is not committed: built here from webapp/measure, as the
+      # test job does, because the SPA build imports it.
+      - name: Build the measures core (WebAssembly)
+        run: |
+          rustup target add wasm32-unknown-unknown
+          node measure/build.mjs
+
+      # test/harness.mjs resolves Playwright through `npm root -g` (the app does
+      # not depend on it), so the browser driver is installed globally here
+      # instead of joining the lockfile.
+      - name: Install Playwright
+        run: |
+          npm install --global playwright
+          npx playwright install --with-deps chromium
+
+      - name: Build
+        run: npm run build
+
+      - name: Glass ladder (three themes, desktop and phone)
+        run: node test/glass/run.mjs

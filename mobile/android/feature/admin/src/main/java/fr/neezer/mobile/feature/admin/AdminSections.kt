@@ -72,9 +72,11 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzSearchActions
 import uniffi.nz_ffi.AdminCleanup
 import uniffi.nz_ffi.AdminCredits
 import uniffi.nz_ffi.AdminEnrich
@@ -616,12 +618,8 @@ private fun AdminSearchField(
             .fillMaxWidth()
             .height(NzMinTouchTarget)
             .semantics { contentDescription = "Rechercher un compte" },
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-            imeAction = androidx.compose.ui.text.input.ImeAction.Search,
-        ),
-        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-            onSearch = { onDone() },
-        ),
+        keyboardOptions = NzSearchKeyboard,
+        keyboardActions = nzSearchActions(onDone),
         decorationBox = { inner ->
             Row(
                 modifier = Modifier

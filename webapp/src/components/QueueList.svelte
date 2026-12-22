@@ -16,7 +16,7 @@
   import { trackKey, trackRef } from "../lib/trackkey.js";
   import { onDestroy, tick } from "svelte";
   import { push } from "svelte-spa-router";
-  import { player, toasts, openPlaylistPicker, openQueueSave } from "../lib/stores.js";
+  import { player, openPlaylistPicker } from "../lib/stores.js";
   import { buildTrackMenu } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
   import { atLeast } from "../lib/remote/mode.js";
@@ -49,8 +49,6 @@
   // no other row's does (M4 — a row mounted by scrolling must not animate).
   let fresh = null;
 
-  $: upcoming = Math.max(0, items.length - idx - 1);
-
   // VirtualList's own key (identity + absolute position: a queue may hold the
   // same title twice), repeated here to name a row that was just inserted.
   const rowKey = (item, index) => (trackKey(item) ?? "") + ":" + index;
@@ -76,21 +74,12 @@
     );
   }
 
-  // « Vider la file » is one tap with no confirm, so the toast can take it
-  // back: a slip of the thumb on a 4 000-title queue costs nothing.
-  function clearAll() {
-    const undo = player.clearUpcoming();
-    if (!undo) return; // a remote control that may not: it has said so
-    toasts.push("File vidée", "info", 2600, { label: "Annuler", run: undo });
-    showRest();
-  }
-
-  // What is left of the queue (the playing row) fades in after a clear: the
-  // removed rows are gone at once — a row never plays an outro on its way out
-  // (M4/M7) — and nothing waits for the animation (M2: `clearUpcoming` above
-  // already ran). One element, opacity only; eco does nothing, reduced keeps a
-  // 140 ms fade.
-  async function showRest() {
+  // What is left of the queue (the playing row) fades in after a clear
+  // (QueueHead.svelte calls it): the removed rows are gone at once — a row never
+  // plays an outro on its way out (M4/M7) — and nothing waits for the animation
+  // (M2: `clearUpcoming` already ran). One element, opacity only; eco does
+  // nothing, reduced keeps a 140 ms fade.
+  export async function showRest() {
     await tick();
     animate(root?.querySelector(".vlist"), [{ opacity: 0 }, { opacity: 1 }], {
       duration: DUR.fast,
@@ -270,23 +259,6 @@
 </script>
 
 <div class="ql" bind:this={root}>
-  {#if editable && upcoming > 0}
-    <div class="qhead">
-      <div class="qbar">
-        <span class="qcount">À suivre · {upcoming} titre{upcoming > 1 ? "s" : ""}</span>
-        <button class="qclear" on:click={clearAll} aria-label="Vider la file" title="Vider la file">
-          <Icon name="trash" size={15} />
-        </button>
-      </div>
-      <!-- Sillon §7: what is left of the queue is a list one keeps — the same
-           sheet that saves a track saves the whole run. -->
-      <button class="qsave" on:click={openQueueSave}>
-        <Icon name="plus" size={14} />
-        Enregistrer en playlist
-      </button>
-    </div>
-  {/if}
-
   <VirtualList {items} bind:this={vl} estimateHeight={56} let:item let:index>
     <!-- svelte-ignore a11y-no-static-element-interactions a11y-no-noninteractive-element-interactions -->
     <div
@@ -355,74 +327,12 @@
 
 <style>
   /* The parent sets the palette: --ql-dim (secondary text), --ql-hover (row
-     under the pointer), --ql-bg (the sticky header's ground) and --ql-ghost.
+     under the pointer) and --ql-ghost.
      Everything default to the theme's own tokens, so a panel that says nothing
      is already in Sillon. */
   .ql {
     color: inherit;
   }
-  .qhead {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 4px 4px 8px;
-    background: var(--ql-bg, transparent);
-  }
-  .qbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-width: 0;
-  }
-  .qcount {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--ql-dim, var(--dim));
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .qclear {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 30px;
-    height: 30px;
-    border-radius: 8px;
-    color: var(--ql-dim, var(--dim));
-  }
-  .qclear:hover {
-    color: var(--tx);
-    background: var(--ql-hover, var(--s2));
-  }
-  /* The accent action of the header: what a finished listen becomes. */
-  .qsave {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 14px;
-    border-radius: 999px;
-    background: var(--ac);
-    color: var(--onac);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.01em;
-    white-space: nowrap;
-  }
-  .qsave:hover {
-    filter: brightness(1.06);
-  }
-
   .qitem {
     position: relative;
     display: flex;

@@ -1,0 +1,36 @@
+{
+  "action": "genres/bulk-artist",
+  "web": "webapp/src/components/GenreBulkSheet.svelte:96 scopeBody",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/genre/status",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/genre/bulk/preview",
+      "q": {},
+      "b": [
+        "artist",
+        "tag"
+      ],
+      "h": {}
+    }
+  ]
+}

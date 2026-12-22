@@ -149,6 +149,25 @@ class TranscriptModelTest {
         assertEquals(1, service.calls.count { it == "transcript:ep-0:-1:bonjou|at=-" })
     }
 
+    /** `onSearchKey`: the magnifier does not wait for the pause, and never asks the same term twice. */
+    @Test
+    fun `the keyboard's key searches at once and once`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "ready")
+        runCurrent()
+        service.calls.clear()
+
+        model.search("bonjour")
+        model.submitSearch()
+        runCurrent()
+        assertEquals("no pause", 1, service.count("transcript:ep-0:-1:bonjour"))
+        model.submitSearch()
+        advanceTimeBy(TranscriptModel.SEARCH_DELAY_MS + 1)
+        runCurrent()
+        assertEquals("already answered", 1, service.count("transcript:ep-0:-1:bonjour"))
+    }
+
     /**
      * `openPanel` on a card that says `none`: NO request (the old model asked
      * the server for a page the card said did not exist, row 30); with a copy

@@ -57,7 +57,7 @@ import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
-import fr.neezer.mobile.designsystem.nzKeyboardActions
+import fr.neezer.mobile.designsystem.nzSearchActions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -915,9 +915,21 @@ class TranscriptModel(
      * request per pause, not per keystroke; an older answer never replaces a newer
      * query's (the SPA's `SEARCH_DELAY`).
      */
-    fun search(query: String) {
+    fun search(query: String) = search(query, searchDelayMs)
+
+    /** The keyboard's magnifier (`onSearchKey`): no pause, and nothing for a term already asked. */
+    fun submitSearch() {
+        val query = _state.value.query
+        if (asked != query.trim()) search(query, 0)
+    }
+
+    /** The term of the last request sent, answered or on its way (`searchFor`, `searchAttempt`). */
+    private var asked: String? = null
+
+    private fun search(query: String, waitMs: Long) {
         val term = query.trim()
         searchJob?.cancel()
+        asked = null
         _state.update { it.copy(query = query, version = it.version + 1) }
         if (term.length < PodcastsModel.MIN_CHARACTERS) {
             _state.update {
@@ -927,7 +939,8 @@ class TranscriptModel(
         }
         val episodeId = _state.value.episodeId
         searchJob = scope.launch {
-            delay(searchDelayMs)
+            delay(waitMs)
+            asked = term
             _state.update { it.copy(searching = true, searchFailure = null, version = it.version + 1) }
             try {
                 // `runSearch`: `?limit=100&q=` — no `offset` (the old model sent
@@ -950,6 +963,7 @@ class TranscriptModel(
                     .getOrDefault(emptyList())
                 ensureActive()
                 if (_state.value.query.trim() != term) return@launch
+                asked = null
                 _state.update {
                     it.copy(
                         hits = local,
@@ -969,6 +983,7 @@ class TranscriptModel(
 
     fun clearSearch() {
         searchJob?.cancel()
+        asked = null
         _state.update {
             it.copy(query = "", hits = emptyList(), searchFailure = null, searching = false, version = it.version + 1)
         }
@@ -1287,17 +1302,17 @@ private fun TranscriptBlock(
 }
 
 @Composable
-private fun TranscriptSearchField(state: TranscriptModel.State, model: TranscriptModel) {
+internal fun TranscriptSearchField(state: TranscriptModel.State, model: TranscriptModel) {
     val colors = Sillon.colors
     val shape = RoundedCornerShape(NzRadius.chip)
     androidx.compose.foundation.text.BasicTextField(
         value = state.query,
         onValueChange = model::search,
         singleLine = true,
+        keyboardOptions = NzSearchKeyboard,
+        keyboardActions = nzSearchActions(model::submitSearch),
         textStyle = Sillon.type.body.copy(color = colors.tx),
         cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.acText),
-        keyboardOptions = NzSearchKeyboard,
-        keyboardActions = nzKeyboardActions(),
         modifier = Modifier
             .fillMaxWidth()
             .height(NzMinTouchTarget)

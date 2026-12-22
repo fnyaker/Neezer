@@ -64,4 +64,28 @@ class KeyboardsTest {
         rule.onNodeWithTag("name").performImeAction()
         rule.runOnIdle { assertEquals(1, created) }
     }
+
+    @Test
+    fun aSearchThatAsksRunsAndLeavesTheField() {
+        var searched = 0
+        rule.setContent {
+            NzTheme {
+                Column {
+                    // A cleared focus goes to the first focusable outside touch mode.
+                    BasicTextField("a", {}, Modifier.testTag("first"))
+                    BasicTextField(
+                        "a",
+                        {},
+                        Modifier.testTag("search"),
+                        keyboardOptions = NzSearchKeyboard,
+                        keyboardActions = nzSearchActions { searched++ },
+                    )
+                }
+            }
+        }
+        rule.onNodeWithTag("search").performClick()
+        rule.onNodeWithTag("search").performImeAction()
+        rule.onNodeWithTag("search").assertIsNotFocused()
+        rule.runOnIdle { assertEquals(1, searched) }
+    }
 }

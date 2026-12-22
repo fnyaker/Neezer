@@ -48,11 +48,13 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.nzSearchActions
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.ShowData
 
@@ -471,12 +473,8 @@ private fun PodcastSearchField(
         singleLine = true,
         textStyle = Sillon.type.body.copy(color = colors.tx),
         cursorBrush = SolidColor(colors.acText),
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-            imeAction = androidx.compose.ui.text.input.ImeAction.Search,
-        ),
-        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-            onSearch = { onSubmit() },
-        ),
+        keyboardOptions = NzSearchKeyboard,
+        keyboardActions = nzSearchActions(onSubmit),
         modifier = modifier
             .fillMaxWidth()
             .height(NzMinTouchTarget)

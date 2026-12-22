@@ -1,0 +1,24 @@
+{
+  "action": "genres/share-export",
+  "web": "webapp/src/routes/Genres.svelte:824 exportShare",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/genre/share/export",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}
