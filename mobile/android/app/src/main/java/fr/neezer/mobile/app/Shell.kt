@@ -1,6 +1,8 @@
 package fr.neezer.mobile.app
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
+import fr.neezer.mobile.designsystem.LocalNzOnScreen
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.layout.fillMaxSize
@@ -238,10 +240,9 @@ fun TabPager(
             snapPositionalThreshold = 0.28f,
         ),
     ) { index ->
-        if (page != null) {
-            page(index)
-        } else {
-            TabPage(index, nav, shown && pager.currentPage == index, searchQuery, libraryTab)
+        val visible = shown && pager.currentPage == index
+        CompositionLocalProvider(LocalNzOnScreen provides visible) {
+            if (page != null) page(index) else TabPage(index, nav, visible, searchQuery, libraryTab)
         }
     }
 }

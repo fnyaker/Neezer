@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.home
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
@@ -111,7 +112,10 @@ class HomeModelTest {
             return level
         }
 
+        var startGate: CompletableDeferred<Unit>? = null
+
         override suspend fun startFlow(): FlowStartData {
+            startGate?.await()
             failStart?.let { throw it }
             flowStarts++
             return start
@@ -124,10 +128,13 @@ class HomeModelTest {
         }
 
         override suspend fun moodTracks(id: String): List<TrackRow> {
-            failMood?.let { throw it }
             moodCalls += id
+            moodGates[id]?.await()
+            failMood?.let { throw it }
             return moodRows
         }
+
+        val moodGates = mutableMapOf<String, CompletableDeferred<Unit>>()
 
         override suspend fun moreSuggestions(): List<TrackRow> {
             suggestionCalls++
@@ -163,7 +170,27 @@ class HomeModelTest {
         val replaced = mutableListOf<TrackRow>()
         var skips = 0
 
+        private var choice = 0
+
+        /** The core's ticket: a later tap or play makes this one's answer late. */
+        override fun atTap(): PlayerPort {
+            var mine = ++choice
+            val fake = this
+            return object : PlayerPort by fake {
+                override fun play(tracks: List<TrackRow>, start: Int, contextKind: String, contextId: String) {
+                    if (mine != choice) return
+                    fake.play(tracks, start, contextKind, contextId)
+                    mine = choice
+                }
+
+                override fun stillChosen(): Boolean = mine == choice
+
+                override fun tappedAgain(): Boolean = mine == choice
+            }
+        }
+
         override fun play(tracks: List<TrackRow>, start: Int, contextKind: String, contextId: String) {
+            choice++
             plays += Play(tracks, start, contextKind, contextId)
         }
 
@@ -385,6 +412,52 @@ class HomeModelTest {
 
         model.clearStyles()
         assertEquals(emptyList<String>(), harness.service.chosen)
+    }
+
+    /**
+     * Mix A, then mix B: B's spinner, B's music, and A's answer, however late,
+     * replaces nothing. A tapped twice while it loads is one request.
+     */
+    @Test
+    fun theLastMixTappedIsTheOneThatPlays() {
+        val harness = Harness()
+        val model = harness.loaded()
+        val gates = harness.service.moodGates
+        gates["calme"] = CompletableDeferred()
+        gates["energie"] = CompletableDeferred()
+
+        model.playMood("calme")
+        model.playMood("calme")
+        assertEquals(listOf("calme"), harness.service.moodCalls)
+        model.playMood("energie")
+        assertEquals("energie", model.state.value.moodBusy)
+        gates.getValue("energie").complete(Unit)
+        gates.getValue("calme").complete(Unit)
+        assertEquals(listOf("energie"), harness.player.plays.map { it.id })
+        assertEquals(null, model.state.value.moodBusy)
+        assertTrue("a start given up says nothing", harness.toasts.isEmpty())
+    }
+
+    /** A title chosen while the Flow or a mix is still asked keeps playing. */
+    @Test
+    fun aLateFlowOrMixNeverReplacesWhatWasChosenSince() {
+        val harness = Harness()
+        val model = harness.loaded()
+        val chosen = listOf(harness.service.moodRows.first())
+        harness.service.moodGates["calme"] = CompletableDeferred()
+        model.playMood("calme")
+        harness.player.play(chosen, 0, "album", "1")
+        harness.service.moodGates.getValue("calme").complete(Unit)
+
+        harness.service.startGate = CompletableDeferred()
+        harness.service.failStart = IllegalStateException("Hors ligne")
+        model.launchFlow()
+        harness.player.play(chosen, 0, "album", "2")
+        harness.service.startGate!!.complete(Unit)
+
+        assertEquals(listOf("1", "2"), harness.player.plays.map { it.id })
+        assertTrue("nor a failure nobody waits for: ${harness.toasts}", harness.toasts.isEmpty())
+        assertFalse("and the button is free again", model.state.value.starting)
     }
 
     @Test

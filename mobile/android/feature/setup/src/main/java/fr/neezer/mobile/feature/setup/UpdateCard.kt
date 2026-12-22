@@ -51,7 +51,14 @@ fun UpdateCard(modifier: Modifier = Modifier) {
             Updater(
                 activity = host,
                 fetch = { destination ->
-                    NzBridge.core?.screens()?.fetchUpdate(destination)
+                    NzBridge.core?.screens()?.fetchUpdate(
+                        destination,
+                        object : uniffi.nz_ffi.UpdateListener {
+                            override fun progress(percent: UInt) {
+                                main.post { event = UpdateEvent.Download(percent.toInt() / 100.0) }
+                            }
+                        },
+                    )
                         ?: error("Le noyau de l'application n'est pas disponible")
                 },
                 onEvent = { next -> main.post { event = next } },

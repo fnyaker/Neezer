@@ -2,7 +2,6 @@ package fr.neezer.mobile.feature.nowplaying
 
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
@@ -70,6 +69,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.CoverImage
+import fr.neezer.mobile.designsystem.NzBackHandler
 import fr.neezer.mobile.designsystem.NzBlurredBackdrop
 import fr.neezer.mobile.designsystem.NzGlyphSwap
 import fr.neezer.mobile.designsystem.NzSwap
@@ -724,7 +724,7 @@ internal fun PlayerSheetFrame(
             settleTo(height, 0f, DISMISS_DAMPING) { if (!openedNow) visible = false }
         }
     }
-    BackHandler(enabled = opened) { onDismiss() }
+    NzBackHandler(enabled = opened) { onDismiss() }
 
     if (!visible) return
     Box(

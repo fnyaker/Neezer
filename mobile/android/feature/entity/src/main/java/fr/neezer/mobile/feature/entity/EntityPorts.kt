@@ -1,14 +1,18 @@
 package fr.neezer.mobile.feature.entity
 
+import fr.neezer.mobile.bridge.LatePlayer
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzPlayChoice
+import fr.neezer.mobile.bridge.chosenNow
 import fr.neezer.mobile.bridge.heart
+import fr.neezer.mobile.bridge.send
 import fr.neezer.mobile.designsystem.ListWindow
 import fr.neezer.mobile.designsystem.NzRowSource
+import fr.neezer.mobile.designsystem.asRowSource
 import uniffi.nz_ffi.AlbumCardData
 import uniffi.nz_ffi.AlbumData
 import uniffi.nz_ffi.ArtistData
 import uniffi.nz_ffi.DiscographyData
-import fr.neezer.mobile.designsystem.asRowSource
 import uniffi.nz_ffi.HeartOutcome
 import uniffi.nz_ffi.PersonCreditsData
 import uniffi.nz_ffi.PersonRoleData
@@ -222,7 +226,7 @@ class NzCreditsService(private val screens: Screens) : CreditsService {
  * JVM test asserts the COMMAND a tap sends with a fake, and the real one is one
  * thin file. The play rules (the queue, a radio's refill) stay the player's.
  */
-interface EntityPlayer {
+interface EntityPlayer : LatePlayer<EntityPlayer> {
     /**
      * Replaces the queue with [tracks] and starts at [start].
      *
@@ -271,7 +275,16 @@ object NoEntityPlayer : EntityPlayer {
 }
 
 /** The real port: `PlayerCommand`, on the player's own worker. */
-class NzEntityPlayer(private val player: PlayerApi) : EntityPlayer {
+class NzEntityPlayer(
+    private val player: PlayerApi,
+    private val choice: NzPlayChoice? = null,
+) : EntityPlayer {
+    override fun atTap(): EntityPlayer = NzEntityPlayer(player, player.chosenNow())
+
+    override fun stillChosen(): Boolean = choice?.stands() ?: true
+
+    override fun tappedAgain(): Boolean = choice?.stands(again = true) ?: true
+
     override fun play(
         tracks: List<TrackRow>,
         start: Int,
@@ -280,7 +293,8 @@ class NzEntityPlayer(private val player: PlayerApi) : EntityPlayer {
         tapNs: Long,
     ) {
         if (tracks.isEmpty()) return
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.PlayQueue(
                 tracks = tracks.map(::ref),
                 start = start.coerceIn(0, tracks.lastIndex).toUInt(),
@@ -300,7 +314,8 @@ class NzEntityPlayer(private val player: PlayerApi) : EntityPlayer {
         // `stores.js#shufflePlay`, the player's own: the whole list shuffled
         // from its first row, its ORDER kept for when shuffle is turned off (a
         // list shuffled here first had nothing left to restore).
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.ShufflePlay(
                 tracks = tracks.map(::ref),
                 context = PlayContext(kind = contextKind, id = contextId),
@@ -310,7 +325,7 @@ class NzEntityPlayer(private val player: PlayerApi) : EntityPlayer {
     }
 
     override fun playNext(row: TrackRow) {
-        player.command(PlayerCommand.PlayNext(tracks = listOf(ref(row))), 0uL)
+        player.send(choice, PlayerCommand.PlayNext(tracks = listOf(ref(row))), 0uL)
     }
 
     /** A screen row, as the queue's own reference. */

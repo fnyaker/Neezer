@@ -1,6 +1,11 @@
 package fr.neezer.mobile.feature.home
 
+import fr.neezer.mobile.bridge.LatePlayer
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzPlayChoice
+import fr.neezer.mobile.bridge.chosenNow
+import fr.neezer.mobile.bridge.following
+import fr.neezer.mobile.bridge.send
 import uniffi.nz_ffi.FlowPress
 import uniffi.nz_ffi.FlowStartData
 import uniffi.nz_ffi.FlowStateData
@@ -130,7 +135,7 @@ class NzHomeService(private val screens: Screens) : HomeService {
  * thin file. The play rules (the queue, the Flow's refill) are the player's and
  * are not repeated here.
  */
-interface PlayerPort {
+interface PlayerPort : LatePlayer<PlayerPort> {
     /** Replaces the queue with [tracks] and starts at [start]. */
     fun play(tracks: List<TrackRow>, start: Int, contextKind: String, contextId: String)
 
@@ -160,9 +165,21 @@ object NoPlayer : PlayerPort {
 }
 
 /** The real port: `PlayerCommand`, on the player's own worker. */
-class NzPlayerPort(private val player: PlayerApi) : PlayerPort {
+class NzPlayerPort(
+    private val player: PlayerApi,
+    private val choice: NzPlayChoice? = null,
+) : PlayerPort {
+    override fun atTap(): PlayerPort = NzPlayerPort(player, player.chosenNow())
+
+    override fun following(): PlayerPort = NzPlayerPort(player, player.following())
+
+    override fun stillChosen(): Boolean = choice?.stands() ?: true
+
+    override fun tappedAgain(): Boolean = choice?.stands(again = true) ?: true
+
     override fun play(tracks: List<TrackRow>, start: Int, contextKind: String, contextId: String) {
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.PlayQueue(
                 tracks = tracks.map(::ref),
                 start = start.coerceAtLeast(0).toUInt(),
@@ -173,15 +190,15 @@ class NzPlayerPort(private val player: PlayerApi) : PlayerPort {
     }
 
     override fun playNext(row: TrackRow) {
-        player.command(PlayerCommand.PlayNext(tracks = listOf(ref(row))), 0uL)
+        player.send(choice, PlayerCommand.PlayNext(tracks = listOf(ref(row))), 0uL)
     }
 
     override fun replaceUpcoming(row: TrackRow) {
-        player.command(PlayerCommand.ReplaceUpcoming(tracks = listOf(ref(row))), 0uL)
+        player.send(choice, PlayerCommand.ReplaceUpcoming(tracks = listOf(ref(row))), 0uL)
     }
 
     override fun skipToNext() {
-        player.command(PlayerCommand.Next, 0uL)
+        player.send(choice, PlayerCommand.Next, 0uL)
     }
 
     /** A screen row, as the queue's own reference (what a playlist row hands it). */

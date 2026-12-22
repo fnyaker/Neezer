@@ -149,6 +149,7 @@ class AlbumModel(
         val tap = System.nanoTime()
         val page = _state.value.data ?: return
         val id = _state.value.id
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { page.tracks.allRows() }
             if (rows.isNotEmpty()) player.play(rows, 0, CONTEXT_ALBUM, id, tap)
@@ -160,6 +161,7 @@ class AlbumModel(
         val tap = System.nanoTime()
         val page = _state.value.data ?: return
         val id = _state.value.id
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { page.tracks.allRows() }
             if (rows.isNotEmpty()) player.playShuffled(rows, CONTEXT_ALBUM, id, tap)
@@ -171,6 +173,7 @@ class AlbumModel(
         val tap = System.nanoTime()
         val page = _state.value.data ?: return
         val id = _state.value.id
+        val player = player.atTap()
         scope.launch {
             val rows = withContext(io) { page.tracks.allRows() }
             if (rows.isEmpty()) return@launch

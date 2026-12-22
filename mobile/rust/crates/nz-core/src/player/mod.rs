@@ -1485,11 +1485,51 @@ impl Player {
     /// is inside a report, and a tap on play must wake a player the restore left
     /// paused. Both are one atomic store and a conditional notify in `nz-audio`.
     pub fn command(&self, cmd: Command, tap_ns: u64) {
+        let _ = self.command_if(cmd, tap_ns, None);
+    }
+
+    /// A tap that chooses what plays, its titles still to be asked by the screen
+    /// itself: from here it is the person's last word, like the starts the core
+    /// asks. The answer is presented with it ([`Player::command_chosen`]).
+    pub fn choose(&self) -> u64 {
+        let mut machine = self.lock();
+        machine.held = false;
+        bump(&self.choice)
+    }
+
+    /// The person's last choice of music, nothing chosen: what a screen quotes
+    /// for an answer that only FOLLOWS it (« Plus comme ça »).
+    pub fn current_choice(&self) -> u64 {
+        *self.choice.borrow()
+    }
+
+    /// Whether `choice` is still the last one; tapped `again` while its answer is
+    /// awaited, a pause said since is lifted.
+    pub fn choice_stands(&self, choice: u64, again: bool) -> bool {
+        let mut machine = self.lock();
+        let stands = choice == *self.choice.borrow();
+        if stands && again {
+            machine.held = false;
+        }
+        stands
+    }
+
+    /// `cmd`, only while `choice` is still the person's last one (one lock with
+    /// every tap: one order). After a pause its queue is installed paused, for
+    /// « Lecture ». Answers the choice that stands then; `None`: nothing was done.
+    pub fn command_chosen(&self, cmd: Command, tap_ns: u64, choice: u64) -> Option<u64> {
+        self.command_if(cmd, tap_ns, Some(choice))
+    }
+
+    fn command_if(&self, cmd: Command, tap_ns: u64, asked: Option<u64>) -> Option<u64> {
+        if asked.is_some_and(|asked| asked != *self.choice.borrow()) {
+            return None;
+        }
         let cmd = match self.offline_queue(cmd) {
             Ok(cmd) => cmd,
             Err(cause) => {
                 self.publish_fault(cause);
-                return;
+                return None;
             }
         };
         let now = self.now_ms();
@@ -1518,8 +1558,11 @@ impl Player {
             || was_step
             || matches!(&cmd, Command::Play | Command::Toggle | Command::Seek { .. });
         let sets_level = matches!(&cmd, Command::SetVolume { .. } | Command::ToggleMute);
-        let (action, generation, playing, replacing, soften, rearmed) = {
+        let (action, generation, playing, replacing, soften, rearmed, standing) = {
             let mut machine = self.lock();
+            if asked.is_some_and(|asked| asked != *self.choice.borrow()) {
+                return None;
+            }
             // « Précédent » restarts a title past its 3 s: read on the clock, as
             // the web does, not on the last position saved (up to 5 s old).
             if matches!(&cmd, Command::Prev)
@@ -1529,7 +1572,17 @@ impl Player {
             {
                 machine.state.set_position(self.position().position_s);
             }
-            let action = machine.apply_command(cmd, now);
+            let mut action = machine.apply_command(cmd, now);
+            // A pause said while a screen's answer was awaited stays the last word.
+            let mut held = false;
+            if asked.is_some()
+                && machine.held
+                && let Action::Effects(effects) = &mut action
+                && opening(effects).is_some()
+            {
+                *effects = Self::kept_paused(&mut machine, std::mem::take(effects), now);
+                held = true;
+            }
             // Latest wins: a command that opens a row supersedes every load
             // still waiting in the worker's queue (or priming on the network),
             // and one that chooses what plays every start still being asked.
@@ -1548,7 +1601,7 @@ impl Player {
             let mut generation = if opens { bump(&self.load_gen) } else { 0 };
             if asks || (opens && (was_queue || was_jump || was_step)) {
                 let choice = bump(&self.choice);
-                machine.held = false;
+                machine.held = held;
                 if asks {
                     generation = choice;
                 }
@@ -1608,7 +1661,10 @@ impl Player {
             // « Adoucir les changements manuels », read under this one lock.
             let soften = machine.audio.crossfade_s > 0.0 && machine.audio.skip_fade_s > 0.0;
             let playing = machine.state.playing();
-            (action, generation, playing, replacing, soften, rearmed)
+            let standing = *self.choice.borrow();
+            (
+                action, generation, playing, replacing, soften, rearmed, standing,
+            )
         };
         if replacing {
             self.engine.cancel_load();
@@ -1633,6 +1689,7 @@ impl Player {
         // doing (a refill's answer, a burst's settle), and a swipe or a second
         // press computed from the OLD title went back to a title already left.
         self.emit_change();
+        Some(standing)
     }
 
     /// A pause that must be heard NOW, without « Adoucir »'s ramp: the

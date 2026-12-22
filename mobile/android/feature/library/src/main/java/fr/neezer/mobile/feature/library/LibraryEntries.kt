@@ -1,9 +1,5 @@
 package fr.neezer.mobile.feature.library
 
-import fr.neezer.mobile.bridge.NzWrites
-import fr.neezer.mobile.feature.trackactions.SharedLastChoices
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -12,15 +8,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.EmptyState
+import fr.neezer.mobile.designsystem.NzBackHandler
 import fr.neezer.mobile.feature.playlist.AndroidSharer
 import fr.neezer.mobile.feature.playlist.ExportActions
 import fr.neezer.mobile.feature.playlist.ExportModel
@@ -28,7 +26,10 @@ import fr.neezer.mobile.feature.playlist.ExportTarget
 import fr.neezer.mobile.feature.playlist.ExportUi
 import fr.neezer.mobile.feature.playlist.NZPlaylistService
 import fr.neezer.mobile.feature.playlist.rememberArchiveDownload
+import fr.neezer.mobile.feature.trackactions.SharedLastChoices
 import fr.neezer.mobile.feature.trackactions.TrackActions
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.Screens
 
@@ -135,6 +136,8 @@ fun LibraryEntry(
             model.refreshDownloaded()
         }
     }
+    // Back leaves what is open on the leaf first (« Organiser », a selection, a filter).
+    NzBackHandler(enabled = world == LibraryWorld.Music && state.opened != null) { model.closeOpened() }
     val historyState by historyModel.state.collectAsState()
     val export by (exportModel?.state ?: NoExport).collectAsState()
     // « Télécharger le ZIP » des favoris: the picker, then the process's one

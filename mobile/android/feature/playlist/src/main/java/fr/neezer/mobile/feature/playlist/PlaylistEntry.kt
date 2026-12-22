@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzHearts
 import fr.neezer.mobile.bridge.NzLibrary
+import fr.neezer.mobile.designsystem.NzBackHandler
 import fr.neezer.mobile.feature.genres.GenreBulkHost
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
@@ -117,6 +118,11 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             NzToasts.show("Cette playlist ne vous est plus accessible.")
             nav.back()
         }
+    }
+
+    // Back leaves the edit mode or the filter first, then the page.
+    NzBackHandler(enabled = state.editing || state.query.isNotEmpty()) {
+        if (state.editing) model.toggleEdit() else model.onQuery("")
     }
 
     val sheetActions = PlaylistSheetActions(

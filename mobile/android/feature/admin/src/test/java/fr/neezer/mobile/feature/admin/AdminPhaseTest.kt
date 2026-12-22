@@ -108,4 +108,45 @@ class AdminPhaseTest {
             adminUsersPhase(AdminModel.State(rows = listOf(AccountRow.User(AdminFixtures.user())))),
         )
     }
+
+    /** The pane is the page until it is closed: back closes it, not the page. */
+    @Test
+    fun theSystemsBackClosesThePaneAndKeepsAnUncopiedLink() {
+        val model = model(FakeAdminService())
+        model.open(AdminModel.SECTION_USERS)
+        var pageBacks = 0
+        // Added first, as the navigation's own is.
+        rule.runOnUiThread {
+            rule.activity.onBackPressedDispatcher.addCallback(
+                object : androidx.activity.OnBackPressedCallback(true) {
+                    override fun handleOnBackPressed() {
+                        pageBacks++
+                    }
+                },
+            )
+        }
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                AdminPage(section = AdminModel.SECTION_USERS, model = model)
+            }
+        }
+        val back = {
+            rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+            rule.waitForIdle()
+        }
+        model.openInvite()
+        rule.waitForIdle()
+        model.createInvite("Sacha", AdminCopy.INVITE_DEFAULT_TTL)
+        rule.waitForIdle()
+        back()
+        assertEquals("the link is still there, and asks", true, model.state.issuedUrl != null && model.state.confirmCloseIssued)
+        model.dismissIssued()
+        model.openInvite()
+        rule.waitForIdle()
+        back()
+        assertEquals(null, model.state.sheet)
+        assertEquals(0, pageBacks)
+        back()
+        assertEquals("then the page", 1, pageBacks)
+    }
 }

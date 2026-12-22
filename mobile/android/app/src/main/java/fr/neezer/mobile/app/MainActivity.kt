@@ -18,6 +18,7 @@ import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.LocalNzCoverLoader
 import fr.neezer.mobile.designsystem.NzCoverLoader
+import fr.neezer.mobile.feature.search.NoSearchPlayer
 import fr.neezer.mobile.feature.settings.AppSettings
 import fr.neezer.mobile.feature.settings.NzAppearance
 import fr.neezer.mobile.feature.settings.NzAppearanceTheme
@@ -65,16 +66,7 @@ class MainActivity : ComponentActivity() {
                 val screens = NzBridge.core?.screens() ?: error(SharedLinks.NO_CORE)
                 screens.youtubeVideo(id)
             },
-            // The search's own tap (`SearchEntry`'s `playTrack`): the row alone,
-            // then the player's refill — one queue rule for one kind of row.
-            play = { row ->
-                val api = SearchPlayerHolder.api()
-                if (api == null) {
-                    NzToasts.show(SharedLinks.NO_CORE)
-                } else {
-                    NzSearchPlayer(api).play(listOf(row), "radio", "track:${row.id}")
-                }
-            },
+            player = { SearchPlayerHolder.api()?.let { NzSearchPlayer(it) } ?: NoSearchPlayer },
             openPlayer = { NowPlayingState.show() },
             toast = { text -> NzToasts.show(text) },
             describe = { e -> NzErrors.text(e) },
@@ -84,6 +76,7 @@ class MainActivity : ComponentActivity() {
     /** Why a shared video cannot be asked for right now, or `null`. No request. */
     private fun shareBlocked(): String? {
         val core = NzBridge.core ?: return SharedLinks.NO_CORE
+        if (SearchPlayerHolder.api() == null) return SharedLinks.NO_CORE
         if (core.server() == null) return SharedLinks.SIGN_IN
         if (core.me() == null && !core.hasSession()) return SharedLinks.SIGN_IN
         return null

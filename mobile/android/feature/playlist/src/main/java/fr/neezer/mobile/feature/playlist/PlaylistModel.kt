@@ -1326,6 +1326,7 @@ class PlaylistModel(
     private fun playWhole(shuffle: Boolean) {
         val state = _state.value
         val shown = state.rows ?: return
+        val player = player.atTap()
         scope.launch {
             val page = withContext(io) { pageRows(service.rows(state.id) ?: shown) }
             if (page.isEmpty()) return@launch

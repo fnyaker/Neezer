@@ -308,6 +308,7 @@ impl Ctx {
         for (id, _, error) in &ended {
             // An edit: a page read beside it was made before the end.
             let _edit = self.edits.begin(PLAYLIST_STAR, id);
+            self.edits.leave(PLAYLIST_STAR, id, Some(error.is_none()));
             crate::playlist::write_star(&self.data_dir, id, error.is_none());
         }
         ended

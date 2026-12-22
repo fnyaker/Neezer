@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.AppLink
 
@@ -222,6 +223,23 @@ class EntityActionsTest {
         assertNull(EntityActions.currentRequest())
     }
 
+    /**
+     * « Lire » on a show reads its episodes first: the tap is taken before the
+     * read, and a failure after something else was chosen is nobody's.
+     */
+    @Test
+    fun aShowTakesTheTapBeforeItsReadAndItsLateFailureIsSilent() {
+        val gate = CompletableDeferred<Unit>()
+        val port = FakePort(fail = true, gate = gate)
+        val toasts = mutableListOf<String>()
+        val runner = newRunner(port, toasts)
+        runner.run(EntityEntry.Play, show, FakeNav())
+        assertEquals("the ticket is the tap's", 1, port.taps)
+        port.overtaken = true
+        gate.complete(Unit)
+        assertTrue("$toasts", toasts.isEmpty())
+    }
+
     /** The runner as a test builds it: an Unconfined stand-in for `NzWrites.scope`. */
     private fun newRunner(port: EntityActionsPort, toasts: MutableList<String>) = EntityMenuRunner(
         port = port,
@@ -243,7 +261,19 @@ class EntityActionsTest {
             calls += "play $kind:$id"
         }
 
+        /** The core's ticket, taken by another tap meanwhile. */
+        var overtaken = false
+        var taps = 0
+
+        override fun atTap(): EntityActionsPort {
+            taps++
+            return this
+        }
+
+        override fun stillChosen(): Boolean = !overtaken
+
         override suspend fun playShow(id: String): Boolean {
+            gate?.await()
             if (fail) error("hors ligne")
             calls += "show $id"
             return queued > 0

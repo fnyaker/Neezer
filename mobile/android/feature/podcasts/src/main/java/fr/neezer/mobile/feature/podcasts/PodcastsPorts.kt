@@ -1,6 +1,10 @@
 package fr.neezer.mobile.feature.podcasts
 
+import fr.neezer.mobile.bridge.LatePlayer
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzPlayChoice
+import fr.neezer.mobile.bridge.chosenNow
+import fr.neezer.mobile.bridge.send
 import uniffi.nz_ffi.ChaptersData
 import uniffi.nz_ffi.EpisodeData
 import uniffi.nz_ffi.EpisodeMarkerData
@@ -283,7 +287,7 @@ val Int.c: UInt get() = coerceAtLeast(0).toUInt()
  * a JVM test asserts the COMMAND a tap sends with a fake — the queue's own rules
  * (gapless, crossfade away on an episode, the podcast speed) stay the player's.
  */
-interface PodcastsPlayer {
+interface PodcastsPlayer : LatePlayer<PodcastsPlayer> {
     /** The state as of now: what plays, and whether. Cheap (`snapshot()`). */
     fun snapshot(): PlayerSnapshot?
 
@@ -321,7 +325,16 @@ object NoPodcastsPlayer : PodcastsPlayer {
 }
 
 /** The real port: `PlayerCommand`, in the player's own words. */
-class NzPodcastsPlayer(private val player: PlayerApi) : PodcastsPlayer {
+class NzPodcastsPlayer(
+    private val player: PlayerApi,
+    private val choice: NzPlayChoice? = null,
+) : PodcastsPlayer {
+    override fun atTap(): PodcastsPlayer = NzPodcastsPlayer(player, player.chosenNow())
+
+    override fun stillChosen(): Boolean = choice?.stands() ?: true
+
+    override fun tappedAgain(): Boolean = choice?.stands(again = true) ?: true
+
     override fun snapshot(): PlayerSnapshot? = runCatching { player.snapshot() }.getOrNull()
 
     override fun position(): PositionInfo? = runCatching { player.position() }.getOrNull()
@@ -329,7 +342,8 @@ class NzPodcastsPlayer(private val player: PlayerApi) : PodcastsPlayer {
     override fun play(episodes: List<TrackRow>, start: Int, contextId: String) {
         // The whole loaded page becomes the queue: an episode taps into the
         // list it was read from, exactly as `Show.svelte#playFrom` does.
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.PlayQueue(
                 tracks = episodes.map(::ref),
                 start = start.coerceAtLeast(0).c,
@@ -340,11 +354,11 @@ class NzPodcastsPlayer(private val player: PlayerApi) : PodcastsPlayer {
     }
 
     override fun toggle() {
-        player.command(PlayerCommand.Toggle, 0uL)
+        player.send(choice, PlayerCommand.Toggle, 0uL)
     }
 
     override fun seek(seconds: Double) {
-        player.command(PlayerCommand.Seek(s = seconds.coerceAtLeast(0.0)), 0uL)
+        player.send(choice, PlayerCommand.Seek(s = seconds.coerceAtLeast(0.0)), 0uL)
     }
 
     override fun markEpisode(episodeId: String, finished: Boolean, durationS: Double) {

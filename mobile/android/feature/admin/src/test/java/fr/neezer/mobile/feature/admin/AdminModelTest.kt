@@ -302,6 +302,14 @@ class AdminModelTest {
         assertTrue("it asks", model.state.confirmCloseIssued)
         assertEquals("the link stays", url, model.state.issuedUrl)
 
+        // The system's back is the same door: the question goes first, then it asks again.
+        model.backFromSheet()
+        assertFalse(model.state.confirmCloseIssued)
+        assertEquals(url, model.state.issuedUrl)
+        model.backFromSheet()
+        assertTrue("back asks too", model.state.confirmCloseIssued)
+        assertEquals(url, model.state.issuedUrl)
+
         model.cancelCloseIssued()
         assertFalse(model.state.confirmCloseIssued)
         assertEquals(url, model.state.issuedUrl)

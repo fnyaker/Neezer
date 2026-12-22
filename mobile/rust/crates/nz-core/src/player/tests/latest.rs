@@ -620,3 +620,70 @@ fn an_answer_that_never_comes_does_not_hold_the_handover() {
     gate.open();
     player.shutdown();
 }
+
+/// A start whose titles the SCREEN asks (a mood, a station, a shared video): its
+/// answer is one of these, presented with the choice taken at the tap.
+/// Old code: a plain `PlayQueue`, which replaced the title tapped since.
+#[test]
+fn a_screens_late_answer_never_replaces_a_later_choice() {
+    let dir = TempDir::new("latest-ticket");
+    let bench = station_bench(&dir);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+
+    let first = player.choose();
+    let second = player.choose();
+    assert!(!player.choice_stands(first, true) && player.choice_stands(second, false));
+    assert_eq!(player.command_chosen(play(&["r1"]), 1, first), None);
+    let standing = player
+        .command_chosen(play(&["a", "c"]), 2, second)
+        .expect("the last tap plays");
+    pump_while(&mut sink, "« a » heard", || sounds(&player, "a"));
+    // What goes with it still follows it (« Lire à 12:05 »'s seek).
+    assert!(player.choice_stands(standing, false));
+
+    let late = player.choose();
+    let follows = player.current_choice();
+    player.command(play(&["b", "c"]), 3);
+    pump_while(&mut sink, "« b » heard", || sounds(&player, "b"));
+    assert_eq!(player.command_chosen(play(&["r1", "r2"]), 4, late), None);
+    assert_eq!(player.command_chosen(Command::Next, 5, follows), None);
+    let _ = pump(&mut sink, 0.5);
+    assert_eq!(keys(&player), ["b", "c"]);
+    assert_eq!(player.engine.current_id().as_deref(), Some("b"));
+    player.shutdown();
+}
+
+/// Paused while the screen's answer is awaited: the queue comes, silent, and
+/// « Lecture » plays it; the button tapped again lifts the pause instead.
+#[test]
+fn a_pause_while_a_screen_asks_is_not_followed_by_music() {
+    for again in [false, true] {
+        let dir = TempDir::new("latest-ticket-pause");
+        let bench = station_bench(&dir);
+        let player = player_for(&dir, bench.base());
+        let (_, mut sink) = player.take_sink().expect("the sink");
+        player.command(play(&["b", "c"]), 1);
+        pump_while(&mut sink, "« b » heard", || sounds(&player, "b"));
+        let choice = player.choose();
+        player.command(Command::Pause, 2);
+        let _ = pump(&mut sink, 0.5);
+        if again {
+            assert!(player.choice_stands(choice, true));
+        }
+        assert!(
+            player
+                .command_chosen(play(&["a", "c"]), 3, choice)
+                .is_some()
+        );
+        if !again {
+            let heard = power_db(&pump(&mut sink, 1.5));
+            assert!(heard < -80.0, "music after the pause, {heard:.1} dB");
+            assert!(!player.lock().state.playing());
+            assert_eq!(keys(&player), ["a", "c"]);
+            player.command(Command::Play, 4);
+        }
+        pump_while(&mut sink, "« a » heard", || sounds(&player, "a"));
+        player.shutdown();
+    }
+}

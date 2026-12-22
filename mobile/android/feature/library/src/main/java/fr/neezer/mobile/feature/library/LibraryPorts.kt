@@ -1,6 +1,10 @@
 package fr.neezer.mobile.feature.library
 
+import fr.neezer.mobile.bridge.LatePlayer
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzPlayChoice
+import fr.neezer.mobile.bridge.chosenNow
+import fr.neezer.mobile.bridge.send
 import uniffi.nz_ffi.FavoriteIdsData
 import uniffi.nz_ffi.FolderDeleted
 import uniffi.nz_ffi.HistoryPageData
@@ -339,7 +343,7 @@ class NzHistoryService(private val screens: Screens) : HistoryService {
  * JVM test asserts the COMMAND a tap sends with a fake. The queue rules (the
  * context, the refill, the shuffle) are the player's and are not repeated here.
  */
-interface LibraryPlayer {
+interface LibraryPlayer : LatePlayer<LibraryPlayer> {
     /** Replaces the queue with [tracks] and starts at [start]. */
     fun play(tracks: List<TrackRow>, start: Int, contextKind: String, contextId: String)
 
@@ -362,9 +366,19 @@ object NoLibraryPlayer : LibraryPlayer {
 }
 
 /** The real port: `PlayerCommand`, in the player's own words. */
-class NzLibraryPlayer(private val player: PlayerApi) : LibraryPlayer {
+class NzLibraryPlayer(
+    private val player: PlayerApi,
+    private val choice: NzPlayChoice? = null,
+) : LibraryPlayer {
+    override fun atTap(): LibraryPlayer = NzLibraryPlayer(player, player.chosenNow())
+
+    override fun stillChosen(): Boolean = choice?.stands() ?: true
+
+    override fun tappedAgain(): Boolean = choice?.stands(again = true) ?: true
+
     override fun play(tracks: List<TrackRow>, start: Int, contextKind: String, contextId: String) {
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.PlayQueue(
                 tracks = tracks.map(::ref),
                 start = start.coerceAtLeast(0).toUInt(),
@@ -379,7 +393,8 @@ class NzLibraryPlayer(private val player: PlayerApi) : LibraryPlayer {
         // `stores.js#shufflePlay`, the player's own: the WHOLE list shuffled,
         // from its first row. « Play in order, then shuffle on » kept the list's
         // first title first, every time.
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.ShufflePlay(
                 tracks = tracks.map(::ref),
                 context = PlayContext(kind = contextKind, id = contextId),
@@ -389,7 +404,7 @@ class NzLibraryPlayer(private val player: PlayerApi) : LibraryPlayer {
     }
 
     override fun playNext(row: TrackRow) {
-        player.command(PlayerCommand.PlayNext(tracks = listOf(ref(row))), 0uL)
+        player.send(choice, PlayerCommand.PlayNext(tracks = listOf(ref(row))), 0uL)
     }
 
     /** A screen row, as the queue's own reference (what a playlist row hands it). */

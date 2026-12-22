@@ -764,6 +764,13 @@ class AdminModel(
         if (state.issuedDelivered) dismissIssued() else state = state.copy(confirmCloseIssued = true)
     }
 
+    /** The system's back: the question first, then the link asks its own, then the pane. */
+    fun backFromSheet() = when {
+        state.confirmCloseIssued -> cancelCloseIssued()
+        state.issuedUrl != null -> requestCloseIssued()
+        else -> closeSheet()
+    }
+
     /** « Annuler » under « Fermer sans copier le lien ? »: back to the link. */
     fun cancelCloseIssued() {
         state = state.copy(confirmCloseIssued = false)

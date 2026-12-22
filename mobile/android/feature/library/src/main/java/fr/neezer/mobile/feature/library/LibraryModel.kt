@@ -341,6 +341,25 @@ class LibraryModel(
                 return parts.joinToString(" · ")
             }
 
+        /** What a back closes on this leaf before it leaves the page. */
+        val opened: Opened?
+            get() = when {
+                leaf == LibraryLeaf.Playlists && organizing -> Opened.Organizer
+                leaf == LibraryLeaf.Unavailable && deadProgress == null && deadConfirming -> Opened.Confirming
+                leaf == LibraryLeaf.Unavailable && deadProgress == null && deadSelected.isNotEmpty() -> Opened.Selection
+                filterOnScreen.isNotEmpty() -> Opened.Filter
+                else -> null
+            }
+
+        private val filterOnScreen: String
+            get() = when (leaf) {
+                LibraryLeaf.Favorites -> favoriteFilter
+                LibraryLeaf.Artists -> artistQuery
+                LibraryLeaf.Albums -> albumQuery
+                LibraryLeaf.Playlists -> playlistQuery
+                else -> toolsOf(leaf).filter
+            }
+
         /** The albums the grid draws: the query applied (title or artist, folded). */
         val shownAlbums: List<LibraryAlbum>
             get() {
@@ -660,6 +679,7 @@ class LibraryModel(
      */
     fun shuffleLeaf(leaf: LibraryLeaf = _state.value.leaf) {
         val (rows, context) = rowsOf(leaf) ?: return
+        val player = player.atTap()
         scope.launch {
             val all = withContext(io) { rows.sourceRows() }
             if (all.isNotEmpty()) player.playShuffled(all, context, context)
@@ -672,6 +692,7 @@ class LibraryModel(
     /** A tap on a row: that leaf's list, from there (`TrackList`'s own rule). */
     fun playFrom(row: TrackRow, leaf: LibraryLeaf = _state.value.leaf) {
         val (rows, context) = rowsOf(leaf) ?: return
+        val player = player.atTap()
         scope.launch {
             val all = withContext(io) { rows.allRows() }
             if (all.isEmpty()) return@launch
@@ -686,6 +707,7 @@ class LibraryModel(
      */
     fun playAll(leaf: LibraryLeaf = _state.value.leaf) {
         val (rows, context) = rowsOf(leaf) ?: return
+        val player = player.atTap()
         scope.launch {
             val all = withContext(io) { rows.sourceRows() }
             if (all.isNotEmpty()) player.play(all, 0, context, context)
@@ -1262,6 +1284,24 @@ class LibraryModel(
         }
     }
 
+    /** The system's back, on what [State.opened] says is open. */
+    fun closeOpened() {
+        val state = _state.value
+        when (state.opened) {
+            Opened.Organizer -> closeOrganizer()
+            Opened.Confirming -> cancelDeadDelete()
+            Opened.Selection -> _state.update { it.copy(deadSelected = emptySet()) }
+            Opened.Filter -> when (state.leaf) {
+                LibraryLeaf.Favorites -> filterFavorites("")
+                LibraryLeaf.Artists -> filterArtists("")
+                LibraryLeaf.Albums -> filterAlbums("")
+                LibraryLeaf.Playlists -> filterPlaylists("")
+                else -> filterLeaf(state.leaf, "")
+            }
+            null -> Unit
+        }
+    }
+
     fun cancelDeadDelete() = _state.update { it.copy(deadConfirming = false) }
 
     /**
@@ -1701,6 +1741,9 @@ internal fun LibraryRows.allRows(): List<TrackRow> {
     }
     return rows
 }
+
+/** What is open over a leaf of the library, topmost first. */
+enum class Opened { Organizer, Confirming, Selection, Filter }
 
 /** « Sans dossier »'s destination row in « Déplacer vers » (`FolderOptionView`). */
 internal fun rootFolderOption(state: LibraryModel.State): FolderOptionView =

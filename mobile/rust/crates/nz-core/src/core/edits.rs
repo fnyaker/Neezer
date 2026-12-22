@@ -17,6 +17,8 @@ struct Entry {
     running: u32,
     /// Actions that ended.
     ended: u64,
+    /// The flag the last action left, where the body has one ([`Edits::leave`]).
+    left: Option<bool>,
 }
 
 /// The actions of the person on each kept body, by its key.
@@ -95,6 +97,26 @@ impl Edits {
         })
     }
 
+    /// The flag of this body as its running action leaves it, for a read that
+    /// lands with no kept copy to look at. `None`: the action does not know.
+    pub fn leave(&self, kind: &str, id: &str, flag: Option<bool>) {
+        self.lock().entry(Edits::key(kind, id)).or_default().left = flag;
+    }
+
+    /// The flag to draw over an answer that is older than an action; `None`:
+    /// the answer's own.
+    pub fn left_since(&self, mark: &Mark) -> Option<bool> {
+        if self.settled(mark) {
+            return None;
+        }
+        self.lock().get(&mark.key)?.left
+    }
+
+    /// Somebody else signs in: what the last person tapped is not theirs.
+    pub fn forget_left(&self) {
+        self.lock().values_mut().for_each(|entry| entry.left = None);
+    }
+
     /// Whether nothing touched the body since `mark`: the answer is the truth.
     pub fn settled(&self, mark: &Mark) -> bool {
         let entry = self.lock().get(&mark.key).copied().unwrap_or_default();
@@ -135,5 +157,19 @@ mod tests {
         drop(edits.begin("show", "2"));
         assert!(edits.settled_among(&marks, "1"));
         assert!(!edits.settled_among(&marks, "2"), "new since the marks");
+    }
+
+    #[test]
+    fn a_flag_left_by_an_action_is_drawn_over_an_older_answer_only() {
+        let edits = Edits::default();
+        let before = edits.mark("star", "1");
+        let edit = edits.begin("star", "1");
+        edits.leave("star", "1", Some(true));
+        assert_eq!(edits.left_since(&before), Some(true));
+        drop(edit);
+        assert_eq!(edits.left_since(&before), Some(true));
+        assert_eq!(edits.left_since(&edits.mark("star", "1")), None, "newer");
+        edits.forget_left();
+        assert_eq!(edits.left_since(&before), None, "another person");
     }
 }

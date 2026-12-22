@@ -1,6 +1,10 @@
 package fr.neezer.mobile.feature.search
 
+import fr.neezer.mobile.bridge.LatePlayer
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzPlayChoice
+import fr.neezer.mobile.bridge.chosenNow
+import fr.neezer.mobile.bridge.send
 import fr.neezer.mobile.designsystem.NzRowSource
 import fr.neezer.mobile.designsystem.asRowSource
 import uniffi.nz_ffi.ImportOffer
@@ -229,7 +233,7 @@ fun SearchResults.toAnswer(): SearchAnswer = SearchAnswer(
  * to this seam, so a JVM test asserts the COMMAND a press sends with a fake, and
  * the real one is one thin file. The queue rules are the player's.
  */
-interface SearchPlayer {
+interface SearchPlayer : LatePlayer<SearchPlayer> {
     /**
      * Replaces the queue with [tracks] and starts at the first one, under a
      * context the player keeps: `kind` and `id` are what its own refill reads
@@ -264,10 +268,20 @@ object NoSearchPlayer : SearchPlayer {
 }
 
 /** The real port: `PlayerCommand.PlayQueue`, on the player's own worker. */
-class NzSearchPlayer(private val player: PlayerApi) : SearchPlayer {
+class NzSearchPlayer(
+    private val player: PlayerApi,
+    private val choice: NzPlayChoice? = null,
+) : SearchPlayer {
+    override fun atTap(): SearchPlayer = NzSearchPlayer(player, player.chosenNow())
+
+    override fun stillChosen(): Boolean = choice?.stands() ?: true
+
+    override fun tappedAgain(): Boolean = choice?.stands(again = true) ?: true
+
     override fun play(tracks: List<TrackRow>, contextKind: String, contextId: String) {
         if (tracks.isEmpty()) return
-        player.command(
+        player.send(
+            choice,
             PlayerCommand.PlayQueue(
                 tracks = tracks.map(::ref),
                 start = 0u,
@@ -278,7 +292,7 @@ class NzSearchPlayer(private val player: PlayerApi) : SearchPlayer {
     }
 
     override fun playEntity(kind: String, id: String) {
-        player.command(PlayerCommand.PlayEntity(kind = kind, id = id, shuffle = false), 0uL)
+        player.send(choice, PlayerCommand.PlayEntity(kind = kind, id = id, shuffle = false), 0uL)
     }
 
     override fun playEpisodeAt(hit: TranscriptHit, seconds: Double) {
@@ -300,7 +314,8 @@ class NzSearchPlayer(private val player: PlayerApi) : SearchPlayer {
                 episode = true,
                 liked = false,
             )
-            player.command(
+            player.send(
+                choice,
                 PlayerCommand.PlayQueue(
                     tracks = listOf(episode),
                     start = 0u,
@@ -309,7 +324,7 @@ class NzSearchPlayer(private val player: PlayerApi) : SearchPlayer {
                 System.nanoTime().toULong(),
             )
         }
-        player.command(PlayerCommand.Seek(s = at), 0uL)
+        player.send(choice, PlayerCommand.Seek(s = at), 0uL)
     }
 
     /** A screen row, as the queue's own reference (what a playlist row hands it). */
