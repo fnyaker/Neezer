@@ -165,7 +165,7 @@ export const actions = [
     },
     async run({ page }) {
       await page.getByRole("button", { name: "Télécharger la playlist" }).click();
-      await page.getByText(/téléchargé\(s\)$/).waitFor({ timeout: 60000 });
+      await page.getByText(/ téléchargés?$/).waitFor({ timeout: 60000 });
     },
   },
   {
@@ -184,7 +184,7 @@ export const actions = [
     },
     async run({ page }) {
       await page.getByRole("button", { name: "Télécharger l'album" }).click();
-      await page.getByText(/téléchargé\(s\)$/).waitFor({ timeout: 60000 });
+      await page.getByText(/ téléchargés?$/).waitFor({ timeout: 60000 });
     },
   },
   {
@@ -207,7 +207,7 @@ export const actions = [
         .getByRole("button", { name: /^Playlist 1 / })
         .click({ button: "right" });
       await page.getByRole("menuitem", { name: "Télécharger", exact: true }).click();
-      await page.getByText(/téléchargé\(s\)$/).waitFor({ timeout: 60000 });
+      await page.getByText(/ téléchargés?$/).waitFor({ timeout: 60000 });
     },
   },
   {
