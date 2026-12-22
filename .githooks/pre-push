@@ -1,0 +1,6 @@
+#!/bin/sh
+# Installed by `tools/prepush.sh --install`. Refuses a push whose mobile/ or
+# desktop/ was never checked on this machine.
+while read -r _ sha _ _; do
+    case "$sha" in *[!0]*) "$(git rev-parse --show-toplevel)/tools/prepush.sh" --check "$sha" || exit 1 ;; esac
+done

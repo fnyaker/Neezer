@@ -23,6 +23,7 @@ touches** (step 2 below). Do not paste area detail back in here.
 4. **Write the change against the rules below**, the seven of *Non-negotiable rules* first.
 5. **Test it the way it will be used** (see *Before pushing*). Measure, and write the numbers in
    the PR and next to the assertions.
+   Then `tools/prepush.sh`: it formats, redraws the reference images and checks, so CI never restarts for that.
 6. **Push, open the PR, drive CI to fully green, merge without asking.** Then the next lot of the
    same plan starts at once — never ask before chaining lots.
 7. **Write down what you learned** in the matching `docs/agents/` file (a rule, why, the measured

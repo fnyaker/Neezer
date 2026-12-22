@@ -4,7 +4,7 @@
 //
 //   npm run build && node test/swipe/run.mjs
 //   DIST=/tmp/opencode/old-dist node test/swipe/run.mjs    # the code before the lot
-//   PLAYWRIGHT=/path/to/playwright-core CHROMIUM=/usr/bin/chromium node test/swipe/run.mjs
+//   CHROMIUM=/usr/bin/chromium node test/swipe/run.mjs
 //
 // What it holds (plan /docs plan-mobile-ui-finish.md, lot W1 + §3's table):
 //   1. the phone player's dismissal follows the finger 1:1 (±2 px over the
@@ -22,25 +22,7 @@
 // The numbers are printed as `name = value` next to each check, so the PR body
 // can quote them. Assertions are counts and geometry, never wall-clock
 // durations; the touch timings below only have to produce a given velocity.
-import { startServer, login, checker, silence } from "../harness.mjs";
-
-async function loadPlaywright() {
-  const specs = [
-    process.env.PLAYWRIGHT,
-    "playwright",
-    "playwright-core",
-    "/tmp/opencode/pw/node_modules/playwright-core/index.mjs",
-  ].filter(Boolean);
-  let last;
-  for (const spec of specs) {
-    try {
-      return await import(spec);
-    } catch (e) {
-      last = e;
-    }
-  }
-  throw last;
-}
+import { loadPlaywright, startServer, login, checker, silence } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 
