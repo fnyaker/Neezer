@@ -227,7 +227,7 @@ await page.evaluate(() => (location.hash = "#/"));
 await shoot(page, "01-accueil", "#/", ".home");
 
 await page.evaluate(() => (location.hash = "#/search"));
-await shoot(page, "02-rechercher", "#/search", 'input[placeholder^="Titres"]');
+await shoot(page, "02-rechercher", "#/search", 'input[aria-label^="Rechercher un titre"]');
 
 await page.evaluate(() => (location.hash = "#/library"));
 await shoot(page, "03-bibliotheque", "#/library", ".row.track");

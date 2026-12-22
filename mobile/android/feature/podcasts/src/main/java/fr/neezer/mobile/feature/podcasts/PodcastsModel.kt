@@ -147,6 +147,7 @@ class PodcastsModel(
      */
     fun setQuery(query: String) {
         searchJob?.cancel()
+        asked = null
         val term = query.trim()
         _state.update {
             it.copy(
@@ -173,10 +174,18 @@ class PodcastsModel(
         searchJob = scope.launch { runSearch(term) }
     }
 
-    /** Enter on a pasted Deezer URL: subscribe it and open the show. */
+    /** The keyboard's magnifier: the debounce skipped, and nothing for a term already asked. */
+    private fun searchNow() {
+        if (asked != _state.value.trimmedQuery) retrySearch()
+    }
+
+    /** The term of the last request sent, answered or on its way. */
+    private var asked: String? = null
+
+    /** Enter on a pasted Deezer URL: subscribe it and open the show. On a name: search it now. */
     fun submitLink() {
         val term = _state.value.trimmedQuery
-        if (!isDeezerUrl(term)) return
+        if (!isDeezerUrl(term)) return searchNow()
         subscribe(term, key = term)
     }
 
@@ -254,6 +263,7 @@ class PodcastsModel(
     }
 
     private suspend fun runSearch(term: String) {
+        asked = term
         _state.update {
             it.copy(searching = true, searchFailure = null, version = it.version + 1)
         }
@@ -273,6 +283,7 @@ class PodcastsModel(
             }
         } catch (error: Throwable) {
             if (_state.value.trimmedQuery != term) return
+            asked = null
             _state.update {
                 it.copy(
                     results = emptyList(),

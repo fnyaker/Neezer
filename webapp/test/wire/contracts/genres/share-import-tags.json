@@ -1,0 +1,68 @@
+{
+  "action": "genres/share-import-tags",
+  "web": "webapp/src/routes/Genres.svelte:853 pickShare, :900 importShare, :887 watchShare",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/genre/share/preview",
+      "q": {},
+      "b": [
+        "embedding",
+        "exported",
+        "format",
+        "genres",
+        "head",
+        "tags",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/genre/share/import",
+      "q": {},
+      "b": [
+        "file",
+        "head",
+        "tags"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/status",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/share/import",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/status",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

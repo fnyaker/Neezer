@@ -47,6 +47,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzKeyboardActions
+import fr.neezer.mobile.designsystem.nzSearchActions
 import uniffi.nz_ffi.PlaylistMember
 import uniffi.nz_ffi.PlaylistRole
 
@@ -369,6 +370,8 @@ internal fun PlaylistField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     /** The keyboard's « Terminé »: the sheet's own button (Enter on the web). */
     onDone: (() -> Unit)? = null,
+    /** The keyboard's magnifier, on a field that asks the server. */
+    onSearch: (() -> Unit)? = null,
 ) {
     OutlinedTextField(
         value = value,
@@ -376,7 +379,7 @@ internal fun PlaylistField(
         placeholder = { Text(placeholder, style = Sillon.type.bodySmall) },
         singleLine = singleLine,
         keyboardOptions = keyboardOptions,
-        keyboardActions = nzKeyboardActions(onDone),
+        keyboardActions = if (onSearch != null) nzSearchActions(onSearch) else nzKeyboardActions(onDone),
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(NzRadius.chip),
     )
@@ -910,6 +913,7 @@ fun AddTracksSheet(
     onAdd: (uniffi.nz_ffi.TrackRow) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onSearch: () -> Unit = {},
 ) {
     val add = state.add ?: return
     val colors = Sillon.colors
@@ -925,6 +929,7 @@ fun AddTracksSheet(
             placeholder = "Rechercher dans la bibliothèque…",
             singleLine = true,
             keyboardOptions = NzSearchKeyboard,
+            onSearch = onSearch,
         )
         when {
             add.failure != null -> Text(

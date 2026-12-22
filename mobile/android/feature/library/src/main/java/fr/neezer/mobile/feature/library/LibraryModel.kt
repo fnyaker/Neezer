@@ -6,9 +6,12 @@ import fr.neezer.mobile.bridge.NzWrites
 
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
-import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.feature.trackactions.JobEnd
+import fr.neezer.mobile.feature.trackactions.followJobToEnd
+import fr.neezer.mobile.feature.trackactions.sentence
+import fr.neezer.mobile.feature.trackactions.touched
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -1394,40 +1397,19 @@ class LibraryModel(
     }
 
     /**
-     * `lib/replace.js#watchJob`: [REPLACE_POLLS] reads at most, then its end said. A
-     * job the server no longer knows (`404`: it restarted), or a session that ended,
-     * is asked nothing more (`followJobToEnd`), and the person is told, as the
-     * track menu's own watch does.
+     * `lib/replace.js#watchJob`: the track menu's own watch ([followJobToEnd]), then
+     * the end said, or why it could not be read.
      */
     private suspend fun watchReplacement(job: String) {
-        repeat(REPLACE_POLLS) { attempt ->
-            if (attempt > 0) pollBeat(replacePollMs)
-            val report = try {
-                withContext(io) { service.replaceStatus(job) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val lost = e is NzException.Session ||
-                    (e is NzException.Server && e.status.toInt() in setOf(401, 403, 404))
-                if (!lost) return@repeat
-                toast("Le résultat n'a pas pu être lu : ${causeText(e)}")
-                return
-            }
-            if (report.running) return@repeat
-            if (report.ok) {
-                val bits = buildList {
-                    if (report.playlists > 0u) {
-                        add("${report.playlists} playlist${if (report.playlists > 1u) "s" else ""}")
-                    }
-                    if (report.favorites > 0u) add("favoris")
-                }
-                if (bits.isNotEmpty()) toast("Mis à jour dans " + bits.joinToString(" et "))
+        when (val end = followJobToEnd(replacePollMs) { withContext(io) { service.replaceStatus(job) } }) {
+            is JobEnd.Unread -> toast(end.sentence(causeText))
+            is JobEnd.Ended -> if (end.report.ok) {
+                end.report.touched()?.let { toast(it) }
                 // Only NOW is the server in its new state: the list is read again.
                 loadUnavailable(force = true)
             } else {
                 toast("Le remplacement a échoué côté serveur")
             }
-            return
         }
     }
 
@@ -1580,8 +1562,6 @@ class LibraryModel(
         /** `api.bestReplacements(id, n = 2)`: the `?best=` the web sends. */
         const val SUGGESTIONS_BEST = 2
 
-        /** `watchJob`'s `pollJob(job, null, { max: 40 })`. */
-        const val REPLACE_POLLS = 40
         const val CONTEXT_DISLIKES = "dislikes"
     }
 }

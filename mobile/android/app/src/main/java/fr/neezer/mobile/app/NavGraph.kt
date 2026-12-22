@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -348,14 +349,20 @@ fun NzApp(graph: AppGraph) {
                     }
                 },
                 content = {
-                    TabLayer(
-                        shown = selectedIndexOf(destination) in Tab.entries.indices,
-                        nav = graph,
-                        pager = pager,
-                        searchQuery = searchQuery,
-                        libraryTab = libraryTab,
-                    )
-                    NavGraph(graph, nav, startRoute)
+                    // The phone's notice hangs at the foot of the page, which
+                    // ends that much lower (NoticeRoom).
+                    val room = remember { NoticeRoom() }
+                    val page = if (wide) Modifier else Modifier.noticeRoom(room, destination?.id to pager.currentPage)
+                    Box(Modifier.fillMaxSize().then(page)) {
+                        TabLayer(
+                            shown = selectedIndexOf(destination) in Tab.entries.indices,
+                            nav = graph,
+                            pager = pager,
+                            searchQuery = searchQuery,
+                            libraryTab = libraryTab,
+                        )
+                        NavGraph(graph, nav, startRoute)
+                    }
                     // While the full-screen player is open, the menu and the toasts
                     // are drawn ABOVE it (the overlay below): composed here they sat
                     // UNDER the player, and its « ⋯ », its « + », « Radio lancée » and
@@ -370,9 +377,19 @@ fun NzApp(graph: AppGraph) {
                     // pourquoi) : la session expirée est la première à en dépendre
                     // vraiment.
                     if (!NowPlayingState.open) {
-                        NzToastHost(modifier = Modifier.fillMaxSize(), bottomPadding = NzSpacing.m)
+                        // Above the notice, as the web's toasts.
+                        val above = with(LocalDensity.current) { (if (wide) 0 else room.height).toDp() }
+                        NzToastHost(modifier = Modifier.fillMaxSize(), bottomPadding = NzSpacing.m + above)
                     }
-                    UpdateNoticeHost(onOpen = { graph.go(uniffi.nz_ffi.AppLink.Settings("help")) })
+                    Box(
+                        Modifier.fillMaxSize(),
+                        contentAlignment = if (wide) Alignment.TopStart else Alignment.BottomCenter,
+                    ) {
+                        UpdateNoticeHost(
+                            onOpen = { graph.go(uniffi.nz_ffi.AppLink.Settings("help")) },
+                            room = if (wide) null else room,
+                        )
+                    }
                 },
                 overlay = {
                     NowPlayingHost(nav = graph)

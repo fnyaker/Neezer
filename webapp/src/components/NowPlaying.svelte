@@ -17,6 +17,7 @@
   import Lyrics from "./Lyrics.svelte";
   import Icon from "./Icon.svelte";
   import ArtistLine from "./ArtistLine.svelte";
+  import QueueHead from "./QueueHead.svelte";
   import QueueList from "./QueueList.svelte";
 
   // The shell keeps the third grid column (`.layout.np-open`) until this fires:
@@ -26,6 +27,7 @@
   let tab = "queue"; // queue | lyrics
 
   $: fav = $current && $favorites.has(trackKey($current));
+  let queueList;
   $: queue = $player.queue;
   $: idx = $player.index;
 
@@ -61,10 +63,13 @@
       <button class:active={tab === "lyrics"} aria-pressed={tab === "lyrics"} on:click={() => (tab = "lyrics")}>Paroles</button>
     </div>
 
+    {#if tab === "queue"}
+      <QueueHead items={queue} {idx} list={queueList} />
+    {/if}
     <div class="body">
       {#if tab === "queue"}
         <div class="queue">
-          <QueueList items={queue} {idx} showDuration />
+          <QueueList items={queue} {idx} bind:this={queueList} showDuration />
         </div>
       {:else}
         <Lyrics />
@@ -77,6 +82,7 @@
 
 <style>
   .np {
+    --qh-x: 14px;
     background: var(--s1);
     border-left: 1px solid var(--ln);
     color: var(--tx);

@@ -170,6 +170,10 @@ class PodcastsModelTest {
         model.submitLink()
         runCurrent()
         assertEquals("a name is searched, not subscribed", 0, service.count("subscribe"))
+        assertEquals("and at once", 1, service.count("search:histoires"))
+        model.submitLink()
+        advanceTimeBy(5_000)
+        assertEquals("never twice", 1, service.count("search:histoires"))
 
         model.setQuery("https://www.deezer.com/show/9400001")
         model.submitLink()

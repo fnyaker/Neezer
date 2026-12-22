@@ -62,6 +62,7 @@
   import { flowLive } from "../lib/flow.js";
   import ArtistLine from "./ArtistLine.svelte";
   import QualityMenu from "./QualityMenu.svelte";
+  import QueueHead from "./QueueHead.svelte";
   import QueueList from "./QueueList.svelte";
   import SleepButton from "./SleepButton.svelte";
   import SpeedButton from "./SpeedButton.svelte";
@@ -1388,6 +1389,7 @@
         <span>File d'attente</span>
         <button class="ic" on:click={() => (showQueue = false)} aria-label="Fermer la file d'attente"><Icon name="chevronDown" size={22} /></button>
       </div>
+      <QueueHead items={q} {idx} list={queueVL} />
       <div class="queue">
         <QueueList items={q} {idx} bind:this={queueVL} onPick={() => (showQueue = false)} />
         <FlowUpNext />
@@ -2022,6 +2024,7 @@
     backdrop-filter: var(--glass-filter-3);
     display: flex;
     flex-direction: column;
+    --qh-x: 10px;
   }
   .sheet-h {
     display: flex;
@@ -2044,7 +2047,6 @@
        (QueueList says this itself: --ql-hover is the row under the pointer). */
     --ql-hover: var(--glass-hover);
     --ql-ghost: var(--glass-bg-2);
-    --ql-bg: transparent;
     color: var(--tx);
   }
   .lyrics-sheet {

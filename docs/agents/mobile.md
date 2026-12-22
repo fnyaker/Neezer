@@ -941,7 +941,7 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
 
 - **A server job is first read one beat (1 s) AFTER its write** (`lib/jobpoll.js`
   `followJobToEnd`: `later(every)`), then failed reads back off `min(15 s, 1 s·2^n)`,
-  6 misses or 40 reads end it, 401/403/404 at once (`TrackActionsModel.watchJob`).
+  6 misses or 40 reads end it, 401/403/404 at once (`ServerJobs.kt#followJobToEnd`, one loop for the track menu and the library).
   An immediate read put `/replace/status` before the first `/me/playlists` and the
   two refreshes merged: 5 requests instead of the web's 6.
 - **A wire contract records body KEYS, not values.** A value that matters (replace's
@@ -3917,6 +3917,8 @@ so the phone shows the SPA's list for the same answer and the tests are the SPA'
 - **A source chip that appears and then vanishes is a flicker.** The fallback's availability is read
   from the SESSION when the screen opens (`search_is_admin`, `youtube_available`), not from the
   first answer — the chip was painted optimistically before the search and gone after it.
+- **A field that ASKS a server takes `nzSearchActions`** (the debounce skipped, one request per term,
+  the keyboard closed); `nzKeyboardActions()` is for a filter of what is already on screen.
 - **The soft keyboard covers half the results.** Enter searches AND hides it (the SPA blurs the
   box); the first live capture is what showed it.
 

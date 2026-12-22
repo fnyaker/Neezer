@@ -79,6 +79,7 @@
   import { flowLive } from "../lib/flow.js";
   import ArtistLine from "./ArtistLine.svelte";
   import QualityMenu from "./QualityMenu.svelte";
+  import QueueHead from "./QueueHead.svelte";
   import QueueList from "./QueueList.svelte";
   import NowPlayingMore from "./NowPlayingMore.svelte";
   import SleepButton from "./SleepButton.svelte";
@@ -518,6 +519,9 @@
         </div>
       {:else}
         <header class="col-h"><span class="label-mono">File d'attente</span></header>
+      {/if}
+      {#if tab === "queue"}
+        <QueueHead items={q} {idx} list={queueVL} />
       {/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="side-body" id="np-side-body" tabindex={podcast ? "0" : undefined}>
@@ -1118,6 +1122,7 @@
      blurred sleeve, no filter of its own — with the liquid finish: the light on
      its top edge, its dark rim below, and one shadow with thickness. */
   .side {
+    --qh-x: 12px;
     width: clamp(300px, 34vw, 360px);
     flex: none;
     display: flex;

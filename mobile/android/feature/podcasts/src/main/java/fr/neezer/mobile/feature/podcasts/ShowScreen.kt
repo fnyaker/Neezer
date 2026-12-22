@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.bridge.pollBeat
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
+import fr.neezer.mobile.designsystem.nzSearchActions
 import fr.neezer.mobile.feature.playlist.ExportTarget
 import fr.neezer.mobile.feature.playlist.rememberStandaloneExport
 import fr.neezer.mobile.feature.trackactions.TrackActions
@@ -69,7 +71,6 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
-import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberListWindow
 import fr.neezer.mobile.designsystem.rememberPaneEnter
@@ -914,7 +915,7 @@ private fun ChoiceRow(
 
 /** The search field and its states (`runShowSearch`). */
 @Composable
-private fun TranscriptSearchField(
+internal fun TranscriptSearchField(
     state: ShowModel.State,
     actions: ShowActions,
     modifier: Modifier = Modifier,
@@ -929,7 +930,7 @@ private fun TranscriptSearchField(
             textStyle = Sillon.type.body.copy(color = colors.tx),
             cursorBrush = SolidColor(colors.acText),
             keyboardOptions = NzSearchKeyboard,
-            keyboardActions = nzKeyboardActions(),
+            keyboardActions = nzSearchActions(actions.retrySearch),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(NzMinTouchTarget)

@@ -1112,12 +1112,24 @@ class PlaylistModel(
     fun onAddTerm(text: String) {
         val add = _state.value.add ?: return
         _state.update { it.copy(add = add.copy(term = text)) }
+        addAsked = null
         addJob?.cancel()
         addJob = scope.launch {
             delay(ADD_DEBOUNCE_MS)
             searchTracks(text)
         }
     }
+
+    /** The keyboard's magnifier: the term typed is asked now, without the box's beat. */
+    fun submitAddTerm() {
+        val term = _state.value.add?.term ?: return
+        if (addAsked == term.trim()) return
+        addJob?.cancel()
+        searchTracks(term)
+    }
+
+    /** The term of the box's last request, answered or on its way: not asked twice. */
+    private var addAsked: String? = null
 
     private fun searchTracks(term: String) {
         val add = _state.value.add ?: return
@@ -1126,6 +1138,7 @@ class PlaylistModel(
             return
         }
         if (term.trim().length < 2) return
+        addAsked = term.trim()
         addJob?.cancel()
         addJob = scope.launch {
             _state.update { current ->
@@ -1142,6 +1155,7 @@ class PlaylistModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                addAsked = null
                 _state.update { current ->
                     val sheet = current.add ?: return@update current
                     current.copy(add = sheet.copy(loading = false, failure = NzErrors.text(e)))

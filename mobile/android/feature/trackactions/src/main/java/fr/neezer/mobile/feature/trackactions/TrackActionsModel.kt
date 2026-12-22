@@ -4,7 +4,6 @@ import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzLikes
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.bridge.NzWrites
-import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1102,14 +1101,7 @@ class TrackActionsModel(
      * cause. Rule 2: a long job says where it is; nothing here is a bare count.
      * It runs on [writes]: the sheet is closed by then, and [close] leaves it be.
      *
-     * The reads are `replace.js#watchJob` → `followJobToEnd` (`lib/jobpoll.js`),
-     * request for request: the first one beat AFTER the write (`later(every)`:
-     * the job has had a second to run), one per beat while it runs, at most
-     * [WATCH_POLLS] answers; a failed read waits `beat × 2^failures` (15 s at
-     * most) and [WATCH_MISSES] failures in a row end the watch, as does a
-     * `401`/`403`/`404` at once (the server forgot the job, or the session). The
-     * old watch read at once, then on a flat beat, and gave up after 3 misses.
-     * Where the SPA then goes silent, this says the job goes on (rule 2).
+     * The reads are [followJobToEnd]'s, shared with the library's own replacement.
      */
     private fun watchJob(
         job: String,
@@ -1119,74 +1111,24 @@ class TrackActionsModel(
     ) {
         jobWatch?.cancel()
         jobWatch = writes.launch {
-            var misses = 0
-            var answers = 0
-            var lastCause: Throwable? = null
-            var wait = watchBeatMs
-            while (true) {
-                pollBeat(wait)
-                val report = try {
-                    withContext(io) { status(job) }.also { misses = 0 }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // One dropped poll (a tunnel) is not the end of the watch.
-                    lastCause = e
-                    misses += 1
-                    if (misses >= WATCH_MISSES || lostJob(e)) {
-                        toast(unreadable(e), null, null)
-                        return@launch
-                    }
-                    wait = minOf(WATCH_MAX_WAIT_MS, watchBeatMs * (1L shl misses))
-                    continue
-                }
-                answers += 1
-                if (!report.running) {
+            when (val end = followJobToEnd(watchBeatMs) { withContext(io) { status(job) } }) {
+                is JobEnd.Unread -> toast(end.sentence(causeText), null, null)
+                is JobEnd.Ended -> {
+                    val report = end.report
                     if (report.ok) {
-                        val bits = mutableListOf<String>()
-                        if (report.playlists > 0u) {
-                            val plural = if (report.playlists > 1u) "s" else ""
-                            bits += "${report.playlists} playlist$plural"
-                        }
-                        if (report.favorites > 0u) bits += "favoris"
-                        val said = verdict?.invoke(report)
-                        val touched = if (bits.isNotEmpty()) "Mis à jour dans " + bits.joinToString(" et ") else null
-                        when {
-                            said != null && touched != null -> toast("$said · $touched", null, null)
-                            said != null -> toast(said, null, null)
-                            touched != null -> toast(touched, null, null)
-                        }
+                        val said = listOfNotNull(verdict?.invoke(report), report.touched())
+                        if (said.isNotEmpty()) toast(said.joinToString(" · "), null, null)
                     } else {
                         toast(report.error?.takeIf { it.isNotBlank() }?.let { "$failure : $it" } ?: failure, null, null)
                     }
-                    return@launch
                 }
-                if (answers >= WATCH_POLLS) break
-                wait = watchBeatMs
             }
-            // The watch gave up before the job ended: say so, and that it goes on.
-            toast(unreadable(lastCause), null, null)
         }
     }
 
-    /** `followJobToEnd`'s final refusals: the server no longer knows the job, or the session ended. */
-    private fun lostJob(cause: Exception): Boolean =
-        cause is NzException.Session ||
-            (cause is NzException.Server && cause.status.toInt() in setOf(401, 403, 404))
-
-    private fun unreadable(cause: Throwable?): String =
-        "Le résultat n'a pas pu être lu" +
-            (cause?.let { " : ${causeText(it)}" } ?: "")
-
     private companion object {
-        /** `watchJob`'s `max: 40`. */
-        const val WATCH_POLLS = 40
-        /** `pollJob`'s `maxFailures: 6`. */
-        const val WATCH_MISSES = 6
         /** `followJobToEnd`'s `every`: 1 s. */
         const val WATCH_BEAT_MS = 1000L
-        /** `followJobToEnd`'s `maxDelay`: 15 s. */
-        const val WATCH_MAX_WAIT_MS = 15_000L
         /** How often a candidate heard is checked for its end. */
         const val AUDITION_TICK_MS = 500L
     }

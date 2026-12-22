@@ -210,6 +210,10 @@
      under 64 % on tier 1, without re-measuring those two pairs. */
   --glass-bg: color-mix(in srgb, var(--glass-fill) 64%, transparent);
   --glass-bg-2: color-mix(in srgb, var(--glass-fill) 78%, transparent);
+  /* A sheet's pane, over the 60 % veil: the overlays' own, but Papier's — a
+     light pane over a dark veil darkens as it thins, and at 78 % the picker's
+     11 px counts read 3.95:1 on a phone, over the page's black buttons. */
+  --glass-bg-3: var(--glass-bg-2);
   /* The one surface content SCROLLS UNDER: a sticky bar has to hide the rows
      passing behind it, so it is the thickest tint of the set (Spotify's own
      tab bar is rgba(18,18,18,0.92); Apple's HIG asks for the thick material
@@ -291,6 +295,10 @@
   --glass-filter-3: blur(var(--glass-blur-3)) saturate(var(--glass-sat-3));
   --glass-blur: var(--glass-blur-1);
   --glass-sat: var(--glass-sat-1);
+}
+/* After the ladder: a theme block above it has the same weight and loses. */
+[data-theme="papier"] {
+  --glass-bg-3: color-mix(in srgb, var(--glass-fill) 88%, transparent);
 }
 
 /* Narrow desktop windows: trim the sidebar so the main content keeps room
@@ -807,12 +815,12 @@ h2 {
      tier 2  `--glass-bg-2`    78 % + blur(14px) saturate(140 %): floating
              POPOVERS and ALERTS — the contextual menu, the quality list, the
              sleep and speed menus, the transcript menu, a notice.
-     tier 3  `--glass-bg-2`    78 % + blur(22px) saturate(145 %): SHEETS and
+     tier 3  `--glass-bg-3`    78 % + blur(22px) saturate(145 %): SHEETS and
              MODALS, over the veil their own scrim already paints (60 %).
-             The same fill as tier 2 on purpose: the veil already darkens what
-             is behind a sheet, so a third value would be a fourth invention.
+             The same fill as tier 2 on purpose, except on Papier (88 %, see
+             the token): the veil already darkens what is behind a sheet.
      plus    `--glass-bg-strong` 93 %, still no blur: the sticky TOP BAR and
-             the notices' strip, the only surfaces a row scrolls behind.
+             the queue's sticky head, the only surfaces a row scrolls behind.
              Measured ghosting at 82 % was a faint duplicate of the leaf tabs
              under the search field; keep this tier at or above 88 % and the
              bar still shows the ground. It is the one tier that keeps its
@@ -890,7 +898,7 @@ h2 {
 /* Tier 3 — sheets and modals. */
 .sheet,
 .dialog {
-  background-color: var(--glass-bg-2) !important;
+  background-color: var(--glass-bg-3) !important;
   background-image: var(--glass-beam-x), var(--glass-rim-x) !important;
   background-size: 100% 1px, 100% 1px !important;
   background-position: top left, bottom left !important;
@@ -944,9 +952,9 @@ h2 {
 /* THE QUEUE'S ONE ACCENT ACTION (`Enregistrer en playlist`) wears the finish
    too: an accent surface needs the same top hairline and lower rim as the
    glass around it, or it reads as a sticker on the material. The rule lives
-   here rather than in QueueList.svelte because that file belongs to another
+   here rather than in QueueHead.svelte because that file belongs to another
    agent (the same reason `.mobilenav`/`.np` take their tint above). */
-.ql .qsave {
+.qhead .qsave {
   box-shadow:
     inset 0 1px 0 var(--glass-hi),
     inset 0 -1px 0 color-mix(in srgb, var(--glass-lo) 70%, transparent),
@@ -985,6 +993,7 @@ h2 {
 html[data-eco="1"] {
   --glass-bg: var(--s1);
   --glass-bg-2: var(--s1);
+  --glass-bg-3: var(--s1);
   --glass-bg-strong: var(--s1);
   --glass-hover: var(--s2);
   --glass-border: var(--ln);
@@ -1085,6 +1094,7 @@ html[data-still="1"] :not([data-motion="status"])::after {
   :root {
     --glass-bg: var(--s1);
     --glass-bg-2: var(--s1);
+    --glass-bg-3: var(--s1);
     --glass-bg-strong: var(--s1);
     --glass-hover: var(--s2);
     --glass-border: var(--ln);
