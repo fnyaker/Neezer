@@ -1551,7 +1551,9 @@ impl Player {
             //
             // A row still OPENING counts as the row left behind too: nothing is
             // heard yet, but its voice would land under the title chosen since.
-            let opening = machine.pending_load.is_some();
+            // Not a load of the row being HEARD (a seek, or a start the worker
+            // has not read yet): the next one, decoded ahead, is still good.
+            let opening = machine.pending_load.is_some() && machine.pending_load != engine_before;
             let kept = if opening {
                 machine.pending_load == new_row
             } else {

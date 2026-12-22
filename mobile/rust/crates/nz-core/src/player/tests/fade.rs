@@ -293,6 +293,92 @@ fn a_step_onto_a_row_not_preloaded_fades_the_old_one_out() {
     player.shutdown();
 }
 
+/// The same step, its race held open: the worker reads the press BEFORE the
+/// mixer's next buffer (nothing is rendered until the stream is asked). The
+/// press's fade-out is then still in the ring, the mixer still names the title
+/// left behind, and the load drops it a second time. That used to hurry the
+/// fade to the 60 ms cut: 440 Hz in 2 windows, about one « Précédent » in 5.
+#[test]
+fn a_load_read_before_the_next_buffer_does_not_cut_the_fade() {
+    let dir = TempDir::new("fade-prev-early");
+    let bench = Bench::start();
+    bench.track("before", &Fixture::Tone610.write(dir.path()));
+    bench.track("playing", &Fixture::Tone440.write(dir.path()));
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    crossfade(&player, 1.0, 1.0);
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("before", 3), track_ref_of("playing", 3)],
+            start: 1,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.3);
+    player.command(Command::Prev, 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !bench
+        .recorded()
+        .iter()
+        .any(|request| request.path == "/api/stream/before")
+    {
+        assert!(Instant::now() < deadline, "the load never asked its stream");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let after = pump(&mut sink, 1.4);
+    let (old, new, both) = windows(&after, 440.0, 610.0);
+    println!("early load: 440 Hz in {old}, 610 Hz in {new}, both in {both} windows of 40 ms");
+    assert!(old >= 15, "the old title was cut: 440 Hz in {old} windows");
+    assert!(
+        both >= 5,
+        "the new title never rose under the old one ({both})"
+    );
+    assert!(new >= 20, "the row stepped to did not play ({new})");
+    player.shutdown();
+}
+
+/// « Suivant » twice, the second one while the title in between still opens:
+/// the title heard goes on fading over the second chosen, and the last one
+/// asked rises under it. The second press used to hurry it to the 60 ms cut.
+#[test]
+fn a_second_next_does_not_cut_the_fade_of_the_first() {
+    let dir = TempDir::new("fade-next-next");
+    let bench = Bench::start();
+    let tone = Fixture::Tone610.write(dir.path());
+    bench.track("playing", &Fixture::Tone440.write(dir.path()));
+    bench.track("between", &tone);
+    bench.track("last", &tone);
+    let between = bench.hold("between");
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    crossfade(&player, 1.0, 1.0);
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![
+                track_ref_of("playing", 3),
+                track_ref_of("between", 3),
+                track_ref_of("last", 3),
+            ],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.3);
+    player.command(Command::Next, 2);
+    let mut after = pump(&mut sink, 0.1);
+    player.command(Command::Next, 3);
+    after.extend(pump(&mut sink, 1.5));
+    between.open();
+    let (old, new, both) = windows(&after, 440.0, 610.0);
+    println!("next, next: 440 Hz in {old}, 610 Hz in {new}, both in {both} windows of 40 ms");
+    assert!(old >= 15, "the old title was cut: 440 Hz in {old} windows");
+    assert!(both >= 5, "the last title never rose under it ({both})");
+    assert_eq!(player.engine.current_id().as_deref(), Some("last"));
+    player.shutdown();
+}
+
 /// **A seek keeps the next title preloaded, so the end still blends.** Old
 /// code: the seek's voice wiped the queued one (`install_current` →
 /// `InstallNext(None)`), `nz-player` never asked for it again, and the end

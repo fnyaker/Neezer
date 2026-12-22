@@ -282,6 +282,40 @@ fn a_stale_preload_does_not_leave_the_old_title_playing() {
     rig.player.shutdown();
 }
 
+/// « Suivant » while a seek in the title HEARD is still opening, the next title
+/// decoded and ready: that voice is the one played, at once. The pending seek
+/// used to read as « a title still opening »: every voice was dropped, the one
+/// ready included, and the next title was asked for a second time.
+#[test]
+fn next_over_a_seek_still_opening_plays_the_title_already_decoded() {
+    let ids = ["a", "b"];
+    let mut rig = rig(&ids, Fixture::Noise45);
+    // The body of `a` is still arriving: a seek to 30 s needs the server.
+    rig.bench.slow("a", 32_000);
+    rig.player.preload_eagerly();
+    let before = rig.bench.requests();
+    rig.play(&ids, 45);
+    rig.pump_until("b decoded ahead", |rig| {
+        rig.player.engine.preloaded_id().as_deref() == Some("b")
+    });
+    let seek = rig.bench.hold("a");
+    rig.press(Command::Seek { s: 30.0 });
+    rig.pump_until("the seek opening", |rig| {
+        let machine = rig.player.lock();
+        machine.pending_load.as_deref() == Some("a") && machine.pending_start > 0.0
+    });
+    assert_eq!(rig.heard().as_deref(), Some("a"));
+    rig.press(Command::Next);
+    rig.settles_on(1, "b", "Next over a seek still opening");
+    seek.open();
+    let _ = pump(&mut rig.sink, 0.3);
+    assert_eq!(rig.heard().as_deref(), Some("b"), "the late seek came back");
+    let asked = rig.bench.since(before);
+    let asked = asked.iter().filter(|hit| hit.path == "/api/stream/b");
+    assert_eq!(asked.count(), 1, "the title already decoded is asked again");
+    rig.player.shutdown();
+}
+
 /// « Suivant » twice, then the screen reads: it already names the second title.
 /// On the old code only the worker told it, after the burst's 300 ms settle and
 /// whatever request it was in: a swipe back in between left from a stale index.

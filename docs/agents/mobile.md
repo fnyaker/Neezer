@@ -3143,6 +3143,12 @@ and `fmt --check` clean; `nz-audio`'s own suite plus its new `tests/readahead.rs
     16 to 21 streams of titles flown over, now 3; and it could replace the very open that press was
     about to adopt, so the title left behind went on under the new one's name.
   - *The remote* waits for its LAST command's `ack`, not the first's.
+  - *A fade asked twice* goes on: `current_id()` still names the title left behind until the mixer's
+    next buffer, so `load` can ask `fade_out_current` again right after the press did. The mixer read
+    the second as « nothing playing » and cut the fade to 60 ms (« Précédent »: 22 to 36 runs in 100;
+    « Suivant » twice: always); it now ignores it while the first runs.
+  - *A pending load of the title HEARD* (a seek) is not a title still opening: the next one, already
+    decoded, is kept and played, not asked for again.
   Held by `player/tests/burst.rs` (seeded, `NZ_BURST_SEED` replays one) and `CoverStageSkipTest`.
 - **A manual skip plays the voice the preload already decoded.** `load` used to always call
   `engine.load`, which throws the preloaded voice away and re-opens the source: a tap on « suivant »
