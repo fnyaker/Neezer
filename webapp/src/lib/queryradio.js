@@ -263,10 +263,13 @@ const DEFAULT_STATE = { context: null, queue: [], autoplay: true };
  *
  *   play(tracks, start, context)  replace the queue now (player.playQueue)
  *   extend(tracks)                append what the top-up returned
- *   radioNext(seed, opts)         POST /api/radio/next
+ *   radioNext(seed, opts, request)  POST /api/radio/next (`request.signal`)
  *   toast(message, kind)          a verdict the person can read
  *   state()                       { context, queue, autoplay } from the player,
  *                                 to drop an answer that a later playback replaced
+ *   starting()                    player.starting, for a radio whose first titles
+ *                                 must be asked for: another choice drops it, a
+ *                                 pause has it land paused
  *
  * A promise guard, not a boolean read at the next render: two click events in
  * the same tick must share one launch, and they do because `pending` is set
@@ -278,6 +281,7 @@ export function createRadioLauncher({
   radioNext,
   toast = () => {},
   state = () => DEFAULT_STATE,
+  starting = () => ({ signal: undefined, current: () => true, play }),
   target = RADIO_TARGET,
   deferShortQueueToPlayer = false,
 } = {}) {
@@ -309,12 +313,13 @@ export function createRadioLauncher({
     // identified by its own context (a new playback replaces it); a launch
     // that did not play yet is identified by the queue that was playing, so a
     // tap elsewhere in the meantime is not overwritten by a late answer.
+    const start = started ? null : starting();
     const token = started
       ? { started: true, context: (state() || DEFAULT_STATE).context }
       : { started: false, queue: before.queue, context: before.context };
     const stillMine = () => {
       const now = state() || DEFAULT_STATE;
-      if (!now.autoplay) return false;
+      if (!now.autoplay || (start && !start.current())) return false;
       if (token.started) return now.context === token.context;
       return now.queue === token.queue && now.context === token.context;
     };
@@ -326,9 +331,11 @@ export function createRadioLauncher({
     }
 
     try {
-      const r = await radioNext(seed, {
-        exclude: queue.map(trackRef).filter(Boolean),
-      });
+      const r = await radioNext(
+        seed,
+        { exclude: queue.map(trackRef).filter(Boolean) },
+        { signal: start?.signal }
+      );
       // A newer search started a radio while this answer was on its way, or
       // another playback replaced this one: its queue is the one on screen, so
       // this answer must not extend it (or toast about it) behind the
@@ -342,7 +349,7 @@ export function createRadioLauncher({
           toast("La radio n'a trouvé aucun titre à jouer.", "error");
           return { ok: false, reason: "empty-radio", queue: [], requests: 1, added: 0 };
         }
-        play(add, 0, context);
+        start.play(add, 0, context);
         queue = add;
         started = true;
       } else if (add.length) {

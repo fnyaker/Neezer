@@ -6,6 +6,7 @@
   // the secondary choice. The link is a revocable capability; the public page
   // and the Opus stream live in neezer/webui/trackshare.py.
   import { trackKey, trackRef } from "../lib/trackkey.js";
+  import { keepChoice, lastChoice } from "../lib/lastchoice.js";
   import { copyText } from "../lib/log.js";
   import { onDestroy, tick } from "svelte";
   import { get } from "svelte/store";
@@ -81,10 +82,10 @@
     zoom = 1;
     viewStart = 0;
     mode = t.podcast ? "clip" : "link";
-    // Reset the format choice so a hidden option (e.g. MP3 for a podcast) can't
-    // linger from a previously-shared track with no radio button selected.
-    clipFmt = "mp3";
-    fullFmt = "orig";
+    // The last formats used, among those THIS title offers: an episode has no
+    // « MP3 320 », and a hidden option would leave no radio button selected.
+    clipFmt = lastChoice("share.clip", ["mp3", "m4a", "flac"], "mp3");
+    fullFmt = lastChoice("share.full", t.podcast ? ["orig", "m4a"] : ["orig", "mp3", "m4a"], "orig");
     busy = false;
     peaks = null;
     loadingWave = false;
@@ -1185,9 +1186,9 @@
               </button>
             </div>
             <div class="fmt" role="radiogroup" aria-label="Format">
-              <button role="radio" aria-checked={clipFmt === "mp3"} class:on={clipFmt === "mp3"} on:click={() => (clipFmt = "mp3")}>MP3 320</button>
-              <button role="radio" aria-checked={clipFmt === "m4a"} class:on={clipFmt === "m4a"} on:click={() => (clipFmt = "m4a")}>AAC</button>
-              <button role="radio" aria-checked={clipFmt === "flac"} class:on={clipFmt === "flac"} on:click={() => (clipFmt = "flac")}>FLAC</button>
+              <button role="radio" aria-checked={clipFmt === "mp3"} class:on={clipFmt === "mp3"} on:click={() => (clipFmt = keepChoice("share.clip", "mp3"))}>MP3 320</button>
+              <button role="radio" aria-checked={clipFmt === "m4a"} class:on={clipFmt === "m4a"} on:click={() => (clipFmt = keepChoice("share.clip", "m4a"))}>AAC</button>
+              <button role="radio" aria-checked={clipFmt === "flac"} class:on={clipFmt === "flac"} on:click={() => (clipFmt = keepChoice("share.clip", "flac"))}>FLAC</button>
             </div>
           </div>
           <p class="hint muted">
@@ -1199,13 +1200,13 @@
               {track.podcast ? "Épisode complet" : "Titre complet"} · {fmtDuration(Math.round(duration))}
             </span>
             <div class="fmt" role="radiogroup" aria-label="Format">
-              <button role="radio" aria-checked={fullFmt === "orig"} class:on={fullFmt === "orig"} on:click={() => (fullFmt = "orig")}>
+              <button role="radio" aria-checked={fullFmt === "orig"} class:on={fullFmt === "orig"} on:click={() => (fullFmt = keepChoice("share.full", "orig"))}>
                 {track.podcast ? "MP3 d'origine" : "Original"}
               </button>
               {#if !track.podcast}
-                <button role="radio" aria-checked={fullFmt === "mp3"} class:on={fullFmt === "mp3"} on:click={() => (fullFmt = "mp3")}>MP3 320</button>
+                <button role="radio" aria-checked={fullFmt === "mp3"} class:on={fullFmt === "mp3"} on:click={() => (fullFmt = keepChoice("share.full", "mp3"))}>MP3 320</button>
               {/if}
-              <button role="radio" aria-checked={fullFmt === "m4a"} class:on={fullFmt === "m4a"} on:click={() => (fullFmt = "m4a")}>AAC</button>
+              <button role="radio" aria-checked={fullFmt === "m4a"} class:on={fullFmt === "m4a"} on:click={() => (fullFmt = keepChoice("share.full", "m4a"))}>AAC</button>
             </div>
           </div>
         {/if}

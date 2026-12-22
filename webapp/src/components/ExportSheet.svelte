@@ -1,5 +1,6 @@
 <script>
   import { copyText } from "../lib/log.js";
+  import { keepChoice, lastChoice } from "../lib/lastchoice.js";
   // Export a playlist / album / your favorites: as AUDIO (one ZIP, in a format
   // you pick — a USB stick, another player, a car radio), to one of your
   // accounts on another SERVICE (Spotify, YouTube Music, the server's Deezer),
@@ -28,7 +29,7 @@
   // Remembered for the session: whoever exports to Spotify once does it again.
   let mode = "audio";
   let service = null;
-  let listFmt = "csv";
+  let listFmt = lastChoice("export.list", ["csv", "xspf", "txt"], "csv");
   let name = "";
   let isPublic = false;
   let job = null;
@@ -147,8 +148,9 @@
     try {
       const r = await api.exportFormats();
       formats = r.formats || [];
-      // Keep the user's previous pick when the server still offers it.
-      if (!fmt || !formats.some((f) => f.id === fmt)) fmt = r.default || formats[0]?.id;
+      // The person's last pick, while the server still offers it.
+      const ids = formats.map((f) => f.id);
+      if (!ids.includes(fmt)) fmt = lastChoice("export.audio", ids, r.default || ids[0]);
     } catch (e) {
       // A failure is not « no format on this server »: say why, offer a retry.
       formats = [];
@@ -185,7 +187,8 @@
 
   $: svcList = ($services?.services || []).filter((s) => s.id !== "apple");
   $: usable = svcList.filter((s) => s.linked);
-  $: if (usable.length && !usable.some((s) => s.id === service)) service = usable[0].id;
+  $: if (usable.length && !usable.some((s) => s.id === service))
+    service = lastChoice("export.service", usable.map((s) => s.id), usable[0].id);
   $: chosen = svcList.find((s) => s.id === service);
 
   function resetJob() {
@@ -343,7 +346,7 @@
         {:else}
           <div class="fmts">
             {#each formats as f (f.id)}
-              <button class="fmt" class:sel={fmt === f.id} aria-pressed={fmt === f.id} on:click={() => (fmt = f.id)}>
+              <button class="fmt" class:sel={fmt === f.id} aria-pressed={fmt === f.id} on:click={() => (fmt = keepChoice("export.audio", f.id))}>
                 <span class="fname">{f.label}</span>
                 <span class="fext muted">.{f.ext}</span>
                 {#if fmt === f.id}<span class="tick"><Icon name="check" size={15} /></span>{/if}
@@ -354,7 +357,7 @@
       {:else if mode === "list"}
         <div class="fmts">
           {#each listFormats as f (f.id)}
-            <button class="fmt" class:sel={listFmt === f.id} aria-pressed={listFmt === f.id} on:click={() => (listFmt = f.id)}>
+            <button class="fmt" class:sel={listFmt === f.id} aria-pressed={listFmt === f.id} on:click={() => (listFmt = keepChoice("export.list", f.id))}>
               <span class="fname">{f.label}</span>
               <span class="fext muted">.{f.ext}</span>
               {#if listFmt === f.id}<span class="tick"><Icon name="check" size={15} /></span>{/if}
@@ -457,7 +460,7 @@
           <div class="svcs" role="radiogroup" aria-label="Service">
             {#each svcList as s (s.id)}
               {#if s.linked}
-                <button class="fmt" role="radio" aria-checked={service === s.id} class:sel={service === s.id} on:click={() => (service = s.id)}>
+                <button class="fmt" role="radio" aria-checked={service === s.id} class:sel={service === s.id} on:click={() => (service = keepChoice("export.service", s.id))}>
                   <Icon name={s.id === "youtube" ? "youtube" : "music"} size={17} />
                   <span class="fname">{s.name}</span>
                   <span class="fext muted acc">{s.id === "deezer" ? "compte du serveur" : s.account || ""}</span>

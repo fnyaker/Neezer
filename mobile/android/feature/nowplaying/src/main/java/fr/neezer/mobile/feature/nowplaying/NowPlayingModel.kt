@@ -124,7 +124,7 @@ class NowPlayingModel(
         if (snapshot != null) sayRearm(_state.value.snapshot?.sleep, snapshot.sleep)
         _state.update {
             it.copy(
-                snapshot = snapshot ?: it.snapshot,
+                snapshot = snapshot?.let { read -> PlayerFeed.newer(it.snapshot, read) } ?: it.snapshot,
                 audio = audio ?: it.audio,
                 queue = queue ?: it.queue,
                 speedRate = speedFor(snapshot, audio) ?: it.speedRate,
@@ -132,8 +132,14 @@ class NowPlayingModel(
         }
     }
 
-    /** Rust pushed a new picture: replace what the guess said. */
+    /**
+     * Rust pushed a new picture: replace what the guess said. Never by an OLDER
+     * one: [refresh] reads the player directly, and the push it overtook would put
+     * the title before back on screen ([PlayerFeed.newer]).
+     */
     fun onSnapshot(snapshot: PlayerSnapshot) {
+        val shown = _state.value.snapshot
+        if (shown != null && PlayerFeed.newer(shown, snapshot) === shown) return
         val audio = runCatching { player.audio() }.getOrNull()
         sayRearm(_state.value.snapshot?.sleep, snapshot.sleep)
         _state.update {

@@ -727,6 +727,19 @@ impl AppState {
             .and_then(|id| self.edges.get(id).flatten())
     }
 
+    /// Where the NEXT row's voice starts once its lead-in is trimmed, seconds: the
+    /// listen party's `next.start` (`Player.svelte#partyPlan`), 0 when nothing is
+    /// cut or its bounds are not known yet.
+    pub fn next_lead_in_s(&self) -> f64 {
+        self.player
+            .next_entry()
+            .filter(|entry| !entry.is_podcast())
+            .and_then(|entry| self.edges_for(entry))
+            .map(|edges| edges.start)
+            .filter(|start| *start > 0.25)
+            .unwrap_or(0.0)
+    }
+
     /// Ask the server where this track's audio starts and stops.
     ///
     /// Fire-and-forget on `nz-net`, once per track and threshold: the answer
@@ -867,7 +880,12 @@ impl AppState {
     /// previous person's queue, and the login screen is the next screen.
     pub fn logout(&mut self, cx: &mut Context<Self>) {
         if let Some(api) = self.api.clone() {
+            // The guests of a hosted party are told while the session can say so.
+            let farewell = crate::wiring::party_host::PartyHost::farewell();
             self.runtime.spawn(async move {
+                if let Some(farewell) = farewell {
+                    farewell.await;
+                }
                 let _ = api.logout().await;
             });
         }

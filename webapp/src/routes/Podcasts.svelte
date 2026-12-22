@@ -4,7 +4,8 @@
   import { onMount, onDestroy } from "svelte";
   import { api } from "../lib/api.js";
   import { isAdmin, toasts } from "../lib/stores.js";
-  import { subscribeToPodcast } from "../lib/actions.js";
+  import { subscribeToPodcast, buildPodcastMenu } from "../lib/actions.js";
+  import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
   import Cover from "../components/Cover.svelte";
   import PodcastCard from "../components/PodcastCard.svelte";
   import Skeleton from "../components/Skeleton.svelte";
@@ -41,6 +42,11 @@
       if (channels === null) loadError = e;
     }
     loading = false;
+  }
+
+  function menu(e, show) {
+    if (keepNativeMenu(e)) return;
+    openMenuAt(e, buildPodcastMenu(show, push, { subscribed: true }), e.currentTarget);
   }
 
   function onInput() {
@@ -138,8 +144,12 @@
           role="button"
           tabindex="0"
           title={c.title}
+          aria-haspopup="menu"
           on:click={() => push("/podcast/" + c.id)}
-          on:keydown={(e) => e.key === "Enter" && push("/podcast/" + c.id)}
+          on:contextmenu={(e) => menu(e, c)}
+          on:keydown={(e) => {
+            if (!menuKey(e, (ev) => menu(ev, c)) && e.key === "Enter") push("/podcast/" + c.id);
+          }}
         >
           <Cover src={c.cover} alt={c.title} kind="podcast" fallbackId={c.id} />
           <div class="meta">

@@ -7,6 +7,8 @@
   import { onDestroy, onMount } from "svelte";
   import { push } from "svelte-spa-router";
   import { canGoBack } from "../lib/nav.js";
+  import { filterField } from "../lib/fieldkeys.js";
+  import { readSort, saveSort } from "../lib/listsort.js";
   import { player } from "../lib/stores.js";
   import { duration as fmtDuration } from "../lib/format.js";
   import { SORTS, createProjector } from "../lib/tracklist.js";
@@ -38,8 +40,9 @@
   let loadError = null;
 
   let query = "";
-  let sort = "default";
-  let dir = 1;
+  // One order for both shelves, kept like the library's lists (lib/listsort.js).
+  let { sort, dir } = readSort("releases", SORTS.map((s) => s.key));
+  $: saveSort("releases", sort, dir);
   const project = createProjector();
   onDestroy(() => project.free());
 
@@ -141,6 +144,7 @@
         <label class="field searchbox">
           <Icon name="search" size={16} />
           <input
+            use:filterField={{ clear: true }}
             placeholder="Rechercher dans cette sélection…"
             bind:value={query}
             aria-label="Rechercher dans cette sélection"

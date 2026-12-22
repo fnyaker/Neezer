@@ -45,11 +45,13 @@ import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSegmented
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -1262,6 +1264,8 @@ private fun TranscriptSearchField(state: TranscriptModel.State, model: Transcrip
         singleLine = true,
         textStyle = Sillon.type.body.copy(color = colors.tx),
         cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.acText),
+        keyboardOptions = NzSearchKeyboard,
+        keyboardActions = nzKeyboardActions(),
         modifier = Modifier
             .fillMaxWidth()
             .height(NzMinTouchTarget)

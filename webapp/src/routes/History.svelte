@@ -20,6 +20,7 @@
   import { artistLine, duration as fmtDuration } from "../lib/format.js";
   import Cover from "../components/Cover.svelte";
   import Icon from "../components/Icon.svelte";
+  import ArtistLine from "../components/ArtistLine.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import { fadeIn } from "../lib/motion.js";
@@ -456,9 +457,12 @@
                 <Cover src={row.ev.track.album?.cover} alt="" kind="track" size={48} fallbackId={row.ev.track.id} />
                 <span class="ev-play" aria-hidden="true"><Icon name="play" size={13} /></span>
               </button>
-              <div class="ev-main">
+              <!-- The words are the row's main target, as in every list of the app
+                   (TrackRow): a tap plays, a name opens its artist. -->
+              <!-- svelte-ignore a11y-no-static-element-interactions a11y-click-events-have-key-events -->
+              <div class="ev-main" on:click={() => play(row.ev)}>
                 <span class="ev-title" title={row.ev.track.title}>{row.ev.track.title}</span>
-                <span class="ev-artist muted">{artistLine(row.ev.track)}</span>
+                <span class="ev-artist muted"><ArtistLine track={row.ev.track} /></span>
                 <span class="ev-meta mono">
                   {when(row.ev)} · {row.ev.listened > 0 ? `${fmtDuration(row.ev.listened)} écoutés` : "Pas écouté"}
                 </span>
@@ -797,6 +801,7 @@
   }
   .ev-main {
     min-width: 0;
+    cursor: pointer;
     display: flex;
     flex-direction: column;
     gap: 1px;

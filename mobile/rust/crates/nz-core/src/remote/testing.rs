@@ -1156,6 +1156,7 @@ impl HostPlayer for FakePlayer {
             },
             current: entry.map(|entry| row_of(entry, state.index().max(0) as u32)),
             fault: lock(&self.faults).recent(std::time::Instant::now()),
+            context: state.context().cloned(),
         }
     }
 

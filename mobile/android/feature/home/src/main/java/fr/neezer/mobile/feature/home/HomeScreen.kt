@@ -110,6 +110,8 @@ data class HomeActions(
     /** A sleeve of « Nouveautés », by the index of its first title. */
     val playRelease: (Int) -> Unit = {},
     val playAllNew: () -> Unit = {},
+    /** A sleeve of « Nouveautés », long-pressed: its album's menu. */
+    val releaseMenu: (uniffi.nz_ffi.ReleaseCardData) -> Unit = {},
     /** « Tout afficher » de la carte Nouveautés (`routes/Home.svelte:252` → `#/releases`). */
     val openReleases: () -> Unit = {},
     /** An artist portrait. */
@@ -821,6 +823,7 @@ private fun ReleasesShelf(releases: uniffi.nz_ffi.ReleasesCardData, actions: Hom
                                 card = card,
                                 size = tile,
                                 onClick = { actions.playRelease(card.trackIndex.toInt()) },
+                                onMenu = { actions.releaseMenu(card) },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -837,13 +840,19 @@ private fun ReleaseTile(
     card: uniffi.nz_ffi.ReleaseCardData,
     size: Dp,
     onClick: () -> Unit,
+    onMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Sillon.colors
     Column(
         modifier
             .clip(RoundedCornerShape(NzRadius.card))
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onMenu,
+                onLongClickLabel = "Plus d'actions pour ${card.title}",
+            )
             .semantics { contentDescription = "Lire ${card.title}, ${card.artist}" },
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {

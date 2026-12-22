@@ -171,7 +171,8 @@ second interface to keep in step with the first, and that is the whole design:
   controller is there, 1.5 s otherwise, and stops when the server says no link is left. The
   controller reads the state about once a second (0.3 s right after a tap, 5 s hidden) and
   extrapolates the position from `{p, t}` on the server clock; `ack` (the last command the player
-  ran) is what keeps a tap from flickering back. Measured end to end (`test/remote/run.mjs`): a tap
+  ran) is what keeps a tap from flickering back — the LAST tap's: only the answer to the newest
+  command ends the wait, or « Suivant » twice shows the title of one skip again. Measured end to end (`test/remote/run.mjs`): a tap
   lands on the owner's player in 0.55-0.7 s, a cut ends the controller in ~0.3 s.
 - **It resumes on its own.** Both loops back off to a few seconds and ask at once on `online` /
   `visibilitychange`; a server restart is repaired by the host (a new channel `boot` id → it
@@ -278,3 +279,19 @@ correction rule are the ones above, unchanged:
 - **Sleep timer with the native Android player**: `sleep.js` checks the deadline on every player update, so
   a throttled page stops on time; a FROZEN page with the native player still plays on — `NativeAudio.kt` has
   no sleep op (bridge op + `nativeplayer.js` + `Player.svelte` needed; to do).
+- **A stall is held before it is said, and the gap is learnt at the handover only** (`hostrules.js`,
+  `nz-party/host.rs`): under 400 ms nothing is published, an announced handover holds up to 3 s. Probing the
+  gap at any other moment learnt nothing.
+- **An ack travels with the state it made** (`nz-remote/host.rs#mark_ran`): acking on receipt let a controller
+  drop its optimistic value and paint the old state for a poll.
+- **Drags are one command per 150 ms, the last value always sent; a held seek dies with the title** (next,
+  prev, jump, a new queue), on the web too.
+- **A row a remote command names is found by its KEY**, the index only confirms it: the owner's queue may have
+  moved since the controller read it.
+- **`party.host` carries its owner natively too, and logging out ends the session** (`party::end_session`): the
+  next account on the device used to inherit the party.
+- **Read the body of a refused answer** (`clock.js`, `guest.js`): an unread 404 keeps its connection, and three of
+  them held 3 of the browser's 6 to the server.
+- **The guest's chunks are keyed by (track, chunk) and evicted outside the wanted window**: an hour of episode kept
+  whole is over 1 GB decoded.
+- **A lost or refused seat never costs the music**: the guest listens without one, only a 404 ends it.

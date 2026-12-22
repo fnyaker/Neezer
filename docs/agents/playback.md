@@ -249,6 +249,17 @@ double-tap timeout). `skip::a_burst_of_next_plays_only_the_last_row_asked`: **0*
 between, the last one audible **715 ms** after the last tap (was 1 068 ms; 2 820 ms on the
 reported bug); without the guard, 8 taps 120 ms apart opened and played **6** titles in between.
 
+**Native: a start that asks the network first runs OFF the player's worker, and the last choice wins** (`Player::ask`,
+`Player::choice`, compared under the machine's lock; a seek is not a choice). Why: a radio, an album or the Flow held the
+worker for its whole round trip, so a title tapped meanwhile was silent, then lost its queue to the late answer. Number:
+that tap sounds in **41–53 ms** with the answer still held (`player::tests::latest`). A next title whose loudness or bounds
+are being asked is built when they land, at the latest `PRELOAD_HOLD_S` (10 s) before the end.
+
+**A pause is an action too (native and web): a start answered after it is installed PAUSED** (`Machine::held`; web
+`stores.js` `held`), so « Lecture » plays it at once with no new request; a fault or the end of the queue is not a pause.
+On the web every `await` before a play goes through `player.starting()` (`signal`, `current()`, `play()`), never
+`playQueue`; the engine's own moves are `next` / `follow` / `halt`, which are nobody's choice (`test/latestart.test.mjs`).
+
 **Native: the next voice opens from the warm copy, or `PRELOAD_LEAD_S` (20 s) + the crossfade before the end —
 never at the start of the current title.** Why: the web's incoming element loads about fade + 4 s before the end; an
 early network voice was a full stream request competing with the tapped one. Number: « Suivant » onto a preloaded

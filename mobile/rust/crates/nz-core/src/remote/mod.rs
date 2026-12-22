@@ -624,7 +624,8 @@ impl Remote {
 
     /// The settings a controller may see and change, as this device holds them.
     pub fn settings_snapshot(&self) -> serde_json::Value {
-        settings::snapshot(&self.inner.core)
+        let player = self.player().and_then(|player| player.player());
+        settings::snapshot(&self.inner.core, player.as_ref())
     }
 
     /// This device's own settings, resolved. A loan never rewrites them: the

@@ -96,6 +96,7 @@ impl Core {
                         detail: format!("profil illisible : {error}"),
                     })?;
                 api.set_owner(Some(me.user.id.as_str().to_owned()));
+                self.adopt_positions(me.user.id.as_str());
                 self.set_me(Some(me.clone()));
                 Ok(Some(me))
             }
@@ -121,6 +122,8 @@ impl Core {
         // The LAN identity is this session's: revoked and wiped while the session
         // can still say so (lan-nodes.md, *Logout*).
         crate::lan::end_session(self).await;
+        // The party's guests too are told while the session can.
+        crate::party::end_session(self).await;
         // The next account's hearts are not this one's.
         self.forget_liked();
         let had_session = self
@@ -202,6 +205,7 @@ impl Core {
         if let Some(me) = me.as_ref() {
             self.claim_liked(me.user.id.as_str());
         }
+        self.positions_owner_is(me.as_ref().map(|me| me.user.id.as_str()));
         // The client keys its copies (and the downloads worker its queue) by
         // the person: a logout must not leave the last one's id on it.
         if let Some(api) = self.api_snapshot() {
@@ -221,6 +225,7 @@ impl Core {
         // Another server, or a launch whose cookie died: nobody's hearts are
         // known any more (MOBILERS02-01).
         self.forget_liked();
+        self.positions_owner_is(None);
         self.me_confirmed
             .store(false, std::sync::atomic::Ordering::SeqCst);
         *self.me.write().unwrap_or_else(|err| err.into_inner()) = None;

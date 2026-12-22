@@ -219,6 +219,8 @@ fun ReleasesScreen(
                             onRow = { position -> actions.playGroupAt(group, position) },
                             onRowMenu = actions.trackMenu,
                             onRowQueue = actions.queueNext,
+                            onOpen = { actions.openRelease(group.release) },
+                            onMenu = { actions.releaseMenu(group.release) },
                         )
                     }
                     if (state.others.isNotEmpty()) {
@@ -421,12 +423,28 @@ private fun ReleaseGroupCard(
     onFavorite: (() -> Unit)? = null,
     onRowMenu: (TrackRow) -> Unit = {},
     onRowQueue: (TrackRow) -> Unit = {},
+    onOpen: () -> Unit = {},
+    onMenu: () -> Unit = {},
 ) {
     val colors = Sillon.colors
     val type = Sillon.type
     NzCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
+        // The sleeve and its words open the album, a long press is its menu: what
+        // « Autres sorties » answers just below, and every card of the app.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(NzRadius.field))
+                .combinedClickable(
+                    role = Role.Button,
+                    onClickLabel = "Ouvrir l'album",
+                    onLongClick = onMenu,
+                    onLongClickLabel = "Actions",
+                    onClick = onOpen,
+                ),
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+        ) {
             CoverImage(url = group.release.cover, sizeDp = 72.dp, seed = group.release.key)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
                 Text(group.label, style = type.labelMono, color = colors.dim, maxLines = 2)
@@ -451,9 +469,7 @@ private fun ReleaseGroupCard(
             if (onFavorite != null) {
                 NzIconButton(
                     glyph = if (saved) NzGlyph.HeartFilled else NzGlyph.Heart,
-                    contentDescription = if (saved) "Dans tes favoris" else "Ajouter aux favoris",
-                    // Saved, it stays lit in the accent (a disabled heart reads
-                    // grey, i.e. « not saved »); the model ignores a second tap.
+                    contentDescription = if (saved) "Retirer des favoris" else "Ajouter aux favoris",
                     onClick = onFavorite,
                     selected = saved,
                     tint = if (saved) colors.acText else null,

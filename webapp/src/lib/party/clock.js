@@ -159,7 +159,13 @@ export function startClock(url, onUpdate = () => {}, { timeout = PROBE_TIMEOUT }
   async function probe() {
     const t0 = performance.now();
     const j = await fetchWithin(url, { cache: "no-store", credentials: "same-origin" }, timeout, async (res) => {
-      if (!res.ok) throw Object.assign(new Error("clock"), { status: res.status });
+      if (!res.ok) {
+        // Read all the same: an answer left unread keeps its connection, and a
+        // browser has six for the whole server. A party the server forgot (404
+        // every 4 s) had taken three of them in ten seconds.
+        await res.text().catch(() => "");
+        throw Object.assign(new Error("clock"), { status: res.status });
+      }
       return res.json();
     });
     const t3 = performance.now();

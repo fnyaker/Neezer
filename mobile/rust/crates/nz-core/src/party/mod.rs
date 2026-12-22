@@ -108,11 +108,9 @@ struct Inner {
     /// The listener's three values, kept in memory so a slider never reads SQLite
     /// on a frame (the store is still the truth after a restart).
     prefs: Mutex<Prefs>,
-    /// The last phase reached, where a `Failed`/`Missing` landing report starts
+    /// The last phase reached, where a `Missing` landing report starts
     /// from (there is no `nz-party` view for a screen that never joined).
     phase: Mutex<Phase>,
-    /// The dead-link or failure sentence, kept while no `nz-party` view exists.
-    error: Mutex<Option<String>>,
     /// The host tick's copy of the queue's rows, rebuilt on a queue change only.
     host_rows: Mutex<host::NextRows>,
 }
@@ -144,7 +142,6 @@ pub fn attach(core: &Arc<Core>, player: Option<Arc<Player>>) -> Arc<Party> {
             attached: AtomicBool::new(false),
             prefs: Mutex::new(store::load(core.cache())),
             phase: Mutex::new(Phase::Idle),
-            error: Mutex::new(None),
             host_rows: Mutex::new(host::NextRows::default()),
         });
         if let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
@@ -171,6 +168,14 @@ pub fn attach(core: &Arc<Core>, player: Option<Arc<Player>>) -> Arc<Party> {
 /// The service, when [`attach`] has run.
 pub fn get() -> Option<Arc<Party>> {
     SERVICE.get().cloned()
+}
+
+/// `core` is signing out: see [`Party::sign_out`]. Nothing when no party was ever
+/// opened.
+pub(crate) async fn end_session(core: &Core) {
+    if let Some(party) = SERVICE.get().filter(|party| party.is_of(core)) {
+        party.sign_out().await;
+    }
 }
 
 /// Stop the pulse thread, the guest and the host, then drop the runtime (worker
@@ -290,20 +295,7 @@ impl Party {
         if self.guest().is_some() {
             self.leave_guest();
         }
-        let server = self
-            .inner
-            .core
-            .origin()
-            .map(|origin| origin.as_str())
-            .ok_or(CoreError::Invalid {
-                detail: "aucun serveur configuré".to_owned(),
-            })?;
-        let nz_host = Host::attach(
-            Arc::clone(&api),
-            self.inner.core.cache().clone(),
-            self.runtime()?.handle().clone(),
-            server,
-        );
+        let nz_host = self.attach_host(&api)?;
         let party = api.party_start(None).await.map_err(CoreError::from)?;
         let link = nz_host.begin(&party);
         *lock(&self.inner.host) = Some(nz_host);
@@ -311,56 +303,32 @@ impl Party {
         // track the person is already hearing.
         self.tick_host(&player);
         lock(&self.inner.phase).clone_from(&Phase::Live);
-        lock(&self.inner.error).take();
         info!(%link, "écoute partagée : ce téléphone anime");
         self.publish_now();
         Ok(link)
     }
 
     /// Re-open the party this person was hosting before the app was killed, when
-    /// there is one — ONE request, and only for somebody who hosted before
-    /// (`Host::should_ask`'s rule, ported).
+    /// there is one, and only for somebody who hosted before (`Host::should_ask`):
+    /// `GET /party/mine`, then `POST /party {resume}` when the server forgot it —
+    /// without which a server that restarted left the guests on a dead link.
     pub async fn resume(&self) -> Result<Option<String>, CoreError> {
         if self.host_running() {
             return Ok(self.view().role.host_link());
         }
-        let saved = Host::saved(self.inner.core.cache());
-        let host = match self.nz_host() {
-            Some(host) if host.should_ask() => host,
-            _ if saved.is_some() => {
-                let api = self.api()?;
-                let server = self
-                    .inner
-                    .core
-                    .origin()
-                    .map(|origin| origin.as_str())
-                    .unwrap_or_default();
-                let host = Host::attach(
-                    Arc::clone(&api),
-                    self.inner.core.cache().clone(),
-                    self.runtime()?.handle().clone(),
-                    server,
-                );
-                *lock(&self.inner.host) = Some(host.clone());
-                host
-            }
-            // A feature nobody used costs a launch no request at all.
-            _ => return Ok(None),
-        };
-        let _ = host;
-        self.ask_mine().await
-    }
-
-    async fn ask_mine(&self) -> Result<Option<String>, CoreError> {
         let api = self.api()?;
-        let mine = api.party_mine().await.map_err(CoreError::from)?;
-        let Some(party) = mine.party else {
+        let host = match self.nz_host() {
+            Some(host) => host,
+            None => self.attach_host(&api)?,
+        };
+        if !host.should_ask() {
+            // A feature nobody used costs a launch no request at all.
+            return Ok(None);
+        }
+        let Some(link) = host.resume(&api).await.map_err(CoreError::from)? else {
             return Ok(None);
         };
-        let Some(nz_host) = self.nz_host() else {
-            return Ok(None);
-        };
-        let link = nz_host.begin(&party);
+        *lock(&self.inner.host) = Some(host);
         if let Some(player) = self.player() {
             self.tick_host(&player);
         }
@@ -368,6 +336,24 @@ impl Party {
         self.publish_now();
         info!(%link, "écoute partagée : la soirée de ce téléphone a repris");
         Ok(Some(link))
+    }
+
+    /// `nz-party`'s host over this session's client, store, server and account.
+    fn attach_host(&self, api: &Arc<Api>) -> Result<Host, CoreError> {
+        let core = &self.inner.core;
+        let server = core
+            .origin()
+            .map(|origin| origin.as_str())
+            .ok_or(CoreError::Invalid {
+                detail: "aucun serveur configuré".to_owned(),
+            })?;
+        Ok(Host::attach(
+            Arc::clone(api),
+            core.cache().clone(),
+            self.runtime()?.handle().clone(),
+            server,
+            core.me().map(|me| me.user.name).unwrap_or_default(),
+        ))
     }
 
     /// `GET /api/party/<id>` without joining: the landing card. `None` when the
@@ -380,7 +366,6 @@ impl Party {
             Some(state) => {
                 store::save_peek(self.inner.core.cache(), &state);
                 lock(&self.inner.phase).clone_from(&Phase::Landing);
-                lock(&self.inner.error).take();
                 Ok(Some(self.peek_view(&state)))
             }
             None => {
@@ -428,43 +413,40 @@ impl Party {
         // `POST /join` was one more round trip on a bad link between the tap
         // and the music (the `party/join-leave` wire contract). A party gone
         // meanwhile answers the join itself with a 404.
-        match guest::take_seat(&api, id, &name).await {
-            Ok(lid) => {
-                let prefs = self.prefs();
-                let runtime = self.runtime()?.handle().clone();
-                let rate = player.output_stats().sample_rate.max(1);
-                let guest = Guest::start(
-                    api,
-                    runtime,
-                    id.to_owned(),
-                    name,
-                    (!lid.is_empty()).then_some(lid),
-                    Some(player.party()),
-                    rate,
-                    prefs.volume,
-                    prefs.trim_ms,
-                );
-                *lock(&self.inner.guest) = Some(guest);
-                lock(&self.inner.phase).clone_from(&Phase::Joining);
-                lock(&self.inner.error).take();
-                self.publish_now();
-                Ok(self.view())
-            }
+        let lid = match guest::take_seat(&api, id, &name).await {
+            Ok(lid) => (!lid.is_empty()).then_some(lid),
             Err(nz_api::ApiError::Http { status: 404, .. }) => {
                 lock(&self.inner.phase).clone_from(&Phase::Missing);
                 self.publish_now();
-                Err(CoreError::Invalid {
+                return Err(CoreError::Invalid {
                     detail: "Cette party n'existe plus".to_owned(),
-                })
+                });
             }
+            // A full room or a lost answer costs the seat, never the music
+            // (`guest.js#takeSeat`: « listening works without a seat »).
             Err(error) => {
-                let cause = guest::join_cause(&error);
-                lock(&self.inner.phase).clone_from(&Phase::Failed);
-                *lock(&self.inner.error) = Some(cause);
-                self.publish_now();
-                Err(error.into())
+                info!(%error, "écoute partagée : sans place");
+                None
             }
-        }
+        };
+        let prefs = self.prefs();
+        let runtime = self.runtime()?.handle().clone();
+        let rate = player.output_stats().sample_rate.max(1);
+        let guest = Guest::start(
+            api,
+            runtime,
+            id.to_owned(),
+            name,
+            lid,
+            Some(player.party()),
+            rate,
+            prefs.volume,
+            prefs.trim_ms,
+        );
+        *lock(&self.inner.guest) = Some(guest);
+        lock(&self.inner.phase).clone_from(&Phase::Joining);
+        self.publish_now();
+        Ok(self.view())
     }
 
     /// Leave the party (a guest) or end it (a host), and tell the server.
@@ -478,7 +460,22 @@ impl Party {
         Ok(())
     }
 
-    /// Stop every loop without a request (a logout, a session that ended).
+    /// The person signs out: the guests are told the music stops here (what the
+    /// SPA's page says as it goes), a guest gives its seat back, and no loop is
+    /// left asking with a session that is gone.
+    pub(crate) async fn sign_out(&self) {
+        if let Some(farewell) = self.nz_host().and_then(|host| host.farewell()) {
+            farewell.await;
+        }
+        self.stop();
+    }
+
+    /// Whether this party is `core`'s.
+    fn is_of(&self, core: &Core) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.inner.core), core)
+    }
+
+    /// Stop every loop without a request (a session that ended).
     pub fn stop(&self) {
         self.leave_guest();
         self.stop_host();
@@ -682,7 +679,7 @@ impl Party {
         let prefs = self.prefs();
         PartyView {
             phase,
-            error: lock(&self.inner.error).clone(),
+            error: None,
             volume: prefs.volume,
             trim_ms: prefs.trim_ms,
             version: self.state_version(),
@@ -814,7 +811,7 @@ impl Party {
             listeners: state.listeners.len() as u32,
             volume: prefs.volume,
             trim_ms: prefs.trim_ms,
-            error: lock(&self.inner.error).clone(),
+            error: None,
             version: self.state_version(),
             link: String::new(),
             ..PartyView::default()

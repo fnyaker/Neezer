@@ -5,6 +5,7 @@
   // reads it once on open and never retries in a storm.
   import { onDestroy } from "svelte";
   import { sheet, veil } from "../lib/motion.js";
+  import { keepChoice, lastChoice } from "../lib/lastchoice.js";
   import { api, failureCause } from "../lib/api.js";
   import { startDownload, refusalText } from "../lib/download.js";
   import { transcriptExportSheet, closeTranscriptExport, toasts } from "../lib/stores.js";
@@ -48,7 +49,7 @@
     groups = [];
     all = { episodes: 0, transcribed: 0 };
     season = "all";
-    fmt = "txt";
+    fmt = lastChoice("export.transcript", FORMATS.map((f) => f.id), "txt");
     await load();
   }
 
@@ -189,7 +190,7 @@
                 role="radio"
                 aria-checked={fmt === entry.id}
                 class:sel={fmt === entry.id}
-                on:click={() => (fmt = entry.id)}
+                on:click={() => (fmt = keepChoice("export.transcript", entry.id))}
               >
                 <span class="fname">{entry.label}</span>
                 <span class="count muted">.{entry.ext}</span>

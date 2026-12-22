@@ -112,6 +112,18 @@ fun PodcastsEntry(
             subscribe = model::subscribeCard,
             openShow = { id -> nav.go(AppLink.Podcast(id)) },
             consumeMessage = model::consumeMessage,
+            showMenu = { show ->
+                fr.neezer.mobile.feature.trackactions.EntityActions.open(
+                    fr.neezer.mobile.feature.trackactions.EntityTarget(
+                        kind = "show",
+                        id = show.id.ifEmpty { show.deezerId.orEmpty() },
+                        title = show.title,
+                        cover = show.cover,
+                        deezerId = show.deezerId,
+                    ),
+                    nav,
+                )
+            },
         ),
         isAdmin = isAdmin,
         modifier = modifier,
@@ -127,6 +139,8 @@ data class PodcastsActions(
     val subscribe: (ShowData) -> Unit,
     val openShow: (String) -> Unit,
     val consumeMessage: () -> Unit,
+    /** A show card's long press: the cards' ONE menu (`PodcastCard.svelte#menu`). */
+    val showMenu: (ShowData) -> Unit = {},
 )
 
 /**
@@ -207,6 +221,7 @@ fun PodcastsScreen(
                         else -> ShowGrid(
                             shows = state.shows,
                             onOpen = actions.openShow,
+                            onMenu = actions.showMenu,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -271,6 +286,7 @@ private fun SearchResults(state: PodcastsModel.State, actions: PodcastsActions) 
                             shows = state.results,
                             onOpen = actions.openShow,
                             onSubscribe = actions.subscribe,
+                            onMenu = actions.showMenu,
                             subscribing = state.subscribing,
                             modifier = Modifier.weight(1f),
                         )
@@ -314,6 +330,7 @@ private fun ShowGrid(
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
     onSubscribe: ((ShowData) -> Unit)? = null,
+    onMenu: (ShowData) -> Unit = {},
     subscribing: String? = null,
 ) {
     LazyVerticalGrid(
@@ -333,6 +350,7 @@ private fun ShowGrid(
                 show = show,
                 onOpen = { onOpen(show.id.ifEmpty { show.deezerId ?: show.id }) },
                 onSubscribe = onSubscribe?.let { { it(show) } },
+                onMenu = { onMenu(show) },
                 busy = subscribing != null && subscribing == (show.deezerId ?: show.id),
             )
         }
@@ -346,6 +364,7 @@ private fun ShowCard(
     show: ShowData,
     onOpen: () -> Unit,
     onSubscribe: (() -> Unit)?,
+    onMenu: () -> Unit,
     busy: Boolean,
 ) {
     val colors = Sillon.colors
@@ -353,6 +372,8 @@ private fun ShowCard(
     NzCard(
         modifier = Modifier.fillMaxWidth(),
         onClick = if (onSubscribe != null) onSubscribe else onOpen,
+        onLongClick = onMenu,
+        onLongClickLabel = "Plus d'actions pour ${show.title}",
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             // `Podcasts.svelte`'s `.card`: the sleeve fills the card's width.

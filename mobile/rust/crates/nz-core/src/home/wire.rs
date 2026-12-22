@@ -157,7 +157,7 @@ pub(super) fn track_card(track: &Track) -> TrackCard {
         album_id: (!track.album.deezer_id.to_string().is_empty())
             .then(|| track.album.deezer_id.to_string()),
         duration_s: track.duration,
-        cover: track.album.cover.clone(),
+        cover: crate::core::covers::sleeve(track),
         explicit: track.explicit,
         unavailable: track.unavailable,
         source: source.to_owned(),

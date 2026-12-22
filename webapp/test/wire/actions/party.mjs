@@ -48,6 +48,17 @@ async function startParty(page) {
   await page.getByText(/En direct/).first().waitFor();
 }
 
+/** Every family of routes a boot reads, the party's own left out. */
+const bootIgnore = [..."abcdefghijklmnoqrstuvwxyz"].map((c) => `/api/${c}`).concat(["/api/pl", "/api/po", "/api/pr"]);
+
+/** The server loses the party this page hosts, as a restart does (its registry is
+ *  in memory): ended by a second client of the same account. */
+async function forget({ page, base }) {
+  const mine = await (await page.request.fetch(`${base}/api/party/mine`)).json();
+  const ended = await page.request.fetch(`${base}/api/party/${mine.party.id}`, { method: "DELETE" });
+  if (!ended.ok()) throw new Error(`the party's end answered ${ended.status()}`);
+}
+
 /** The owner's party, made and given a paused title by a second client of the
  *  same account (the host's `POST /api/party` and its line, the way host.js
  *  sends them), then opened as a guest. Done in `setup`: the fixture's requests
@@ -104,6 +115,38 @@ export const actions = [
     },
     async run({ page }) {
       await partyPost(page, "/state", (b) => b && b.hb, 15000);
+    },
+  },
+  {
+    // The server forgot the party (it restarted): the heartbeat is refused, the
+    // SAME id is taken back, and the line goes out again (P7).
+    name: "recover",
+    web: "webapp/src/lib/party/host.js#heartbeat → 404 → host.js#recover → api.partyStart({resume}) → measure → flush",
+    server,
+    ignore: hostIgnore,
+    async setup(ctx) {
+      await startParty(ctx.page);
+      await forget(ctx);
+    },
+    async run({ page }) {
+      await partyPost(page, "/state", (b) => b && "track" in b, 20000);
+    },
+  },
+  {
+    // Reopened after the server forgot it (P2). The page's whole boot is in the
+    // way: what is left out is every other route it reads.
+    name: "resume",
+    web: "webapp/src/App.svelte:542 startPartyResume → hostbridge.js:79 maybeResumeHosting → api.partyMine → host.js:80 resumeHosting → api.partyStart({resume})",
+    server,
+    ignore: [...hostIgnore, ...bootIgnore],
+    async setup(ctx) {
+      await startParty(ctx.page);
+      await forget(ctx);
+    },
+    async run({ page }) {
+      const first = partyPost(page, "/state", (b) => b && "track" in b);
+      await page.reload();
+      await first;
     },
   },
   {

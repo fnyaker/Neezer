@@ -121,17 +121,16 @@
   let moods = [];
   let moodsLoaded = false;
   let playingMood = null;
-  let playToken = 0;
   $: readyMoods = moods.filter((m) => m.ready);
 
   async function playMood(mood) {
     if (playingMood === mood.id) return;
-    // A newer tap supersedes a slow answer instead of both queues landing.
-    const token = ++playToken;
+    // Whatever is chosen after this tap supersedes a slow answer.
+    const start = player.starting();
     playingMood = mood.id;
     try {
-      const data = await api.mood(mood.id);
-      if (token !== playToken) return;
+      const data = await api.mood(mood.id, { signal: start.signal });
+      if (!start.current()) return;
       const tracks = data?.tracks || [];
       if (!tracks.length) {
         toasts.push(
@@ -142,7 +141,7 @@
         );
         return;
       }
-      player.playQueue(tracks, 0, {
+      start.play(tracks, 0, {
         kind: "mood",
         id: mood.id,
         title: mood.name,
@@ -152,9 +151,9 @@
       // still play through; nothing is appended when the last one ends.
       player.update((s) => (s.context?.kind === "mood" ? { ...s, autoplay: false } : s));
     } catch {
-      if (token === playToken) toasts.push("Impossible de lancer ce mix. Réessaie.", "error");
+      if (start.current()) toasts.push("Impossible de lancer ce mix. Réessaie.", "error");
     } finally {
-      if (token === playToken) playingMood = null;
+      if (playingMood === mood.id) playingMood = null;
     }
   }
 
@@ -244,6 +243,18 @@
     openMenuAt(e, buildEntityMenu("artist", artist, push), e.currentTarget);
   }
 
+  // A sleeve of « Nouveautés » is an album: its menu, from the tile that plays it.
+  function releaseMenu(e, t) {
+    if (keepNativeMenu(e)) return;
+    const album = {
+      deezer_id: t.release?.deezer_id || t.album?.deezer_id,
+      title: releaseTitle(t),
+      cover: releaseCover(t),
+      artist: t.artist,
+    };
+    if (album.deezer_id) openMenuAt(e, buildEntityMenu("album", album, push), e.currentTarget);
+  }
+
   // The recent shortcuts are albums, so they carry the album's own menu.
   function albumMenu(e, item) {
     const album = item.track?.album || { id: item.ref, title: item.title, cover: item.cover };
@@ -275,7 +286,14 @@
       </div>
       <div class="rel-grid">
         {#each newShown as t, i (t.deezer_id || i)}
-          <button class="rel" on:click={() => playRelease(t)} title={releaseTitle(t)}>
+          <button
+            class="rel"
+            on:click={() => playRelease(t)}
+            on:contextmenu={(e) => releaseMenu(e, t)}
+            on:keydown={(e) => menuKey(e, (ev) => releaseMenu(ev, t))}
+            aria-haspopup="menu"
+            title={releaseTitle(t)}
+          >
             <span class="rel-art">
               <Cover src={releaseCover(t)} alt={releaseTitle(t)} kind="album" />
             </span>

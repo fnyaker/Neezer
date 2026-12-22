@@ -1,5 +1,6 @@
 <script>
   import { copyText } from "../lib/log.js";
+  import { submitField } from "../lib/fieldkeys.js";
   // Remote control, the owner's side: make a link that lets someone drive THIS
   // player, hand it over (a QR code for the person across the room, the share
   // sheet for everyone else), see who is on which link, and cut any of them.
@@ -335,7 +336,7 @@
           </div>
           <label class="row">
             <span class="rl">Pour</span>
-            <input type="text" maxlength="40" placeholder="Prénom (facultatif)" bind:value={label} />
+            <input type="text" maxlength="40" placeholder="Prénom (facultatif)" bind:value={label} use:submitField={{ enter: create }} />
           </label>
 
           <footer>

@@ -11,6 +11,7 @@
   //
   // Admin-only, like every write in the studio.
   import { trackRef } from "../lib/trackkey.js";
+  import { filterField } from "../lib/fieldkeys.js";
   import { sheet, veil } from "../lib/motion.js";
   import { onMount } from "svelte";
   import { api } from "../lib/api.js";
@@ -195,7 +196,7 @@
               Aucun genre dans le vocabulaire.
             </p>
           {:else}
-            <input class="q" type="text" placeholder="Filtrer…" bind:value={query} autocomplete="off" />
+            <input use:filterField class="q" type="text" placeholder="Filtrer…" bind:value={query} autocomplete="off" />
             <div class="grid">
               {#each shown as t (t.id)}
                 <button class="chip" style={t.color ? `--chip:${t.color}` : ""} on:click={() => choose(t)}>

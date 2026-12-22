@@ -50,10 +50,8 @@
 //! same split — the player writes its mirror (`player::listen`) and this module
 //! only READS it, adding what `/api/podcast/progress` says — so an episode
 //! resumes exactly where it stopped with the link down, and no write happens
-//! twice. The mirror's key is `podcast.progress` (MB3b's `player::listen`);
-//! `player/mod.rs` does not re-export it, and this lot may not edit that file,
-//! so the literal lives in [`KEY_PROGRESS`] with a test that a stored position
-//! round-trips through it.
+//! twice. The mirror is ONE MAP PER ACCOUNT ([`progress_key`]), as the web's
+//! `scopedKey`: [`Core::episode_mirror`] is its only door.
 
 mod chapters;
 mod markers;
@@ -83,16 +81,20 @@ pub use text::{
 };
 pub use views::{
     ChapterCard, Chapters, EpisodeCard, Marker, Position, Segment, ShowCard, ShowPage, ShowSearch,
-    TranscriptHit, TranscriptInfo, TranscriptPage, TranscriptSearch,
+    ShowStart, TranscriptHit, TranscriptInfo, TranscriptPage, TranscriptSearch,
 };
 
 /// The tag every request of this area is counted under (`NzCore::stats`).
 pub const TAG_PODCASTS: &str = "podcasts";
 
-/// `podcast.progress` — the key MB3b's player writes its position mirror under
-/// (`player::listen::KEY_PROGRESS`, which `player/mod.rs` does not re-export; this
-/// lot reads it and never writes it).
-pub const KEY_PROGRESS: &str = "podcast.progress";
+/// The position mirror of versions that kept ONE map for every account of the
+/// phone: read once, by [`Core::adopt_positions`].
+const KEY_PROGRESS_SHARED: &str = "podcast.progress";
+
+/// The key of `owner`'s own position mirror.
+pub fn progress_key(owner: &str) -> String {
+    format!("{KEY_PROGRESS_SHARED}/{owner}")
+}
 
 /// How many episodes one page holds (`api.js#podcast`'s `limit = 50`).
 pub const EPISODE_PAGE: u32 = 50;
@@ -316,6 +318,37 @@ impl Core {
             .collect()
     }
 
+    /// Where a show's « Lire » begins (`podcastProgress.js#whereToStart`): the
+    /// episode this person was in the middle of, the last one listened to when
+    /// there are several; else the newest not heard to the end; else the top.
+    /// Disk only, over every episode the device holds.
+    pub fn show_start(&self, id: &str) -> ShowStart {
+        let Some(page) = pages::read(self, id) else {
+            return ShowStart::default();
+        };
+        let positions = self.positions();
+        let at = |index: usize, resumes: bool| ShowStart {
+            index: index as u32,
+            resumes,
+        };
+        let held = |episode: &EpisodeCard| resume_position(&positions, &episode.id);
+        let resumed = page
+            .episodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, episode)| Some((index, held(episode)?)))
+            .filter(|(_, position)| !position.finished)
+            .max_by_key(|(index, position)| (position.at_ms, std::cmp::Reverse(*index)));
+        if let Some((index, _)) = resumed {
+            return at(index, true);
+        }
+        let unheard = page
+            .episodes
+            .iter()
+            .position(|episode| held(episode).is_none());
+        at(unheard.unwrap_or(0), false)
+    }
+
     /// How many of the episodes this device holds for show `id` have a
     /// transcription in progress (`queued`, `leased`, `running`) — the SPA's
     /// `hasActiveTranscript(data)`, which decides whether the show page keeps
@@ -503,6 +536,7 @@ impl Core {
     /// flagged `pending` until `pending_progress` is flushed.
     pub async fn progress(&self) -> Result<BTreeMap<String, Position>, CoreError> {
         let api = self.podcasts_api()?;
+        let owner = self.signed_in();
         let before = wire::totals(&api);
         let answer = wire::fetch_progress(&api).await;
         self.note_podcasts_traffic(&api, before);
@@ -520,8 +554,11 @@ impl Core {
                 },
             );
         }
-        write_progress(self, &stored);
-        self.fold_into_mirror(&stored.entries);
+        // Somebody else signed in while it travelled: not their positions.
+        if let Some(owner) = owner.filter(|owner| self.signed_in().as_ref() == Some(owner)) {
+            write_progress(self, &stored);
+            self.fold_into_mirror(&owner, &stored.entries);
+        }
         Ok(self.positions())
     }
 
@@ -534,8 +571,8 @@ impl Core {
     /// The player writes the same key on pause and every 15 s: a write of its
     /// own between this read and this write would be lost, so only the entries
     /// the server wins are touched and the read-modify-write is one call.
-    fn fold_into_mirror(&self, remote: &BTreeMap<String, Position>) {
-        let mut mirror = self.player_mirror();
+    fn fold_into_mirror(&self, owner: &str, remote: &BTreeMap<String, Position>) {
+        let mut mirror = self.episode_mirror(owner);
         let mut changed = false;
         for (episode, row) in remote {
             let newer = match mirror.get(episode) {
@@ -555,30 +592,34 @@ impl Core {
                 changed = true;
             }
         }
-        if changed && let Err(error) = self.cache().kv().set(KEY_PROGRESS, &mirror) {
-            tracing::debug!(%error, "the server's positions were not folded into the mirror");
+        if changed {
+            self.set_episode_mirror(owner, &mirror);
         }
     }
 
-    /// The pull of `initPodcastProgress`, ONCE per session (the SPA's `synced`
+    /// The pull of `initPodcastProgress`, ONCE per sign-in (the SPA's `synced`
     /// flag): the first call sends `GET /api/podcast/progress`, every later one
     /// answers `false` with no request; a failed pull is retried by the next
     /// call (`synced = false` on an offline boot). `true` when it pulled.
     pub async fn sync_progress_once(&self) -> bool {
-        let Some(owner) = self.me().map(|me| me.user.id.to_string()) else {
+        let Some(owner) = self.signed_in() else {
             return false;
         };
-        // One session = this core and this account (a sign-in as someone else
-        // pulls again, as the SPA's `onOwnerChange` reloads its map).
-        let key = format!("{:p}/{owner}", std::ptr::from_ref(self));
-        if !synced_sessions().insert(key.clone()) {
-            return false;
+        {
+            let mut pulled = self.positions_pulled();
+            if pulled.as_ref() == Some(&owner) {
+                return false;
+            }
+            *pulled = Some(owner.clone());
         }
         match self.progress().await {
             Ok(_) => true,
             Err(cause) => {
                 tracing::debug!(%cause, "positions not pulled; the next call retries");
-                synced_sessions().remove(&key);
+                let mut pulled = self.positions_pulled();
+                if pulled.as_ref() == Some(&owner) {
+                    *pulled = None;
+                }
                 false
             }
         }
@@ -619,17 +660,73 @@ impl Core {
             .unwrap_or_default()
     }
 
-    /// The player's mirror, read through MB3b's key. It is the INSTANT copy: the
-    /// player writes it on pause, on a track change and every 15 s, with or
-    /// without a link.
     fn player_mirror(&self) -> BTreeMap<String, EpisodeProgress> {
-        self.cache().kv().get(KEY_PROGRESS).unwrap_or_default()
+        self.signed_in()
+            .map(|owner| self.episode_mirror(&owner))
+            .unwrap_or_default()
+    }
+
+    /// `owner`'s mirror. It is the INSTANT copy: the player writes it on pause,
+    /// on a track change and every 15 s, with or without a link.
+    pub(crate) fn episode_mirror(&self, owner: &str) -> BTreeMap<String, EpisodeProgress> {
+        self.cache()
+            .kv()
+            .get(&progress_key(owner))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_episode_mirror(&self, owner: &str, map: &BTreeMap<String, EpisodeProgress>) {
+        if let Err(error) = self.cache().kv().set(&progress_key(owner), map) {
+            tracing::debug!(%error, "position mirror not written");
+        }
+    }
+
+    /// The upgrade from the shared map: it goes to the account whose session
+    /// this launch FOUND (the person kept on the device, or the one `/api/me`
+    /// confirms), newest position wins.
+    pub(crate) fn adopt_positions(&self, owner: &str) {
+        let kv = self.cache().kv();
+        let Some(shared) = kv.get::<BTreeMap<String, EpisodeProgress>>(KEY_PROGRESS_SHARED) else {
+            return;
+        };
+        let mut mirror = self.episode_mirror(owner);
+        for (episode, row) in shared {
+            if mirror.get(&episode).is_none_or(|own| own.at < row.at) {
+                mirror.insert(episode, row);
+            }
+        }
+        self.set_episode_mirror(owner, &mirror);
+        let _ = kv.delete(KEY_PROGRESS_SHARED);
+    }
+
+    /// The signed-in person changed (or was confirmed). A shared map nobody
+    /// adopted by now belongs to nobody we can name (this launch found no
+    /// session): it is dropped rather than shown to whoever signs in. The
+    /// server holds those positions, and [`Core::sync_progress_once`] brings
+    /// each person's own back.
+    pub(crate) fn positions_owner_is(&self, owner: Option<&str>) {
+        let mut pulled = self.positions_pulled();
+        if pulled.as_deref() != owner {
+            *pulled = None;
+        }
+        drop(pulled);
+        let _ = self.cache().kv().delete(KEY_PROGRESS_SHARED);
+    }
+
+    fn positions_pulled(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.positions_pulled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn signed_in(&self) -> Option<String> {
+        self.me().map(|me| me.user.id.to_string())
     }
 
     /// The episodes whose last write the server has not accepted yet
     /// (`nz-cache`'s `pending_progress`, which the player's flush drains).
     fn pending_episodes(&self) -> std::collections::HashSet<String> {
-        let Some(owner) = self.me().map(|me| me.user.id.to_string()) else {
+        let Some(owner) = self.signed_in() else {
             return std::collections::HashSet::new();
         };
         self.cache()
@@ -1388,16 +1485,6 @@ fn now_ms(core: &Core) -> u64 {
 /// windowed handle from them).
 pub fn page_rows(page: &ShowPage) -> Vec<Row> {
     page.rows()
-}
-
-/// The sessions whose positions were pulled (`podcastProgress.js#synced`).
-fn synced_sessions() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
-    static SYNCED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    SYNCED
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The SPA's `/deezer\.com\/.*(show|episode)\//` (`Podcasts.svelte#onSubmit`):

@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.library
 
+import fr.neezer.mobile.feature.trackactions.SharedLastChoices
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.layout.Column
@@ -87,7 +88,7 @@ fun LibraryEntry(
     // `favorites:me` target — same calls, same sheet, no « Lien » tab.
     val sharer = remember(context) { AndroidSharer(context) }
     val exportModel = remember(screens, sharer, scope) {
-        screens?.let { ExportModel(NZPlaylistService(it), sharer, scope) }
+        screens?.let { ExportModel(NZPlaylistService(it), sharer, scope, choices = SharedLastChoices(context)) }
     }
     // Leaving stops following a service job (the SPA's `onDestroy`).
     DisposableEffect(exportModel) { onDispose { exportModel?.flow?.stop() } }

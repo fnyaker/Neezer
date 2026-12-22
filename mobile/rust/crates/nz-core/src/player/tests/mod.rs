@@ -17,9 +17,11 @@
 #![allow(dead_code)]
 
 mod audio;
+mod burst;
 mod credits;
 mod fade;
 mod head;
+mod latest;
 mod offline_only;
 mod preload;
 mod rules;
@@ -337,7 +339,8 @@ impl Bench {
         }
     }
 
-    /// Holds `id`'s stream answer until the returned gate is opened.
+    /// Holds `id`'s stream answer (or, given a whole path such as
+    /// `/api/radio/track/a`, that route's) until the returned gate is opened.
     pub fn hold(&self, id: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         self.state
@@ -617,6 +620,10 @@ fn route(
             (name == key).then(|| value.to_owned())
         })
     };
+    let gate = state.holds.lock().unwrap().get(path).cloned();
+    if let Some(gate) = gate {
+        gate.wait();
+    }
     match (method, path) {
         ("GET", "/api/version") => json(200, VERSION_BODY.to_owned()),
         ("POST", "/api/login") => Answer::Reply(

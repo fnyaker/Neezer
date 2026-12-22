@@ -399,37 +399,10 @@ pub(super) async fn save_transcribe(
 
 // --- the server's own settings and the provider's verdict -------------------------
 
-/// `GET /api/settings` — the upload quota and the Deezer credential's state.
-pub(super) async fn fetch_server_settings(api: &Api) -> Result<ServerSettings, CoreError> {
-    Ok(api.get_settings().await?)
-}
-
-/// `POST /api/settings` — one field; the answer IS the server's whole state
-/// (`{ok, upload_quota_gb, public_download, deezer}`), which the SPA adopts
-/// (`Settings.svelte#saveQuota`): ONE request, nothing read back
-/// (docs/parity/07 row 36).
-pub(super) async fn save_server_settings(
-    api: &Api,
-    fields: &Value,
-) -> Result<ServerSettings, CoreError> {
-    let answer = api
-        .send::<Value, ServerSettings>(
-            nz_api::Lane::User,
-            nz_api::Method::POST,
-            "/settings",
-            Some(fields),
-        )
-        .await?;
-    match answer {
-        Some(settings) => Ok(settings),
-        None => fetch_server_settings(api).await,
-    }
-}
-
-/// `GET /api/deezer/status[?force=1]` — is the credential still good?
-pub(super) async fn fetch_deezer_status(api: &Api, force: bool) -> Result<DeezerStatus, CoreError> {
-    Ok(api.deezer_status(force).await?)
-}
+// The same routes, the same answers as Réglages' own cards.
+pub(super) use crate::settings::{
+    fetch_deezer_status, fetch_server_settings, save_server_settings,
+};
 
 // --- the device's copy ------------------------------------------------------------
 

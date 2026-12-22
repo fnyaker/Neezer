@@ -91,6 +91,14 @@ pub struct Position {
     pub pending: bool,
 }
 
+/// Where a show's « Lire » begins: an episode of its loaded list, and whether
+/// the person was in the middle of it (« Reprendre »).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShowStart {
+    pub index: u32,
+    pub resumes: bool,
+}
+
 impl Position {
     /// The fraction played, clamped (`resumeOf`'s `pct`).
     pub fn fraction(&self) -> f64 {

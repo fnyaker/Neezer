@@ -722,7 +722,8 @@
   const radio = createRadioLauncher({
     play: (tracks, start, context) => player.playQueue(tracks, start, context),
     extend: (tracks) => player.extend(tracks),
-    radioNext: (seed, opts) => api.radioNext(seed, opts),
+    radioNext: (seed, opts, request) => api.radioNext(seed, opts, request),
+    starting: () => player.starting(),
     toast: (message, kind) => toasts.push(message, kind),
     state: () => {
       const s = get(player);

@@ -8,6 +8,7 @@
 import { writable } from "svelte/store";
 import { api } from "./api.js";
 import { scopedKey, onOwnerChange } from "./account.js";
+import { trackKey } from "./trackkey.js";
 
 const KEY = "podcast.progress";
 // Cap the number of remembered episodes so the store can't grow unbounded;
@@ -61,6 +62,22 @@ function persist() {
 
 export function getEpisodeProgress(id) {
   return map[String(id)] || null;
+}
+
+// Where a show's « Lire » begins: the episode the person was in the middle of
+// (the last one listened to when there are several), else the newest not heard
+// to the end, else the top. The native core has the same rule
+// (nz-core `Core::show_start`). `episodes` is newest first.
+export function whereToStart(episodes, progress = map) {
+  const held = (ep) => progress[trackKey(ep)];
+  let at = -1;
+  episodes.forEach((ep, i) => {
+    const p = held(ep);
+    if (p && !p.done && p.t > 0 && (at < 0 || (p.at || 0) > (held(episodes[at]).at || 0))) at = i;
+  });
+  if (at >= 0) return { index: at, resumes: true };
+  const unheard = episodes.findIndex((ep) => !held(ep)?.done);
+  return { index: Math.max(0, unheard), resumes: false };
 }
 
 // -- server sync -------------------------------------------------------------

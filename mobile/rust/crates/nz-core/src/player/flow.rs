@@ -25,6 +25,8 @@
 
 use std::sync::Arc;
 
+use tokio::sync::watch;
+
 use super::source::block_on;
 
 /// What the session remembers of what it heard (`flow.js#HEARD_MAX`).
@@ -56,26 +58,31 @@ pub enum Fill {
 }
 
 /// The Flow/radio filler: the session it reports and the client it asks.
-pub struct Filler<'a> {
+pub struct Filler {
     api: Arc<nz_api::Api>,
-    runtime: &'a tokio::runtime::Handle,
-    gone: &'a mut tokio::sync::watch::Receiver<bool>,
+    runtime: tokio::runtime::Handle,
+    gone: watch::Receiver<bool>,
+    /// What the person chose, and its count when this was asked: a newer
+    /// choice gives the request up (its bytes are the tap's now, rule 1).
+    latest: (watch::Receiver<u64>, u64),
     /// What the session heard, oldest first, as `{id, s}`.
     heard: Vec<(String, u32)>,
     /// What the queue holds, so the next title is not one already in it.
     exclude: Vec<String>,
 }
 
-impl<'a> Filler<'a> {
+impl Filler {
     pub fn new(
         api: Arc<nz_api::Api>,
-        runtime: &'a tokio::runtime::Handle,
-        gone: &'a mut tokio::sync::watch::Receiver<bool>,
-    ) -> Filler<'a> {
+        runtime: tokio::runtime::Handle,
+        gone: watch::Receiver<bool>,
+        latest: (watch::Receiver<u64>, u64),
+    ) -> Filler {
         Filler {
             api,
             runtime,
             gone,
+            latest,
             heard: Vec::new(),
             exclude: Vec::new(),
         }
@@ -239,12 +246,22 @@ impl<'a> Filler<'a> {
             .collect())
     }
 
-    /// Runs a request, naming the close and the failure.
+    /// Runs a request, naming the close (or a newer choice, whose caller drops
+    /// the answer) and the failure.
     fn wait<T>(
         &mut self,
         future: impl std::future::Future<Output = Result<T, nz_api::ApiError>>,
     ) -> Result<T, String> {
-        block_on(self.runtime, self.gone, future)
+        let (choices, at) = &mut self.latest;
+        let latest = async {
+            tokio::select! {
+                biased;
+                _ = choices.wait_for(|choice| choice != at) => None,
+                answer = future => Some(answer),
+            }
+        };
+        block_on(&self.runtime, &mut self.gone, latest)
+            .flatten()
             .ok_or_else(|| "lecteur fermé".to_owned())?
             .map_err(|error| error.cause_fr())
     }
@@ -269,6 +286,7 @@ pub fn entries(tracks: Vec<nz_model::Track>) -> Vec<nz_player::Entry> {
                 id,
                 deezer_id: Some(deezer_id.clone())
                     .filter(|other| Some(other.clone()) != row_id.clone()),
+                cover: crate::core::covers::sleeve(&track),
                 title: track.title,
                 duration: track.duration,
                 explicit: Some(track.explicit),
@@ -276,7 +294,6 @@ pub fn entries(tracks: Vec<nz_model::Track>) -> Vec<nz_player::Entry> {
                 gain: track.gain,
                 unavailable: Some(track.unavailable),
                 archived: Some(archived),
-                cover: track.album.cover.clone(),
                 display_artist: track.display_artist.clone(),
                 artist: (!track.artist.name.is_empty()).then(|| nz_player::EntryArtist {
                     id: None,

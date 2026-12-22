@@ -421,6 +421,7 @@ private fun TrackShareHost(
             copy = { text -> copyToClipboard(context, text) },
             scope = scope,
             preview = AndroidClipPreview(),
+            choices = SharedLastChoices(context),
             playhead = {
                 val player = TrackActionsPlayerHolder.api()
                 val now = player?.snapshot()?.current

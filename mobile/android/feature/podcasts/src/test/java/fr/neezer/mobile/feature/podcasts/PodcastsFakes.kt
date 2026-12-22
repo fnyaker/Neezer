@@ -132,6 +132,11 @@ class FakePodcastService(
         return (start until start + count).mapNotNull { cardsByIndex[it] }
     }
 
+    /** Where the core would begin the show. */
+    var startAnswer = uniffi.nz_ffi.ShowStartData(index = 0u, resumes = false)
+
+    override suspend fun showStart(id: String): uniffi.nz_ffi.ShowStartData = startAnswer
+
     override suspend fun autoArchive(id: String, on: Boolean): ShowArchiveData {
         calls += "autoArchive:$on"
         failArchive?.let { throw it }

@@ -58,6 +58,7 @@ import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
@@ -67,6 +68,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberListWindow
 import fr.neezer.mobile.designsystem.rememberPaneEnter
@@ -118,6 +120,7 @@ fun ShowEntry(
     // Live for the whole page, not only while a sheet is open: every row's Play/Pause
     // glyph and highlight come from it (audit MOBILEKT07-07). One in-memory read per 500 ms.
     val snapshot by rememberPlayerState(player, active = true)
+    LaunchedEffect(model, snapshot?.current?.key) { model.refreshStart() }
     val export = rememberStandaloneExport()
     val transcripts = rememberTranscriptExport()
     val position by rememberPosition(
@@ -464,10 +467,10 @@ private fun ShowBody(
                     itemVerticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = NzSpacing.xs),
                 ) {
-                    NzButton(
-                        text = "Lire",
-                        onClick = actions.playAll,
-                        glyph = NzGlyph.Play,
+                    fr.neezer.mobile.feature.trackactions.NzPlayAllButton(
+                        context = fr.neezer.mobile.feature.trackactions.ListContext("podcast", state.id),
+                        onPlay = actions.playAll,
+                        label = if (state.resumes) "Reprendre" else "Lire",
                         enabled = state.loaded > 0,
                     )
                     // MB15's button, never a hand-made one: it already knows its
@@ -925,9 +928,8 @@ private fun TranscriptSearchField(
             singleLine = true,
             textStyle = Sillon.type.body.copy(color = colors.tx),
             cursorBrush = SolidColor(colors.acText),
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                imeAction = androidx.compose.ui.text.input.ImeAction.Search,
-            ),
+            keyboardOptions = NzSearchKeyboard,
+            keyboardActions = nzKeyboardActions(),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(NzMinTouchTarget)

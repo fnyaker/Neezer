@@ -81,6 +81,8 @@ def main():
     app = create_application(Config())
     with app.app_context():
         UserManager.add("bench", "Bench1", admin=True)
+        # Somebody else, for the party whose id was taken meanwhile.
+        UserManager.add("other", "Other1")
         from neezer.deezer import library, local
 
         root = library.get_root_folder(archive)

@@ -244,7 +244,7 @@ pub(super) fn row_of(track: &Track, position: u32) -> Row {
         album: track.album.title.clone(),
         album_id: Some(track.album.deezer_id.as_str().to_owned()).filter(|id| !id.is_empty()),
         duration_s: track.duration,
-        cover: track.album.cover.clone(),
+        cover: crate::core::covers::sleeve(track),
         explicit: track.explicit,
         // A playlist row carries no per-track star of its own: MB10's writes
         // patch every open list (`lists::Registry`), which is the one owner of

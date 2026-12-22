@@ -98,6 +98,8 @@ class ShowModel(
         val handle: ListHandle? = null,
         /** How many episodes the device holds for this show. */
         val loaded: Int = 0,
+        /** « Lire » picks an episode up where the person left it: « Reprendre ». */
+        val resumes: Boolean = false,
         /** The cursor of the next page, `null` on the last one. */
         val next: String? = null,
         /**
@@ -299,6 +301,7 @@ class ShowModel(
             emptyList()
         }
         val markers = markersOf(fetched)
+        val resumes = resumesNow(id)
         val cards = HashMap<Int, EpisodeData>(fetched.size)
         if (window != null) {
             fetched.forEachIndexed { offset, card ->
@@ -311,6 +314,7 @@ class ShowModel(
                 show = page.show,
                 handle = page.episodes,
                 loaded = loaded,
+                resumes = resumes,
                 next = page.next,
                 cards = cards,
                 epoch = current.epoch + 1,
@@ -1225,10 +1229,37 @@ class ShowModel(
         }
     }
 
-    /** « Lire »: the whole loaded page, from the top. */
+    /**
+     * « Lire » / « Reprendre » (`Show.svelte#playAll`): the loaded page becomes the
+     * queue, begun at the episode the person was in the middle of, else at the
+     * newest not heard. The rule is the core's (`Core::show_start`), read at the
+     * tap: what was heard since the page opened counts.
+     */
     fun playAll() {
-        play(0)
+        val state = _state.value
+        if (state.loaded == 0) return
+        scope.launch {
+            withContext(io) {
+                val start = service.showStart(state.id).index.toInt()
+                val episodes = service.episodeCards(state.id, 0, state.loaded.coerceAtLeast(start + 1))
+                if (episodes.isEmpty()) return@withContext
+                player.play(episodes.map { it.row }, start.coerceIn(episodes.indices), state.id)
+            }
+        }
     }
+
+    /** What plays moved, or an episode was settled: « Lire » or « Reprendre » again. */
+    fun refreshStart() {
+        val id = _state.value.id
+        if (id.isEmpty() || _state.value.loaded == 0) return
+        scope.launch {
+            val resumes = resumesNow(id)
+            _state.update { if (it.id == id && it.resumes != resumes) it.copy(resumes = resumes) else it }
+        }
+    }
+
+    private suspend fun resumesNow(id: String): Boolean =
+        runCatching { core { showStart(id) }.resumes }.getOrDefault(false)
 
     /** A marker tap or a resume: seek (or start there and seek). */
     fun playAt(episodeId: String, seconds: Double) {
@@ -1344,6 +1375,7 @@ class ShowModel(
             }
         }
         player.markEpisode(episodeId, heard, duration.toDouble())
+        refreshStart()
     }
 
     private fun indexOf(state: State, episodeId: String): Int =

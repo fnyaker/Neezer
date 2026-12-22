@@ -383,6 +383,12 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
         ("GET", route) if route.starts_with("/api/share/waveform/") => {
             ok(r#"{"peaks":[0,0.5,1,7],"duration":181.5}"#)
         }
+        // A title's audio: 64 KiB of its id's last digit, so two titles differ.
+        ("GET", route) if route.starts_with("/api/stream/") => (
+            200,
+            "Content-Type: audio/flac".to_owned(),
+            vec![route.as_bytes()[route.len() - 1]; 64 * 1024],
+        ),
         ("GET", route) if route.starts_with("/api/share/clip/") => (
             200,
             "Content-Type: audio/mpeg".to_owned(),

@@ -380,8 +380,12 @@ pub struct Session {
     pub chan: String,
     /// The last command number this device has SEEN (its poll cursor).
     pub since: u64,
-    /// The last command number it has RUN (`ack`).
+    /// The last command number handed to the player.
     pub applied: u64,
+    /// The last command number the player has RUN: the `ack` a controller drops
+    /// its optimistic view on, so it may only travel with the state that command
+    /// made ([`Session::mark_ran`]).
+    pub acked: u64,
     page: String,
     qn: u64,
     sn: u64,
@@ -431,6 +435,7 @@ impl Session {
             chan: String::new(),
             since: 0,
             applied: 0,
+            acked: 0,
             qv: format!("{page}.0"),
             sv: format!("{page}.0"),
             page,
@@ -474,7 +479,7 @@ impl Session {
             "muted": published.muted,
             "shuffle": published.shuffle,
             "repeat": published.repeat,
-            "status": published.status,
+            "status": status_wire(&published.status),
             "track": published.track,
             "context": published.context,
             "fault": published
@@ -491,7 +496,7 @@ impl Session {
             "chan": self.chan,
             "qv": self.qv,
             "sv": self.sv,
-            "ack": self.applied,
+            "ack": self.acked,
             "state": state,
         });
         if let Some(queue) = queue {
@@ -532,6 +537,7 @@ impl Session {
             self.chan = chan;
             self.since = 0;
             self.applied = 0;
+            self.acked = 0;
             polled.reset = true;
         } else if !chan.is_empty() {
             self.chan = chan;
@@ -556,14 +562,20 @@ impl Session {
                 highest = highest.max(seq);
                 continue;
             }
-            // `applied` is bumped HERE so the next publish acks it; the
-            // foreground runs it and the ack rides the next publish.
+            // Handed over once, whatever a later poll replays. The ack waits for
+            // the player to have RUN it: sent now, it would travel with the
+            // state from before, and the controller's tap would flicker back.
             highest = highest.max(seq);
             self.applied = seq;
             polled.commands.push(decode_pending(raw));
         }
         self.since = highest;
         polled
+    }
+
+    /// The player has run every command up to `seq`: the next publish says so.
+    pub fn mark_ran(&mut self, seq: u64) {
+        self.acked = self.acked.max(seq.min(self.applied));
     }
 
     /// Read a publish's answer. `true` when the channel lacks the queue or the
@@ -604,6 +616,17 @@ impl Session {
         self.sn += 1;
         self.sv = format!("{}.{}", self.page, self.sn);
         self.sv.clone()
+    }
+}
+
+/// The player's status in the SPA's words (`stores.js#playbackStatus`): a player
+/// that simply plays or is paused has none to say, and `""` is what the web
+/// publishes then. `playing` kept the web controller's equaliser still
+/// (`playback.js#playbackIdle`) over a player that was sounding.
+fn status_wire(status: &str) -> &str {
+    match status {
+        "playing" | "paused" | "idle" => "",
+        other => other,
     }
 }
 
@@ -660,7 +683,10 @@ pub fn decode_pending(raw: &Value) -> Pending {
         let too_big = serde_json::to_string(&value)
             .map(|body| body.len() > 4096)
             .unwrap_or(true);
-        if key.is_empty() || !mirrored(&key) || too_big {
+        // Which keys a build lends is the APP's to say (the phone lends more
+        // than the desktop): it answers a key it does not hold by applying
+        // nothing.
+        if key.is_empty() || too_big {
             return Pending::Ignored(format!("set {key}"));
         }
         return Pending::Setting { key, value };
@@ -669,11 +695,6 @@ pub fn decode_pending(raw: &Value) -> Pending {
         Some(command) => Pending::Command(command),
         None => Pending::Ignored(op.to_owned()),
     }
-}
-
-/// Whether this build mirrors `key` (`MIRRORED`, the SPA's own list).
-fn mirrored(key: &str) -> bool {
-    MIRRORED.contains(&key)
 }
 
 /// The fingerprint of a queue as a function of its rows only, for a test.
@@ -695,6 +716,22 @@ pub fn path_segment(value: &str) -> String {
         .collect()
 }
 
+/// A query value, percent-encoded (`encodeURIComponent`). Not [`path_segment`],
+/// which drops what it does not know: a settings version is `<page>.<n>`, and
+/// without its dot it never matched the server's, so every read of the state
+/// carried the owner's whole settings again.
+pub fn query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 // --- the process's service ---------------------------------------------------
 
 /// One channel's live state, shared between the network task and the app thread.
@@ -713,7 +750,11 @@ struct Shared {
     /// The settings to send.
     settings: Mutex<Push>,
     /// Commands that arrived on the network task and wait for the app thread.
+    /// Taken BEFORE `session` wherever both are, so a drain always knows the
+    /// number of the last command it took.
     pending: Mutex<VecDeque<Pending>>,
+    /// The number of the last command drained (what `note_applied` acks).
+    drained: Mutex<u64>,
     /// The wire session, owned by the network task.
     session: Mutex<Option<Session>>,
     /// Ask the network task to stop (the owner cut every link, or logged out).
@@ -995,9 +1036,14 @@ impl RemoteHost {
             let polled = match answer {
                 Ok(fresh) => {
                     failures = 0;
+                    let mut pending = lock(&self.shared.pending);
                     let mut guard = lock(&self.shared.session);
                     match guard.as_mut() {
-                        Some(session) => session.absorb_poll(&fresh.value),
+                        Some(session) => {
+                            let mut polled = session.absorb_poll(&fresh.value);
+                            pending.extend(polled.commands.drain(..));
+                            polled
+                        }
                         None => break,
                     }
                 }
@@ -1030,12 +1076,7 @@ impl RemoteHost {
                 // fresh loan saw an empty queue until the queue next changed.
                 self.resend_all();
             }
-            let mut fresh = polled.needs_state;
-            for command in polled.commands {
-                lock(&self.shared.pending).push_back(command);
-                fresh = true;
-            }
-            if fresh {
+            if polled.needs_state {
                 *lock(&self.shared.publish_due) = true;
             }
             // Who is driving, for the chip and the fast period.
@@ -1223,22 +1264,31 @@ impl RemoteHost {
     /// Take the commands a poll queued: the caller applies them on the thread
     /// that owns the player, then calls [`note_applied`](Self::note_applied).
     pub fn drain_pending(&self) -> Vec<Pending> {
-        lock(&self.shared.pending).drain(..).collect()
+        let mut pending = lock(&self.shared.pending);
+        if let Some(session) = lock(&self.shared.session).as_ref() {
+            *lock(&self.shared.drained) = session.applied;
+        }
+        pending.drain(..).collect()
     }
 
-    /// Say that `ran` commands were applied: the ack this device publishes is the
-    /// last number its poll cursor handed out.
+    /// Say that the `ran` commands last drained were applied. Their ack goes out
+    /// with the state they made (the caller hands it over in the same step),
+    /// [`PUBLISH_SOON`] later like the SPA's (`host.js#poll`, 60 ms).
     pub fn note_applied(&self, ran: usize) {
         if ran == 0 {
             return;
         }
-        let applied = lock(&self.shared.session)
-            .as_ref()
-            .map(|session| session.applied)
-            .unwrap_or(0);
-        let mut status = lock(&self.shared.status);
-        status.applied = applied;
-        status.version += 1;
+        let drained = *lock(&self.shared.drained);
+        if let Some(session) = lock(&self.shared.session).as_mut() {
+            session.mark_ran(drained);
+        }
+        {
+            let mut status = lock(&self.shared.status);
+            status.applied = drained;
+            status.version += 1;
+        }
+        *lock(&self.shared.publish_due) = true;
+        self.shared.wake.notify_one();
     }
 
     /// The queue's change detector, and the hand-over it triggers. One function
@@ -1270,7 +1320,8 @@ impl RemoteHost {
     }
 
     /// Hand the settings to publish (the keys this build mirrors, see
-    /// [`settings_snapshot`]).
+    /// [`settings_snapshot`]), as a new version: the caller says it when one moved,
+    /// or when it refused one, so the controller that drew it snaps back.
     pub fn publish_settings(&self, settings: Value) {
         let version = match lock(&self.shared.session).as_mut() {
             Some(session) => session.bump_settings(),
@@ -1282,6 +1333,7 @@ impl RemoteHost {
             sent: String::new(),
         };
         *lock(&self.shared.publish_due) = true;
+        self.shared.wake.notify_one();
     }
 
     /// Read the settings from the store and hand them over, once per session and
@@ -1295,6 +1347,7 @@ impl Session {
     fn reset_cursor(&mut self) {
         self.since = 0;
         self.applied = 0;
+        self.acked = 0;
     }
 }
 
@@ -1723,7 +1776,15 @@ mod tests {
             ]
         );
         assert_eq!(polled.controllers[0].label, "Léa");
-        assert_eq!(session.applied, 2, "the ack counts what it ran");
+        assert_eq!(session.applied, 2, "handed over once");
+        // The ack waits for the player to have run them, or it would travel with
+        // the state from before and the controller's tap would flicker back.
+        let ack = |session: &Session| {
+            session.publish_body(&Published::default(), None, None)["ack"].clone()
+        };
+        assert_eq!(ack(&session), 0);
+        session.mark_ran(2);
+        assert_eq!(ack(&session), 2);
         assert!(session.poll_path().contains("since=2"));
         assert!(session.poll_path().contains("chan=boot1"));
 
@@ -1735,6 +1796,27 @@ mod tests {
         }));
         assert!(again.commands.is_empty(), "déjà exécutée : ignorée");
         assert!(!again.reset);
+    }
+
+    /// Any well-formed setting reaches the app, which says whether it lends that
+    /// key: a whitelist of the desktop's five here swallowed the phone's others.
+    #[test]
+    fn the_app_decides_which_settings_it_lends() {
+        let set = |key: &str, value: Value| {
+            decode_pending(&json!({"seq": 1, "op": "set", "args": {"key": key, "value": value}}))
+        };
+        assert_eq!(
+            set("viz.palette", json!("aurora")),
+            Pending::Setting {
+                key: "viz.palette".to_owned(),
+                value: json!("aurora")
+            }
+        );
+        assert_eq!(set("", json!(1)), Pending::Ignored("set ".to_owned()));
+        let big = "x".repeat(5000);
+        assert!(matches!(set("fx.presets", json!(big)), Pending::Ignored(_)));
+        assert_eq!(query_value("1a2b.3"), "1a2b.3");
+        assert_eq!(query_value("a b&c"), "a%20b%26c");
     }
 
     #[test]
@@ -1766,7 +1848,9 @@ mod tests {
         assert_eq!(body["state"]["index"], 3);
         assert_eq!(body["state"]["p"], 12.5);
         assert_eq!(body["state"]["repeat"], "all");
-        assert_eq!(body["state"]["status"], "playing");
+        // A player that simply plays says nothing: any word here stops the web
+        // controller's equaliser (`playback.js#playbackIdle`).
+        assert_eq!(body["state"]["status"], "");
         assert!(body.get("queue").is_none(), "pas de file : rien n'a bougé");
         assert_eq!(body["ack"], 0);
 
@@ -2139,6 +2223,7 @@ mod tests {
             );
 
             // -- the ack rides the next publish -----------------------------
+            session.mark_ran(1);
             owner
                 .send::<Value, Value>(
                     Lane::User,
@@ -2353,6 +2438,7 @@ mod tests {
             assert_eq!(player.index(), 1, "le deuxième titre du banc");
 
             // -- the ack: the controller learns its tap landed ---------------
+            session.mark_ran(session.applied);
             owner
                 .send::<Value, Value>(
                     Lane::User,

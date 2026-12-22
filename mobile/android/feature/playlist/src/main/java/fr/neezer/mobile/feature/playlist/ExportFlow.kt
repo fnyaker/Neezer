@@ -2,6 +2,8 @@ package fr.neezer.mobile.feature.playlist
 
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.feature.trackactions.LastChoices
+import fr.neezer.mobile.feature.trackactions.NoLastChoices
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -151,6 +153,7 @@ class ExportController(
     private val sharer: PlaylistSharer,
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher,
+    private val choices: LastChoices = NoLastChoices,
     private val toast: (String, (() -> Unit)?) -> Unit,
     private val read: () -> ExportUi?,
     private val write: ((ExportUi?) -> ExportUi?) -> Unit,
@@ -161,7 +164,8 @@ class ExportController(
 
     /** Opens the sheet on [target], « Audio » first; [name] seeds the service export's name. */
     fun open(target: ExportTarget, name: String = target.title) {
-        write { ExportUi(target = target, tab = ExportTab.Audio, name = name, link = null) }
+        val list = choices.read(LastChoices.EXPORT_LIST)?.takeIf { it in LIST_FORMATS } ?: "csv"
+        write { ExportUi(target = target, tab = ExportTab.Audio, name = name, link = null, listFmt = list) }
         loadFormats()
         // A podcast has no service route: no request for a tab it never shows.
         if (target.listable) loadServices()
@@ -181,11 +185,20 @@ class ExportController(
 
     fun chooseTab(tab: ExportTab) = edit { it.copy(tab = tab) }
 
-    fun chooseFormat(fmt: String) = edit { it.copy(fmt = fmt) }
+    fun chooseFormat(fmt: String) {
+        choices.keep(LastChoices.EXPORT_AUDIO, fmt)
+        edit { it.copy(fmt = fmt) }
+    }
 
-    fun chooseListFormat(fmt: String) = edit { it.copy(listFmt = fmt) }
+    fun chooseListFormat(fmt: String) {
+        choices.keep(LastChoices.EXPORT_LIST, fmt)
+        edit { it.copy(listFmt = fmt) }
+    }
 
-    fun chooseService(id: String) = edit { it.copy(service = id) }
+    fun chooseService(id: String) {
+        choices.keep(LastChoices.EXPORT_SERVICE, id)
+        edit { it.copy(service = id) }
+    }
 
     fun onName(text: String) = edit { it.copy(name = text) }
 
@@ -196,7 +209,9 @@ class ExportController(
             try {
                 val answer = withContext(io) { service.exportFormats() }
                 edit { export ->
-                    val chosen = export.fmt?.takeIf { fmt -> answer.formats.any { it.id == fmt } }
+                    // The sheet's own pick, else the last one: while the server still offers it.
+                    val chosen = listOf(export.fmt, choices.read(LastChoices.EXPORT_AUDIO))
+                        .firstOrNull { fmt -> answer.formats.any { it.id == fmt } }
                         ?: answer.default.ifEmpty { answer.formats.firstOrNull()?.id }
                     export.copy(
                         formats = answer.formats,
@@ -223,7 +238,8 @@ class ExportController(
                     export.copy(
                         services = answer.services,
                         listFormats = answer.formats.ifEmpty { ExportUi.DEFAULT_LIST_FORMATS },
-                        service = export.service?.takeIf { id -> usable.any { it.id == id } }
+                        service = listOf(export.service, choices.read(LastChoices.EXPORT_SERVICE))
+                            .firstOrNull { id -> usable.any { it.id == id } }
                             ?: usable.firstOrNull()?.id,
                         servicesFailure = null,
                     )
@@ -439,6 +455,9 @@ class ExportController(
         /** The export job's poll period (`ExportSheet.svelte`: 800 ms). */
         const val POLL_MS = 800L
         const val POLL_MAX_MS = 15_000L
+
+        /** The list formats every server writes (`listfile.py`): what a kept one is checked against. */
+        private val LIST_FORMATS = setOf("csv", "xspf", "txt")
     }
 }
 
@@ -452,6 +471,7 @@ class ExportModel(
     sharer: PlaylistSharer,
     scope: CoroutineScope,
     io: CoroutineDispatcher = Dispatchers.IO,
+    choices: LastChoices = NoLastChoices,
     toast: (String, (() -> Unit)?) -> Unit = { text, retry ->
         NzToasts.show(text, if (retry != null) "Réessayer" else null, retry)
     },
@@ -469,6 +489,7 @@ class ExportModel(
         toast = toast,
         read = { _state.value },
         write = { change -> _state.update(change) },
+        choices = choices,
     )
 
     fun open(target: ExportTarget) = flow.open(target)

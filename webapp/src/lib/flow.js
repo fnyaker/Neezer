@@ -260,16 +260,24 @@ async function ask(n) {
 // (so it preloads and a "suivant" finds it), the third is the reserve.
 export async function startFlow(energy = get(startEnergy)) {
   const sess = { sid: newSid(), energy: energy ?? null, styles: get(startStyles), heard: [], more: [], less: [] };
-  flowSession.set(sess);
-  reserve = null;
-  gen++;
-  const r = await api.flowPick({ ...body(sess, 3), exclude: [] });
+  const start = player.starting();
+  let r = null;
+  try {
+    r = await api.flowPick({ ...body(sess, 3), exclude: [] }, { signal: start.signal });
+  } catch (err) {
+    if (start.current()) throw err;
+  }
+  if (!start.current()) return undefined; // something else was chosen meanwhile
   const tracks = (r && r.tracks) || [];
   if (!tracks.length) {
     toasts.push("Rien à proposer pour l'instant", "info");
     return false;
   }
-  player.playQueue(tracks.slice(0, 2), 0, { kind: "flow", id: sess.sid });
+  // The session changes hands only now: until its answer lands (or for ever,
+  // if it never does) the Flow that plays keeps its own.
+  flowSession.set(sess);
+  gen++;
+  start.play(tracks.slice(0, 2), 0, { kind: "flow", id: sess.sid });
   reserve = tracks[2] || null;
   return true;
 }

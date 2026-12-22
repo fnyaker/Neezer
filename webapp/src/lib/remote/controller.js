@@ -192,6 +192,9 @@ function refuse() {
 // only the last one of each burst is worth a request.
 const COALESCE_MS = 150;
 const coalesced = new Map(); // op -> {timer, cmd}
+// These leave the title a held seek was meant for: sent after them, it would
+// move the next one instead.
+const LEAVES = new Set(["next", "prev", "jump", "play_queue", "shuffle_play"]);
 
 function send(cmd) {
   fastUntil = Date.now() + FAST_WINDOW_MS;
@@ -211,20 +214,30 @@ function send(cmd) {
     pending = { seq: Number.MAX_SAFE_INTEGER, at: Date.now() };
     return;
   }
+  if (LEAVES.has(cmd.op) && coalesced.has("seek")) {
+    clearTimeout(coalesced.get("seek").timer);
+    coalesced.delete("seek");
+  }
   post(cmd);
 }
 
+let posted = 0; // the commands sent so far
+
 async function post(cmd) {
+  const number = ++posted;
   pending = { seq: Number.MAX_SAFE_INTEGER, at: Date.now() };
   const r = await wire("/api/remote/cmd", { method: "POST", body: JSON.stringify(cmd), timeout: 6000 });
   if (r.ok && r.data && r.data.seq) {
-    pending = { seq: r.data.seq, at: Date.now() };
+    // Only the LAST command says what the view waits for: with « Suivant » twice,
+    // the first one's answer let the player's state after ONE skip put the title
+    // of the second back.
+    if (number === posted && !coalesced.size) pending = { seq: r.data.seq, at: Date.now() };
     schedulePoll(POLL_FAST_MS);
     return;
   }
   // Whatever went wrong, the controlled player's own state is the truth: drop
   // the local view at the next read.
-  pending = { seq: 0, at: 0 };
+  if (number === posted) pending = { seq: 0, at: 0 };
   if (r.status === 401 && r.data && r.data.error === "remote ended") return end(r.data.restored);
   if (r.status === 409) toasts.push("Le lecteur est injoignable pour l'instant", "error");
   else if (r.status === 403) refuse();

@@ -44,6 +44,8 @@ mod local;
 mod view;
 mod wire;
 
+pub(crate) use wire::{fetch_deezer_status, fetch_server_settings, save_server_settings};
+
 #[cfg(test)]
 mod testing;
 
@@ -374,7 +376,6 @@ impl Core {
         Ok(lan_server_view(&settings?, status.as_ref(), kid))
     }
 
-    /// The accounts after a write, and the device's copy refreshed with them.
     /// A write that answers `{account}` (`PUT /me/accounts/<id>`,
     /// `POST …/import`): the row is merged into the list this device last read,
     /// as the SPA merges it (`Object.assign(live(a), r.account)`), and nothing is
@@ -399,6 +400,7 @@ impl Core {
         Ok(accounts)
     }
 
+    /// The accounts after a write, and the device's copy refreshed with them.
     async fn refresh_accounts(&self, api: &Api) -> Result<MyAccounts, CoreError> {
         let accounts = wire::fetch_accounts(api).await?;
         wire::Snapshot::write(self, |snapshot| {
@@ -841,7 +843,7 @@ fn track_row(track: &Track, position: u32) -> Row {
         album_id: (!track.album.deezer_id.to_string().is_empty())
             .then(|| track.album.deezer_id.to_string()),
         duration_s: track.duration,
-        cover: track.album.cover.clone(),
+        cover: crate::core::covers::sleeve(track),
         explicit: track.explicit,
         liked: false,
         disliked: true,

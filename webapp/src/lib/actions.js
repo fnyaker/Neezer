@@ -6,6 +6,7 @@ import { get, writable } from "svelte/store";
 
 import { CAN_KEEP } from "./remote/mode.js";
 import { api, failureCause } from "./api.js";
+import { whereToStart } from "./podcastProgress.js";
 import { onOwnerChange } from "./account.js";
 import {
   favorites,
@@ -869,36 +870,40 @@ export function playThenRadio(track) {
 }
 
 export async function startTrackRadio(track) {
+  const start = player.starting();
   try {
     const key = trackRef(track);
-    const r = await api.trackRadio(key);
+    const r = await api.trackRadio(key, { signal: start.signal });
+    if (!start.current()) return;
     if (r.tracks && r.tracks.length) {
       // A radio starts with its own seed, then what sounds like it.
       const rest = r.tracks.filter((t) => trackRef(t) !== key);
-      player.playQueue([track, ...rest], 0, { kind: "radio", id: key });
+      start.play([track, ...rest], 0, { kind: "radio", id: key });
       toasts.push("Radio lancée");
     } else {
       // An empty answer is not a silent click (rule 2): say there was nothing.
       toasts.push("Rien à proposer pour cette radio", "info");
     }
   } catch (err) {
-    toasts.push(radioFailure(err), "error");
+    if (start.current()) toasts.push(radioFailure(err), "error");
   }
 }
 
 // The artist page's « Radio »: the same contract as a title's radio — it plays,
 // or it says why not. It used to swallow both an empty answer and a failure.
 export async function startArtistRadio(id) {
+  const start = player.starting();
   try {
-    const r = await api.artistRadio(id);
+    const r = await api.artistRadio(id, { signal: start.signal });
+    if (!start.current()) return;
     if (r.tracks && r.tracks.length) {
-      player.playQueue(r.tracks, 0, { kind: "artist-radio", id });
+      start.play(r.tracks, 0, { kind: "artist-radio", id });
       toasts.push("Radio lancée");
     } else {
       toasts.push("Rien à proposer pour cette radio", "info");
     }
   } catch (err) {
-    toasts.push(radioFailure(err), "error");
+    if (start.current()) toasts.push(radioFailure(err), "error");
   }
 }
 
@@ -1108,18 +1113,21 @@ export async function downloadEntity(kind, id, quality = null) {
 
 // Load and play an album/playlist/artist as a queue.
 export async function playEntity(kind, id, context = null) {
+  const start = player.starting();
+  const opts = { signal: start.signal };
   try {
     let tracks = [];
-    if (kind === "album") tracks = (await api.album(id)).tracks;
-    else if (kind === "playlist") tracks = (await api.playlist(id)).tracks;
-    else if (kind === "artist") tracks = (await api.artistRadio(id)).tracks;
+    if (kind === "album") tracks = (await api.album(id, opts)).tracks;
+    else if (kind === "playlist") tracks = (await api.playlist(id, opts)).tracks;
+    else if (kind === "artist") tracks = (await api.artistRadio(id, opts)).tracks;
+    if (!start.current()) return;
     if (tracks && tracks.length) {
-      player.playQueue(tracks, 0, context || { kind, id });
+      start.play(tracks, 0, context || { kind, id });
     } else {
       toasts.push("Rien à lire ici", "error");
     }
   } catch {
-    toasts.push("Lecture impossible", "error");
+    if (start.current()) toasts.push("Lecture impossible", "error");
   }
 }
 
@@ -1145,6 +1153,22 @@ export async function queueEntity(kind, id, next = false) {
   }
 }
 
+// « Lire » of a show from its card: its newest episodes, begun where the show
+// page's own button begins (podcastProgress.js#whereToStart).
+export async function playShow(id) {
+  const start = player.starting();
+  try {
+    const episodes = (await api.podcast(id, { signal: start.signal })).episodes || [];
+    if (!start.current()) return;
+    if (episodes.length) start.play(episodes, whereToStart(episodes).index, { kind: "podcast", id });
+    else toasts.push("Rien à lire ici", "error");
+  } catch (e) {
+    if (!start.current()) return;
+    const cause = failureCause(e);
+    toasts.push(`Lecture impossible${cause ? ` : ${cause}` : ""}`, "error");
+  }
+}
+
 // The menu's ITEMS live in lib/trackmenu.js; this file binds them to the
 // operations that own the API and the optimistic stores, and re-exports the
 // builders so every existing import ("../lib/actions.js") keeps working.
@@ -1156,6 +1180,7 @@ const MENUS = createTrackMenus({
   downloadTrackTo,
   undownloadTrack,
   playEntity,
+  playShow,
   queueEntity,
   downloadEntity,
   toggleEntityFavorite,

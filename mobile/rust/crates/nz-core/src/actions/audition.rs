@@ -155,9 +155,12 @@ impl Audition {
                 detail: format!("{} : {error}", parent.display()),
             })?;
         }
+        // Every audition of the app names the same path: the one still closing
+        // keeps ITS file (unlinked, its handle stays good), this one gets its
+        // own. Truncated in place, two of them wrote into each other's title.
+        let _ = std::fs::remove_file(&scratch);
         let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .read(true)
             .write(true)
             .open(&scratch)

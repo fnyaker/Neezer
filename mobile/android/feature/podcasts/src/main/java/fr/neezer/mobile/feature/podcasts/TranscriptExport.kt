@@ -43,6 +43,9 @@ import fr.neezer.mobile.feature.playlist.ChoiceRow
 import fr.neezer.mobile.feature.playlist.ExportTarget
 import fr.neezer.mobile.feature.playlist.ZIP_MIME
 import fr.neezer.mobile.feature.playlist.archiveFileName
+import fr.neezer.mobile.feature.trackactions.LastChoices
+import fr.neezer.mobile.feature.trackactions.NoLastChoices
+import fr.neezer.mobile.feature.trackactions.SharedLastChoices
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -121,6 +124,7 @@ class TranscriptExportModel(
     private val service: TranscriptExportService,
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val choices: LastChoices = NoLastChoices,
 ) {
     private val _state = MutableStateFlow<TranscriptExportUi?>(null)
 
@@ -128,7 +132,8 @@ class TranscriptExportModel(
     val state: StateFlow<TranscriptExportUi?> = _state.asStateFlow()
 
     fun open(showId: String, title: String) {
-        _state.value = TranscriptExportUi(showId = showId, title = title)
+        val kept = choices.read(LastChoices.EXPORT_TRANSCRIPT)?.takeIf { id -> TRANSCRIPT_FORMATS.any { it.first == id } }
+        _state.value = TranscriptExportUi(showId = showId, title = title, fmt = kept ?: "txt")
         load()
     }
 
@@ -143,7 +148,10 @@ class TranscriptExportModel(
         if (ui == null || ui.ready(key) == 0) ui else ui.copy(season = key)
     }
 
-    fun chooseFormat(fmt: String) = _state.update { it?.copy(fmt = fmt) }
+    fun chooseFormat(fmt: String) {
+        choices.keep(LastChoices.EXPORT_TRANSCRIPT, fmt)
+        _state.update { it?.copy(fmt = fmt) }
+    }
 
     private fun load() {
         val showId = _state.value?.showId ?: return
@@ -292,8 +300,10 @@ fun rememberTranscriptExport(): TranscriptExport? {
     val screens = remember(core) { core?.screens() }
     val service = remember(screens) { screens?.let(::NzTranscriptExportService) } ?: return null
     val scope = rememberCoroutineScope()
-    val model = remember(service, scope) { TranscriptExportModel(service, scope) }
     val context = LocalContext.current
+    val model = remember(service, scope) {
+        TranscriptExportModel(service, scope, choices = SharedLastChoices(context))
+    }
     val exporter = remember(context) { ArchiveExports.get(context) }
     val job by exporter.state.collectAsState()
     val currentService by rememberUpdatedState(service)

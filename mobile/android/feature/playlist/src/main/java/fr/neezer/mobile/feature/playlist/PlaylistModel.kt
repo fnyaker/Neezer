@@ -6,6 +6,8 @@ import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.feature.trackactions.LastChoices
+import fr.neezer.mobile.feature.trackactions.NoLastChoices
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -88,6 +90,7 @@ class PlaylistModel(
     private val writeScope: CoroutineScope = NzWrites.scope,
     /** The order each playlist was last read in, on this device. */
     private val orders: PlaylistOrders = NoPlaylistOrders,
+    private val choices: LastChoices = NoLastChoices,
     /** How many times another surface changed playlist `id` ([NzLibrary.playlistVersion]). */
     private val changedElsewhere: (String) -> Long = NzLibrary::playlistVersion,
 ) {
@@ -1020,6 +1023,7 @@ class PlaylistModel(
         toast = { text, retry -> toast(text, retry) },
         read = { _state.value.export },
         write = { change -> _state.update { it.copy(export = change(it.export)) } },
+        choices = choices,
     )
 
     fun openExport() {

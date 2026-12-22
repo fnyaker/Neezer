@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import fr.neezer.mobile.designsystem.NzTheme
+import fr.neezer.mobile.feature.trackactions.LastChoices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
@@ -64,6 +65,31 @@ class TranscriptExportTest {
 
     private fun model(service: FakeService) =
         TranscriptExportModel(service, CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined)
+
+    /** Subtitles once, subtitles again: the format is kept, the season is not. */
+    @Test
+    fun theLastFormatComesBack() {
+        val kept = mutableMapOf<String, String>()
+        val choices = object : LastChoices {
+            override fun read(name: String) = kept[name]
+            override fun keep(name: String, value: String) {
+                kept[name] = value
+            }
+        }
+        fun open() = TranscriptExportModel(
+            FakeService(seasons(all = 5)),
+            CoroutineScope(Dispatchers.Unconfined),
+            Dispatchers.Unconfined,
+            choices,
+        ).apply { open("7", "Les Histoires") }
+        val first = open()
+        assertEquals("txt", first.state.value!!.fmt)
+        first.chooseFormat("srt")
+        first.chooseSeason("s1")
+        assertEquals("srt" to WHOLE_SHOW, open().state.value!!.let { it.fmt to it.season })
+        kept[LastChoices.EXPORT_TRANSCRIPT] = "gone"
+        assertEquals("txt", open().state.value!!.fmt)
+    }
 
     @Test
     fun theSeasonsAreReadOnceAndAnEmptySeasonCannotBeChosen() {

@@ -26,6 +26,14 @@ function deps(over = {}) {
     playQueue(tracks, start, context) {
       this.calls.push({ tracks, start, context });
     },
+    // A start nothing supersedes (test/latestart.test.mjs has the others).
+    starting() {
+      return {
+        signal: undefined,
+        current: () => true,
+        play: (...args) => (this.playQueue(...args), true),
+      };
+    },
   };
   const current = writable(null);
   const user = writable({ name: "nyaker" });

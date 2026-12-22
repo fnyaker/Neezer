@@ -766,6 +766,15 @@ impl Engine {
         self.inner.send(MixerCmd::InstallCurrent(None));
     }
 
+    /// The row still OPENING is no longer wanted (the person already chose
+    /// another one, whose own [`Engine::load`] follows): its open is abandoned
+    /// and never becomes the voice heard. [`Engine::stop_current`] silences what
+    /// the mixer holds; a load in flight is not in the mixer yet, and used to
+    /// land after the stop — the row skipped over was heard under the new title.
+    pub fn cancel_load(&self) {
+        self.inner.load_gen.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// [`Engine::stop_current`] for a MANUAL change with « Adoucir les
     /// changements manuels » on (`fade.onSkip`): the voice playing fades out
     /// over `fade.skipSeconds` from the next buffer instead of being cut dead,

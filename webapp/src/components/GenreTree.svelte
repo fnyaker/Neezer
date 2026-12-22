@@ -1,5 +1,6 @@
 <script>
   import { confirmDialog, promptDialog } from "../lib/dialog.js";
+  import { filterField } from "../lib/fieldkeys.js";
   // The genre hierarchy: who is under whom. A genre may sit under several
   // parents, each link with a weight (1 = a sub-genre outright, less = related),
   // so a genre with two parents shows under both. The list is windowed
@@ -314,7 +315,7 @@
     {/if}
 
     <div class="bar" in:fadeIn>
-      <input class="search" type="search" placeholder="Chercher un genre (avec ses sous-genres)" bind:value={query} />
+      <input use:filterField={{ clear: true }} class="search" type="search" placeholder="Chercher un genre (avec ses sous-genres)" bind:value={query} />
       {#if !query}
         <button class="btn" on:click={expandAll}>Tout ouvrir</button>
         <button class="btn" on:click={() => (expanded = new Set(tree.roots))}>Tout fermer</button>
@@ -384,7 +385,7 @@
           <strong>Ranger « {picking.name} » sous</strong>
           <button class="btn icon-btn" aria-label="Fermer" title="Fermer" on:click={() => (picking = null)}><Icon name="close" size={13} /></button>
         </div>
-        <input type="search" placeholder="Chercher un genre" bind:value={pickQuery} />
+        <input use:filterField type="search" placeholder="Chercher un genre" bind:value={pickQuery} />
         <ul>
           {#if picking.parent}<li><button on:click={() => moveTo(picking, null)}>Aucun parent (racine)</button></li>{/if}
           {#each choices as n}

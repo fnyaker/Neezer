@@ -1,5 +1,6 @@
 <script>
   import { copyText } from "../lib/log.js";
+  import { submitField } from "../lib/fieldkeys.js";
   // Réglages → Compte → Services de streaming: which of the user's accounts
   // elsewhere a playlist can be exported to, and (admin) the server's Spotify app.
   import { onMount } from "svelte";
@@ -74,6 +75,7 @@
     }
   }
 
+  $: idReady = !savingId && (clientId.trim() !== (spotify?.client_id || "") || moved);
   async function saveClientId() {
     savingId = true;
     try {
@@ -148,8 +150,8 @@
       <p class="warn"><Icon name="alert" size={14} /> Spotify exige https.</p>
     {/if}
     <div class="cid">
-      <input type="text" bind:value={clientId} placeholder="Client ID (32 caractères)" spellcheck="false" autocomplete="off" maxlength="32" aria-label="Client ID Spotify" />
-      <button class="pill" on:click={saveClientId} disabled={savingId || (clientId.trim() === (spotify.client_id || "") && !moved)}>Enregistrer</button>
+      <input use:submitField={{ enter: () => idReady && saveClientId() }} type="text" bind:value={clientId} placeholder="Client ID (32 caractères)" spellcheck="false" autocomplete="off" maxlength="32" aria-label="Client ID Spotify" />
+      <button class="pill" on:click={saveClientId} disabled={!idReady}>Enregistrer</button>
     </div>
   {/if}
 </section>

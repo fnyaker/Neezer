@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.onNodeWithText
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performScrollTo
@@ -195,6 +197,11 @@ class SettingsGoldenTest {
         c.onNodeWithText("Enregistrer").performClick()
         c.waitForIdle()
         assertTrue("setSpotifyApp" in service.calls)
+        // The keyboard's « Terminé » is that same button.
+        val saves = service.calls.count { it == "setSpotifyApp" }
+        c.onNodeWithContentDescription("Client ID Spotify").performImeAction()
+        c.waitForIdle()
+        assertEquals(saves + 1, service.calls.count { it == "setSpotifyApp" })
     }
 
     /** « Relier » on YouTube Music opens the web's three steps and the headers field. */

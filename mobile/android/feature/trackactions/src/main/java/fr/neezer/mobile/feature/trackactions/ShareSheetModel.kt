@@ -125,6 +125,8 @@ class ShareSheetModel(
     private val causeText: (Throwable) -> String = { NzErrors.text(it) },
     /** The preview's own player (never the app's queue). */
     private val preview: ClipPreview = NoClipPreview,
+    /** The formats this sheet was last used with. */
+    private val choices: LastChoices = NoLastChoices,
     /** Where this title's playhead is, when it is the one playing (the default clip's centre). */
     private val playhead: () -> Double? = { null },
     /** Pauses the app's player: the preview and the music never sound together. */
@@ -140,6 +142,11 @@ class ShareSheetModel(
     private val level: (Double?) -> Float = { 1f },
 ) {
     enum class Mode { Link, Clip, Full }
+
+    private companion object {
+        /** How the archive as it is ([Format.fmt] `null`) is kept, as the web names it. */
+        const val ORIGINAL = "orig"
+    }
 
     /** « Extrait »'s state: the timeline, the selection, the preview. */
     data class Clip(
@@ -186,6 +193,12 @@ class ShareSheetModel(
     /** `ShareSheet.svelte`'s clip formats. */
     val clipFormats: List<Format> = listOf(Format("mp3", "MP3 320"), Format("m4a", "AAC"), Format("flac", "FLAC"))
 
+    /** The kept format of [name] among those THIS title offers, else the first ([ORIGINAL]: the archive). */
+    private fun List<Format>.lastUsed(name: String): Format {
+        val kept = choices.read(name) ?: return first()
+        return firstOrNull { (it.fmt ?: ORIGINAL) == kept } ?: first()
+    }
+
     private val _state = run {
         // When this title is the one playing, its playhead is the clip's centre
         // and what « Début » / « Fin » snap to (the web reads the player's time).
@@ -195,11 +208,11 @@ class ShareSheetModel(
                 mode = if (podcast) Mode.Clip else Mode.Link,
                 podcast = podcast,
                 linkLoading = !podcast,
-                format = formats.first(),
+                format = formats.lastUsed(LastChoices.SHARE_FULL),
                 clip = Clip(
                     selection = ClipSelection.initial(row.durationS.toDouble(), at),
                     cursor = at,
-                    format = clipFormats.first(),
+                    format = clipFormats.lastUsed(LastChoices.SHARE_CLIP),
                 ),
             ),
         )
@@ -295,7 +308,9 @@ class ShareSheetModel(
     }
 
     fun setFormat(format: Format) {
-        if (format in formats) _state.update { it.copy(format = format) }
+        if (format !in formats) return
+        choices.keep(LastChoices.SHARE_FULL, format.fmt ?: ORIGINAL)
+        _state.update { it.copy(format = format) }
     }
 
     fun close() {
@@ -373,7 +388,9 @@ class ShareSheetModel(
     }
 
     fun setClipFormat(format: Format) {
-        if (format in clipFormats) _state.update { it.copy(clip = it.clip.copy(format = format)) }
+        if (format !in clipFormats) return
+        choices.keep(LastChoices.SHARE_CLIP, format.fmt ?: ORIGINAL)
+        _state.update { it.copy(clip = it.clip.copy(format = format)) }
     }
 
     /**

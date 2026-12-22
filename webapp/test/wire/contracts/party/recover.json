@@ -1,0 +1,47 @@
+{
+  "action": "party/recover",
+  "web": "webapp/src/lib/party/host.js#heartbeat → 404 → host.js#recover → api.partyStart({resume}) → measure → flush",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/party/{id}/clock"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/party/00000000000000000000000000000001/state",
+      "q": {},
+      "b": [
+        "hb"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/party",
+      "q": {},
+      "b": [
+        "resume"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/party/00000000000000000000000000000001/state",
+      "q": {},
+      "b": [
+        "playing",
+        "track"
+      ],
+      "h": {}
+    }
+  ]
+}

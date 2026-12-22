@@ -68,6 +68,10 @@ interface PodcastService {
     /** The episodes `start..start+count` of the loaded page. No request. */
     suspend fun episodeCards(id: String, start: Int, count: Int): List<EpisodeData>
 
+    /** Where this show's « Lire » begins (`podcastProgress.js#whereToStart`), disk only. */
+    suspend fun showStart(id: String): uniffi.nz_ffi.ShowStartData =
+        uniffi.nz_ffi.ShowStartData(index = 0u, resumes = false)
+
     /**
      * How many held episodes of the show are being transcribed — whether the
      * page keeps its 15 s re-read (`hasActiveTranscript`). No request.
@@ -165,7 +169,13 @@ class NzPodcastService(private val screens: Screens) : PodcastService {
     override suspend fun showStatus(id: String): ShowData = screens.podcastShowStatus(id)
 
     override suspend fun episodeCards(id: String, start: Int, count: Int): List<EpisodeData> =
-        screens.podcastEpisodeCards(id, start.coerceAtLeast(0).c, count.coerceAtLeast(0).c)
+        // The core answers 200 cards at most: a longer queue (« Lire » from the
+        // 250th episode) is read in pages, or it starts on another episode.
+        fr.neezer.mobile.feature.trackactions.readAllRows(count, page = EPISODE_PAGE_MAX) { at, size ->
+            screens.podcastEpisodeCards(id, (start.coerceAtLeast(0) + at).c, size.c)
+        }
+
+    override suspend fun showStart(id: String): uniffi.nz_ffi.ShowStartData = screens.podcastShowStart(id)
 
     override suspend fun activeTranscripts(id: String): Int =
         screens.podcastActiveTranscripts(id).toInt()
@@ -259,6 +269,9 @@ fun ListHandle.lenAsInt(): Int = len().toInt()
 
 fun ListHandle.windowAsList(start: Int, count: Int): List<TrackRow> =
     window(start.coerceAtLeast(0).c, count.coerceAtLeast(0).c)
+
+/** `nz_core::podcasts::EPISODE_PAGE_MAX`: the most cards one read answers. */
+private const val EPISODE_PAGE_MAX = 200
 
 /** `Int` → UniFFI's `UInt`, in one place so no call site can forget it. */
 val Int.c: UInt get() = coerceAtLeast(0).toUInt()

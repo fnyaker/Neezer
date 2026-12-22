@@ -1146,12 +1146,53 @@ function createPlayer() {
     return null;
   }
 
+  // The last choice wins. A start that asks the network first (a radio, an
+  // album from its card) lands seconds later on a phone, over whatever the
+  // person did meanwhile: `choice` moves with every verb that chooses WHAT
+  // plays, `asked` is the request of the start still waited for, and `held` is
+  // whether the last thing said about playing was « pause ».
+  let choice = 0;
+  let asked = null;
+  let held = false;
+  function chose() {
+    choice++;
+    held = false;
+    if (asked) asked.abort();
+    asked = null;
+  }
+
   const player = {
     subscribe,
     set,
     update,
 
+    // Asked BEFORE the first `await` of a start. `signal` drops its request
+    // once something else is chosen; `current()` says whether its answer (or
+    // its failure) still concerns anybody; `play()` is playQueue for that
+    // answer: nothing when another choice was made, and the queue installed
+    // PAUSED when a pause came meanwhile, so « Lecture » starts it at once.
+    starting() {
+      chose();
+      const mine = choice;
+      const ctl = new AbortController();
+      asked = ctl;
+      return {
+        signal: ctl.signal,
+        current: () => mine === choice,
+        play(tracks, start = 0, context = null) {
+          if (mine !== choice) return false;
+          asked = null; // answered: its cached copy may still be being written
+          const paused = held && !get({ subscribe }).playing;
+          player.playQueue(tracks, start, context, paused);
+          // Remote control: the wire's play_queue always plays.
+          if (paused) player.pause();
+          return true;
+        },
+      };
+    },
+
     resetForAccount() {
+      chose();
       const sess = !REMOTE && activeOwner() ? readSession() : null;
       const queue = Array.isArray(sess?.queue) ? sess.queue : [];
       savedOffset = 0;
@@ -1179,7 +1220,7 @@ function createPlayer() {
       });
     },
 
-    playQueue(tracks, start = 0, context = null) {
+    playQueue(tracks, start = 0, context = null, paused = false) {
       // Logged with a stack hint: if the player ever resets itself on returning
       // to the foreground, this is what will name the culprit.
       logInfo(
@@ -1201,6 +1242,7 @@ function createPlayer() {
       let index = queue.indexOf(startTrack);
       if (index < 0) index = 0;
       let _orig = null;
+      chose();
       update((s) => {
         if (s.shuffle) {
           const cur = queue[index];
@@ -1208,7 +1250,7 @@ function createPlayer() {
           queue = [cur, ...shuffled(queue.filter((_, i) => i !== index))];
           index = 0;
         }
-        return { ...s, queue, index, playing: true, context, _orig, autoplay: true, seq: s.seq + 1 };
+        return { ...s, queue, index, playing: !paused, context, _orig, autoplay: true, seq: s.seq + 1 };
       });
     },
 
@@ -1225,6 +1267,7 @@ function createPlayer() {
     shufflePlay(tracks, context = null) {
       const q = filterQueue(clean(tracks));
       if (!q.length) return;
+      chose();
       savedShuffle.set(true);
       update((s) => ({
         ...s,
@@ -1297,7 +1340,8 @@ function createPlayer() {
       });
     },
 
-    // Append + advance silently (used by autoplay/radio continuation).
+    // Append + advance silently (used by autoplay/radio continuation). A pause
+    // pressed while the refill travelled stands.
     autoExtend(tracks) {
       const extra = clean(tracks);
       if (!extra.length) return;
@@ -1306,7 +1350,7 @@ function createPlayer() {
         queue: [...s.queue, ...extra],
         _orig: s._orig ? [...s._orig, ...extra] : null,
         index: s.index + 1,
-        playing: true,
+        playing: s.playing || !held,
         seq: s.seq + 1,
       }));
     },
@@ -1443,6 +1487,7 @@ function createPlayer() {
     // load the new source, and playing:false has it wait paused instead of
     // starting it.
     advancePaused() {
+      held = true;
       update((s) => {
         if (s.repeat !== "one" && s.index < s.queue.length - 1)
           return { ...s, index: s.index + 1, playing: false, currentTime: 0, seq: s.seq + 1 };
@@ -1450,6 +1495,8 @@ function createPlayer() {
       });
     },
 
+    // The queue's own advance (a title that ended or failed): nobody's choice,
+    // a start still waited for keeps its turn. The person's is skipNext().
     next() {
       let moved = false;
       update((s) => {
@@ -1471,6 +1518,7 @@ function createPlayer() {
     // alone and bumps atEndSeq, which the audio owner (Player.svelte) answers
     // with a continuation attempt and a "Fin de la file" toast.
     skipNext() {
+      chose();
       let moved = false;
       update((s) => {
         const ns = advance(s);
@@ -1484,6 +1532,7 @@ function createPlayer() {
     },
 
     prev() {
+      chose();
       update((s) => {
         // restart current track if we're past 3s, else go back
         if (s.currentTime > 3) return { ...s, currentTime: 0, seq: s.seq + 1 };
@@ -1493,6 +1542,13 @@ function createPlayer() {
     },
 
     jump(i) {
+      chose();
+      this.follow(i);
+    },
+
+    // The index moved with the audio itself (the native player's own advance,
+    // the wrap under repeat « all »): jump() without a choice.
+    follow(i) {
       update((s) =>
         i >= 0 && i < s.queue.length
           ? { ...s, index: i, playing: true, seq: s.seq + 1 }
@@ -1501,14 +1557,23 @@ function createPlayer() {
     },
 
     toggle() {
+      held = latest.playing;
       update((s) => (s.index >= 0 ? { ...s, playing: !s.playing } : s));
     },
 
     play() {
+      held = false;
       update((s) => (s.index >= 0 ? { ...s, playing: true } : s));
     },
 
     pause() {
+      held = true;
+      this.halt();
+    },
+
+    // The music stopped by itself (the end of the queue, a title that cannot be
+    // played): not a pause, a start still waited for plays when it lands.
+    halt() {
       update((s) => ({ ...s, playing: false }));
     },
 

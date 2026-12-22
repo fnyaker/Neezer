@@ -90,6 +90,24 @@ fn the_phone_hosts_and_joins_the_party_as_the_web_does() {
         since.elapsed().as_secs_f64()
     );
 
+    // --- the server forgets the party (a restart): the refused heartbeat takes
+    // the SAME id back, and the line goes out again.
+    let owner = core.api().expect("a client");
+    let id = link.rsplit('/').next().expect("an id").to_owned();
+    runtime.block_on(owner.party_end(&id)).expect("forgotten");
+    let mark = bench.wire_mark();
+    bench.assert_wire(mark, "party/recover");
+
+    // --- the app is killed, the server forgets, the app comes back: the link
+    // the guests hold works again. It used to ask `/party/mine` and stop there.
+    party.stop();
+    runtime.block_on(owner.party_end(&id)).expect("forgotten");
+    let mark = bench.wire_mark();
+    let back = runtime.block_on(party.resume()).expect("a relaunch");
+    assert_eq!(back.as_deref(), Some(link.as_str()), "the same link");
+    bench.assert_wire(mark, "party/resume");
+    println!("MEASURE party/resume: 3 requests (GET mine, POST /party resume, POST /state)");
+
     // --- « Terminer la party »: ONE DELETE, no body.
     let mark = bench.wire_mark();
     runtime.block_on(party.leave()).expect("the party ends");

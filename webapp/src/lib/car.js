@@ -108,9 +108,11 @@ function playFavorites(deps) {
   if (typeof deps.favorites !== "function") return false;
   const say = typeof deps.toast === "function" ? deps.toast : () => {};
   say("Chargement des favoris…");
+  const start = deps.player.starting();
   void (async () => {
     try {
-      const answer = await deps.favorites();
+      const answer = await deps.favorites({ signal: start.signal });
+      if (!start.current()) return;
       const tracks = Array.isArray(answer)
         ? answer
         : answer && Array.isArray(answer.tracks)
@@ -120,9 +122,10 @@ function playFavorites(deps) {
         say("Aucun favori pour l'instant");
         return;
       }
-      deps.player.playQueue(tracks, 0, { ...FAVORITES_CONTEXT });
+      start.play(tracks, 0, { ...FAVORITES_CONTEXT });
       say("Lecture des favoris");
     } catch (error) {
+      if (!start.current()) return;
       if (error && error.status === 401) say("Session absente", "error");
       else if (error && error.offline) say("Hors ligne : favoris indisponibles", "error");
       else say("Favoris indisponibles", "error");
@@ -233,7 +236,7 @@ export function installCarBridge(deps) {
         trackKey: deps.trackKey,
         // The one kind that needs a request: the app's own cached client, not
         // a second fetch of its own. A test (or a display) may inject one.
-        favorites: deps.favorites || (() => api.myFavorites()),
+        favorites: deps.favorites || ((opts) => api.myFavorites(opts)),
         toast: deps.toast || ((message, tone) => toasts.push(message, tone)),
       },
       kind,

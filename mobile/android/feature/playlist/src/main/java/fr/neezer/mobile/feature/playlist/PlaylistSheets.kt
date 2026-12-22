@@ -38,12 +38,15 @@ import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzNameKeyboard
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSegmented
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import uniffi.nz_ffi.PlaylistMember
 import uniffi.nz_ffi.PlaylistRole
 
@@ -240,6 +243,7 @@ fun PlaylistMembersSheet(state: PlaylistModel.State, actions: PlaylistSheetActio
                         imeAction = ImeAction.Done,
                         capitalization = KeyboardCapitalization.None,
                     ),
+                    onDone = { if (sheet.busy.isEmpty() && sheet.username.isNotBlank()) actions.invite() },
                 )
                 NzButton(
                     text = if (sheet.busy == "invite") "…" else "Inviter",
@@ -363,6 +367,8 @@ internal fun PlaylistField(
     modifier: Modifier = Modifier,
     singleLine: Boolean = false,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    /** The keyboard's « Terminé »: the sheet's own button (Enter on the web). */
+    onDone: (() -> Unit)? = null,
 ) {
     OutlinedTextField(
         value = value,
@@ -370,6 +376,7 @@ internal fun PlaylistField(
         placeholder = { Text(placeholder, style = Sillon.type.bodySmall) },
         singleLine = singleLine,
         keyboardOptions = keyboardOptions,
+        keyboardActions = nzKeyboardActions(onDone),
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(NzRadius.chip),
     )
@@ -681,6 +688,7 @@ private fun ServiceTab(export: ExportUi, actions: ExportActions) {
                     onValueChange = actions.exportName,
                     placeholder = "Nom de la playlist",
                     singleLine = true,
+                    keyboardOptions = NzNameKeyboard,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     NzSwitch(
@@ -865,11 +873,13 @@ fun PlaylistRenameSheet(state: PlaylistModel.State, actions: PlaylistSheetAction
             onValueChange = actions.renameTitle,
             placeholder = "Nom de la playlist",
             singleLine = true,
+            keyboardOptions = NzNameKeyboard,
         )
         PlaylistField(
             value = state.draftDescription,
             onValueChange = actions.renameDescription,
             placeholder = "Description (optionnel)",
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             NzButton(text = "Annuler", onClick = actions.close, kind = NzButtonKind.Secondary)
@@ -914,7 +924,7 @@ fun AddTracksSheet(
             onValueChange = onTerm,
             placeholder = "Rechercher dans la bibliothèque…",
             singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardOptions = NzSearchKeyboard,
         )
         when {
             add.failure != null -> Text(

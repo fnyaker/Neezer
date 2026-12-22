@@ -217,8 +217,15 @@ impl Loan {
 
     /// Send what is waiting, now (the tap's own POST). A refusal is the server's
     /// and is reported, never retried.
+    ///
+    /// Waits for a held drag (`COALESCE`) with it: the loop posts it too, and
+    /// whoever comes first finds it due.
     pub(crate) async fn flush(&self) {
-        if let Some(controller) = Controller::get() {
+        let Some(controller) = Controller::get() else {
+            return;
+        };
+        while let Some(due) = controller.due_in() {
+            tokio::time::sleep(due).await;
             controller.flush(&self.api()).await;
         }
     }
@@ -362,11 +369,7 @@ fn row_of(entry: &nz_player::Entry) -> Row {
         disliked: false,
         unavailable: entry.is_unavailable(),
         downloaded: entry.is_local(),
-        source: if entry.is_local() {
-            "local".to_owned()
-        } else {
-            "deezer".to_owned()
-        },
+        source: entry.source_name().to_owned(),
         position: 0,
         played_at: 0,
         added_at: 0,

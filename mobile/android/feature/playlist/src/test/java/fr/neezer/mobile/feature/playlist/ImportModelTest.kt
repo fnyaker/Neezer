@@ -50,6 +50,48 @@ class ImportModelTest {
         scope.cancel()
     }
 
+    /** Pasting IS the request here: one start, without a second tap; typing waits for the button. */
+    @Test
+    fun a_pasted_link_starts_at_once_and_a_typed_one_waits() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val service = FakePlaylistService()
+        fun starts() = service.calls.count { it == "importStart" }
+        val link = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
+        val pasted = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        pasted.onLink(link)
+        pasted.submit() // the button, pressed out of habit
+        advanceUntilIdle()
+        assertEquals(1, starts())
+
+        val typed = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        for (n in 1..link.length) typed.onLink(link.take(n))
+        typed.onLink("https://example.org/playlist/1")
+        advanceUntilIdle()
+        assertEquals(1, starts())
+        scope.cancel()
+    }
+
+    /** The links the web recognises (`linkimport.js`): albums and the apps' short links too. */
+    @Test
+    fun every_link_the_web_recognises_is_recognised() {
+        val id = "37i9dQZF1DXcBWIGoYBM5M"
+        mapOf(
+            "https://www.deezer.com/fr/playlist/908622995" to "Deezer",
+            "https://www.deezer.com/album/302127?utm=x" to "Deezer",
+            "Écoute https://link.deezer.com/s/31abc" to "Deezer",
+            "https://open.spotify.com/album/$id?si=1" to "Spotify",
+            "https://spotify.link/abc" to "Spotify",
+            "spotify:playlist:$id" to "Spotify",
+            "https://music.youtube.com/playlist?list=PL1" to "YouTube",
+            "https://www.youtube.com/watch?v=a&list=PL1" to "YouTube",
+            "https://music.apple.com/fr/album/x/1" to "Apple Music",
+            "https://open.spotify.com/track/$id" to null,
+            "https://deezer.com.example.org/playlist/1" to null,
+            "https://example.org/?u=deezer.com/playlist/1" to null,
+            "deezer" to null,
+        ).forEach { (text, source) -> assertEquals(text, source, detectSource(text)) }
+    }
+
     /** « Télécharger la liste » over the matched titles: the web's one request, its toast. */
     @Test
     fun the_matched_titles_are_archived_in_one_lot() = runTest {

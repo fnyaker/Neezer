@@ -39,6 +39,7 @@
   // kept copy first and asks `/api/flow/styles` ONCE per open — never per tile.
   import { onDestroy, onMount, tick } from "svelte";
   import { api, failureCause } from "../lib/api.js";
+  import { filterField } from "../lib/fieldkeys.js";
   import { scopedKey } from "../lib/account.js";
   import { player, toasts } from "../lib/stores.js";
   import { playEntity } from "../lib/actions.js";
@@ -623,18 +624,20 @@
     const style = typeof name === "string" ? name : name?.name;
     if (!style || stationBusy) return;
     stationBusy = style;
+    const start = player.starting();
     try {
-      const r = await api.genreRadio(style);
+      const r = await api.genreRadio(style, null, { signal: start.signal });
+      if (!start.current()) return; // something else was chosen meanwhile
       const tracks = stationTracks(r);
       const context = stationContext(style, r);
       if (!tracks.length || !context) {
         toasts.push("Cette station n'a encore rien à jouer.", "info");
         return;
       }
-      player.playQueue(tracks, 0, context);
+      start.play(tracks, 0, context);
       if (fromSheet) closeStations();
     } catch (e) {
-      toasts.push(`La station n'a pas pu démarrer (${failureCause(e) || "réseau"})`, "error");
+      if (start.current()) toasts.push(`La station n'a pas pu démarrer (${failureCause(e) || "réseau"})`, "error");
     } finally {
       stationBusy = "";
     }
@@ -955,6 +958,7 @@
       </header>
 
       <input
+        use:filterField={{ clear: true }}
         class="field allsearch"
         type="search"
         placeholder="Chercher un style"

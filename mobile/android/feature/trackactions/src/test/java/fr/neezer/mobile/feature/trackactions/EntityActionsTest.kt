@@ -154,12 +154,27 @@ class EntityActionsTest {
     }
 
     /// `buildPodcastMenu`: a catalogue show offers « S'abonner et ouvrir » and
-    /// « S'abonner »; a show the library holds only opens. Old: a long press on a
+    /// « S'abonner »; a show the library holds plays or opens. Old: a long press on a
     /// show card did nothing, so there was no way to subscribe without leaving.
     @Test
     fun aShowCardOffersTheWebsTwoSubscriptions() {
         assertEquals(listOf(EntityEntry.SubscribeAndOpen, EntityEntry.Subscribe), entityEntries(show))
-        assertEquals(listOf(EntityEntry.Open), entityEntries(heldShow))
+        assertEquals(listOf(EntityEntry.Play, EntityEntry.Open), entityEntries(heldShow))
+    }
+
+    /// « Lire » of a held show is ONE call of its own (the player's `PlayEntity`
+    /// knows no show); an empty show and a dead link each say so.
+    @Test
+    fun aHeldShowPlaysFromItsCard() {
+        val port = FakePort()
+        val toasts = mutableListOf<String>()
+        newRunner(port, toasts).run(EntityEntry.Play, heldShow, FakeNav())
+        assertEquals(listOf("show ${heldShow.id}"), port.calls)
+        assertEquals(emptyList<String>(), toasts)
+
+        newRunner(FakePort(queued = 0), toasts).run(EntityEntry.Play, heldShow, FakeNav())
+        newRunner(FakePort(fail = true), toasts).run(EntityEntry.Play, heldShow, FakeNav())
+        assertEquals(listOf("Rien à lire ici", "Lecture impossible : hors ligne"), toasts)
     }
 
     /// `subscribeToPodcast`: each entry is ONE subscription; « S'abonner » stays
@@ -226,6 +241,12 @@ class EntityActionsTest {
 
         override fun play(kind: String, id: String) {
             calls += "play $kind:$id"
+        }
+
+        override suspend fun playShow(id: String): Boolean {
+            if (fail) error("hors ligne")
+            calls += "show $id"
+            return queued > 0
         }
 
         override suspend fun download(target: EntityTarget) {

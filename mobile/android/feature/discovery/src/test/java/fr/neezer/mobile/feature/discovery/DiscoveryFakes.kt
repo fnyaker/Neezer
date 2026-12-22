@@ -426,10 +426,11 @@ class FakeDiscoveryService(
 
     /** The releases put in the favourites, in order; [favoriteFailure] refuses them. */
     val favorited = mutableListOf<uniffi.nz_ffi.ReleaseRowData>()
+    val unfavorited = mutableListOf<uniffi.nz_ffi.ReleaseRowData>()
     var favoriteFailure: (() -> Exception)? = null
 
-    override suspend fun favoriteRelease(release: uniffi.nz_ffi.ReleaseRowData) {
-        favorited += release
+    override suspend fun favoriteRelease(release: uniffi.nz_ffi.ReleaseRowData, on: Boolean) {
+        (if (on) favorited else unfavorited) += release
         favoriteFailure?.let { throw it() }
     }
 

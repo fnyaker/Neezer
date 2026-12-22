@@ -9,6 +9,7 @@
     folderSheet,
   } from "../lib/stores.js";
   import { userPlaylists, movePlaylistTo } from "../lib/actions.js";
+  import { filterField } from "../lib/fieldkeys.js";
   import { groupPlaylists } from "../lib/playlistfolders.js";
   import { sheet, veil } from "../lib/motion.js";
   import { toBody } from "../lib/portal.js";
@@ -156,6 +157,7 @@
           <input
             bind:this={searchEl}
             bind:value={q}
+            use:filterField
             placeholder="Filtrer les dossiers…"
             aria-label="Filtrer les dossiers"
           />

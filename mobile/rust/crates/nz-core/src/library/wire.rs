@@ -217,7 +217,7 @@ pub(super) fn track_row(track: &Track, position: u32, liked: bool) -> Row {
         album_id: (!track.album.deezer_id.to_string().is_empty())
             .then(|| track.album.deezer_id.to_string()),
         duration_s: track.duration,
-        cover: track.album.cover.clone(),
+        cover: crate::core::covers::sleeve(track),
         explicit: track.explicit,
         liked,
         disliked: false,

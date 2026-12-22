@@ -309,7 +309,9 @@ async function burst({ slowMs, fade, n = 6, gap = 150 }) {
       `dernier titre entendu ${f2(heardAt - m.bN)} s, à plein ${f2(fullAt - m.bN)} s après le dernier appui; ` +
       `niveau tenu des titres intermédiaires ${between.map(f2).join(" ")}; plus grand saut par titre ${a.steps.slice(0, last + 1).map(f2).join(" ")}`
   );
-  if (process.env.TRACE) {
+  // On a failure too: which title, when, and whether its level came back (a hole
+  // in the element's sound) or not (a cut).
+  if (process.env.TRACE || (fade && Math.max(...a.steps) >= JUMP)) {
     const j = a.steps.indexOf(Math.max(...a.steps));
     const at = a.stepAt[j];
     console.log(`   saut max: titre ${j} à ${f3(at - m.b0)} s`);
