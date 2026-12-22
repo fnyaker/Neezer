@@ -384,7 +384,11 @@ mod tests {
             })
             .collect();
         let handle = open_rows(&core, rows.into_iter().map(Row::from).collect());
-        assert_eq!(handle.seconds_after(-1), 360, "nothing plays: the whole list");
+        assert_eq!(
+            handle.seconds_after(-1),
+            360,
+            "nothing plays: the whole list"
+        );
         assert_eq!(handle.seconds_after(0), 300);
         assert_eq!(handle.seconds_after(3), 0, "the last one: nothing follows");
         assert_eq!(handle.seconds_after(i32::MAX), 0);
