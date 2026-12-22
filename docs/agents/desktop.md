@@ -259,8 +259,12 @@ then transcription.
 
 The SPA's `lib/api.js#req` is the contract; port it, do not reinvent it:
 
-- Connection failure → `ApiError::Offline`; a cacheable GET returns the cached copy at once and
-  revalidates in the background; a GET started while known offline does not retry.
+- Connection failure → `ApiError::Offline`; a cacheable GET returns the cached copy at once (known
+  offline: with ONE refresh behind it per path, which is what finds the server again); a GET started
+  while known offline does not retry. A copy also answers after 8 s of silence (`GET_PATIENCE`, the
+  request finishes behind it) and after four 502–504 (RFC 5861, `stale-if-error`; the SPA too).
+- **A 200 `text/html` page is a captive portal, not an answer**: `Offline`, asked once, copy kept.
+  Read as an answer, it told a person their heart was saved.
 - A GET started online retries on connection failure and on 502/503/504: 4 tries (the SPA's
   `attempt < 3`), backoff `min(400·2^n, 6000) ms + rand(0..250)`, and never after a deadline ran
   out (a dead link costs one wait, not four). Mutations never retry: the optimistic UI rolls back and a
@@ -276,7 +280,11 @@ The SPA's `lib/api.js#req` is the contract; port it, do not reinvent it:
   moved, a track that became available, a group that already exists, a finished file asked for a
   `?start=` slice). Only the first is retried as it was; the second is a verdict, and the screen
   re-reads what it was editing.
-- Timeouts, the SPA's (`api.js`, *HOW LONG A REQUEST MAY STAY SILENT*): connect 4 s; a GET's
+- Timeouts, the SPA's (`api.js`, *HOW LONG A REQUEST MAY STAY SILENT*): connect 10 s, never asked
+  again (4 s × 4 tries leaves no room for DNS + TCP + TLS at a 1.3 s round trip: 3.9 s before any loss, and cost 18.8 s on a dead
+  link); a dead link under a mutation is the KERNEL's to find (`DEAD_LINK`, `TCP_USER_TIMEOUT` 30 s:
+  measured 30.7 s, while a server at work for 45 s was waited for — a request deadline cannot tell the
+  two apart); a GET's
   response HEADERS 30 s (`GET_DEADLINE`; 120 s on the SPA's `SLOW_GET` routes: YouTube search and
   video, `/storage`, the cleanup preview, replacement candidates); a mutation NONE (an import, a
   sync, an upload may be long, and aborting one does not undo it); a body untimed while bytes come,
@@ -335,7 +343,9 @@ v1 landed with three additions this plan could not express, each explained in *D
 - **API cache**: the paths `lib/apicache.js#isCacheable` accepts (same prefixes, same `LIVE_PATHS`
   exclusions), the response TEXT, keyed by user id so two accounts never see each other's copy.
 - **Covers**: files under `$XDG_CACHE_HOME/neezer/covers/`, LRU capped at 300 MB; decoded images in
-  memory LRU capped at 64 MB; decoded off the main thread, visible-first (`coverqueue.js`'s rule).
+  memory LRU capped at 64 MB; decoded off the main thread, visible-first (`coverqueue.js`'s rule). Pinned art
+  (a download's) lives beside the downloads in the data dir and does not count in the cap: counted,
+  a few thousand kept sleeves left no room for the screen's own.
 - **Play cache**: the streamed audio of played/prefetched tracks, `$XDG_CACHE_HOME/neezer/audio/`,
   LRU capped (default 2 GB, Réglages). Only `complete = 1` files are replayed from disk.
 - **Downloads** ("hors ligne"): `$XDG_DATA_HOME/neezer/offline/`, chosen per playlist/album/show,
@@ -2321,7 +2331,7 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
   `retry_failures`, `pause`/`resume`, `set_quality`/`set_offline_only`/`set_play_cache_cap`,
   `clear_play_cache`, `local`/`is_downloaded`, `snapshot`, and the free `local_path`/
   `note_stream_bytes`/`keep_downloaded`), `Snapshot`/`Failure`/`Running`/`WorkerState`, the SPA's own
-  keys (`offline.quality`, `offline.onlyDownloaded`, `cache.limit`) and the four-rung picker, in five
+  keys (`offline.quality`, `offline.onlyDownloaded`, `cache.limit`) and the SPA's six-rung picker, in five
   modules with one rule each (`service` the `nz-bulk` thread and the process singleton, `download`
   the `Downloader` trait, `settings`, `state` the published snapshot, `testing`; SC4 in
   [mobile.md](mobile.md) has the split and its numbers). `desktop/app/src/wiring/offline.rs` is now
@@ -2333,9 +2343,9 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
   (`Screen::new(section, state, cx)` — the module's own shape, `settings/mod.rs`'s arm — five cards,
   a pager, the failure list, the cache gauges);
   `widgets/download_badge.rs` (`chip` for a row that repaints anyway, `Badge` for one that does not).
-- **Deliberate difference from the SPA**: the download picker offers four rungs (FLAC, Opus
-  320/128/64), not six — the server answers `OPUS_256`/`OPUS_192` but `nz-audio`'s ladder has no rung
-  for them, so offering them would download a file this app cannot describe.
+- **The rule, a download is a FILE, not a streaming rung**: the picker offers the SPA's six (256 and
+  192 included). `nz-audio`'s ladder has no 256/192, and needs none: a download plays by path
+  (`an_opus_256_download_plays`, a real 256 kb/s file with the link cut).
 - **The rule, offline is the OPENER's answer**: a downloaded track plays with the link cut because
   `NetOpener::local` (`wiring/engine.rs`) asks the play cache first and then
   `cache.downloads().local(owner, track)` — the file is found whatever quality the bar shows, since
@@ -2882,6 +2892,9 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
     into a six-slot table dropped the one just pushed; the next tick saw it missing and placed it
     again — the same chunk every 100 ms, and silence where it should have been. The planner prunes what
     played out and never exceeds the mixer's own table.
+  - **A test that renders faster than real time must let the decoder get ahead** (`ring_seconds`): 12 s
+    rendered in 0.3 s outran the 0.5 s ring, and every « guest is late » failure was the HOST
+    starving (3 buffers = 30 ms, 71 = 680 ms). Fed, the two are sample-exact (0.000 ms).
   - **An offline sink renders as fast as the test asks**: a test that fed `Instant` to the fit while
     the engine advanced 10 ms per render broke the line on every reading (D5's pitfall, again). The
     benches drive a synthetic clock in the engines' own domain.

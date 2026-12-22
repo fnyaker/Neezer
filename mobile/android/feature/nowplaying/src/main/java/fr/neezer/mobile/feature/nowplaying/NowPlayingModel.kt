@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AudioSettings
@@ -442,21 +443,38 @@ class NowPlayingModel(
         return state.current?.key?.takeIf { it.isNotBlank() }
     }
 
+    /** The title whose genre was answered: a pause does not ask again. */
+    private var styleAsked: String? = null
+
     /**
      * The genre the server serves for [key] — `lib/trackverdict.js`: the copy on
-     * disk first (0 requests), then ONE `GET /api/analysis/<id>` once the audio
-     * is under way ([playing], the same ladder rule as the lyrics). A failure or
-     * an old server leaves the line empty: it is a label, never an error.
+     * disk first (0 requests), then the server once the audio is under way
+     * ([playing], the same ladder rule as the lyrics). The core asks as the page
+     * does (one empty question for a title in hand, the widening polls for one
+     * being measured), and the line follows a genre given from the tag sheet
+     * over the player. A failure or an old server leaves the line as it is: it
+     * is a label, never an error. Ends with the caller's coroutine.
      */
-    suspend fun loadStyle(key: String, playing: Boolean) {
-        if (key.isBlank()) return
+    suspend fun loadStyle(key: String, playing: Boolean): Unit = coroutineScope {
+        if (key.isBlank()) return@coroutineScope
+        fun say(style: uniffi.nz_ffi.TrackStyleData) =
+            _state.update { if (it.styleKey == key) it.copy(style = styleLine(style)) else it }
         if (_state.value.styleKey != key) {
+            styleAsked = null
             val cached = withContext(io) { runCatching { service.cachedStyle(key) }.getOrNull() }
             _state.update { it.copy(style = styleLine(cached), styleKey = key) }
         }
-        if (!playing || _state.value.style != null) return
-        val fresh = withContext(io) { runCatching { service.trackStyle(key) }.getOrNull() } ?: return
-        _state.update { if (it.styleKey == key) it.copy(style = styleLine(fresh)) else it }
+        if (playing && styleAsked != key) {
+            launch {
+                withContext(io) { runCatching { service.trackStyle(key) }.getOrNull() }?.let {
+                    styleAsked = key
+                    say(it)
+                }
+            }
+        }
+        while (true) {
+            say(withContext(io) { runCatching { service.styleChanged(key) }.getOrNull() } ?: break)
+        }
     }
 
     /**

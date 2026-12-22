@@ -511,6 +511,9 @@ private fun Tracks(
     val specs = Sillon.motion.itemSpecs()
     // The lazy index of row 0: the band, and the column heads outside edit mode.
     val headItems = playlistHeadItems(state.trackCount, state.editing)
+    // A write brings a new, empty window: read before the first frame, or every
+    // row blinks instead of the ones below moving.
+    fr.neezer.mobile.designsystem.NzPrimeWindow(window, listState, headItems, VISIBLE_ROWS)
     LaunchedEffect(window, state.wake, headItems) {
         snapshotFlow {
             Triple(

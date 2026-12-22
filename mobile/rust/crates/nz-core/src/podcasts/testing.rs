@@ -37,6 +37,12 @@ pub const TRANSCRIPTS_ZIP: &[u8] = b"PK\x03\x04 transcripts of Les Histoires";
 /// An episode whose transcript is not ready: its export is the server's `409`.
 pub const EPISODE_NOT_READY: &str = "0f4a1c2e-0000-4000-8000-000000000409";
 
+/// Episodes whose transcription the server refuses, one per refusal the web
+/// tells apart (`transcribe.py#_queue_error`, `_rate`).
+pub const EPISODE_QUEUE_FULL: &str = "0f4a1c2e-0000-4000-8000-000000000503";
+pub const EPISODE_RUNNING: &str = "0f4a1c2e-0000-4000-8000-000000000410";
+pub const EPISODE_THROTTLED: &str = "0f4a1c2e-0000-4000-8000-000000000429";
+
 /// The body the fake answers for one episode's transcript file
 /// (`transcribe.py#episode_transcript_export`, `format=srt`).
 pub const EPISODE_TRANSCRIPT_SRT: &[u8] = b"1\n00:00:00,000 --> 00:00:04,000\nBonsoir.\n";
@@ -268,8 +274,14 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<Strin
         Some(status) => (status, br#"{"error":"broken on purpose"}"#.to_vec()),
         None => answer_for(&method, &route, &path, &body),
     };
+    // `transcribe.py#_reject`: only a 429 carries the header, a 503 does not.
+    let wait = if status == 429 {
+        "Retry-After: 7\r\n"
+    } else {
+        ""
+    };
     let head = format!(
-        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{wait}Content-Length: {}\r\nConnection: close\r\n\r\n",
         answer.len()
     );
     let _ = stream.write_all(head.as_bytes());
@@ -338,7 +350,22 @@ fn episode_answer(method: &str, route: &str, query: &str, body: &str) -> (u16, V
         return (200, chapters_body(&episode).into_bytes());
     }
     if route.ends_with("/transcribe") {
-        return (202, b"{\"queued\":1}".to_vec());
+        let refused = |status: u16, body: &str| (status, body.as_bytes().to_vec());
+        return match episode.as_str() {
+            EPISODE_QUEUE_FULL => refused(
+                503,
+                r#"{"error":"la file est pleine","code":"queue_full","retry_in":60}"#,
+            ),
+            EPISODE_RUNNING => refused(
+                409,
+                r#"{"error":"cet épisode est déjà en cours de transcription","code":"already_running","status":"running"}"#,
+            ),
+            EPISODE_THROTTLED => refused(
+                429,
+                r#"{"error":"trop de demandes","code":"rate_limited","retry_in":7}"#,
+            ),
+            _ => (202, b"{\"queued\":1}".to_vec()),
+        };
     }
     if route.ends_with("/transcribe/stop") {
         return (204, Vec::new());

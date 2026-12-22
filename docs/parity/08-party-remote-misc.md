@@ -10,7 +10,7 @@ Paths are relative to `/home/user/Neezer`. Lines are approximate (±5) where wri
 | party/remote loops | raw `fetch` / `lib/remote/wire.js`: per-call timeout (probe 5 s, party poll 6 s, remote 6 s, queue 10 s), **no retry**, `cache:no-store`, never throws | `Api::get(Lane::User)`: **12 s** timeout (`ANSWER_TIMEOUT`), GET retried up to **3×** on Offline/transient 5xx with backoff (`nz-api`) |
 | mutations | no default timeout, never retried | 12 s timeout on mutations too |
 | gzip bodies | `jsonBody` gzips ≥16 KiB (`Content-Encoding: gzip`) | none in nz-api / nz-remote |
-| validators | browser HTTP cache (ETag/304 on `/recap*` etc.) | none (full body each time) |
+| validators | browser HTTP cache (ETag/304 on `/recap*` etc.) | SAME: nz-api sends `If-None-Match`, a 304 reuses the kept body |
 | background | `X-NS-Background` only when `background:true` (never remote/party) | `Lane::Bulk`/`Prefetch` add `X-NS-Background: 1` |
 
 Status legend: SAME / DIFFERENT / MISSING / NATIVE-ONLY / UNSURE. "Proven by": SEQUENCE (ordered requests asserted), COUNT (number of requests asserted), none.
@@ -47,11 +47,11 @@ General proof state: since lot z8 the party and remote-lend rows are recorded in
 | R4 | Seek/volume drag | coalesced 150 ms | **no coalescing** | SAME (2026-12-21, party/remote lot) one command per 150 ms, the last value always leaves | `nz-remote` controller tests |
 | R5 | « Quitter la télécommande » | `POST /api/remote/leave {}` | `Remote::leave`: stop loop, `POST /remote/leave {}`, `restore()` | SAME — cause: contract not recorded | fake |
 | R6 | Host poll (lent device) | `host.js`: `GET /api/remote/host/<dev>/poll?since=<n>&chan=<chan>` timeout 6 s; FAST 700 when controllers else SLOW 1500; failure backoff `min(15000,1000·2^min(f,4))`; 401 stop | `nz-remote host.rs`: same path/cadence via `api.get` (12 s+retry) | SAME (fixed lot z8: host poll timeout 6 s, publish timeout 8 s) | `nz-remote` unit tests only |
-| R7 | Host publish state | `POST /api/remote/host/<dev> {chan,qv,sv,ack,state{index,playing,p,duration,volume,muted,shuffle,repeat,status,track,context,fault},[queue],[settings]}` only on change (80 ms debounce), seek jump >1.5 s, status 150 ms, fault, settings 150, after commands 60 ms, ack, heartbeat 15 s; response `need_queue/need_settings`; gzip ≥16 KiB | `host.rs publish_state (~792)` sets `publish_due` on **every** 120 ms tick and `poll_loop` publishes every iteration ⇒ **POST every 0.7–1.5 s**; no gzip; `context` always omitted; null fields dropped | DIFFERENT: no gzip of a body ≥ 16 KiB (a 4 000-title queue is ~1 MB raw); it needs a compressed send in `nz-api`. (2026-12-21, party/remote lot) `context` is published | contract `remote/lend-cut` + `nz-remote` `only_a_change_or_a_seek_is_news` |
+| R7 | Host publish state | `POST /api/remote/host/<dev> {chan,qv,sv,ack,state{index,playing,p,duration,volume,muted,shuffle,repeat,status,track,context,fault},[queue],[settings]}` only on change (80 ms debounce), seek jump >1.5 s, status 150 ms, fault, settings 150, after commands 60 ms, ack, heartbeat 15 s; response `need_queue/need_settings`; gzip ≥16 KiB | `host.rs publish_state (~792)` sets `publish_due` on **every** 120 ms tick and `poll_loop` publishes every iteration ⇒ **POST every 0.7–1.5 s**; no gzip; `context` always omitted; null fields dropped | SAME: volume and first body (fixed lot z8: publishes only on a change of shape or a seek >1.5 s, 80 ms `PUBLISH_SOON` debounce via `Notify`; first publish keys `[ack,chan,queue,qv,settings,state,sv]`). A body of 16 KiB or more goes out gzipped, on this route only (2026-12-22: `nz-api` `client.rs#zipped`, read by the real server in `a_long_queue_published_gzipped_is_read_by_the_server`). `context` is published (2026-12-21). | contract `remote/lend-cut` (1 publish in 6.0 s native vs 1 in 6.7 s web; before: 5 publishes in 6.1 s) + `nz-remote` `only_a_change_or_a_seek_is_news` |
 | R8 | Settings mirror | `settings.js` MIRRORED 34 keys (viz.*, fx.*, fade.*, player.quality, podcast.speeds, cache.*, offline.*) | `nz-core/remote/settings.rs` MIRRORED 4 keys | SAME for every key that exists natively (2026-12-21, party/remote lot) 26 of 34; `viz.world/quality/showStyle/fullBleed/flash` and `screen.*` have no native setting, and are ignored | `remote::tests::every_shared_setting_is_published_and_can_be_changed_from_afar` |
 | R9 | « Prêter » (create link) | `RemoteSheet.svelte:95-185` `POST /api/remote/links {level,device,device_name,label,ttl(default 86400)}` then `startHosting()` | `Remote::create_link` POST `/remote/links` same body | SAME (fixed lot z8) | contract `remote/lend-cut` |
 | R10 | List links | `GET /api/remote/links?device=` (every login via `hoststate.js:19 initRemoteHost`, App.svelte:501) | `Remote::links`; startup only when `remote.hosted` flag set | SAME for the request (fixed lot z8). By design native lists links at startup only when it hosted before | contract `remote/lend-cut` |
-| R11 | Revoke link | `DELETE /api/remote/links/<id>` (404 = done) | `revoke_link` | SAME (2026-12-21, party/remote lot) 404 on a cut link = done | by reading (`remote/wire.rs#revoke`) |
+| R11 | Revoke link | `DELETE /api/remote/links/<id>` (404 = done) | `revoke_link` | SAME (2026-12-21, party/remote lot) 404 on a cut link = done | `remote::tests::a_link_is_created_listed_and_cut_with_one_request_each` (red on the old code). The time left on a row is rounded in both apps (24 h read « 23 h » at once) |
 | R12 | « Tout couper » | `api.remoteRevokeDevice(dev)` first, then stop loops (finally) | `cut_all` stops loops FIRST then DELETE | SAME (fixed lot z8: the web `cutAll` now stops the loops first, then DELETE, as native) | contract `remote/lend-cut` |
 | R13 | Claim token | `RemoteClaim.svelte:31 remoteClaim(token)` → `POST /api/remote/claim` then rememberRemote + reloadHome | `Remote::claim` token-shape check, `POST /remote/claim`, `core.restore()` | SAME (extra local shape check) — cause: contract not recorded | none |
 | R14 | Command ops table | `commands.js`: play,pause,toggle,next,prev,seek,jump,volume,mute,shuffle,repeat,remove,move,clear,add,play_next,play_queue,shuffle_play,set; MAX_ADD 2000, MAX_QUEUE 5000, `slimTrack` | native ops from `nz-remote` | SAME (2026-12-21, party/remote lot) ops compared one by one; a row is resolved by its key, the ack leaves with the state it made | `remote::tests::a_command_names_its_row_by_key` + `nz-remote` tests |
@@ -68,40 +68,40 @@ General proof state: since lot z8 the party and remote-lend rows are recorded in
 
 | # | Action | Web | Native | Status | Proven by |
 |---|---|---|---|---|---|
-| Q1 | Years list | `lib/recapyears.js`: `GET /api/recap/years` once, TTL 10 min, no request when known offline, shared in-flight; Home.svelte:182 | `nz-core/discovery/mod.rs:838 recap_years` TTL `RECAP_YEARS_TTL_SECS` in memory | SAME (no ETag/304 natively) | unit fake `the_recap_years_are_asked_once_per_ten_minutes`; `tests/live.rs` shape only |
-| Q2 | Open a year | `routes/Recap.svelte`: years then `GET /api/recap/<year>`; chips concurrent; bare `/recap` → years then redirect to latest; malformed year never sent | `discovery/mod.rs ~880 recap(year)`: year range 1000..9999, years + year `tokio::join!` | SAME: `RecapModel` asks the years, then opens the latest | `tests/live.rs` |
-| Q3 | Home card | `RecapHomeCard.svelte`: 0 requests (reads years answer) | discovery home | SAME: the home card reads the shared ten-minute years memo | `the_recap_years_are_asked_once_per_ten_minutes` |
-| Q4 | Revalidation | server ETag → browser 304 | none | SAME: `nz-api` revalidates every JSON GET (`validators.rs`, `If-None-Match` → 304) | `nz-api` validators tests |
+| Q1 | Years list | `lib/recapyears.js`: `GET /api/recap/years` once, TTL 10 min, no request when known offline, shared in-flight; Home.svelte:182 | `nz-core/discovery/mod.rs:838 recap_years` TTL `RECAP_YEARS_TTL_SECS` in memory | SAME (304 too, see Q4) | unit fake `the_recap_years_are_asked_once_per_ten_minutes`; `tests/live.rs` shape only |
+| Q2 | Open a year | `routes/Recap.svelte`: years then `GET /api/recap/<year>`; chips concurrent; bare `/recap` → years then redirect to latest; malformed year never sent | `discovery/mod.rs ~880 recap(year)`: year range 1000..9999, years + year `tokio::join!` | SAME: bare `#/recap` asks the years, then opens the latest (`RecapModel.resolveLatest`) | `RecapModelTest` `theLatestYearIsResolvedThenOpened`, `aMalformedYearNeverReachesTheServer`; Q4's contract |
+| Q3 | Home card | `RecapHomeCard.svelte`: 0 requests (reads years answer) | `home/mod.rs` reads the same ten-minute memo as the Récap (`fresh_recap_years`), 0 requests once it is there | SAME | unit fake `the_recap_years_are_asked_once_per_ten_minutes` (the memo) |
+| Q4 | Revalidation | server ETag → browser 304 | `If-None-Match` from nz-api's validators, 304 reuses the kept body | SAME | contract `genres/recap-reopen` |
 
 ## 5. Genre studio (web `routes/Genres.svelte`, `components/Genre*`; native `nz-core/src/genres/*`)
 
 | # | Action | Web | Native | Status | Proven by |
 |---|---|---|---|---|---|
-| G1 | Open studio | `GET /api/genre/status`; re-poll 2 s up to 8× while extractor `session_state=="checking"` | `Studio::studio` 1 GET | DIFFERENT (re-poll UNSURE) | `real_genres.rs` COUNT |
-| G2 | Candidates | `GET /genre/candidates?limit=40[&sort=active][&last=<name>]` | same | SAME | none |
-| G3 | Label a track / undo | optimistic then `POST /genre/label {track,tag}` (skipped if same) | same body | SAME | none |
-| G4 | Tag sheet open | `Promise.all([GET /genre/status, GET /genre/track/<id>])` | `track()`: vocabulary from disk copy (0 requests) else 1 status, then GET /genre/track | DIFFERENT | none |
-| G5 | After tagging | `GET /analysis/<id>` (`refreshVerdict`, `putAnalysis`) | no caller of `track_analysis` | MISSING | none |
-| G6 | Vocabulary create/rename/delete | `POST /genre/tags` (+`POST /genre/tree/edge` if parent) / `PATCH /genre/tags/<id>` / `DELETE`, then `GET /genre/tree` | `write_then_vocabulary`: write then `GET /genre/status` | DIFFERENT (follow-up read) | none |
-| G7 | Tree edits (move/edge add/cut, undo, reset) | `POST /genre/tree/move {child,parent,old_parent,weight}`, `POST/PATCH/DELETE /genre/tree/edge`, undo/reset POST; each returns whole tree | `tree_write` same routes, one request | SAME (UNSURE: edge weight `PATCH` – native enum Add/Cut/Move only) | none |
+| G1 | Open studio | `GET /api/genre/status`; re-poll 2 s up to 8× while extractor `session_state=="checking"` | `Studio::studio` 1 GET, the same re-read (2 s, ≤ 8) | SAME | contract `genres/open`; `GenresModelTest` |
+| G2 | Candidates | `GET /genre/candidates?limit=40[&sort=active][&last=<name>]` | same (`last` = the genre just given) | SAME | contracts `genres/label`, `genres/sort-active` |
+| G3 | Label a track / undo | optimistic then `POST /genre/label {track,tag}` (skipped if same) | same body | SAME | contract `genres/label` |
+| G4 | Tag sheet open | `Promise.all([GET /genre/status, GET /genre/track/<id>])` | `track()`: vocabulary from disk copy (0 requests) else 1 status, then GET /genre/track | SAME (0 or 1 status read, from the copy when there is one) | contract `trackactions/genre-tag` |
+| G5 | After tagging | `GET /analysis/<id>` (`refreshVerdict`, `putAnalysis`) | `label_from_sheet`: the label, then one `GET /analysis/<id>`, kept for the player's line | SAME | contract `trackactions/genre-tag` |
+| G6 | Vocabulary create/rename/delete | `POST /genre/tags` (+`POST /genre/tree/edge` if parent) / `PATCH /genre/tags/<id>` / `DELETE`, then `GET /genre/tree` | tree screen: write, link if a parent, then `GET /genre/tree`; the vocabulary counts re-read after | SAME (the web now re-reads its chips too: it kept the old names) | contracts `genres/tree-{create,create-root,rename,remove}` |
+| G7 | Tree edits (move/edge add/cut, undo, reset) | `POST /genre/tree/move {child,parent,old_parent,weight}`, `POST/PATCH/DELETE /genre/tree/edge`, undo/reset POST; each returns whole tree | same routes, one request; « Ranger sous », « Ajouter un parent », weight (`PATCH`), cut, root (`parent: null`) | SAME | contracts `genres/tree-{open,move,second-parent,weight,cut}` |
 | G8 | Bulk tag | `POST /genre/bulk/preview {scope,tag}` then `POST /genre/bulk {tracks,tag}` | same | SAME | none |
-| G9 | Model tab open | relabel/embed/construction GETs | `model_tab` joins same three | SAME (UNSURE) | none |
-| G10 | Send model | `PUT /genre/model {labels,weights,dim,kind,hidden,metrics{…,families}}` then `refresh` GET /genre/status and relabel poll `GET /genre/relabel` every 1200 ms | `send_head` PUT only (follow-ups screen's) | UNSURE | none |
-| G11 | Disable model / relabel | `DELETE /genre/model` + refresh; `POST /genre/relabel` + poll | native one request per call | UNSURE | none |
+| G9 | Model tab open | relabel/embed/construction GETs | relabel and share status when the Modèle tab opens; `embed` when Bibliothèque does (its card is there) | DIFFERENT on purpose: each tab reads its own, fewer requests on a mobile link | `GenresModelTest` |
+| G10 | Send model | `PUT /genre/model {labels,weights,dim,kind,hidden,metrics{…,families}}` then `refresh` GET /genre/status and relabel poll `GET /genre/relabel` every 1200 ms | PUT, then `GET /genre/status` and the relabel poll at 1200 ms | SAME | `GenresModelTest`; the PUT itself in `real_genres.rs` |
+| G11 | Disable model / relabel | `DELETE /genre/model` + refresh; `POST /genre/relabel` + poll | asks first, `DELETE`, then status and the relabel poll at 1200 ms | SAME | contract `genres/model-disable`; `GenresModelTest` |
 | G12 | Share export/preview/import | `GET /genre/share/export` (raw fetch Genres.svelte:828); `POST /genre/share/preview <file>`; `POST /genre/share/import {file,head,tags}`; then head `GET /genre/relabel` poll, tags `GET /genre/share/import` poll 1000 ms, refresh | one request per call, poll per gesture | SAME per request | `real_genres.rs` COUNT |
-| G13 | Extractor upload/delete/test | multipart `files`; DELETE; POST/GET test | upload on `Bulk` lane (`X-NS-Background`) | DIFFERENT (lane header) | `real_genres.rs` COUNT |
-| G14 | Explorer settings | `GET/PUT /explorer {enabled,archive,pool}` (debounce 300 ms) | admin_* fns | SAME (debounce UNSURE) | `real_genres.rs` COUNT |
-| G15 | Library plan/backfill poll | `GET /analysis/plan` + `GET /analysis/backfill` every 1500 ms running else 15 s | admin fns | UNSURE (cadence) | `admin/mod.rs` SEQUENCE vs fake |
-| G16 | Training matrix | `GET /genre/labelled` → `POST /genre/embeddings` batches of 200 sequential (user lane) → `GET /genre/pool?limit=600` + batches | `train.rs read_matrix` same order/batch (EMBED_BATCH 200, POOL_MAX 600) but `Lane::Bulk` (`X-NS-Background`); no ≥2-genres filter at fetch | DIFFERENT (lane) | none |
+| G13 | Extractor upload/delete/test | multipart `files`; DELETE; POST/GET test | same; test polled at 800 then 1200 ms; upload on the `Bulk` lane | SAME but the lane, on purpose: tens of MB must yield to a tapped track (rule 1) | `real_genres.rs` COUNT; `GenresModelTest` |
+| G14 | Explorer settings | `GET/PUT /explorer {enabled,archive,pool}` (debounce 300 ms) | same, 300 ms debounce | SAME | contract `genres/explorer-save` |
+| G15 | Library plan/backfill poll | `GET /analysis/plan` + `GET /analysis/backfill` every 1500 ms running else 15 s | 1500 ms while running; idle, read when the screen opens | SAME while running; no 15 s idle poll, on purpose (a phone left on the page would ask for nothing) | `admin/mod.rs` SEQUENCE vs fake |
+| G16 | Training matrix | `GET /genre/labelled` → `POST /genre/embeddings` batches of 200 sequential (user lane) → `GET /genre/pool?limit=600` + batches | same order and batches; fewer than two genres asks for no vector | SAME but the `Bulk` lane, on purpose: ≈ 1 MB a batch yields to the music (rule 1) | `train.rs` (lane, single genre) |
 
 ## 6. Server-side analysis
 
 | # | Action | Web | Native | Status | Proven by |
 |---|---|---|---|---|---|
-| A1 | Verdict prime/poll | `lib/analysis.js`: `POST /analyses {ids}`, poll delays [1500,3000,6000,12000,25000], revalidate 30 s (`POST /analyses {ids:[]}`), reask 10 min | no caller of `track_analyses` | MISSING | none |
-| A2 | Single verdict | `GET /analysis/<id>` | no caller of `track_analysis` | MISSING | none |
-| A3 | Live summary | `POST /analysis/<id>/live` keepalive (`audio/engine.js:1169`, `genre/measure.js:227`) | no caller of `analysis_live` | MISSING | none |
-| A4 | Measure runner | `runner.js`: `GET /analysis/plan`, `GET /analysis/todo?limit=20[&embed=1][&after=]`, download original via Range blocks `t.url`, `POST /analysis/<id>/measures {version,…[embedding]}` or `POST /analysis/<id>/embedding`; 409 → version error | `nz-analysis analysis.rs`: `GET /analysis/todo?limit=20[&after=]` on Bulk (no embed=1, no plan), stream Flac via `api.stream(Lane::Bulk)`, `POST …/measures` Bulk; 409 re-read; no `/embedding` | DIFFERENT | none |
+| A1 | Verdict prime/poll | `lib/analysis.js`: `POST /analyses {ids}`, poll delays [1500,3000,6000,12000,25000], revalidate 30 s (`POST /analyses {ids:[]}`), reask 10 min | only the playing title has a line to fill (genre · BPM): its id is asked with `POST /analyses {ids:[id]}`, again at the same delays while it is `pending` or only has its published tempo; a title in hand sends `{ids:[]}` at most every 30 s and is asked again only when `gen` moved (24 h otherwise) | DIFFERENT on purpose: no prime of the queue, it would feed nothing on the phone | `wire_genres.rs#a_genre_given_elsewhere_shows_here` SEQUENCE (real server); `nowplaying` tests (fake) |
+| A2 | Single verdict | `GET /analysis/<id>`, after a genre chosen in the sheet (`refreshVerdict`), told to what shows the title | `refresh_style`, told to the player's line by `style_changed` | SAME | contract `trackactions/genre-tag`; `nowplaying` tests (fake) |
+| A3 | Live summary | `POST /analysis/<id>/live` keepalive (`audio/engine.js:1169`, `genre/measure.js:227`) | not sent | MISSING, final: no rhythm analyser runs under native playback, so there is no summary to send. The studio's « Compléter » pass stays on the web | none |
+| A4 | Measure runner | `runner.js`: `GET /analysis/plan`, `GET /analysis/todo?limit=20[&embed=1][&after=]`, download original via Range blocks `t.url`, `POST /analysis/<id>/measures {version,…[embedding]}` or `POST /analysis/<id>/embedding`; 409 → version error | plan first (the total), `todo` pages, FLAC and measures on `Bulk`, stop after 5 identical failures, pause under music | DIFFERENT on purpose: no `embed=1`, no `/embedding`: the phone has no ONNX runtime, the server computes the vector | `genres/tests.rs` SEQUENCE vs fake |
 
 ## 7. App links, covers, palette
 
@@ -116,7 +116,7 @@ General proof state: since lot z8 the party and remote-lend rows are recorded in
 | # | Action | Web | Native | Status | Proven by |
 |---|---|---|---|---|---|
 | X1 | Explorer discover | `ExplorerStyles.svelte:142-146` `POST /api/explorer/discover` + GET poll | `nz-ffi/src/discovery.rs:847/882` | SAME: 2 s poll, 60 polls, then a way out | `ExplorerPollTest` |
-| X2 | Version check | `lib/appversion.js:252` `GET /api/version` | `nz-api auth.rs:98` | MISSING: the web says « Une nouvelle version … est disponible » at startup; the phone only checks on « Vérifier les mises à jour ». Needs a version comparison in the core and a notice in the app shell | none |
+| X2 | Version check | `lib/appversion.js:252` `GET /api/version` | `nz-core setup/update.rs` `update_notice`, `:app` `UpdateNotice.kt` | SAME: once per launch, after the first screen, on the lane that yields, the web's sentence and « Installer », which opens Réglages → Assistance. Said once per version (the web says it at every launch) | `a_new_version_is_announced_once`, `UpdateNoticeTest` |
 | X3 | Connectivity probe | `lib/net.js:39` `GET /api/me` every 2 s ×1.6 up to 30 s while offline | platform-fed `Api::set_online`, no probe | SAME in effect (2026-12-21, party/remote lot) `core/reach.rs`: an unreachable server is asked again (`GET /me`, at most every 2 s) when a screen wants something. Deliberate: no timer, nothing wakes a phone in a pocket | `core::reach::tests::a_server_that_came_back_is_noticed_by_the_next_screen` |
 | X4 | LAN | `lib/lan.js` direct fetch `/api/lan/*` | `nz-lan` + settings (native `GET /api/flow`, `/api/lan/roster`) | NATIVE-ONLY for the peer exchange; the settings screen uses the same `/api/lan/*` routes | `nz-lan` tests |
 | X5 | Shared playlist stream | `SharedPlaylist.svelte:60` `/api/shared/playlist/<token>/stream/<mid>` | none found | SAME: `Api::shared_stream` on `/api/shared/playlist/<token>/stream/<mid>` | `playlist/wire.rs` path test |
@@ -125,19 +125,19 @@ General proof state: since lot z8 the party and remote-lend rows are recorded in
 ## 9. Counts (rows above)
 
 Total rows: 16 (P) + 14 (R) + 3 (C) + 4 (Q) + 16 (G) + 4 (A) + 3 (L/V) + 6 (X) = **66**.
-Counted from the Status column (leading verdict; before the party/remote lot of 2026-12-21 in brackets): SAME **48** [34] · DIFFERENT **7** [15] (R7, G1, G4, G6, G13, G16, A4) · MISSING **5** [5] (G5, A1, A2, A3, X2) · NATIVE-ONLY **3** [3] (C3, L1, X4) · UNSURE **3** [9] (G10, G11, G15). Total 66. P, R, C, Q, L/V and X hold two open rows: R7 (gzip) and X2 (update notice).
+Counted from the Status column (leading verdict of each row): SAME **58** · DIFFERENT **3** (G9, A1, A4) · MISSING **1** (A3) · NATIVE-ONLY **3** (C3, L1, X4) · UNSURE **0**. Total 65.
 
 ## 10. Top divergences by risk
 
 1. ~~P6 party heartbeat serializes as an idle publish~~ **FIXED lot z8** (`PartyPublish::wire()`; contract `party/heartbeat`).
 2. ~~P5 failed party publish is never resent~~ **FIXED lot z8** (`a_refused_line_is_said_again_after_the_spas_delays`).
-3. ~~R7 remote host POSTs state every poll cycle~~ **FIXED lot z8** for the request volume (contract `remote/lend-cut`: 1 publish in 6.0 s, was 5 in 6.1 s); `context` fixed since. **Open: gzip** for big queues.
+3. ~~R7 remote host POSTs state every poll cycle~~ **FIXED**: volume (contract `remote/lend-cut`: 1 publish in 6.0 s, was 5 in 6.1 s), `context`, gzip of a big queue.
 4. **Transport semantic change**: every web raw-fetch loop becomes `Api::get` with 12 s timeout + GET retries ×3; mutations get a 12 s timeout. The party/remote loops (clock, party poll, controller state/queue/cmd, host poll/publish) now carry the web's own timeouts (lot z8: 5-6 s, queue 10 s, publish 8 s); other loops still differ.
 5. ~~Guest join/poll/chunk: P11, P12, P13~~ **FIXED** (lot z8, then the party/remote lot).
 6. ~~P4 desktop `next.start`, P2/P7 resume and recover, P8 farewell~~ **FIXED party/remote lot** (contracts `party/resume`, `party/recover`).
 7. ~~R4 coalescing, R8 settings mirror~~ **FIXED party/remote lot** (150 ms; 26 keys); R12 fixed lot z8.
-8. G4/G6 genre follow-up reads differ; G5/A1-A3 analysis verdict/live MISSING; A4 runner lacks plan/embed/embedding.
-9. **Open: X2**, the phone never says by itself that a newer version exists. ~~Q4, V1, X3~~ closed (see the rows).
+8. Genre studio and analysis: closed row by row (sections 5 and 6). Left on the web only, on purpose or for want of a native analyser: A3 live summary, the studio's « Compléter » pass, A4 vectors.
+9. ~~Q4, V1, X2, X3~~ closed (see the rows).
 
 ## 11. Unattributed `/api/` routes (not in my area, not read in depth)
 

@@ -1,0 +1,37 @@
+{
+  "action": "podcasts/transcript-relaunch",
+  "web": "webapp/src/components/TranscriptPanel.svelte:880 performRelaunch",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/",
+    "/api/stream/",
+    "/api/download",
+    "/api/track/",
+    "/api/podcast/progress",
+    "/api/remote/",
+    "/api/transcribe/settings",
+    "/api/scrobble"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/podcast/episode/ef02f1b2-fac2-4424-81d2-3d0476786349/transcribe",
+      "q": {},
+      "b": [
+        "force",
+        "language"
+      ],
+      "h": {}
+    }
+  ]
+}

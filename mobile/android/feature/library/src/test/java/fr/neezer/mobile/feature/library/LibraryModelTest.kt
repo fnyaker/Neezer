@@ -243,9 +243,22 @@ class LibraryModelTest {
             return freshDislikes
         }
 
-        override suspend fun removeDislike(reference: String) {
+        var gateDislike: CompletableDeferred<Unit>? = null
+
+        override suspend fun removeDislike(key: String) {
+            removed += key
+            gateDislike?.await()
             failRemoveDislike?.let { throw it }
-            removed += reference
+        }
+
+        var archiveRefs: List<String> = emptyList()
+        val archived = mutableListOf<List<String>>()
+
+        override suspend fun favoritesArchiveRefs(): List<String> = archiveRefs
+
+        override suspend fun archiveTracks(ids: List<String>): uniffi.nz_ffi.ArchiveLot {
+            archived += ids
+            return uniffi.nz_ffi.ArchiveLot(queued = ids.size.toUInt(), dropped = 0u, busy = false)
         }
 
         override suspend fun cachedUnavailable(): LibraryRows? = cachedUnavailable
@@ -1465,29 +1478,51 @@ class LibraryModelTest {
         assertEquals("Import Deezer", harness.state.sections.single().rows.single().title)
     }
 
-    /** « Je n'aime pas »: one removal, then the list is read again. */
+    /** « Je n'aime pas » (`DislikedTracks.svelte#remove`): the row leaves at the tap, one write, no read. */
     @Test
-    fun removingADislikeAsksOneMutationThenReadsTheList() {
+    fun removingADislikeTakesTheRowOutAtOnceAndReadsNothing() {
         val service = FakeLibrary()
+        service.gateDislike = CompletableDeferred()
         val harness = Harness(service = service).loaded()
         harness.model.selectLeaf(LibraryLeaf.Dislikes)
-        assertEquals(1, service.dislikeCalls)
+        val (first, second) = List(2) { LibraryFixtures.row("Trop fort", it, "Bruit") }
 
-        harness.model.removeDislike(LibraryFixtures.row("Trop fort", 0, "Bruit"))
-        assertEquals(listOf("row-0"), service.removed)
-        assertEquals("the list is read again after the mutation", 2, service.dislikeCalls)
+        harness.model.removeDislike(first)
+        harness.model.removeDislike(first)
+        harness.model.removeDislike(second)
+        assertEquals("before the server answered", setOf(first.key, second.key), harness.state.dislikesGone)
+        service.gateDislike?.complete(Unit)
+        assertEquals("one write a title", listOf(first.key, second.key), service.removed)
+        assertEquals(1, service.dislikeCalls)
+        assertEquals(setOf(first.key, second.key), harness.state.dislikesGone)
     }
 
     @Test
-    fun aRefusedRemovalSaysSoAndReadsTheListAgain() {
+    fun aRefusedRemovalSaysSoAndPutsTheRowBack() {
         val service = FakeLibrary()
         service.failRemoveDislike = IllegalStateException("Hors ligne")
         val harness = Harness(service = service).loaded()
         harness.model.selectLeaf(LibraryLeaf.Dislikes)
 
         harness.model.removeDislike(LibraryFixtures.row("Trop fort", 0, "Bruit"))
-        assertTrue(harness.toasts.any { it.contains("Impossible de retirer ce titre") })
-        assertEquals(2, service.dislikeCalls)
+        assertTrue(harness.toasts.any { it == "Impossible de retirer ce titre : Hors ligne" })
+        assertEquals(emptySet<String>(), harness.state.dislikesGone)
+        assertEquals(1, service.dislikeCalls)
+    }
+
+    /** [A3] « Télécharger la liste » of the favourites: lots of 2 000, one press at a time. */
+    @Test
+    fun theFavouritesAreArchivedByLots() {
+        val service = FakeLibrary()
+        service.archiveRefs = List(4_500) { "t$it" }
+        val harness = Harness(service = service).loaded()
+
+        harness.model.archiveFavorites()
+
+        assertEquals(listOf(2_000, 2_000, 500), service.archived.map { it.size })
+        assertEquals(service.archiveRefs, service.archived.flatten())
+        assertEquals("Téléchargement de 4500 titres lancé", harness.toasts.last())
+        assertFalse(harness.state.archiving)
     }
 
     /** Rule 7: an older server hides the folder affordances, and a doubt hides

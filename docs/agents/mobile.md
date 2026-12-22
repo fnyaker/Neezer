@@ -489,7 +489,17 @@ covers (files, LRU 300 MB, `cacheDir`), play cache (complete files only, LRU def
 `cacheDir`), downloads (`filesDir`, never evicted, published by rename once complete), queue,
 pending podcast progress, kv (settings). Paths never come from the server: a file name is a hash.
 
-**Covers**: Rust fetches and caches the encoded file (lane, visible-first, the CDN allow-list of
+**A download keeps its sleeve and its loudness** (`offline/keep.rs`, the thread `nz-keep`). It walks
+what is missing: `POST /gains` by lots of 100, then each picture once, all on `Lane::Bulk`, 20 s after
+a launch and at every ring (a set queued, a title landed, a set removed, the link back). Nothing
+missing = 0 requests. The picture is pinned in `filesDir` (`nz-cache` `covers/`), because the
+system empties `cacheDir` and the LRU took it; the loudness is one blob per set (`offline.gain.<context>`),
+which the player reads BEFORE it looks for a client. Any new thing a download needs offline goes
+through this walk: it is also what upgrades the downloads of an older build.
+
+**Covers** (four on the link at most, `COVERS_IN_FLIGHT`: the `User` lane holds six, and a grid of
+thirty used to take them all while the tapped title waited behind whole pictures): Rust fetches and
+caches the encoded file (lane, visible-first, the CDN allow-list of
 `CarCovers` — the configured origin or `*.dzcdn.net` over HTTPS, no private IP literal) and returns
 its PATH; Android decodes it (Coil 3 with a custom `Fetcher` + `Keyer` that call
 `screens.cover_path(url, px)`, Coil's own network and disk caches OFF, hardware bitmaps,
@@ -2338,7 +2348,7 @@ this section.
   `http://` off-origin is refused with **0** connections to the target.
 - **What the desktop pays**: one `Mutex` per request under `TAG_NONE` ("app"), one `Arc` clone per
   `with_tag`, and nothing else — no TLS configuration change, no new verifier, no extra thread. The
-  probe is the only blocking work and it is `spawn_blocking`, bounded by `CONNECT_TIMEOUT` (4 s) and
+  probe is the only blocking work and it is `spawn_blocking`, bounded by `CONNECT_TIMEOUT` (10 s) and
   `PROBE_TIMEOUT` (6 s), one call from a setup screen.
 
 **Rules a measurement taught** (each cost a red build or a wrong dependency):
@@ -3270,6 +3280,10 @@ same debug key, `adb install -r` over it):
   rename, not a copy — the three sidecars stay, nothing is deleted), the jar
   holds the cookie for `http://10.0.2.2:4599`, and `GET /api/me` replayed with
   that cookie answers **200** with `bench` (a live session, not a stored string).
+- **A key taken over is a key somebody reads** (2026-12-22): `every_setting_taken_over_is_one_the_app_reads`
+  migrates one value per `KNOWN_SETTINGS` key and looks at the app, never at `kv`. Ten were written for
+  nobody (the podcast speeds, the shuffle, the repeat, the volume, the mute, the presets, the output trim,
+  and the equaliser, the bass and the normalisation, drawn ON over a flat engine).
 - **TOFU with a certificate that changed**: a real TLS server on the host,
   cert A in the old app's `pinOrigin`/`pinCert`, cert B presented. The pin is
   carried over (`server.pin.https://10.0.2.2:4699` = A's fingerprint) and the
@@ -3934,7 +3948,7 @@ so the phone shows the SPA's list for the same answer and the tests are the SPA'
 - **Kotlin** (`:feature/library`): `LibraryModel`, `HistoryModel` (plain Kotlin over `LibraryService`
   and `LibraryPlayer`, so the JVM proves every rule with fakes), `LibraryScreen`, `HistoryScreen`,
   `LibraryBits` (the search field, the quota bar, the cards, the organiser's rows and the row
-  itself), `DislikedSection` (exported for MB16's Réglages), and the two entries. The history is ONE
+  itself), and the two entries. The history is ONE
   screen: the library's « Historique » leaf and the `Historique` route share `HistoryScreen` and
   `HistoryModel`.
 
@@ -4011,8 +4025,7 @@ API 35 x86_64 `-no-window -no-audio`, my own port 5640, the device bench inside 
 requests), while a phone open costs the ONE leaf's route — that is why the favourites' number is 1 and
 not 1-of-4. `LibraryTree` also carries `sections`, because the grouping is `playlistfolders.js`'s rule
 and belongs in Rust, not in a second spelling on the Kotlin side. « Je n'aime pas » is a LEAF here (the
-SPA draws `DislikedTracks` as a Réglages card): the phone manages its collection from the library, and
-the same `DislikedSection` composable is ready for MB16 to place in Réglages. A history page beyond the
+SPA draws `DislikedTracks` as a Réglages card): the phone manages its collection from the library; « Retirer » hides the row at the tap and reads nothing after. A history page beyond the
 first is never cached (a cursor page is a position in a live log, `apicache.js` refuses `/history`
 too). The folder probe is one `OPTIONS` on the `Prefetch` lane (`Feature::Folders`), asked once when
 the library opens, and `Some(false)` hides « Nouveau dossier »/« Organiser » instead of failing.
@@ -4026,7 +4039,7 @@ sheet), « Télécharger (archiver) toute la liste » (MB15's `DownloadButton`),
 delete toast's « Annuler »: the design system's toast carries no action (`NzToasts.show(text)`), and
 adding one there is MB1's file — the toast states how many playlists moved instead.
 
-**Still owed to a later lot**: MB16 places `DislikedSection` in Réglages → Découverte; MB11 feeds
+**Still owed to a later lot**: MB11 feeds
 `playingKey` (the parameter exists and is null today) and owns the mini-player clearance; MB9 opens
 playlist creation from the library's add menu; MQ2 owns the real-phone p95 and TTFD for this screen
 (`reportFullyDrawn` is still the shell's).
@@ -11155,7 +11168,8 @@ refused page, extra `GET /api/podcasts` after unsubscribe); the progress test sa
 
 ## Review fixes (2026-12-21)
 
-- **A new `ListWindow` starts empty**: over a list that shrinks, call `NzPrimeWindow` before the `LazyColumn`, or one frame of `pending-<i>` keys blinks the whole page instead of moving the rows up.
+- **A new `ListWindow` starts empty**: over a list that shrinks, call `NzPrimeWindow` before the `LazyColumn`, or one frame of `pending-<i>` keys blinks the whole page instead of moving the rows up. JVM tests run effects BEFORE the layout, so assert what `window()` had read in a host `SideEffect`, never frames alone.
+- **A refused start of a transcription crosses as the server's code alone** (`wire.rs#start_refusal`): the ordinary conversion drops a `409`'s code; the server puts `Retry-After` on a 429 only, its 503 `queue_full` has just `retry_in`.
 - **Close a preview's stream before its `MediaPlayer`, and never `release()` on the main thread** (a decoder blocked in `readAt` holds it up to 20 s); in a listener, scroll under `collectLatest`: a finger cancels the scroll, which ends a plain `collect`.
 
 ## Compose gives the magnifier key no default (2026-12-22)

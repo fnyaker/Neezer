@@ -195,6 +195,12 @@ pub struct Core {
     /// The account whose podcast positions were pulled since it signed in
     /// (`podcastProgress.js#synced`, which `onOwnerChange` resets).
     pub(crate) positions_pulled: Mutex<Option<String>>,
+    /// The turn a sleeve waits for before it asks for its bytes
+    /// ([`covers::COVERS_IN_FLIGHT`]).
+    cover_turns: tokio::sync::Semaphore,
+    /// The loudness kept with the downloads, by stream and row id
+    /// (`offline/keep.rs`): what the player applies with no network.
+    kept_gains: RwLock<std::collections::HashMap<String, f32>>,
 }
 
 /// The starred set as the server last said it, and the hearts flipped since.
@@ -272,6 +278,8 @@ impl Core {
             liked: RwLock::new(Liked::default()),
             playlist_list: Arc::default(),
             positions_pulled: Mutex::new(None),
+            cover_turns: tokio::sync::Semaphore::new(covers::COVERS_IN_FLIGHT),
+            kept_gains: RwLock::default(),
         };
 
         // The server the person configured survives a restart (rule 7): the
@@ -585,6 +593,21 @@ impl Core {
             .write()
             .unwrap_or_else(|err| err.into_inner())
             .set = Some(set);
+    }
+
+    pub(crate) fn kept_gain(&self, id: &str) -> Option<f32> {
+        self.kept_gains
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(id)
+            .copied()
+    }
+
+    pub(crate) fn set_kept_gains(&self, gains: std::collections::HashMap<String, f32>) {
+        *self
+            .kept_gains
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = gains;
     }
 
     /// Forgets everything (a logout: the next account's hearts are its own).

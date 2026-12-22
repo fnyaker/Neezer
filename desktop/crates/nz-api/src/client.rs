@@ -36,10 +36,11 @@
 //!   [`Api::stats`]), because rule 3 asks a screen's cost in requests and bytes,
 //!   counted, never timed.
 
+use std::collections::HashSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use reqwest::Method;
@@ -199,8 +200,26 @@ fn loopback_client() -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
-/// How long a connection may take to establish (`docs/agents/desktop.md`).
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long a connection may take to establish: DNS, TCP and TLS together.
+///
+/// Four seconds cut every connection of a link that is merely bad: at a 1.2 s
+/// round trip DNS + TCP + TLS is already 3.6 s, and one lost SYN adds 1 s then
+/// 2 s (RFC 6298). A GET then restarted its handshake four times without ever
+/// finishing one, and a mutation, sent once, failed where the browser's
+/// succeeded. Ten seconds is OkHttp's default; the kernel re-sends the SYN at
+/// 1, 3 and 7 s inside it. A connection that stays silent this long is a
+/// deadline like the others: not asked again, so a dead link costs 10 s and not
+/// four connections.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the KERNEL lets a connection carry bytes nobody acknowledges
+/// (`TCP_USER_TIMEOUT`, with keep-alive probes every [`KEEPALIVE`] while a
+/// request waits for its answer). It is what bounds a mutation, which has no
+/// deadline of its own: a tunnel ends a heart in 30 s with its cause, while an
+/// import the server works on for ten minutes acknowledges every probe and is
+/// waited for. A deadline on the request could not tell the two apart.
+pub const DEAD_LINK: Duration = Duration::from_secs(30);
+/// The keep-alive probe's delay and interval (see [`DEAD_LINK`]).
+const KEEPALIVE: Duration = Duration::from_secs(15);
 /// How long a provider's CDN sleeve may take (`Api::bytes_url`), headers and
 /// body included: an image from a host nobody here administers.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(12);
@@ -208,11 +227,15 @@ pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(12);
 /// `GET_DEADLINE_MS` (`webapp/src/lib/api.js`), the server's own budget for a
 /// Deezer call plus a margin, so a cold page that is merely slow is not cut.
 pub const GET_DEADLINE: Duration = Duration::from_secs(30);
+/// How long the person waits for a GET whose answer this device already holds:
+/// the copy is then served, and the request finishes behind it to refresh the
+/// copy (the SPA's `GET_PATIENCE_MS`).
+pub const GET_PATIENCE: Duration = Duration::from_secs(8);
 /// The few GETs the server answers by doing the work inline (walking the whole
 /// archive, asking YouTube): the SPA's `SLOW_GET_MS`.
 pub const SLOW_GET_DEADLINE: Duration = Duration::from_secs(120);
 /// The routes the SPA gives [`SLOW_GET_DEADLINE`] (`api.js`, `SLOW_GET`).
-const SLOW_GETS: [&str; 5] = [
+pub const SLOW_GETS: [&str; 5] = [
     "/youtube/search",
     "/youtube/video",
     "/archive/cleanup/preview",
@@ -243,21 +266,39 @@ fn header_deadline(method: &Method, path: &str) -> Option<Duration> {
     }
 }
 
-/// One attempt's failure, and whether a deadline ran out on it: a wait that
-/// already cost the whole deadline is not asked again (`api.js`: « asking three
-/// more times would be two more minutes of the same silence »).
+/// One attempt's failure, and whether asking again is pointless: a wait that
+/// already cost a whole deadline (`api.js`: « asking three more times would be
+/// two more minutes of the same silence »), or a portal's page.
 struct Failed {
     err: ApiError,
-    timed_out: bool,
+    last_word: bool,
 }
 
 impl From<ApiError> for Failed {
     fn from(err: ApiError) -> Self {
         Failed {
             err,
-            timed_out: false,
+            last_word: false,
         }
     }
+}
+
+/// What a request carries through its tries besides its own bytes. By default
+/// it is sent once: a mutation, or a poll a screen repeats itself
+/// (`Api::send` with a `GET`).
+#[derive(Clone, Copy, Default)]
+struct Asked<'a> {
+    /// [`Lane::User`]'s tries: [`MAX_GET_ATTEMPTS`] for a read.
+    tries: usize,
+    /// The link's state when the FIRST attempt was decided: a GET started while
+    /// already dead is not repeated into the void.
+    was_online: bool,
+    /// The conditional GET's `If-None-Match`.
+    etag: Option<&'a str>,
+    /// The account whose copy of this path would answer instead: with one on
+    /// the device, a dead link is not asked again (`api.js` serves the copy at
+    /// the first network failure).
+    copy_of: Option<&'a str>,
 }
 /// The header the server reads to know a request is nobody's priority.
 pub const BACKGROUND_HEADER: &str = "X-NS-Background";
@@ -446,6 +487,8 @@ pub struct Api {
     /// The last `ETag` and body of each JSON GET, so the next one revalidates
     /// like the browser does (`crate::validators`).
     validators: Arc<crate::validators::Validators>,
+    /// The paths a background refresh is already asking (`Api::refresh`).
+    refreshing: Arc<Mutex<HashSet<String>>>,
     owner: Arc<RwLock<Option<String>>>,
     online: watch::Sender<bool>,
     caching: Arc<AtomicBool>,
@@ -727,68 +770,133 @@ impl Api {
         self.set_online(false);
     }
 
-    /// A typed GET. Cacheable content comes off the disk at once when the link
-    /// is known dead, and a dead link that begins mid-request serves the last
-    /// copy instead of an error (rule 3: what was fetched once is kept).
+    /// A typed GET. Content worth keeping ([`is_cacheable`]) follows the SPA's
+    /// `req()`, so a person never waits for what this device already holds
+    /// (rule 3):
+    ///
+    /// - link known dead: the copy at once, and one request behind it, which is
+    ///   what finds out that the server is back;
+    /// - link that dies on the request: the copy at the first failure;
+    /// - link that stays silent: the copy after [`GET_PATIENCE`], while the
+    ///   request finishes and refreshes it;
+    /// - server restarting (502–504 after every try): the copy (RFC 5861,
+    ///   `stale-if-error`).
     pub async fn get<T: DeserializeOwned>(
         &self,
         lane: Lane,
         path: &str,
     ) -> Result<Fresh<T>, ApiError> {
-        let owner = self.cache_owner(path);
         let was_online = self.is_online();
-        if !was_online
-            && let Some(owner) = owner.as_deref()
-            && let Some(value) = self.cached_value(owner, path)
-        {
-            return Ok(Fresh {
+        let decode = |body: Vec<u8>| {
+            nz_model::decode::from_str::<T>(&String::from_utf8_lossy(&body))
+                .map(|value| Fresh {
+                    value,
+                    from_cache: false,
+                })
+                .map_err(|err| ApiError::Decode(format!("{path}: {err}")))
+        };
+        let Some(owner) = self.cache_owner(path) else {
+            let asked = Asked {
+                tries: MAX_GET_ATTEMPTS,
+                was_online,
+                ..Asked::default()
+            };
+            return decode(self.revalidating(Want::Json, lane, path, asked).await?);
+        };
+        let copy = || {
+            self.cached_value(&owner, path).map(|value| Fresh {
                 value,
                 from_cache: true,
-            });
+            })
+        };
+        if !was_online && let Some(copy) = copy() {
+            self.refresh(lane, path, &owner);
+            return Ok(copy);
         }
 
-        let fetched = self.revalidating(Want::Json, lane, path, was_online).await;
+        // Owned by the future, so it can outlive this call; dropped with it when
+        // the screen goes away first.
+        let mut going =
+            Box::pin(
+                self.clone()
+                    .fetch_and_keep(lane, path.to_owned(), owner.clone(), was_online),
+            );
+        let fetched = if lane == Lane::User {
+            match tokio::time::timeout(GET_PATIENCE, &mut going).await {
+                Ok(fetched) => fetched,
+                Err(_) => match copy() {
+                    Some(copy) => {
+                        tokio::spawn(going);
+                        return Ok(copy);
+                    }
+                    None => going.await,
+                },
+            }
+        } else {
+            going.await
+        };
         match fetched {
-            Ok(body) => {
-                let body = String::from_utf8_lossy(&body).into_owned();
-                if let Some(owner) = owner.as_deref() {
-                    self.cache.put(owner, path, &body);
-                }
-                nz_model::decode::from_str::<T>(&body)
-                    .map(|value| Fresh {
-                        value,
-                        from_cache: false,
-                    })
-                    .map_err(|err| ApiError::Decode(format!("{path}: {err}")))
+            Ok(body) => decode(body),
+            // `Invalid` is a redirect this client refuses to follow: a portal's.
+            Err(err) if is_transient(&err) || matches!(err, ApiError::Invalid(_)) => {
+                copy().ok_or(err)
             }
-            Err(ApiError::Offline) => {
-                if let Some(owner) = owner.as_deref()
-                    && let Some(value) = self.cached_value(owner, path)
-                {
-                    return Ok(Fresh {
-                        value,
-                        from_cache: true,
-                    });
-                }
-                Err(ApiError::Offline)
-            }
-            Err(err) => {
-                // A refusal means this copy is not what the server would say:
-                // it must not be served again offline (`api.js#REFUSED`).
-                let refused = matches!(
-                    err,
-                    ApiError::Unauthorized
-                        | ApiError::Http {
-                            status: 403 | 404,
-                            ..
-                        }
-                );
-                if let (true, Some(owner)) = (refused, owner.as_deref()) {
-                    self.cache.delete(owner, path);
-                }
-                Err(err)
-            }
+            Err(err) => Err(err),
         }
+    }
+
+    /// One cacheable GET, and what its answer does to the offline copy: a JSON
+    /// body replaces it, a refusal erases it (`api.js#REFUSED`: this copy is not
+    /// what the server would say).
+    async fn fetch_and_keep(
+        self,
+        lane: Lane,
+        path: String,
+        owner: String,
+        was_online: bool,
+    ) -> Result<Vec<u8>, ApiError> {
+        let asked = Asked {
+            tries: MAX_GET_ATTEMPTS,
+            was_online,
+            copy_of: Some(&owner),
+            ..Asked::default()
+        };
+        let fetched = self.revalidating(Want::Json, lane, &path, asked).await;
+        match &fetched {
+            // Never trade a good copy for something that is not JSON.
+            Ok(body) if looks_json(body) => {
+                self.cache
+                    .put(&owner, &path, &String::from_utf8_lossy(body));
+            }
+            Err(err) if is_refusal(err) => self.cache.delete(&owner, &path),
+            _ => {}
+        }
+        fetched
+    }
+
+    /// Ask for `path` behind a copy that was just served: one try, one at a time
+    /// per path, whatever comes of it.
+    fn refresh(&self, lane: Lane, path: &str, owner: &str) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let refreshing = || {
+            self.refreshing
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+        };
+        if !refreshing().insert(path.to_owned()) {
+            return;
+        }
+        let api = self.clone();
+        let (path, owner) = (path.to_owned(), owner.to_owned());
+        runtime.spawn(async move {
+            let done = Arc::clone(&api.refreshing);
+            let _ = api.fetch_and_keep(lane, path.clone(), owner, false).await;
+            done.lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .remove(&path);
+        });
     }
 
     /// A typed GET that asks the server whether anything changed: `If-None-Match`
@@ -813,17 +921,14 @@ impl Api {
         path: &str,
         etag: &str,
     ) -> Result<Option<T>, ApiError> {
-        let was_online = self.is_online();
+        let asked = Asked {
+            tries: MAX_GET_ATTEMPTS,
+            was_online: self.is_online(),
+            etag: Some(etag),
+            copy_of: None,
+        };
         match self
-            .fetch_want(
-                Want::Json,
-                lane,
-                Method::GET,
-                path,
-                None,
-                was_online,
-                Some(etag),
-            )
+            .fetch_want(Want::Json, lane, Method::GET, path, None, asked)
             .await?
         {
             Answer::NotModified => Ok(None),
@@ -859,8 +964,7 @@ impl Api {
                 method,
                 path,
                 payload.as_deref(),
-                false,
-                None,
+                Asked::default(),
             )
             .await?
             .into_body()?;
@@ -1054,8 +1158,12 @@ impl Api {
     /// the same four tries as `get`, the same `Offline`/`Provider` causes, and
     /// no offline copy of its own — `nz-cache` keeps sleeves, not this cache.
     pub async fn bytes(&self, lane: Lane, path: &str) -> Result<Vec<u8>, ApiError> {
-        let was_online = self.is_online();
-        self.revalidating(Want::Bytes, lane, path, was_online).await
+        let asked = Asked {
+            tries: MAX_GET_ATTEMPTS,
+            was_online: self.is_online(),
+            ..Asked::default()
+        };
+        self.revalidating(Want::Bytes, lane, path, asked).await
     }
 
     /// A GET the way the browser sends it: the last validator of this path
@@ -1069,7 +1177,7 @@ impl Api {
         want: Want,
         lane: Lane,
         path: &str,
-        was_online: bool,
+        asked: Asked<'_>,
     ) -> Result<Vec<u8>, ApiError> {
         let owner = self.validator_owner();
         let kept = self.validators.get(&owner, path);
@@ -1080,8 +1188,10 @@ impl Api {
                 Method::GET,
                 path,
                 None,
-                was_online,
-                kept.as_ref().map(|kept| kept.etag.as_str()),
+                Asked {
+                    etag: kept.as_ref().map(|kept| kept.etag.as_str()),
+                    ..asked
+                },
             )
             .await;
         match answer {
@@ -1097,14 +1207,7 @@ impl Api {
                 None => Answer::NotModified.into_body(),
             },
             Err(err) => {
-                if matches!(
-                    err,
-                    ApiError::Unauthorized
-                        | ApiError::Http {
-                            status: 403 | 404,
-                            ..
-                        }
-                ) {
+                if is_refusal(&err) {
                     self.validators.forget(&owner, path);
                 }
                 Err(err)
@@ -1159,7 +1262,6 @@ impl Api {
             Lane::User => MAX_GET_ATTEMPTS,
             Lane::Prefetch | Lane::Bulk => 2,
         };
-        let _guard = self.gates.acquire(lane).await;
         let client = if parsed.scheme() == "https" {
             &self.external
         } else {
@@ -1167,6 +1269,12 @@ impl Api {
         };
         let mut last = ApiError::Offline;
         for attempt in 0..attempts {
+            // A slot per try, never across the backoff, and a host that stayed
+            // silent for the whole ANSWER_TIMEOUT is not asked again: six
+            // sleeves of a dead CDN used to hold the six User slots for 51 s
+            // each, with the tapped track queued behind them (rule 1).
+            let guard = self.gates.acquire(lane).await;
+            let mut silent = false;
             let request = client
                 .get(parsed.clone())
                 .header(reqwest::header::ACCEPT, Want::Bytes.accept())
@@ -1177,6 +1285,7 @@ impl Api {
                     let status = response.status().as_u16();
                     if (200..300).contains(&status) {
                         response.bytes().await.map_err(|error| {
+                            silent = error.is_timeout();
                             if is_network_failure(&error) {
                                 ApiError::Offline
                             } else {
@@ -1205,6 +1314,7 @@ impl Api {
                 }
                 Err(SendFailure::Stopped) => Err(ApiError::Offline),
                 Err(SendFailure::Http(error)) => {
+                    silent = error.is_timeout();
                     if is_network_failure(&error) {
                         Err(ApiError::Offline)
                     } else {
@@ -1221,11 +1331,16 @@ impl Api {
                 Ok(bytes) => return Ok(bytes.to_vec()),
                 Err(error) => {
                     last = error;
-                    if attempt + 1 >= attempts || lane != Lane::User || !is_transient(&last) {
+                    if silent
+                        || attempt + 1 >= attempts
+                        || lane != Lane::User
+                        || !is_transient(&last)
+                    {
                         return Err(last);
                     }
                 }
             }
+            drop(guard);
             tokio::time::sleep(backoff(attempt, self.jitter())).await;
         }
         Err(last)
@@ -1249,8 +1364,7 @@ impl Api {
                 Method::OPTIONS,
                 path,
                 None,
-                false,
-                None,
+                Asked::default(),
             )
             .await
         {
@@ -1814,19 +1928,13 @@ impl Api {
         Ok(self.get(Lane::User, &path).await?.value)
     }
 
-    /// One attempt at an answer, with the retry policy applied. `was_online`
-    /// is the link's state when the FIRST attempt was decided, threaded through
-    /// the retries: a request started while already dead fails fast instead of
-    /// burning the whole backoff budget.
+    /// One answer, with the retry policy applied (`Asked` says why a try may be
+    /// pointless).
     ///
     /// The body comes back as BYTES and `want` only decides what is asked for:
     /// a screen reads JSON, a sleeve is an image (`Api::bytes`). One retry
     /// policy for both, because the rules of rule 3 are about the request, not
     /// about what the answer is written in.
-    ///
-    /// `etag` is the conditional GET's `If-None-Match`; `None` asks for the
-    /// body unconditionally, like every caller before it did.
-    #[allow(clippy::too_many_arguments)] // one request, its body, its validator
     async fn fetch_want(
         &self,
         want: Want,
@@ -1834,65 +1942,57 @@ impl Api {
         method: Method,
         path: &str,
         body: Option<&[u8]>,
-        was_online: bool,
-        etag: Option<&str>,
+        asked: Asked<'_>,
     ) -> Result<Answer, ApiError> {
-        let attempts = if method == Method::GET {
-            match lane {
-                // A GET started online gets the SPA's four tries on a
-                // connection failure or a transient 5xx.
-                Lane::User if was_online => MAX_GET_ATTEMPTS,
-                // A background request only ever repeats on the server's own
-                // `Retry-After`: one more attempt, never a backoff storm.
-                Lane::Prefetch | Lane::Bulk => 2,
-                _ => 1,
-            }
-        } else {
-            // Mutations never retry: replaying one could double it.
-            1
-        };
-
-        let mut last = ApiError::Offline;
-        for attempt in 0..attempts {
-            match self
-                .attempt(want, lane, method.clone(), path, body, etag)
+        let mut online = asked.was_online;
+        let mut attempt = 0;
+        loop {
+            let Failed { err, last_word } = match self
+                .attempt(want, lane, method.clone(), path, body, asked.etag)
                 .await
             {
-                Ok(bytes) => return Ok(bytes),
-                Err(Failed { err, timed_out }) => {
-                    let retry_in = match &err {
-                        _ if timed_out => None,
-                        ApiError::Busy { retry_after }
-                            if lane.is_background() && attempt + 1 < attempts =>
-                        {
-                            Some(Duration::from_secs(u64::from(*retry_after)))
-                        }
-                        ApiError::Offline | ApiError::Http { .. }
-                            if lane == Lane::User
-                                && method == Method::GET
-                                && attempt + 1 < attempts
-                                && is_transient(&err) =>
-                        {
-                            Some(backoff(attempt, self.jitter()))
-                        }
-                        _ => None,
-                    };
-                    let Some(delay) = retry_in else {
-                        return Err(err);
-                    };
-                    tracing::debug!(
-                        lane = lane.as_str(),
-                        path = %loggable(path),
-                        status = err_status(&err),
-                        wait_ms = delay.as_millis() as u64,
-                        "retrying"
-                    );
-                    last = err;
-                    tokio::time::sleep(delay).await;
+                Ok(answer) => return Ok(answer),
+                Err(failed) => failed,
+            };
+            let delay = match &err {
+                // Mutations never retry: replaying one could double it.
+                _ if last_word || method != Method::GET => None,
+                // A background request only ever repeats on the server's own
+                // `Retry-After`: one more attempt, never a backoff storm.
+                ApiError::Busy { retry_after } if lane.is_background() && attempt == 0 => {
+                    Some(Duration::from_secs(u64::from(*retry_after)))
                 }
-            }
+                // The SPA's four tries, for the person's own GET.
+                _ if lane != Lane::User || attempt + 1 >= asked.tries || !is_transient(&err) => {
+                    None
+                }
+                ApiError::Offline
+                    if !online
+                        || asked
+                            .copy_of
+                            .is_some_and(|owner| self.cache.get(owner, path).is_some()) =>
+                {
+                    None
+                }
+                _ => {
+                    // A 502 is an answer: the server IS reachable.
+                    online |= !matches!(err, ApiError::Offline);
+                    Some(backoff(attempt, self.jitter()))
+                }
+            };
+            let Some(delay) = delay else {
+                return Err(err);
+            };
+            tracing::debug!(
+                lane = lane.as_str(),
+                path = %loggable(path),
+                status = err_status(&err),
+                wait_ms = delay.as_millis() as u64,
+                "retrying"
+            );
+            tokio::time::sleep(delay).await;
+            attempt += 1;
         }
-        Err(last)
     }
 
     /// Send one request (holding a lane slot) and classify what came back.
@@ -1919,6 +2019,7 @@ impl Api {
         let mut method = method;
         let mut body = body;
         for hop in 0..=MAX_REDIRECTS {
+            let mut sent_bytes = body.map_or(0, <[u8]>::len);
             let mut request = self
                 .http
                 .request(method.clone(), url.clone())
@@ -1930,26 +2031,43 @@ impl Api {
                 request = request.header(reqwest::header::IF_NONE_MATCH, etag);
             }
             if let Some(bytes) = body {
-                request = request
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .body(bytes.to_vec());
+                request = request.header(reqwest::header::CONTENT_TYPE, "application/json");
+                request = match zipped(path, bytes) {
+                    Some(small) => {
+                        sent_bytes = small.len();
+                        request
+                            .header(reqwest::header::CONTENT_ENCODING, "gzip")
+                            .body(small)
+                    }
+                    None => request.body(bytes.to_vec()),
+                };
             }
-            self.stats
-                .request(&self.tag, body.map_or(0, |bytes| bytes.len() as u64));
+            self.stats.request(&self.tag, sent_bytes as u64);
             let mark = self.pin.as_ref().map(|pin| pin.mark());
             let sent = send_off_caller(request);
             let sent = match deadline {
                 Some(deadline) => match tokio::time::timeout(deadline, sent).await {
                     Ok(sent) => sent,
-                    Err(_) => return Err(self.timed_out()),
+                    Err(_) => return Err(self.dead_link()),
                 },
                 None => sent.await,
             };
-            let mut response = sent.map_err(|failure| self.send_failure(failure, mark))?;
-            // Any answer at all — even a 401 — proves the server is reachable.
-            self.note_reachable();
+            let mut response = sent.map_err(|failure| Failed {
+                last_word: failure.is_timeout(),
+                err: self.send_failure(failure, mark),
+            })?;
             let status = response.status().as_u16();
             let headers = response.headers().clone();
+            // Flask's own `text/html` on an `OPTIONS` is an answer.
+            let html = (200..300).contains(&status)
+                && method != Method::OPTIONS
+                && header_text(&headers, reqwest::header::CONTENT_TYPE)
+                    .is_some_and(|kind| kind.starts_with("text/html"));
+            // Any answer at all — even a 401 — proves the server is reachable,
+            // unless it turns out to be somebody else's page.
+            if !html {
+                self.note_reachable();
+            }
             if let Some(next) = self.redirect(status, &headers, &url)? {
                 if hop == MAX_REDIRECTS {
                     return Err(ApiError::Invalid(format!(
@@ -1977,6 +2095,15 @@ impl Api {
             let bytes = self.read_body(&mut response, status).await?;
             self.stats.bytes_in(&self.tag, bytes.len() as u64);
             drop(guard);
+            if html {
+                if bytes.trim_ascii_start().starts_with(b"<") {
+                    // A captive portal answers every address with its own page
+                    // and a 200. Read as an answer, it told a person their heart
+                    // was saved, or that the server was « illisible ».
+                    return Err(self.dead_link());
+                }
+                self.note_reachable();
+            }
 
             if (200..300).contains(&status) {
                 // Kept only where a browser would ask again: an `ETag` with
@@ -2002,13 +2129,14 @@ impl Api {
         Err(ApiError::Invalid(format!("trop de redirections ({MAX_REDIRECTS} au plus)")).into())
     }
 
-    /// A deadline ran out with no answer: the link is as good as dead, the way
+    /// The server is not at the other end — a deadline ran out with no answer,
+    /// or a portal answered in its place: the link is as good as dead, the way
     /// the SPA's `abortAfter` reports it (`reportOffline`), and not retried.
-    fn timed_out(&self) -> Failed {
+    fn dead_link(&self) -> Failed {
         self.note_unreachable();
         Failed {
             err: ApiError::Offline,
-            timed_out: true,
+            last_word: true,
         }
     }
 
@@ -2027,14 +2155,17 @@ impl Api {
         loop {
             let chunk = match tokio::time::timeout(BODY_STALL, response.chunk()).await {
                 Ok(chunk) => chunk,
-                Err(_) => return Err(self.timed_out()),
+                Err(_) => return Err(self.dead_link()),
             };
             match chunk {
                 Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
                 Ok(None) => return Ok(bytes),
                 Err(err) if is_network_failure(&err) => {
                     self.note_unreachable();
-                    return Err(ApiError::Offline.into());
+                    return Err(Failed {
+                        err: ApiError::Offline,
+                        last_word: err.is_timeout(),
+                    });
                 }
                 Err(err) => {
                     return Err(ApiError::Http {
@@ -2332,12 +2463,20 @@ impl ApiBuilder {
                 origin: base_url.clone(),
             }))
             .connect_timeout(CONNECT_TIMEOUT)
+            // reqwest 0.13's own defaults, spelled out because a mutation's
+            // only bound is here (`DEAD_LINK`).
+            .tcp_keepalive(KEEPALIVE)
+            .tcp_keepalive_interval(KEEPALIVE)
             // The hops are followed by hand (`Api::attempt`), which is the only
             // way each one can be checked before a socket opens.
             .redirect(reqwest::redirect::Policy::none())
             // No client-wide timeout: an API answer is bounded per request
             // (`ANSWER_TIMEOUT`) while a stream must be allowed to run.
             ;
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        {
+            http = http.tcp_user_timeout(DEAD_LINK);
+        }
         if let Some(pin) = pin.as_ref() {
             http = http.use_preconfigured_tls(pinned_client_config(pin)?);
         }
@@ -2380,6 +2519,7 @@ impl ApiBuilder {
             gates: Arc::new(Gates::new()),
             cache: self.cache.unwrap_or_else(|| Arc::new(NoCache)),
             validators: Arc::default(),
+            refreshing: Arc::default(),
             owner: Arc::new(RwLock::new(None)),
             online,
             caching: Arc::new(AtomicBool::new(true)),
@@ -2404,6 +2544,13 @@ enum SendFailure {
     Stopped,
 }
 
+impl SendFailure {
+    /// The link stayed silent past [`CONNECT_TIMEOUT`] or [`DEAD_LINK`].
+    fn is_timeout(&self) -> bool {
+        matches!(self, SendFailure::Http(err) if err.is_timeout())
+    }
+}
+
 /// Aborts the spawned send when the caller stops waiting for it (a screen that
 /// went away, a cancelled coroutine), so a dropped request costs no bytes.
 struct AbortOnDrop(tokio::task::JoinHandle<Result<reqwest::Response, reqwest::Error>>);
@@ -2412,6 +2559,22 @@ impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+/// `remote/wire.js#jsonBody`: from this size a published queue goes out gzipped.
+const ZIP_FROM: usize = 16 * 1024;
+
+/// The body as the player's publish sends it (`remote/wire.js#jsonBody`): a
+/// 4 000-title queue on a phone's uplink. That ONE route inflates it at the server
+/// (`remote.py#_read_json_body`); any other would read the bytes as broken JSON.
+fn zipped(path: &str, body: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    if body.len() < ZIP_FROM || !path.starts_with("/remote/host/") {
+        return None;
+    }
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    out.write_all(body).ok()?;
+    out.finish().ok()
 }
 
 /// Sends `request` on a task of the ambient tokio runtime, never on the thread
@@ -2485,6 +2648,29 @@ fn multipart_frame(boundary: &str, field: &str, file_name: &str) -> (Vec<u8>, Ve
     );
     let tail = format!("\r\n--{boundary}--\r\n");
     (head.into_bytes(), tail.into_bytes())
+}
+
+/// The server refused this content to this account: no copy of it may be shown
+/// again (`api.js#REFUSED`).
+fn is_refusal(err: &ApiError) -> bool {
+    matches!(
+        err,
+        ApiError::Unauthorized
+            | ApiError::Http {
+                status: 403 | 404,
+                ..
+            }
+    )
+}
+
+/// A JSON document, by its first character (`api.js#looksJson`).
+fn looks_json(body: &[u8]) -> bool {
+    body.trim_ascii_start().first().is_some_and(|byte| {
+        matches!(
+            byte,
+            b'[' | b'{' | b'"' | b'-' | b'0'..=b'9' | b't' | b'f' | b'n'
+        )
+    })
 }
 
 /// The SPA's `TRANSIENT` set: a restart, a cold worker.

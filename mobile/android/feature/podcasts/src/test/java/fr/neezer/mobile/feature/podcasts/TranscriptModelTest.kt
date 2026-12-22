@@ -214,6 +214,64 @@ class TranscriptModelTest {
     }
 
     /**
+     * `goPage` while it plays: the page asked stays (old: the next second's tick
+     * brought the voice's page back, two loads a press) until « Revenir à la lecture ».
+     */
+    @Test
+    fun `another page stays while the episode plays until it is rejoined`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "ready")
+        runCurrent()
+        model.followVoice(100.0)
+        service.calls.clear()
+
+        model.next()
+        runCurrent()
+        repeat(5) {
+            model.followVoice(101.0 + it)
+            runCurrent()
+        }
+        assertEquals(listOf("transcript:ep-0:200:|at=-"), service.calls.filter { it.startsWith("transcript:") })
+        assertEquals(2, model.state.value.page)
+        assertFalse(model.state.value.follow)
+
+        // Paused: no tick comes, the button alone brings the voice's page.
+        model.rejoin()
+        runCurrent()
+        assertEquals(1, service.count("transcript:ep-0:-1:|at=105.0"))
+        assertEquals(1, model.state.value.page)
+        assertTrue(model.state.value.follow)
+    }
+
+    /** `if (isCurrent) follow = false`: browsing an episode not playing changes nothing. */
+    @Test
+    fun `another page of an episode not playing keeps following`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "ready")
+        runCurrent()
+        model.followVoice(null)
+        model.next()
+        // `if (loading) return`: a second press while it loads asks nothing.
+        model.next()
+        runCurrent()
+        assertTrue(model.state.value.follow)
+        assertEquals(1, service.count("transcript:ep-0:200:"))
+    }
+
+    /** The voice left the page while it was loading, then paused: the page still turns. */
+    @Test
+    fun `a page that lands behind the voice turns by itself`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "ready")
+        model.followVoice(3_010.0)
+        runCurrent()
+        assertEquals(1, service.count("transcript:ep-0:-1:|at=3010.0"))
+    }
+
+    /**
      * `poll` (row 33): a job still running whose text has started (`done_ms`)
      * shows its first lines at the next poll, not « en cours » alone.
      */

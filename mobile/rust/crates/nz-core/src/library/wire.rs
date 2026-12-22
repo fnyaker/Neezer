@@ -478,6 +478,20 @@ pub(super) fn parse_playlists(body: &str) -> Result<PlaylistList, CoreError> {
     parse("/me/playlists", body)
 }
 
+/// A kept `{"tracks": [...]}` without the title `reference` names, by its row or
+/// its provider id; `None` when the body is not such a list.
+pub(super) fn without_track(body: &str, reference: &str) -> Option<String> {
+    let mut list: serde_json::Value = serde_json::from_str(body).ok()?;
+    list.get_mut("tracks")?.as_array_mut()?.retain(|track| {
+        !["id", "deezer_id"].iter().any(|field| match &track[field] {
+            serde_json::Value::String(id) => id == reference,
+            serde_json::Value::Number(id) => id.to_string() == reference,
+            _ => false,
+        })
+    });
+    Some(list.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,44 @@
+{
+  "action": "genres/tree-rename",
+  "web": "webapp/src/components/GenreTree.svelte:212 rename",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PATCH",
+      "p": "/api/genre/tags/228",
+      "q": {},
+      "b": [
+        "name"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/tree",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/status",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

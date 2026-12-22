@@ -410,27 +410,46 @@ async fn a_background_503_retry_after_is_retried_exactly_once_after_the_delay() 
     );
 }
 
-/// **A GET while offline returns the cache with 0 network attempts.**
+/// **A GET while offline returns the cache at once, and ONE request behind it
+/// finds out that the server is back** (`api.js#refreshInBackground`). Without
+/// it, a page the phone holds was never asked again: only another screen's
+/// request could end the « hors ligne » state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_get_while_offline_comes_off_the_disk_with_no_network_attempt() {
-    let bench = Bench::start(|_, _| Reply::ok(r#"{"folders":[],"playlists":[]}"#));
+async fn a_get_while_offline_comes_off_the_disk_and_asks_once_behind_it() {
+    let bench = Bench::start(|_, _| {
+        Reply::ok(r#"{"folders":[],"playlists":[{"id":"p"}]}"#).after(Duration::from_millis(400))
+    });
     let cache = Arc::new(MemoryCache::default());
     cache.put("u1", "/me/playlists", r#"{"folders":[],"playlists":[]}"#);
     let api = client(&bench, Arc::clone(&cache));
     api.set_owner(Some("u1".into()));
     api.set_online(false);
 
-    let fresh: Fresh<nz_model::PlaylistList> = api
-        .get(Lane::User, "/me/playlists")
-        .await
-        .expect("the cached copy");
-    assert!(fresh.from_cache, "the answer came from the disk");
-    assert!(fresh.value.playlists.is_empty());
-    assert_eq!(
-        bench.count(),
-        0,
-        "no request was made at all: a known-dead link is not asked again"
+    let started = Instant::now();
+    for _ in 0..3 {
+        let fresh: Fresh<nz_model::PlaylistList> = api
+            .get(Lane::User, "/me/playlists")
+            .await
+            .expect("the cached copy");
+        assert!(fresh.from_cache, "the answer came from the disk");
+        assert!(fresh.value.playlists.is_empty());
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(400),
+        "the copy never waits for the server"
     );
+    while !api.is_online() {
+        assert!(started.elapsed() < Duration::from_secs(10), "never back");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    while !cache
+        .get("u1", "/me/playlists")
+        .is_some_and(|body| body.contains(r#""id":"p""#))
+    {
+        assert!(started.elapsed() < Duration::from_secs(10), "never kept");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(bench.count(), 1, "three reads, one refresh in flight");
 }
 
 /// **A request started while the link is known dead fails fast** — one attempt,

@@ -1,0 +1,44 @@
+{
+  "action": "genres/label",
+  "web": "webapp/src/routes/Genres.svelte:270 label → loadCandidates",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/stream/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/genre/label",
+      "q": {},
+      "b": [
+        "tag",
+        "track"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/candidates",
+      "q": {
+        "last": [
+          "Hardtek"
+        ],
+        "limit": [
+          "40"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

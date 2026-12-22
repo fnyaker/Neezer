@@ -57,6 +57,9 @@ const TERM = "nuit";
 // loader), each platform loads them its own way: the contracts are the reads.
 const ignore = ["/api/cover/"];
 
+/** What the home reads when it is walked back to: its own contracts hold it. */
+const HOME = ["/api/recommend", "/api/discover/", "/api/flow/", "/api/releases", "/api/me/", "/api/moods"];
+
 export const actions = [
   {
     // S2: a word typed in the box → 280 ms after the last key, ONE
@@ -244,6 +247,44 @@ export const actions = [
     ignore,
     async run({ page }) {
       await openExplorer(page);
+    },
+  },
+  {
+    // S12, podcasts [43]: Explorer opened by a MEMBER asks once whether a
+    // transcript is ready (`$transcribeStatus.state === "idle"`); opened again,
+    // it does not. An administrator is never asked for.
+    name: "member-explorer-twice",
+    web: "webapp/src/routes/Search.svelte:631 onMount → lib/transcript.js loadTranscribeStatus",
+    server: ["--podcasts", "--plain-bench"],
+    ignore: [...ignore, "/api/explorer/", ...HOME],
+    async run({ page }) {
+      const status = answered(page, "GET", "/api/transcribe/status");
+      await openExplorer(page);
+      await status;
+      await nav(page, "Accueil").click();
+      await box(page).waitFor({ state: "detached" });
+      await nav(page, "Explorer").click();
+      await box(page).waitFor();
+    },
+  },
+  {
+    // S10, podcasts [44]: a member's « Podcasts » chip, then a word: 300 ms
+    // after the last key ONE `GET /api/transcripts/search?q=&limit=20`, and no
+    // catalogue search.
+    name: "passages",
+    web: "webapp/src/routes/Search.svelte:512 runTranscriptSearch → api.searchTranscripts",
+    server: ["--podcasts", "--plain-bench"],
+    ignore,
+    async setup({ page }) {
+      const status = answered(page, "GET", "/api/transcribe/status");
+      await openExplorer(page);
+      await status;
+      await page.getByRole("button", { name: /^Chercher dans les titres des émissions/ }).click();
+    },
+    async run({ page }) {
+      const sent = answered(page, "GET", "/api/transcripts/search");
+      await box(page).fill("mémoire");
+      await sent;
     },
   },
 ];

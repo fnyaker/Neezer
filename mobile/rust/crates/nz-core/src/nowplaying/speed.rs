@@ -21,8 +21,13 @@ use std::collections::BTreeMap;
 
 use crate::core::{Core, CoreError};
 
-/// The kv key the whole map lives under (the SPA's `podcastSpeeds` store).
-pub const KV_KEY: &str = "nowplaying.podcast_speeds";
+/// The kv key the whole map lives under: the SPA's own (`stores.js`), which is
+/// also what the desktop app and the migration write.
+pub const KV_KEY: &str = "podcast.speeds";
+/// Where this app kept them before, so a migrated speed was written to one key
+/// and read from the other. Read over [`KV_KEY`] (a speed chosen here since the
+/// migration wins) until the next choice folds the two into one row.
+const OLD_KEY: &str = "nowplaying.podcast_speeds";
 
 /// The rates the menu offers — `speed.js#SPEEDS`, smallest first.
 pub const SPEEDS: [f32; 8] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
@@ -71,9 +76,10 @@ pub(super) fn set_speed(core: &Core, show: &str, rate: f32) -> Result<(), CoreEr
     } else {
         speeds.insert(show.to_owned(), rate);
     }
-    core.cache()
-        .kv()
-        .set(KV_KEY, &speeds)
+    let kv = core.cache().kv();
+    kv.set(KV_KEY, &speeds)
+        // Only once its rates are in the new row.
+        .and_then(|()| kv.delete(OLD_KEY).map(|_| ()))
         .map_err(|error| CoreError::Internal {
             detail: format!("{KV_KEY} : {error}"),
         })
@@ -82,10 +88,11 @@ pub(super) fn set_speed(core: &Core, show: &str, rate: f32) -> Result<(), CoreEr
 /// The whole map, as the device has it (an unreadable entry reads as empty, rule
 /// 7: a value written by an older build is not a crash).
 fn map(core: &Core) -> BTreeMap<String, f32> {
-    core.cache()
-        .kv()
-        .get::<BTreeMap<String, f32>>(KV_KEY)
-        .unwrap_or_default()
+    let kv = core.cache().kv();
+    let read = |key| kv.get::<BTreeMap<String, f32>>(key).unwrap_or_default();
+    let mut speeds = read(KV_KEY);
+    speeds.extend(read(OLD_KEY));
+    speeds
 }
 
 #[cfg(test)]

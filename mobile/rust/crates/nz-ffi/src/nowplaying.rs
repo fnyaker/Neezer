@@ -197,14 +197,22 @@ impl Screens {
         self.core().cached_style(&key).map(TrackStyleData::from)
     }
 
-    /// `GET /api/analysis/<id>` — the genre and tempo the player header prints;
-    /// an empty label while the server is still measuring.
+    /// The genre and tempo the player header prints: one `POST /api/analyses`, or
+    /// none when the copy is known to be current. While the server measures the
+    /// title it answers late (72 s at most), when the genre lands; cancel it
+    /// when the title changes.
     pub async fn track_style(&self, key: String) -> Result<TrackStyleData, NzError> {
         self.core()
             .track_style(&key)
             .await
             .map(TrackStyleData::from)
             .map_err(NzError::from)
+    }
+
+    /// Waits for the title's genre to be changed on this device: no request, the
+    /// new genre (an empty label when it was removed). Cancel it to stop waiting.
+    pub async fn style_changed(&self, key: String) -> TrackStyleData {
+        TrackStyleData::from(self.core().style_changed(&key).await)
     }
 
     /// `GET /api/radio/track/<id>` — « Titres similaires », one request, windowed

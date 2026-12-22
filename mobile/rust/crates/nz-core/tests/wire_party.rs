@@ -306,3 +306,47 @@ fn the_phone_lends_its_player_as_the_web_does() {
     drop(runtime);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// [R7] A long queue is published gzipped (`nz-api`, `client.rs#zipped`): the REAL
+/// server inflates it, and lacks nothing after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_queue_published_gzipped_is_read_by_the_server() {
+    use serde_json::{Value, json};
+    let bench = Bench::start(&[]);
+    let (core, dir) = bench.device("bench", "phone").await;
+    let api = core.api().expect("a client").with_tag("test.publish");
+    let post = nz_api::Method::POST;
+    let link = json!({ "level": "full", "device": "phone-gz-1", "device_name": "Phone" });
+    api.send::<_, Value>(
+        nz_api::Lane::User,
+        post.clone(),
+        "/remote/links",
+        Some(&link),
+    )
+    .await
+    .expect("a link: the server reads a publish only with one");
+    let before: u64 = api.stats().iter().map(|tag| tag.bytes_out).sum();
+    let queue: Vec<Value> = (0..1_000)
+        .map(|i| json!({ "id": format!("{i}"), "title": format!("Titre {i}"), "duration": 200 }))
+        .collect();
+    let body = json!({ "chan": "", "qv": "q1", "sv": "", "ack": 0, "state": {}, "queue": queue });
+    let answer = api
+        .send::<_, Value>(
+            nz_api::Lane::User,
+            post,
+            "/remote/host/phone-gz-1",
+            Some(&body),
+        )
+        .await
+        .expect("published")
+        .expect("an answer");
+    assert_eq!(answer["active"], true, "{answer}");
+    assert_eq!(answer["need_queue"], false, "the queue was read: {answer}");
+    let sent = api.stats().iter().map(|tag| tag.bytes_out).sum::<u64>() - before;
+    let plain = body.to_string().len() as u64;
+    println!("MEASURE published queue: {sent} bytes of {plain}");
+    assert!(sent * 5 < plain, "gzipped: {sent} of {plain}");
+    drop(api);
+    drop(core);
+    let _ = std::fs::remove_dir_all(dir);
+}

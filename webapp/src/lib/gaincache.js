@@ -172,8 +172,9 @@ const inFlight = new Set();
 
 // Make sure we know the gain of every one of these tracks — one request for the
 // lot. Caches onto the track objects themselves as well (the queue holds them,
-// so the play path finds the value with no lookup at all).
-export async function primeGains(tracks) {
+// so the play path finds the value with no lookup at all). `background`: a
+// download's, which yields to the person at the server like its audio does.
+export async function primeGains(tracks, { background = false } = {}) {
   const list = (tracks || []).filter(Boolean);
   if (!list.length) return;
   const wanted = [];
@@ -196,7 +197,7 @@ export async function primeGains(tracks) {
   if (!wanted.length || !get(online)) return;
   wanted.forEach((id) => inFlight.add(id));
   try {
-    const r = await api.trackGains(wanted);
+    const r = await api.trackGains(wanted, { background });
     const gains = (r && r.gains) || {};
     for (const id of wanted) {
       const g = gains[id];

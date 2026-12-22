@@ -213,3 +213,39 @@ test("a 200 that is not JSON is a network failure the screen can retry, not a Sy
   assert.equal(r.error.offline, true);
   assert.equal(r.error instanceof SyntaxError, false);
 });
+
+test("a heart tapped on a dead link is given up at 30 s, once, and says it is the network", async () => {
+  reset();
+  const writes = [
+    watch(api.favorite("t1", true)),
+    watch(api.dislike("t1", true)),
+    watch(api.favoriteEntity("artist", "a1", true)),
+  ];
+  await advance(GET_DEADLINE_MS - 1000);
+  assert.deepEqual(writes.map((w) => w.done), [false, false, false]);
+  await advance(2000);
+  for (const w of writes) {
+    assert.equal(w.error?.status, 0);
+    assert.equal(w.error?.timeout, true);
+  }
+  await advance(5 * 60_000);
+  assert.equal(seen.filter((s) => s.opts.method === "POST").length, 3, "never replayed");
+});
+
+test("a server that restarts: the copy after the four tries, an error with no copy", async () => {
+  reset();
+  plans.set("/playlist/p1", { delay: 0, res: () => response(200, { playlist: { title: "v3" } }) });
+  const first = watch(api.get("/playlist/p1"));
+  await advance(500);
+  assert.deepEqual(first.value, { playlist: { title: "v3" } });
+  seen = [];
+  const down = { delay: 0, res: () => response(502, { error: "bad gateway" }) };
+  plans.set("/playlist/p1", down);
+  plans.set("/playlist/nocopy", down);
+  const kept = watch(api.get("/playlist/p1"));
+  const bare = watch(api.get("/playlist/nocopy"));
+  await advance(15_000);
+  assert.deepEqual(kept.value, { playlist: { title: "v3" } });
+  assert.equal(count("/playlist/p1"), 4);
+  assert.equal(bare.error.status, 502);
+});

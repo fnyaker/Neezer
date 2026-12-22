@@ -1,8 +1,10 @@
 package fr.neezer.mobile.designsystem
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.Snapshot
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.TrackRow
 import java.lang.ref.WeakReference
@@ -15,10 +17,13 @@ import java.lang.ref.WeakReference
  * acceptance asks for are counts of calls to [window], and a fake is what makes
  * that an assertion instead of a hope. [asRowSource] adapts the real handle.
  */
-interface NzRowSource {
+interface NzRowSource : NzPageSource<TrackRow>
+
+/** The same two calls for a list whose rows are not tracks (the genre tree). */
+interface NzPageSource<out T> {
     fun len(): Int
 
-    fun window(start: Int, count: Int): List<TrackRow>
+    fun window(start: Int, count: Int): List<T>
 }
 
 /**
@@ -71,20 +76,19 @@ fun ListHandle.asRowSource(): NzRowSource {
  * a page lands. A page that is not loaded yet draws a skeleton — never a blank
  * row (`Skeleton`), and never a request for a row nobody looked at.
  */
-class ListWindow(
-    private val source: NzRowSource,
+open class PageWindow<T : Any>(
+    private val source: NzPageSource<T>,
     val pageSize: Int = 64,
 ) {
     init {
         require(pageSize > 0) { "pageSize must be positive" }
-        NzListRows.register(this)
     }
 
     /** The list's length as the source last reported it. */
     val len: Int = source.len()
 
     /** Rows by absolute index. Missing = not loaded yet. */
-    val rows = mutableStateMapOf<Int, TrackRow>()
+    val rows = mutableStateMapOf<Int, T>()
 
     /** Pages in memory, for a test and for `dropped` bookkeeping. */
     val loadedPages = mutableStateMapOf<Int, Unit>()
@@ -106,7 +110,7 @@ class ListWindow(
     private var flying = false
 
     /** The row at [index], or `null` while its page is not loaded. */
-    fun rowAt(index: Int): TrackRow? = rows[index]
+    fun rowAt(index: Int): T? = rows[index]
 
     /**
      * Report the viewport: rows [first] … [last] are on screen, and whether the
@@ -144,6 +148,15 @@ class ListWindow(
         // what keeps a 2 000-row fling at 3 window() calls instead of 4.
         if (!scrolling && !firstReport) load(to + 1)
         if (!scrolling) evictAround(from)
+    }
+
+    /**
+     * The pages of rows [first] … [last], read before the first frame. Not a
+     * viewport report: the first [onVisible] still opens the screen's policy.
+     */
+    fun prime(first: Int, last: Int) {
+        if (len <= 0) return
+        for (page in pageOf(first.coerceAtMost(len - 1))..pageOf(last.coerceAtMost(len - 1))) load(page)
     }
 
     /** Rows a viewport may move in one report before it counts as a jump (a fling). */
@@ -200,6 +213,17 @@ class ListWindow(
 
     private val pageCount: Int get() = (len + pageSize - 1) / pageSize
 
+    private companion object {
+        const val KeepPages = ListWindow.KeepPages
+    }
+}
+
+/** The [PageWindow] of a track list, told when Rust patches its rows ([NzListRows]). */
+class ListWindow(source: NzRowSource, pageSize: Int = 64) : PageWindow<TrackRow>(source, pageSize) {
+    init {
+        NzListRows.register(this)
+    }
+
     companion object {
         /** Pages kept on each side of the viewport: "dropped beyond 4 pages away". */
         const val KeepPages = 4
@@ -225,6 +249,26 @@ class ListWindow(
 fun rememberListWindow(handle: ListHandle, pageSize: Int = 64): ListWindow {
     val source = remember(handle) { handle.asRowSource() }
     return remember(source, pageSize) { ListWindow(source, pageSize) }
+}
+
+/**
+ * A new [window] over the list [state] already shows holds the visible page from
+ * its FIRST frame.
+ *
+ * A removal answers a new handle, so a new, empty window: filled by an effect, it
+ * drew one frame of « pending » rows, every key changed, and the whole list
+ * blinked instead of the rows below moving up (`animateItem`). Call it before the
+ * `LazyColumn`; [offset] is how many items sit above the window's first row. The
+ * page read here is the one the first [ListWindow.onVisible] would have read.
+ */
+@Composable
+fun NzPrimeWindow(window: PageWindow<*>, state: LazyListState, offset: Int = 0, rows: Int = 12) {
+    remember(window) {
+        // Unobserved: a scroll must not recompose the caller.
+        val first = Snapshot.withoutReadObservation { state.firstVisibleItemIndex - offset }.coerceAtLeast(0)
+        window.prime(first, first + rows)
+        window
+    }
 }
 
 /**

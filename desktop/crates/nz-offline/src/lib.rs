@@ -35,10 +35,8 @@
 //!
 //! The settings are the SPA's own keys (`webapp/src/lib/stores.js`):
 //! `offline.quality`, `offline.onlyDownloaded`, `cache.limit`. The picker offers
-//! the four rungs the engine decodes (FLAC, Opus 320/128/64): the server also
-//! answers `OPUS_256`/`OPUS_192`, but no decoder in either app has a rung for
-//! them, so offering them would fetch a file the app cannot describe. That is
-//! the one deliberate difference from `settings.svelte`'s six.
+//! `Settings.svelte`'s six: the engine streams only FLAC and Opus 320/128/64,
+//! but a download is a file it opens by path, whatever its rate.
 //!
 //! No `#![forbid(unsafe_code)]`: [`service`] raises its worker's niceness through
 //! a hand-written `nice` binding, the same one the desktop lot measured.

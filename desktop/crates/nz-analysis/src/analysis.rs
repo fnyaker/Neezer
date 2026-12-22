@@ -56,6 +56,10 @@ pub const SPECTRAL_SECONDS: f64 = 600.;
 pub const TEMPO_SECONDS: f64 = 1_200.;
 /// A page of `/analysis/todo`, as the page asks (`TODO_PAGE`).
 pub const PAGE: u32 = 20;
+/// The SAME measuring cause this many times in a row, with no success in
+/// between, is not the track's: it ends the run (`runner.js`'s
+/// `SAME_MEASURE_FAILURES`) instead of downloading a FLAC after another for it.
+pub const SAME_MEASURE_FAILURES: u32 = 5;
 /// Nice level of the analysis thread: below the UI, above nothing else that
 /// matters (the transcription runs at 19).
 pub const NICE: i32 = 10;
@@ -324,8 +328,9 @@ fn run(
     let mut after: Option<String> = None;
     let mut stopped: Option<String> = None;
     let mut total = 0u32;
-    let mut version = 0u32;
     let mut first_page = true;
+    // The last measuring cause, and how many tracks in a row it failed.
+    let mut same: (String, u32) = Default::default();
 
     loop {
         if control.is_cancelled() {
@@ -338,6 +343,15 @@ fn run(
             break;
         }
 
+        if first_page {
+            // `todo` pages without a total: the plan carries the count, read
+            // first as the page does. Best effort, the run does not need it.
+            total = runtime
+                .block_on(api.get::<Value>(Lane::Bulk, "/analysis/plan"))
+                .map_or(0, |plan| planned(&plan.value));
+            tx.send(Event::Started { total });
+            first_page = false;
+        }
         let path = todo_path(after.as_deref());
         let page = runtime.block_on(api.get::<AnalysisTodo>(Lane::Bulk, &path));
         let page = match page {
@@ -347,23 +361,16 @@ fn run(
                 break;
             }
         };
-        if first_page {
-            // The server's `total` is the library's todo count; `todo` does not
-            // carry it, so the run counts what it has sent and finishes when a
-            // page comes back empty.
-            version = page.version;
-            tx.send(Event::Started { total });
-            first_page = false;
-        }
+        let version = page.version;
         if page.tracks.is_empty() {
             break;
         }
         for raw in &page.tracks {
+            control.wait_turn();
             if control.is_cancelled() {
                 stopped = Some("arrêt demandé".to_owned());
                 break;
             }
-            control.wait_turn();
             let row: TodoRow = match serde_json::from_value(raw.clone()) {
                 Ok(row) => row,
                 Err(error) => {
@@ -378,15 +385,19 @@ fn run(
                 // Only the vector lags and the vector is the server's work.
                 continue;
             }
-            total += 1;
+            total = total.max(done + failed + 1);
             let title = if row.title.is_empty() {
                 row.reference.clone()
             } else {
                 row.title.clone()
             };
             let result = one_track(&api, &runtime, &spool_dir, &row, version);
+            let measuring = matches!(result, Err(OneError::Measure(_)));
             match result {
-                Ok(()) => done += 1,
+                Ok(()) => {
+                    done += 1;
+                    same.1 = 0;
+                }
                 Err(OneError::Version(server)) => {
                     stopped = Some(format!(
                         "le serveur mesure une autre version ({server}) : mettez l'application à jour"
@@ -400,9 +411,15 @@ fn run(
                     });
                     break;
                 }
-                Err(OneError::Cause(cause)) => {
+                Err(OneError::Cause(cause) | OneError::Measure(cause)) => {
                     failed += 1;
                     *causes.entry(cause.clone()).or_insert(0) += 1;
+                    if measuring {
+                        same = match same {
+                            (last, times) if last == cause => (last, times + 1),
+                            _ => (cause.clone(), 1),
+                        };
+                    }
                     tx.send(Event::Track {
                         done,
                         failed,
@@ -410,6 +427,13 @@ fn run(
                         title,
                         cause: Some(cause),
                     });
+                    if same.1 >= SAME_MEASURE_FAILURES {
+                        stopped = Some(format!(
+                            "mesure impossible sur cet appareil, arrêt après {SAME_MEASURE_FAILURES} échecs identiques : {}",
+                            same.0
+                        ));
+                        break;
+                    }
                     continue;
                 }
             }
@@ -438,6 +462,16 @@ fn run(
     });
 }
 
+/// What the plan still wants measured: never measured, or by an older version.
+fn planned(plan: &Value) -> u32 {
+    ["unmeasured", "stale_measure"]
+        .iter()
+        .filter_map(|key| plan.get(key).and_then(Value::as_u64))
+        .sum::<u64>()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
 fn todo_path(after: Option<&str>) -> String {
     match after {
         Some(after) => format!("/analysis/todo?limit={PAGE}&after={}", encode(after)),
@@ -449,7 +483,11 @@ enum OneError {
     /// The server's `ANALYSIS_VERSION` is not this build's: every following
     /// track would fail the same way.
     Version(u32),
+    /// The track's own failure (its file, the link).
     Cause(String),
+    /// The decoder or the measure itself: the same one on every track is the
+    /// device's, not the track's.
+    Measure(String),
 }
 
 fn one_track(
@@ -461,7 +499,7 @@ fn one_track(
 ) -> Result<(), OneError> {
     let spool = spool_path(spool_dir, &row.id);
     let result = download(api, runtime, row, &spool)
-        .and_then(|()| measure_file(&spool).map_err(OneError::Cause));
+        .and_then(|()| measure_file(&spool).map_err(OneError::Measure));
     let _ = std::fs::remove_file(&spool);
     let measures = result?;
     let body = measures.payload(version);
@@ -1659,8 +1697,9 @@ pub mod training {
             opts.pseudo = 0.9;
         }
         match mode {
-            Mode::Linear => {}
-            Mode::Deep | Mode::Deep2 | Mode::Auto => {
+            // `Auto` starts from the linear head: the network below has to beat it.
+            Mode::Linear | Mode::Auto => {}
+            Mode::Deep | Mode::Deep2 => {
                 opts = trainer::train::Opts::deep();
                 opts.grouped = prepared.grouped;
                 opts.seed = 1;
@@ -1702,7 +1741,7 @@ pub mod training {
                     fraction: 0.4,
                 });
                 if let Ok(second) = run_job(data_for(), deep, &control)
-                    && second.outcome.balanced > first.outcome.balanced + 0.02
+                    && second.outcome.balanced >= first.outcome.balanced + 0.02
                 {
                     first = second;
                 }
@@ -2023,10 +2062,17 @@ pub mod training {
             assert!(decode_embedding("not base64!").is_empty());
         }
 
-        /// A linear run on two separable genres converges, and the health
-        /// verdict is built from its own numbers.
+        /// « Automatique » on genres a linear head already separates ships THAT
+        /// head: the network is an escalation, never the starting point.
         #[test]
-        fn a_separable_head_trains_and_reports_its_health() {
+        fn auto_keeps_the_linear_head_when_it_is_enough() {
+            let outcome = trained(separable(), Mode::Auto);
+            assert_eq!(outcome.kind, "linear");
+            assert_eq!(outcome.layers.len(), 1);
+        }
+
+        /// Forty rows of two genres a line separates.
+        fn separable() -> Prepared {
             let mut x = Vec::new();
             let mut y: Vec<i32> = Vec::new();
             let mut groups = Vec::new();
@@ -2040,7 +2086,7 @@ pub mod training {
                     groups.push(index as i32);
                 }
             }
-            let prepared = Prepared {
+            Prepared {
                 x,
                 y,
                 groups,
@@ -2050,9 +2096,12 @@ pub mod training {
                 grouped: false,
                 cleaned: Cleaned::default(),
                 skipped: 0,
-            };
+            }
+        }
+
+        fn trained(prepared: Prepared, mode: Mode) -> Box<Outcome> {
             let control = Arc::new(Control::default());
-            let (handle, rx) = start(prepared, Mode::Linear, None, control);
+            let (handle, rx) = start(prepared, mode, None, control);
             handle.join().expect("training thread");
             let mut outcome = None;
             for event in drain(&rx) {
@@ -2062,7 +2111,14 @@ pub mod training {
                     Event::Progress { .. } => {}
                 }
             }
-            let outcome = outcome.expect("an outcome");
+            outcome.expect("an outcome")
+        }
+
+        /// A linear run on two separable genres converges, and the health
+        /// verdict is built from its own numbers.
+        #[test]
+        fn a_separable_head_trains_and_reports_its_health() {
+            let outcome = trained(separable(), Mode::Linear);
             assert_eq!(outcome.kind, "linear");
             assert_eq!(outcome.layers.len(), 1, "a linear head is one layer");
             assert_eq!(outcome.layers[0].rows, 2);

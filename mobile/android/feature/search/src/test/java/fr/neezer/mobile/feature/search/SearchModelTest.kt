@@ -653,6 +653,29 @@ class SearchModelTest {
         }
     }
 
+    /**
+     * `$transcribeStatus.state === "idle"`: once per session. A term handed over
+     * later (a link, the assistant) starts the screen again and asks nothing more
+     * (contract `search/member-explorer-twice`).
+     */
+    @Test
+    fun aMemberAsksForTheTranscriptsStatusOncePerSession() = runTest {
+        val service = FakeSearchService().apply { readyCount = 2 }
+        val model = SearchModel(
+            service = service,
+            player = FakeSearchPlayer(),
+            scope = this,
+            io = StandardTestDispatcher(testScheduler),
+            toast = {},
+        )
+        model.start(null)
+        advanceUntilIdle()
+        model.start("daft punk")
+        advanceUntilIdle()
+        assertEquals(1, service.statusReads)
+        assertTrue(model.state.value.podcastMode)
+    }
+
     /** A scope left on « Podcasts » that the status withdraws goes back to the library. */
     @Test
     fun aWithdrawnPodcastsScopeFallsBackToTheLibrary() = runTest {

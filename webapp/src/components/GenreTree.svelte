@@ -9,13 +9,17 @@
   // Reading is for everyone; editing is the admin's. Every edit goes to the
   // server, which moves the tree's version, re-decides the verdicts and tells the
   // devices; the answer is the whole tree, which replaces this copy.
-  import { onMount } from "svelte";
+  import { createEventDispatcher, onMount } from "svelte";
   import { api } from "../lib/api.js";
   import { user, toasts } from "../lib/stores.js";
   import { setTree } from "../lib/genretree.js";
   import { fadeIn } from "../lib/motion.js";
   import VirtualList from "./VirtualList.svelte";
   import Icon from "./Icon.svelte";
+
+  // `change`: a genre was created, renamed or deleted here, so whoever shows the
+  // vocabulary (the studio's tags) reads it again.
+  const dispatch = createEventDispatcher();
 
   let tree = null;
   let loading = true;
@@ -210,22 +214,24 @@
     const tag = byName.get(row.name);
     const name = await promptDialog({ title: "Renommer le genre", label: "Nouveau nom", value: row.name, confirm: "Renommer" });
     if (!tag?.id || !name || name.trim() === row.name) return;
-    await run(async () => {
+    const ok = await run(async () => {
       await api.genreTagEdit(tag.id, { name: name.trim() });
       return api.genreTree();
     });
+    if (ok) dispatch("change");
   }
 
   async function remove(row) {
     const tag = byName.get(row.name);
     if (!tag?.id) return;
     const n = row.count;
-    const msg = `Supprimer « ${row.name} » ? Ses étiquettes sur les titres disparaissent${n ? `, ses ${n} sous-genres remontent d'un cran` : ""}.`;
+    const msg = `Supprimer « ${row.name} » ? Ses étiquettes sur les titres disparaissent${n > 1 ? `, ses ${n} sous-genres remontent d'un cran` : n ? ", son sous-genre remonte d'un cran" : ""}.`;
     if (!(await confirmDialog({ title: `Supprimer « ${row.name} » ?`, message: msg, confirm: "Supprimer", danger: true }))) return;
-    await run(async () => {
+    const ok = await run(async () => {
       await api.genreTagDelete(tag.id);
       return api.genreTree();
     }, "genre supprimé");
+    if (ok) dispatch("change");
   }
 
   async function create() {
@@ -252,6 +258,7 @@
     // Only a success empties the form: a failure keeps what was typed so a
     // second « Créer » re-sends it (audit webcomp02-K).
     if (!ok) return;
+    dispatch("change");
     newName = "";
     newParent = "";
     adding = null;

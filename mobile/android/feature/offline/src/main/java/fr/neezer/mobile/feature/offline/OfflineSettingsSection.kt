@@ -63,6 +63,7 @@ import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.QualityBadge
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzSliderStop
+import fr.neezer.mobile.designsystem.NzPrimeWindow
 import fr.neezer.mobile.designsystem.rememberListWindow
 import kotlinx.coroutines.launch
 import uniffi.nz_ffi.DownloadEntry
@@ -704,6 +705,7 @@ internal fun downloadsPagePhase(failure: String?, handle: uniffi.nz_ffi.ListHand
 private fun DownloadsList(model: DownloadsModel, state: DownloadsModel.State, handle: uniffi.nz_ffi.ListHandle) {
     val window = rememberListWindow(handle)
     val listState = rememberLazyListState()
+    NzPrimeWindow(window, listState, rows = VisibleRows)
     val facts = state.facts
 
     LaunchedEffect(window, model) {

@@ -33,7 +33,7 @@ tant qu'aucun contrat ne la couvre.
 | Zone | Fichier | À retenir |
 |---|---|---|
 | Playlists | [01-playlists.md](01-playlists.md) | relecture `/me/playlists` après écriture, `version` périmée (409), ordre des dossiers non temporisé |
-| Bibliothèque, hors ligne | [02-library-offline.md](02-library-offline.md) | téléchargement par id Deezer en série sur Bulk (web : uuid, 4 en parallèle), envoi fichier par fichier |
+| Bibliothèque, hors ligne | [02-library-offline.md](02-library-offline.md) | trois écarts gardés : épisodes d'un podcast lus d'abord en entier, attentes de reprise, file reprise après un redémarrage |
 | Recherche, accueil | [03-search-browse-home.md](03-search-browse-home.md) | Flow `n=2/1` (web 3/2), délai de recherche 250 / 280 ms, minimum 2 caractères (web 1) |
 | Lecture, file | [04-playback.md](04-playback.md) | qualité Auto `?q=OPUS_320` (web : pas de `q`), `/gains` et `/audio/edges` bloquants au départ |
 | Podcasts | [05-podcasts.md](05-podcasts.md) | `GET /podcast/progress` jamais appelé, `/transcribe/settings` lu par les non-admins |
@@ -56,8 +56,10 @@ La section 0 de chaque inventaire décrit le transport d'AVANT ce lot. Depuis :
 
 Restent pour les lots de zone (un contrat par action, puis la correction) : la voie `Bulk` et son
 `X-NS-Background` sur des actions que le web envoie au premier plan (et l'inverse : un envoi de
-fichiers en masse qui devrait céder la place, règle 1 — défaut du web), la copie servie après 8 s
-de patience (`GET_PATIENCE_MS`), et le comportement des requêtes de fond refusées « occupé ».
+fichiers en masse qui devrait céder la place, règle 1 — défaut du web). La copie servie après 8 s
+(`GET_PATIENCE`), la connexion de 10 s demandée une fois, la relecture derrière une copie servie hors
+ligne et le portail captif sont réglés dans `nz-api` ; une requête de fond refusée « occupé » est
+redemandée une fois, au `Retry-After` du serveur (choix natif gardé).
 
 ## Ordre des lots
 

@@ -273,6 +273,13 @@ correction rule are the ones above, unchanged:
   `a_title_the_owners_player_gave_up_on_is_said_once_on_the_remote` (real server),
   `nz-core` `a_title_this_phone_gave_up_on_is_published_to_the_remote`,
   `the_owners_give_up_is_said_once_on_this_phone`; both mobile ones fail with the wiring removed.
+- **Remote control: one read of the state at a time**, web (`controller.js#poll`) and native. A read asked for
+  meanwhile follows the one under way; only a new link (back online, page shown) drops it. Two at once let the
+  older answer land last (`test/remote-onepoll.test.mjs`).
+- **Remote control: a new loan starts from nothing** (`nz_remote` `Controller::begin`). The controller
+  is one per process: a tap of the LAST loan still « in flight » hid the new owner's title for 2.5 s
+  (`ACK_WAIT`), and an answer of the ended loan could land in the new one. Tests:
+  `a_new_loan_owes_nothing_to_the_last_one`, `a_slow_read_never_lands_over_a_newer_one`.
 - **Remote control: the controller rebinds `skipNext`, `move` and `clearUpcoming`** (« Suivant »,
   reorder and « Vider » were never sent). No new wire command: `next`, `move`, `clear` already exist in
   `remote.py` OPS, the web host, desktop `nz-player` and mobile `host.rs`.

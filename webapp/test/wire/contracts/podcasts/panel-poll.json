@@ -1,0 +1,41 @@
+{
+  "action": "podcasts/panel-poll",
+  "web": "webapp/src/components/TranscriptPanel.svelte:435 poll (POLL_MS)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/",
+    "/api/stream/",
+    "/api/download",
+    "/api/track/",
+    "/api/podcast/progress",
+    "/api/remote/",
+    "/api/transcribe/settings",
+    "/api/scrobble"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/podcast/episode/634875b4-c8a1-45e7-bb23-b5250b97898f/transcript",
+      "q": {
+        "limit": [
+          "1"
+        ],
+        "offset": [
+          "0"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

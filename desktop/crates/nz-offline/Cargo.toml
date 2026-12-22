@@ -28,9 +28,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 # Dev only — the library never opens an output device, and the Android check
-# builds it alone. One test uses it: the picker's contract
-# (`the_picker_offers_only_the_rungs_the_engine_decodes`) proves the four rungs
-# offered here are the ones an engine can decode, which is this crate's one
-# deliberate difference from the SPA's six. The two benches that PLAY audio
+# builds it alone. One test uses it: `an_opus_256_download_plays`
+# decodes a rate the engine has no streaming rung for. The two benches that PLAY audio
 # while a set downloads stayed in the desktop app, with its engine opener.
 nz-audio = { path = "../nz-audio", default-features = false }

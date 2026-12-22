@@ -551,7 +551,7 @@ menu, where the second click goes somewhere else, do not need it.
 | # | Element (file) | Trigger | Transition | Enter | Exit | Trap / note |
 |---|---|---|---|---|---|---|
 | F1 | Toasts (`Toasts.svelte`) | `toasts.push` / dismiss / timeout | `rise` (y +8 from below, −8 when `anchorTop`) + `flipSmall` on the stack | 200 | 140 | Drop the local `reduce` matchMedia. ≤ 5 toasts: flip allowed. |
-| F2 | Notices (`Notices.svelte`) | persistent notice added / dismissed | `rise` y −8 + `flipSmall` | 200 | 140 | Sticky under the top bar: transform on the notice, not on `.notices`. |
+| F2 | Notices (`Notices.svelte`) | persistent notice added / dismissed | `rise` y −8 (+8 on a phone, where the strip hangs above the player) + `flipSmall` | 200 | 140 | Sticky under the top bar: transform on the notice, not on `.notices`. |
 | F3 | Network pill (`NetworkIndicator.svelte`) | offline / reconnected | `rise` y −8 | 200 | 140 | Drop its read-once `reduced` (motion.js is live). |
 | F4 | Remote banner (`RemoteBanner.svelte`) `.pill`, `.ended` | remote session | `.pill` `rise`, `.ended` `veil`+`dialog`; `pulse`/`blink` = status (it says "connected/live") | 200 | 140 | Position switch on `class:top` (P23): `fade` swap. |
 | F5 | Remote host chip (`RemoteHostChip.svelte`) | lent player | `rise`; `pulse` = status | 200 | 140 | — |

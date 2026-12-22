@@ -1,0 +1,29 @@
+{
+  "action": "genres/tree-move",
+  "web": "webapp/src/components/GenreTree.svelte:190 moveTo",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/genre/tree/move",
+      "q": {},
+      "b": [
+        "child",
+        "old_parent",
+        "parent",
+        "weight"
+      ],
+      "h": {}
+    }
+  ]
+}

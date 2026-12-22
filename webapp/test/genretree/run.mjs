@@ -3,6 +3,8 @@
 // (a few hundred nodes, a few dozen rows in the DOM), a search keeps a genre's
 // descendants, a drag-free move through the picker lands on the server, and
 // nothing overflows at a desktop width, a phone and the narrow 360 px column.
+// The perf server always raises a notice (its Deezer proxy is off): on a phone it
+// covers neither the page's tabs nor, once scrolled, the page's end.
 //
 //   npm run build && node test/genretree/run.mjs      (SHOTS=<dir> keeps pictures)
 import { join } from "node:path";
@@ -22,7 +24,22 @@ async function open(viewport, mobile) {
   await page.reload();
   await page.waitForTimeout(1500);
   await page.goto(base + "/app/#/genres");
+  await page.waitForSelector(".notices .notice");
   await page.waitForTimeout(1500);
+  if (mobile) {
+    const under = await page.evaluate(() => {
+      const box = (el) => el.getBoundingClientRect();
+      const notice = box(document.querySelector(".notices .notice"));
+      const tabs = [...document.querySelectorAll("button.tab")].filter((t) => box(t).bottom > notice.top && box(t).top < notice.bottom);
+      const main = document.querySelector("main");
+      main.scrollTo({ top: main.scrollHeight, behavior: "instant" });
+      const end = Math.round(notice.top - box(document.querySelector(".route-host")).bottom);
+      main.scrollTo({ top: 0, behavior: "instant" });
+      return { tabs: tabs.map((t) => t.textContent.trim()), end };
+    });
+    check(under.tabs.length === 0, `${viewport.width}px: the notice covers no tab (${under.tabs})`);
+    check(under.end >= 0, `${viewport.width}px: the page's end scrolls clear of the notice (${under.end}px)`);
+  }
   await page.getByRole("button", { name: "Arbre" }).click();
   await page.waitForSelector(".tree .row", { timeout: 20000 });
   return { ctx, page };

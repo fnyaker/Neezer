@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use nz_api::{Api, Lane, PodcastAutoArchive};
+use nz_api::{Api, ApiError, Lane, PodcastAutoArchive};
 use nz_model::{
     EpisodeMarkers, EpisodeTranscript, Marker, PodcastList, PodcastPage, PodcastProgress,
     PodcastSearch, ShowMarkers, TranscribeSettings, TranscribeStatus, TranscriptSearch,
@@ -292,8 +292,41 @@ pub(super) async fn start_transcript(
     episode_id: &str,
     options: &Value,
 ) -> Result<(), CoreError> {
-    let _: Value = api.start_episode_transcript(episode_id, options).await?;
-    Ok(())
+    match api.start_episode_transcript(episode_id, options).await {
+        Ok::<Value, _>(_) => Ok(()),
+        Err(error) => Err(start_refusal(error)),
+    }
+}
+
+/// The refusals `Show.svelte#transcribeError` has a sentence for.
+const START_REFUSALS: [&str; 6] = [
+    "too_long",
+    "not_archived",
+    "no_duration",
+    "queue_full",
+    "already_running",
+    "no_worker",
+];
+
+/// A refused start, its `detail` the server's CODE alone: the screen decides on
+/// it (`startBatch` stops on `queue_full`, counts `already_running` as taken),
+/// and the ordinary conversion drops a `409`'s code and reads any dated `503`
+/// as a wait.
+fn start_refusal(error: ApiError) -> CoreError {
+    let Some(code) = error
+        .code()
+        .filter(|code| START_REFUSALS.contains(code))
+        .map(str::to_owned)
+    else {
+        return error.into();
+    };
+    match error {
+        ApiError::Http { status, .. } => CoreError::Server {
+            status,
+            detail: code,
+        },
+        _ => CoreError::Conflict { detail: code },
+    }
 }
 
 /// `POST /api/podcast/episode/<id>/transcribe/stop`.

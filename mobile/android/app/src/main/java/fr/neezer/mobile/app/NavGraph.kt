@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
@@ -252,6 +253,13 @@ fun NzApp(graph: AppGraph) {
             .collect { graph.openPendingLink() }
     }
 
+    // X2: one quiet version check once a tab is on screen, in the shell's scope:
+    // leaving that tab must not cancel it.
+    val onTab = selectedIndexOf(destination) in Tab.entries.indices
+    LaunchedEffect(onTab) {
+        if (onTab) scope.launch { UpdateNotice.check { NzBridge.core?.screens()?.updateNotice() } }
+    }
+
     // La session, une fois pour tout le process : le noyau émet sur CHANGEMENT,
     // jamais sur un minuteur. Un 401 devient un toast et la connexion ; une
     // personne qui change (déconnexion) prend la même porte. Avant M2 ces deux
@@ -364,6 +372,7 @@ fun NzApp(graph: AppGraph) {
                     if (!NowPlayingState.open) {
                         NzToastHost(modifier = Modifier.fillMaxSize(), bottomPadding = NzSpacing.m)
                     }
+                    UpdateNoticeHost(onOpen = { graph.go(uniffi.nz_ffi.AppLink.Settings("help")) })
                 },
                 overlay = {
                     NowPlayingHost(nav = graph)

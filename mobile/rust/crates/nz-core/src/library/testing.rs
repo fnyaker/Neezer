@@ -451,6 +451,8 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
         }
         ("PUT", "/api/playlist-folders/order") => ok(r#"{"ok":true,"folders":[]}"#),
         ("PUT", _) if route.starts_with("/api/playlist-folders/") => ok(r#"{"ok":true}"#),
+        ("POST", "/api/sync") => ok(r#"{"ok":true}"#),
+        ("GET", "/api/sync/status") => ok(r#"{"running":false}"#),
         ("POST", "/api/dislike") => ok(r#"{"ok":true}"#),
         _ => (404, json.to_owned(), br#"{"error":"not found"}"#.to_vec()),
     }

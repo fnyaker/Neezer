@@ -14,14 +14,14 @@ Status vocabulary: SAME / DIFFERENT / MISSING (native has no equivalent) / NATIV
 
 | # | Web (`lib/api.js#req`) | Native (`api:client.rs`) | Status |
 |---|---|---|---|
-| T1 | GET attempts: first + 3 retries = **4** tries, on network failure (only if online at start, not hard-offline, not timed-out, not background) and on 502/503/504, backoff `min(400·2^n,6000)+rand(0..250)` ms (api.js:95-100, 224-245). | `MAX_GET_ATTEMPTS = 3` tries total (`error.rs:255`, `client.rs:1555-1578`), same backoff formula (`error.rs:259`), User lane + started online only; Prefetch/Bulk lanes = 2 tries and repeat only on server `Retry-After`. The doc comment itself admits « `lib/api.js` allows a fourth fetch ». | DIFFERENT (4 vs 3 tries) |
-| T2 | GET deadline `GET_DEADLINE_MS = 30 s`; if a cached copy exists, after `GET_PATIENCE_MS = 8 s` the copy is served and the request finishes in background to refresh it (api.js:60-61,150-175). `SLOW_GET` = 120 s for `/storage` etc. | `ANSWER_TIMEOUT = 12 s` per attempt (`client.rs:194`), no "serve the copy after 8 s" step. The library screens use `Api::bytes(Lane::User, path)` (`core:library/wire.rs:45`) which has **no ResponseCache path at all** (comment `client.rs:935-941`); their offline copy is a private file (`core:library/store.rs`) read BEFORE the request by `screenFlow` (`mobile/android/bridge/.../ScreenState.kt:68`): copy painted → fresh request → on failure the copy is kept `stale`. | DIFFERENT |
-| T3 | Known offline: cacheable GET answered from IndexedDB with no fetch, then refreshed in background (api.js:131-138). | `Api::get` does the same for cacheable paths (`client.rs:650-672`) but library lists don't use `get` (see T2); they always send the request (1 attempt when link known dead, `fetch_want` `was_online=false`). | DIFFERENT |
-| T4 | Cacheable paths (`lib/apicache.js:57-71`): `/me/playlists, /me/favorites, /me/favorite-ids, /me/local, /playlist/, /album/, /artist/, /moods, /lyrics/, /credits/person`, `/track/<id>/credits`; **NOT cached**: `/me/artists`, `/me/albums`, `/me/dislikes`, `/upload/usage`, `/unavailable`, `/history`, `/podcast/*`. Max 400 rows (+400 per-track), owner-scoped, text bodies. | Same list in `nz-cache/api_cache.rs:28-40` (used by `Api::get`) — but the library screens ALSO keep a raw-body file copy of `artists, albums, dislikes, unavailable, upload-usage, history(first page)` (`core:library/store.rs:46-55`), so native paints a copy for leaves the web never caches. | DIFFERENT (native caches more) |
-| T5 | `fetch` default headers: `Content-Type: application/json` on EVERY request (even GET), `Accept: */*`, browser adds `Origin/Sec-Fetch-*/Referer/Cookie`. | `Accept: application/json` (`Want::accept`), JSON `Content-Type` only on bodies, `X-NS-Background: 1` on Prefetch/Bulk lanes, no Origin/Sec-Fetch (deliberate, `client.rs:20-23`). Cookie via `SessionJar`. | DIFFERENT (headers cosmetic, server ignores) |
-| T6 | Query strings through `URLSearchParams` (space → `+`) or hand-concatenation. | `api:endpoints::query` percent-encodes (`%20`); `core:library/wire.rs::enc`. | DIFFERENT (cosmetic; no ids contain spaces) |
-| T7 | 401 → `user.set(null)`; `X-NS-Error` = final (no retry). | `ApiError::Unauthorized`; `X-NS-Error` → `Provider` error, not transient (`is_transient`, `client.rs:2160`). | SAME |
-| T8 | Mutations never retried; no default deadline. | Mutations 1 attempt (`client.rs:1576`), 12 s timeout (`ANSWER_TIMEOUT`) on JSON mutations; uploads: `max(60 s, len/16 KiB/s)` ≤ 2 h. | DIFFERENT (12 s deadline on POSTs; web has none) |
+| T1 | GET attempts: first + 3 retries = **4** tries, on network failure (only if online at start, not hard-offline, not timed-out, not background) and on 502/503/504, backoff `min(400·2^n,6000)+rand(0..250)` ms (api.js:95-100, 224-245). | `MAX_GET_ATTEMPTS = 3` tries total (`error.rs:255`, `client.rs:1555-1578`), same backoff formula (`error.rs:259`), User lane + started online only; Prefetch/Bulk lanes = 2 tries and repeat only on server `Retry-After`. The doc comment itself admits « `lib/api.js` allows a fourth fetch ». | **SAME** — `MAX_GET_ATTEMPTS = 4`, same backoff, on a network failure or 502-504, never after a deadline. With a copy on the device a dead link is asked ONCE and the copy served (both). Background GET: a native Prefetch/Bulk repeats once, after the server's own `Retry-After` (kept: a download would otherwise fail on « busy »; the web's warmer comes back by itself). Proven by: `nz-api/tests/deadlines.rs` |
+| T2 | GET deadline `GET_DEADLINE_MS = 30 s`; if a cached copy exists, after `GET_PATIENCE_MS = 8 s` the copy is served and the request finishes in background to refresh it (api.js:60-61,150-175). `SLOW_GET` = 120 s for `/storage` etc. | `ANSWER_TIMEOUT = 12 s` per attempt (`client.rs:194`), no "serve the copy after 8 s" step. The library screens use `Api::bytes(Lane::User, path)` (`core:library/wire.rs:45`) which has **no ResponseCache path at all** (comment `client.rs:935-941`); their offline copy is a private file (`core:library/store.rs`) read BEFORE the request by `screenFlow` (`mobile/android/bridge/.../ScreenState.kt:68`): copy painted → fresh request → on failure the copy is kept `stale`. | **SAME, with two final native choices better on a phone.** GET 30 s, 120 s on the same `SLOW_GET` routes (a test reads them out of `api.js`), copy after 8 s while the request finishes; none for a mutation. (a) Connect 10 s in all, once (was 4 s x 4 tries: 18.8 s on a dead link, and no room for DNS + TCP + TLS at a 1.3 s round trip); the web waits its 30 s. (b) A mutation on a dead link ends in 30 s through `TCP_USER_TIMEOUT`, while a server at work is waited for (measured under `iptables DROP`: 30.7 s on an open connection, 10.0 s on a new one, 45 s of live work answered). The web cannot see the socket, so its switches (heart, « je n'aime pas », follow) take `timeout: 30 s`. Proven by: `nz-api/tests/deadlines.rs`, `audit-api.test.mjs`. The library screens need no patience step: their own copy is painted before the request leaves |
+| T3 | Known offline: cacheable GET answered from IndexedDB with no fetch, then refreshed in background (api.js:131-138). | `Api::get` does the same for cacheable paths (`client.rs:650-672`) but library lists don't use `get` (see T2); they always send the request (1 attempt when link known dead, `fetch_want` `was_online=false`). | **SAME** — the copy at once and one refresh behind it (native: at most one per path in flight; before, nothing asked again and a page the phone held could stay « hors ligne »). Library lists paint their file first, then always ask. Proven by: `nz-api/tests/lanes.rs` |
+| T4 | Cacheable paths (`lib/apicache.js:57-71`): `/me/playlists, /me/favorites, /me/favorite-ids, /me/local, /playlist/, /album/, /artist/, /moods, /lyrics/, /credits/person`, `/track/<id>/credits`; **NOT cached**: `/me/artists`, `/me/albums`, `/me/dislikes`, `/upload/usage`, `/unavailable`, `/history`, `/podcast/*`. Max 400 rows (+400 per-track), owner-scoped, text bodies. | Same list in `nz-cache/api_cache.rs:28-40` (used by `Api::get`) — but the library screens ALSO keep a raw-body file copy of `artists, albums, dislikes, unavailable, upload-usage, history(first page)` (`core:library/store.rs:46-55`), so native paints a copy for leaves the web never caches. | **DIFFERENT, final** — native keeps more leaves so that they open without a network (rule 3), including page 1 of the history: the app's private directory is not a browser profile shared on a computer, and each copy is keyed by the account |
+| T5 | `fetch` default headers: `Content-Type: application/json` on EVERY request (even GET), `Accept: */*`, browser adds `Origin/Sec-Fetch-*/Referer/Cookie`. | `Accept: application/json` (`Want::accept`), JSON `Content-Type` only on bodies, `X-NS-Background: 1` on Prefetch/Bulk lanes, no Origin/Sec-Fetch (deliberate, `client.rs:20-23`). Cookie via `SessionJar`. | **DIFFERENT, final** — no effect on the server, and `Origin`/`Sec-Fetch-*` must not be forged |
+| T6 | Query strings through `URLSearchParams` (space → `+`) or hand-concatenation. | `api:endpoints::query` percent-encodes (`%20`); `core:library/wire.rs::enc`. | **DIFFERENT, final** — `+` and `%20` decode to the same value |
+| T7 | 401 → `user.set(null)`; `X-NS-Error` = final (no retry). | `ApiError::Unauthorized`; `X-NS-Error` → `Provider` error, not transient (`is_transient`, `client.rs:2160`). | **SAME** |
+| T8 | Mutations never retried; no default deadline. | Mutations 1 attempt (`client.rs:1576`), 12 s timeout (`ANSWER_TIMEOUT`) on JSON mutations; uploads: `max(60 s, len/16 KiB/s)` ≤ 2 h. | **SAME** — never replayed on either side, no deadline on a long job; dead link: see T2. A portal's HTML page answered with a 200 is a dead link natively too, never a saved heart |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -49,6 +49,7 @@ Status vocabulary: SAME / DIFFERENT / MISSING (native has no equivalent) / NATIV
 - **Native**: no equivalent on the Favourites leaf. `kt:LibraryScreen.kt:391,659` mounts `DownloadButton(context = "favorites:me")` = the DEVICE download set (A31), not a server archive. The server-archive call exists only for playlist/import pages: `Api::download` `api:endpoints/library.rs:119-129` `{"ids","why"}`, `core:playlist/wire.rs:137`, `PlaylistModel.kt:530`, `ImportScreen.kt:728` (2 000 lot `ARCHIVE_LOT`).
 - **Status**: DIFFERENT (semantics): web archives on the server only; native downloads to the phone. Native has no `POST /download` for favourites.
 - **Proven by**: `real_archive.rs` proves the PLAYLIST page's archive (1 request per lot, COUNT only, bench refuses with `deezer-disabled`) — not the favourites button.
+- Status (2026-12-21, lot offline): **SAME** — the web sent every id in one request, of which the server takes 2 000 (the rest was refused, and the toast did not say so): it now shares `TrackBrowser`'s lots (`actions.js#archiveTracks`). The phone has the same button beside the sort (`LibraryModel.archiveFavorites` → `archiveInLots`, the ids from the list in hand); the DEVICE download next to it (A31) reads « Télécharger ». Proven by: contract `library/archive-favorites`, `the_favourites_archive_sends_what_the_web_sends`, JVM `theFavouritesAreArchivedByLots` (4 500 titles: 2 000 + 2 000 + 500).
 
 ### A4. Heart a track / un-heart (favourite toggle)
 - **Web**: `lib/actions.js:702-731` `toggleFavorite`; `api.favorite` `lib/api.js:935`; lane `lib/writelane.js`.
@@ -63,6 +64,7 @@ Status vocabulary: SAME / DIFFERENT / MISSING (native has no equivalent) / NATIV
 - **Native**: `Core::favorite_ids` `core:library/mod.rs:901-916` → `GET /api/me/favorite-ids` (User lane) + `seed_liked`; `NzLikes.refresh(core)` at session start (`mobile/android/bridge/.../NzLikes.kt`, once). After a heart/replace the shelf version moves; no forced `/me/favorite-ids` re-read after sync/replace/delete (native instead refetches the lists that were opened, e.g. `afterSync` A20, `deleteDead` re-GETs `/unavailable` + `/me/favorites`, `kt:1145-1180`).
 - **Status**: SAME for the boot read. DIFFERENT for the "force after X" triggers (web re-reads ids after sync/account import/replace; native re-reads the list leaf instead or nothing).
 - **Proven by**: `live.rs` only (decode). none for sequence.
+- Status (2026-12-21, lot offline): **SAME** but for one trigger — replace and delete re-read the ids (06, rows 15 and 18), and so does the end of a Deezer sync (A20). The end of an ACCOUNT IMPORT re-reads them too (2026-12-22, lot offline 2): `Core::import_landed`, contract `settings/accounts-import-landed`, `an_import_that_landed_reads_what_the_web_reads`. Proven by: contracts `trackactions/*`, `the_end_of_a_sync_reads_the_hearts_again`.
 
 ### A6. Artistes leaf
 - **Web**: `Library.svelte:327-335` `api.swr("/me/artists", cb)` — fired the first time the leaf is shown per mount (`artistsAsked`), `lib/api.js:359-376` swr.
@@ -106,6 +108,7 @@ Status vocabulary: SAME / DIFFERENT / MISSING (native has no equivalent) / NATIV
 - **Web**: `History.svelte:306-308` `playThenRadio(ev.track)` → `player.playQueue([track],0,{kind:"radio", id, artist})` (0 request at the tap; the player's refill later asks the radio). **Native**: `HistoryModel.play/playTrack` `kt:241-247` `player.play(listOf(row),0,"radio",row.id)`.
 - **Status**: UNSURE — belongs to the player/radio inventory (queue refill requests). The `artist` field of the web context (`trackEntityRef`) has no visible native counterpart (`context` is `"radio"`, `row.id`).
 - **Proven by**: none for this action.
+- Status (2026-12-21, lot offline): **SAME** — 0 requests at the tap on both; the refill's seed carries the title's artist on the phone too, read from the queue's row instead of the context (`player/mod.rs`, `artist_of`).
 
 ### A13. Téléchargés leaf (list of device downloads)
 - **Web**: `Library.svelte:427-457` `loadOffline` → `offline.js:426` `listDownloads()` = IndexedDB `meta` store only, filtered by owner, sorted by `lastPlayedAt` desc; refreshed (200 ms coalesced) whenever `$downloads` changes. **0 network requests**. Error → « Les téléchargements n'ont pas pu être lus ».
@@ -150,6 +153,7 @@ Status vocabulary: SAME / DIFFERENT / MISSING (native has no equivalent) / NATIV
 - **Native**: `Core::dislikes` `core:library/mod.rs:1057-1071` `GET /api/me/dislikes` (+ copy); `Core::remove_dislike` `1077-1088` → `api.dislike(ref,false)` = same POST, **no write lane** (not through `patch_and_write`), then `store::forget(DISLIKES)` and Kotlin `removeDislike` `kt:1381-1396` **re-GETs `/me/dislikes`** (`reloadDislikes`), documented as « this port's one deliberate difference ».
 - **Status**: DIFFERENT (extra `GET /me/dislikes` after each removal; no per-key lane for this POST; leaf location differs).
 - **Proven by**: `real_dislikes.rs` proves `POST /dislike` (via `set_track_dislike`, not `remove_dislike`) + `/discover/mute`, COUNT only.
+- Status (2026-12-21, lot offline): **SAME** — « Retirer » takes the row out at the tap, sends ONE `POST /dislike` on the title's own write lane, reads nothing after it and puts the row back if refused; the kept copy loses the title too. The list stays in the Library on the phone (its leaf also carries the menu). Proven by: `library/tests.rs` (one route), JVM `removingADislikeTakesTheRowOutAtOnceAndReadsNothing`, `aRefusedRemovalSaysSoAndPutsTheRowBack`.
 
 ### A20. « Synchroniser depuis Deezer » (admin, + menu)
 - **Web**: `Library.svelte:553-557,586-589` → `lib/actions.js:44-79` `runDeezerSync`: `POST /api/sync`, then every 3 s `GET /api/sync/status` (up to 5 consecutive failed polls → « état inconnu »), then `invalidatePlaylists()` (debounced `GET /api/me/playlists` after 600 ms) and `await loadFavorites(true)` (`GET /api/me/favorite-ids`). Guarded by the `syncing` store.
@@ -158,6 +162,7 @@ Status vocabulary: SAME / DIFFERENT / MISSING (native has no equivalent) / NATIV
 - **Proven by**: none.
 
 ---------------------------------------------------------------------------------------------------
+- Status (2026-12-21, lot offline): **SAME** — five statuses failed in a row end the follow-up, an answer starts the count again; the end reads `/me/favorite-ids`, then the playlists. The phone also re-reads the leaf on screen. No wire contract: a real sync needs Deezer. Proven by: `the_end_of_a_sync_reads_the_hearts_again`, JVM `aSyncSurvivesLostStatusesAndNeverClaimsToBeDone`.
 
 ## 2. Device downloads (offline)
 
@@ -174,6 +179,7 @@ Web model: per-track download in the page (`lib/offline.js`), blobs in IndexedDB
 ### A22. « Télécharger en… » (pick a quality for one track)
 - **Web**: `trackmenu.js:222-230` sub-menu `DL_QUALITIES` = FLAC, Opus 320/256/192/128/64 → `downloadTrackTo(track, q.id)` → `?q=OPUS_xxx` (FLAC = no `q`). **Native**: `DownloadButton` quality sheet (`feature/offline/DownloadButton.kt:109-113`, `requalify`, `Offline::requalify_set` `core:offline/mod.rs:663`) offers only `QUALITIES` = FLAC, Opus 320, 128, 64 (`off:settings.rs:41-45`; `QUALITIES` comment in `off:lib.rs` calls it « the one deliberate difference »).
 - **Status**: DIFFERENT (Opus 256/192 not offered natively; native adds « Retélécharger en… » for a whole set). **Proven by**: none.
+- Status (2026-12-21, lot offline): **SAME** — stale: the phone offers the web's six rungs (`DownloadsModel.QUALITIES`, `menu.rs#DL_QUALITIES`). The desktop too (2026-12-22, lot offline 2): `the_picker_offers_the_webs_six_and_keeps_each`, `an_opus_256_download_plays`.
 
 ### A23. Download an album (album page « Télécharger »)
 - **Web**: `routes/Album.svelte:92-100` → `actions.js:1030-1058` `downloadTracks(data.tracks)` — tracks already in memory: **0 list requests**; filters `!isDownloaded`; toast « Téléchargement de N titre(s)… »; **4 parallel workers** (`DL_CONCURRENCY = 4`), each = A21 per track; final toast `ok/total`. Not persisted (page close / reload loses the queue).
@@ -181,6 +187,7 @@ Web model: per-track download in the page (`lib/offline.js`), blobs in IndexedDB
 - **Status**: DIFFERENT — +1 `GET /album/<id>`; concurrency 1 (native) vs 4 (web); native persists the queue and survives a kill; native failures are 8-step deferred (A33) while web gives up on first error.
 - **Proven by**: none.
 - Status (2026-12-21, lot z4): **DIFFERENT, narrowed** — an album page's button now resolves from the page's copy (`add_shown_set("album")`, no re-read). Proven by: none — no contract was recorded for an album page.
+- Status (2026-12-21, lot offline): **SAME on the wire** — the page's titles, no read, one `POST /gains` (background), then the streams one at a time. Proven by: contract `library/download-album`, `an_album_download_sends_what_the_web_sends`.
 
 ### A24. Download a playlist (playlist page « Télécharger »)
 - Web `routes/Playlist.svelte:600-607` → `downloadTracks(data.tracks)` (0 list request, 4 parallel). Native `playlist:<id>` → `GET /api/playlist/<id>` (`sets.rs:147-157`, +1 request, User lane, cacheable) then Bulk transfers. Same status/notes as A23: DIFFERENT. Not to be confused with the read-only list's server-archive button (`TrackBrowser.downloadAll` / `playlist/wire.rs`), proven by `real_archive.rs` (COUNT).
@@ -190,12 +197,14 @@ Web model: per-track download in the page (`lib/offline.js`), blobs in IndexedDB
 ### A25. Download an album/playlist from a card's context menu
 - **Web**: `lib/trackmenu.js:311-315` → `actions.js:1061-1071` `downloadEntity`: `GET /api/album/<id>` or `GET /api/playlist/<id>` (cached by apicache) then `downloadTracks` (A23). Toast « Téléchargement impossible » on any failure (no cause).
 - **Native**: same `add_set` as A23/A24 (1 `GET`). **Status**: SAME for the list read (1 GET) — DIFFERENT for the rest as A23. **Proven by**: none.
+- Status (2026-12-21, lot offline): **SAME on the wire** — ONE read of the list, then as A23. Proven by: contract `library/download-card`, `a_card_download_sends_what_the_web_sends`.
 
 ### A26. Download every episode of a show (« Tout télécharger »)
 - **Web**: `routes/Show.svelte:608-651`: episodes already on screen are downloaded ONE AT A TIME via `downloadTrack(ep, null)`; when the last one on screen is reached and a cursor exists: `GET /api/podcast/<id>?limit=50&cursor=<c>` (lazy, one page ahead, `lib/api.js:658-662`); a failed page read stops with « la suite … n'a pas pu être lue ».
 - **Native**: `add_set("show", id)` → `sets::resolve` `core:offline/sets.rs:184-208`: **all pages are read BEFORE anything is queued**: `GET /api/podcast/<id>?limit=100[&cursor=…]` up to `EPISODE_PAGES_MAX = 200` requests (`api:endpoints/podcasts.rs:39-55`), then Bulk transfers.
 - **Status**: DIFFERENT (limit 100 vs 50; read-all-first vs lazy; sequential per-episode download on both but native queued up front and persisted).
 - **Proven by**: none.
+- Status (2026-12-21, lot offline): **DIFFERENT, final** — the phone's queue survives the process, so it needs the whole list and its total before it starts: every page is read first, by 100 (half the web's round trips). A page that fails queues nothing and says so.
 
 ### A27. Remove one download (« Retirer le téléchargement », Réglages bin)
 - **Web**: `actions.js:1018-1021` `undownloadTrack` / `routes/Settings.svelte:710-714` → `offline.js:734-757` `removeTrack(key)`: IndexedDB delete (+ app storage `nativeRemove`), `downloads` / `downloadsSize` stores, cover garbage collected. **0 requests**, toast « Téléchargement retiré ».
@@ -228,31 +237,38 @@ Web model: per-track download in the page (`lib/offline.js`), blobs in IndexedDB
 - **Native**: `ApiDownloader::fetch` `off:download.rs:301-455`: cut body kept in `<part>.resume`, next attempt `Range: bytes=<kept>-`, appended only on `206` with `Content-Range` start = offset and the same total, else restart; `Accept-Ranges: bytes` + `Content-Length` required to resume; 15 s stall watchdog (`STALL_TIMEOUT`); a `503`+`Retry-After` / `409 not ready` = « later » (`Outcome::Later`, `classify` 457-): the row goes BEHIND the queue and is asked again after `max(Retry-After,1s)·2^(n-1)` capped at 10 min, 8 deferrals (≈36 min) then a failure with its cause (`service.rs:88-145`); `410` = removed from the set; dead link = pending, worker waits `IDLE_POLL` 2 s.
 - **Status**: DIFFERENT — same Range-resume rule and same « bytes must start where we left » check, but waits/limits differ (web 1/3/8 s ×3 vs native stall watchdog + deferrals up to 36 min) and the 503/Retry-After retry exists only natively. **Proven by**: none real.
 - Status (2026-12-21, lot z4): **DIFFERENT, narrowed** — the web honours `503/409 + Retry-After` as « later » with the native policy (wait `max(1 s, Retry-After)·2^(n-1)`, capped 10 min, 8 attempts; in a set the title goes to the back of the queue). Proven by: `offline-download-lane.test.mjs` (no wire contract). Residual: the resume waits still differ (web 1/3/8 s vs the native stall watchdog).
+- Status (2026-12-21, lot offline): **DIFFERENT, final** — same `Range` rule and same « later » policy; only the waits differ. The web counts three resumes because a page has no worker; the phone's keeps the part on disk and asks again when the link is back.
 
 ### A34. Resume after app restart
 - Web: `loadOfflineIndex` `offline.js:113-139` rebuilds `downloads/downloadsSize` from IndexedDB `meta` (owner-scoped, legacy-owner claim), `reconcileNative` drops records whose file is gone / files with no record (Android bridge only), `migrateStoredKeys`, `moveDownloadsToApp`; in-flight downloads are lost. 0 requests.
 - Native: queue rows `active/pending` survive in `nz-cache` SQLite and are re-driven on start (`Offline::start_session` `core:offline/mod.rs:745-755`); `.part` files are never listed; a record is published by rename after the length is read back. 0 requests at start.
 - **Status**: DIFFERENT behaviour (native resumes an unfinished queue; web does not), SAME on requests (0). **Proven by**: none.
+- Status (2026-12-21, lot offline): **DIFFERENT, final** — the phone resumes its queue after a restart (0 requests to know it); a web page cannot run once closed. Proven by: `a_kill_mid_download_resumes_without_refetching_finished_titles`.
 
 ### A35. Offline cover copy kept with a download
 - Web: `offline.js:239-270` `cacheCover` stores a PRIVATE copy (own IndexedDB `covers` row, key = cover URL) per downloaded track so the sleeve still shows in airplane mode; `GET /api/cover/<trackRef>` (foreground when part of a download).
 - Native: no cover request in the downloader (`grep cover` in `off:service.rs` = only the 300 MB cap `COVERS_CAP_BYTES`, `off:settings.rs:27`, enforced by `sweep`). Covers come from the general cover cache (`core:core/covers.rs`, `GET /api/cover/<id>` or the dzcdn host on `Lane::User`, LRU 300 MB) which can evict the sleeve of a downloaded title.
 - **Status**: MISSING (no cover pinned to a download; request not issued at download time). **Proven by**: none.
+- Status (2026-12-21, lot offline): **SAME** — each picture of the titles on the device is kept once, pinned beside the downloads (`filesDir`), out of the cover LRU and of the system's cache clean-up, and given back when no download uses it. Asked on the Bulk lane, 0 requests when a screen already had it. When it is asked is each app's own, so the contracts ignore `/api/cover/`. Proven by: `a_download_keeps_its_sleeve_and_its_loudness`.
 
 ### A36. Replay-gain priming at download time
 - Web: `offline.js:667-672` → `gaincache.js:primeGains` `POST /api/gains {"ids":[uuid…]}` (≤100 ids, one request, only when the track has no numeric `gain` and none cached, and online).
 - Native: none in the downloader; rows carry `gain` from the list payloads. **Status**: MISSING (a track downloaded from a payload without `gain` is stored without it; the player's own gain fetch is the player inventory's). **Proven by**: none.
+- Status (2026-12-21, lot offline): **SAME** — one `POST /gains` per 100 titles of a set, kept with the set and applied by the player with no link; a `null` is asked again after 7 days, an episode never. The web now marks it `X-NS-Background` like the download it belongs to, and the phone asks it beside the first title instead of before it (a slow answer holds no audio back). Proven by: contracts `library/download-*`, `a_kept_loudness_is_applied_with_no_request`.
 
 ### A37. Cover repair for downloads that lost their art
 - Web: `offline.js:290-340` — 20 s after launch (or when `online` returns) `repairMissingCovers`: for each download with no cover row, sequential `GET /api/cover/<id>` with `X-NS-Background: 1`; stops when offline. **Native**: none. **Status**: MISSING. **Proven by**: none.
+- Status (2026-12-21, lot offline): **SAME** — 20 s after a launch, and when the link returns, what is missing is asked one at a time on the Bulk lane; a refusal is not asked again in the same process. It is also the upgrade: the downloads of an older build get their sleeves and their loudness, no title is fetched again. Proven by: `the_downloads_of_an_older_build_stay_and_get_their_sleeves`.
 
 ### A38. Background « warm » of favourites and playlists for offline browsing
 - Web: `actions.js:560-600` `warmPlaylists(list)` after `/me/playlists` loads: after 10 s, ONE at a time, spaced 1.5 s: `GET /api/me/favorites` then `GET /api/playlist/<id>` for the first 25 playlists, each `X-NS-Background: 1` (a `503` → wait 5 s), skipping entries cached < 24 h, `whenClear()` before each, stops offline. Purpose: every list browsable offline.
 - Native: none (`nz-api::prefetch_library` exists, `api:endpoints/library.rs:133`, but nothing in `mobile/rust` calls it). Library lists are cached only after they were opened (A2/A6…); playlist pages by `Api::get` when opened.
 - **Status**: MISSING. **Proven by**: none.
+- Status (2026-12-21, lot offline): **SAME** — stale: `library/life.rs` warms the favourites then 25 playlists (10 s, 1.5 s apart, copies under 24 h skipped, `X-NS-Background`). Proven by: `life.rs` tests, `Bench::wait_warm`.
 
 ### A39. Download quality default + « offline only » + play-cache settings
 - Web: `stores.js:359` `downloadQuality` persisted `offline.quality` default `OPUS_320`, 6 choices (Settings.svelte:861); `offlineOnlyDownloaded`, `prefetchEnabled`, `playCacheLimit` — localStorage, 0 requests. Native: `off:settings.rs` same keys `offline.quality` (default Opus 320), `offline.onlyDownloaded`, `cache.limit`; stored in `nz-cache` kv + `follow_setting`. 0 requests. **Status**: SAME keys/default, DIFFERENT choice set (4 vs 6). **Proven by**: none.
+- Status (2026-12-21, lot offline): **SAME** — see A22 (six rungs on the phone and the desktop, same keys and default).
 
 ### A40. Storage usage (what the downloads weigh)
 - Web: `downloadsSize` store = sum of IndexedDB `meta.size`, shown « N Mo utilisés sur cet appareil » (`Settings.svelte:874,745,952`), `playCacheSize`; the server-side disk gauge `GET /api/storage` (admin, 120 s deadline, Settings.svelte:654) is a different thing. 0 requests for the device numbers.
@@ -276,17 +292,17 @@ Actions inventoried: **43** (A1–A43). "SAME" = identical request(s) (method, r
 
 | Status | Count | Actions |
 |---|---|---|
-| SAME | 22 | A1, A2, A4, A6, A7, A8, A9, A10, A11, A13, A14, A15, A16, A17, A18, A21, A24, A27, A29, A30, A40, A42 (A2/A4/A6/A7/A9/A18 keep documented caching/after-effect caveats; A21/A24/A30 SAME on the wire only) |
-| DIFFERENT | 11 | A3, A5, A19, A20, A22, A23, A25, A26, A33, A34, A39 |
-| MISSING | 4 | A35, A36, A37, A38 |
+| SAME | 35 | A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17, A18, A19, A20, A21, A22, A23, A24, A25, A27, A29, A30, A35, A36, A37, A38, A39, A40, A42 (A21/A23/A24/A25/A30 SAME on the wire only) |
+| DIFFERENT | 3 | A26, A33, A34 (all final: the phone's choice is better there) |
 | NATIVE-ONLY | 5 | A28, A31, A32, A41, A43 |
-| UNSURE | 1 | A12 |
 
 Real-server proof coverage (lot z4): 11 web contracts (`library/*`) and 10 `wire_library.rs` tests check the request SEQUENCE of A1, A2, A6, A7, A9–A11, A13, A15–A17, A21, A24, A30; before it, 0 of 43 did; 2 have a COUNT on a real server only for a neighbour (A3 via playlists in `real_archive.rs`, A19's `POST /dislike` in `real_dislikes.rs`, A18 in `real_replace.rs`); 8 leaves are only "decode OK" in the ignored `live.rs`.
 
 ---------------------------------------------------------------------------------------------------
 
 ## 4. Top divergences by risk
+
+As first inventoried; what was decided since is the last Status line of each row.
 
 1. **Device downloads send different requests than the web** (A21/A23/A30/A33): native `GET /stream/<deezer id>` + `X-NS-Background:1` + `X-NS-Download:1`, Bulk-gated, 1 at a time, with a 503/Retry-After deferral queue; web `GET /stream/<row uuid>` with NO background/download header, 4 parallel, no 503 handling, plus the web's per-download `GET /cover/<id>` and conditional `POST /gains` that native never sends. Nothing proves either against a real server.
 2. **« Télécharger la liste » on Titres** (A3 vs A31): web = `POST /download {ids, why:"bulk"}` (server pre-archive, filtered `!local && !podcast && source!=youtube`, unchunked); native = device download set of favourites (extra `GET /me/favorites` + N Bulk streams). The web action has no native equivalent on that leaf.

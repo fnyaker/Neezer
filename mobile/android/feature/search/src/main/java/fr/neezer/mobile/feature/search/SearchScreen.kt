@@ -36,6 +36,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -436,6 +437,15 @@ fun SearchScreen(
     // « Explorer » tapped again: back to the top of the answers or the explorer.
     fr.neezer.mobile.designsystem.NzScrollTopOnReselect(fr.neezer.mobile.designsystem.NzTabReselect.EXPLORE, listState)
 
+    // A new answer is a new, empty window: the titles on screen are read before
+    // the first frame, or each crossfades from a skeleton into its row.
+    remember(window, blocks) {
+        val from = Snapshot.withoutReadObservation { listState.firstVisibleItemIndex }
+        val title = blocks.drop(from).firstNotNullOfOrNull { (it as? SearchBlock.Track)?.index }
+        if (title != null) window?.prime(title, title + VISIBLE_TITLES)
+        window
+    }
+
     // The viewport, reported as TITLE indices (the page's other blocks are not
     // rows): `ListWindow` then fetches the page under the finger, and one ahead
     // once the list is read.
@@ -481,6 +491,9 @@ fun SearchScreen(
         }
     }
 }
+
+/** Titles a phone screen shows at once. */
+private const val VISIBLE_TITLES = 12
 
 /**
  * A block's stable slot: the answer's structure changes type at a given index

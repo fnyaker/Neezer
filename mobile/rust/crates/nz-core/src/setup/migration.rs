@@ -187,7 +187,9 @@ pub struct MigrationStatus {
 /// The `localStorage` keys this app TAKES OVER — the SPA's own names, one per
 /// setting the new app has a home for (`stores.js`, `theme.js`, `offline.js`).
 /// A key outside this table is ignored, and that is the point: the page is a
-/// file this crate did not write.
+/// file this crate did not write. **Every key here is read by the app**
+/// (`every_setting_taken_over_is_one_the_app_reads`): one nobody reads was still
+/// counted as « repris », and the podcast speeds were lost that way.
 pub const KNOWN_SETTINGS: &[&str] = &[
     // playback, crossfade, trim, normalisation, EQ, presets
     "player.quality",
@@ -217,21 +219,12 @@ pub const KNOWN_SETTINGS: &[&str] = &[
     // animations and the visualiser
     "viz.eco",
     "viz.mode",
-    "viz.quality",
     "viz.palette",
     "viz.intensity",
     "viz.beat",
-    "viz.showStyle",
-    "viz.lookahead",
-    "viz.lookahead.mode",
     "viz.fps",
-    "viz.fullBleed",
     "viz.scope.orientation",
     "viz.scope.colour",
-    "viz.world",
-    "viz.screen.mode",
-    "viz.screen.quality",
-    "viz.flash",
     "viz.flash.ack",
     // offline and cache
     "offline.quality",
@@ -239,9 +232,7 @@ pub const KNOWN_SETTINGS: &[&str] = &[
     "cache.limit",
     "cache.prefetch",
     "cache.prefetchCount",
-    // bibliothèque
-    "playlistfolders.open",
-    "playlistfolders.closed",
+    // podcasts
     "podcast.speeds",
 ];
 
@@ -839,6 +830,154 @@ mod tests {
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert_eq!(report.failures[0].step, "réglages");
         assert!(report.notice.contains("viz.fps"), "{}", report.notice);
+    }
+
+    /// What the app does with its settings, read as it reads them and never from
+    /// `kv`: the settings, the audio card, the engine, the transport, the party.
+    fn what_the_app_reads(core: &std::sync::Arc<Core>) -> BTreeMap<String, serde_json::Value> {
+        use serde_json::json;
+        let player = crate::player::Player::open(std::sync::Arc::clone(core)).expect("the player");
+        let mut read = crate::remote::settings::snapshot(core, Some(&player))
+            .as_object()
+            .expect("the mirrored settings")
+            .clone();
+        let local = crate::settings::LocalSettings::read(core);
+        read.insert("ui.theme".into(), json!(local.theme));
+        read.insert("ui.accent".into(), json!(local.accent));
+        read.insert("ui.coverAc".into(), json!(local.cover_accent));
+        read.insert("ui.motionOff".into(), json!(local.motion_off));
+        let ack = core.setting_json("viz.flash.ack");
+        read.insert(
+            "viz.flash.ack".into(),
+            ack.map_or(json!(null), |ack| serde_json::from_str(&ack).expect("JSON")),
+        );
+        let fx = crate::audiofx::AudioFx::new(
+            std::sync::Arc::clone(core),
+            std::sync::Arc::clone(&player),
+        );
+        read.insert("audio.output".into(), json!(fx.settings().output));
+        let transport = player.snapshot();
+        read.insert("player.volume".into(), json!(transport.volume));
+        read.insert("player.muted".into(), json!(transport.muted));
+        read.insert("player.shuffle".into(), json!(transport.shuffle));
+        read.insert("player.repeat".into(), json!(transport.repeat));
+        read.insert(
+            "audio.outputTrim".into(),
+            json!(crate::party::store::load(core.cache()).trim_ms),
+        );
+        // The card is not the engine: it once drew a curve nobody heard.
+        let heard = player.audio();
+        read.insert("engine.eq".into(), json!(heard.eq_db));
+        read.insert("engine.bass".into(), json!(heard.bass_db));
+        read.insert(
+            "engine.normalization".into(),
+            json!(format!("{:?}", heard.normalization)),
+        );
+        player.shutdown();
+        read.into_iter().collect()
+    }
+
+    /// **Every key the migration writes is read by somebody**, on the app as it
+    /// starts next, with the value the SPA had.
+    /// (Not a tokio test: a `Player` owns runtimes no async context may drop.)
+    #[test]
+    fn every_setting_taken_over_is_one_the_app_reads() {
+        use serde_json::json;
+        let bands = json!([1.5, 0.0, 0.0, -2.1, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0]);
+        let presets = json!([{"id":"u1","name":"Salon","builtin":false,"eq":true,
+                              "bands":bands,"bass":0.25,"norm":"low"}]);
+        // One value per key, never its default.
+        let old = json!({
+            "player.quality": "OPUS_128", "player.volume": 0.4, "player.muted": true,
+            "player.shuffle": true, "player.repeat": "all",
+            "fx.eq.enabled": true, "fx.eq.bands": bands, "fx.bass": 0.35,
+            "fx.normalize": "high", "fx.presets": presets,
+            "fade.enabled": true, "fade.seconds": 7.0, "fade.onSkip": false,
+            "fade.skipSeconds": 0.8, "fade.trim": false, "fade.trimDb": -50.0,
+            "audio.output": "direct", "audio.outputTrim": 120.0,
+            "ui.theme": "papier", "ui.accent": "#33FF66", "ui.coverAc": "#112233",
+            "ui.motionOff": true,
+            "viz.eco": true, "viz.mode": "scope", "viz.palette": "neon",
+            "viz.intensity": 0.8, "viz.beat": false, "viz.fps": 30,
+            "viz.scope.orientation": "xy", "viz.scope.colour": "#33ff66",
+            "viz.flash.ack": 1_720_000_000_000_u64,
+            "offline.quality": "OPUS_128", "offline.onlyDownloaded": false,
+            "cache.limit": 512_u64 * 1024 * 1024, "cache.prefetch": false,
+            "cache.prefetchCount": 2, "podcast.speeds": {"12": 1.5},
+        });
+        let old = old.as_object().expect("an object");
+        assert_eq!(
+            old.keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            KNOWN_SETTINGS.iter().copied().collect(),
+            "a key taken over needs a value here, and a reader"
+        );
+
+        let fresh = TempDir::new("migrate-unread");
+        let before = what_the_app_reads(&std::sync::Arc::new(fresh.core("test")));
+        let dir = TempDir::new("migrate-read");
+        let core = std::sync::Arc::new(dir.core("test"));
+        let migration = MigrationInput {
+            settings: old
+                .iter()
+                .map(|(key, value)| OldSetting {
+                    key: key.clone(),
+                    value: value.to_string(),
+                })
+                .collect(),
+            ..MigrationInput::default()
+        };
+        let report = tokio::runtime::Runtime::new()
+            .expect("a runtime")
+            .block_on(core.run_migration(migration))
+            .expect("the migration runs");
+        assert_eq!(report.settings as usize, KNOWN_SETTINGS.len());
+        let after = what_the_app_reads(&core);
+
+        let mut lost = Vec::new();
+        for (key, value) in old {
+            let (was, now) = (&before[key], &after[key]);
+            assert_ne!(was, value, "{key}: its default proves nothing");
+            let same = match (now.as_f64(), value.as_f64()) {
+                (Some(now), Some(value)) => (now - value).abs() < 1e-6,
+                _ => now == value,
+            };
+            if !same {
+                lost.push(format!("{key}: {now} au lieu de {value}"));
+            }
+        }
+        for engine in ["engine.eq", "engine.bass", "engine.normalization"] {
+            if before[engine] == after[engine] {
+                lost.push(format!("{engine}: resté à {}", after[engine]));
+            }
+        }
+        assert!(lost.is_empty(), "perdus : {lost:#?}");
+    }
+
+    /// The speeds of a device migrated BEFORE they had a reader: they come back,
+    /// under the ones chosen here since; and a speed put back to 1 stays there.
+    #[test]
+    fn speeds_migrated_long_ago_come_back_under_the_ones_chosen_since() {
+        let dir = TempDir::new("migrate-speeds");
+        let core = dir.core("test");
+        let kv = core.cache().kv();
+        kv.set(
+            "podcast.speeds",
+            &serde_json::json!({"12": 1.5, "13": 1.25}),
+        )
+        .expect("what the migration wrote");
+        kv.set("nowplaying.podcast_speeds", &serde_json::json!({"13": 2.0}))
+            .expect("what this app wrote since");
+        let speeds = |core: &Core| core.podcast_speeds();
+        assert_eq!(
+            speeds(&core),
+            vec![("12".to_owned(), 1.5), ("13".to_owned(), 2.0)]
+        );
+        core.set_podcast_speed("13", 1.0).expect("forgotten");
+        assert_eq!(speeds(&core), vec![("12".to_owned(), 1.5)]);
+        core.shutdown();
+        assert_eq!(speeds(&dir.core("test")), vec![("12".to_owned(), 1.5)]);
     }
 
     /// A settings step that could not run at all names its cause instead of

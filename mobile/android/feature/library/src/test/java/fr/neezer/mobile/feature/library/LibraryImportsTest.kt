@@ -131,23 +131,37 @@ class LibraryImportsTest {
         )
     }
 
-    /** MOBILEKT04-24: a status that cannot be read is not « Bibliothèque à jour ». */
+    /**
+     * MOBILEKT04-24: a status that cannot be read is not « Bibliothèque à jour »;
+     * nor is it the end: the web asks again until five IN A ROW failed.
+     */
     @Test
-    fun aSyncWhoseStatusFailsDoesNotClaimToBeDone() = runTest {
-        val toasts = mutableListOf<String>()
-        val port = object : ImportPort {
+    fun aSyncSurvivesLostStatusesAndNeverClaimsToBeDone() = runTest {
+        // What each status answers: null fails.
+        fun port(vararg answers: Boolean?) = object : ImportPort {
+            var asked = 0
             override suspend fun uploadFile(path: String, name: String) = error("unused")
             override suspend fun deezerSyncStart() = Unit
-            override suspend fun deezerSyncRunning(): Boolean = throw IllegalStateException("réseau coupé")
+            override suspend fun deezerSyncRunning(): Boolean =
+                answers[asked++] ?: throw IllegalStateException("réseau coupé")
         }
-        val imports = imports(toasts)
-
-        imports.syncDeezer(port)
+        val toasts = mutableListOf<String>()
+        val lost = port(null, null, null, null, true, null, null, null, null, null)
+        val unknown = imports(toasts)
+        unknown.syncDeezer(lost)
         advanceUntilIdle()
 
-        assertTrue(toasts.toString(), toasts.none { it == "Bibliothèque à jour" })
-        assertTrue(toasts.toString(), toasts.any { it.startsWith("Suivi de la synchronisation interrompu") })
-        assertNull(imports.state.value.lastChange)
+        assertEquals("an answer starts the count again", 10, lost.asked)
+        assertEquals("Synchronisation : état inconnu — réseau coupé", toasts.last())
+        assertNull(unknown.state.value.lastChange)
+        assertFalse(unknown.state.value.syncing)
+
+        val weak = port(null, null, false)
+        val done = imports(toasts)
+        done.syncDeezer(weak)
+        advanceUntilIdle()
+        assertEquals("Bibliothèque à jour", toasts.last())
+        assertEquals(LibraryImports.Change.Account, done.state.value.lastChange?.first)
     }
 
     /** The quota's own toast wins over the « ignored » one, as on the web. */

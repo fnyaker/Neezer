@@ -236,10 +236,12 @@
     if (!l.expires) return "Sans limite";
     const ms = new Date(l.expires).getTime() - Date.now();
     if (!(ms > 0)) return "Expiré";
-    const h = ms / 3600e3;
-    if (h < 1) return `Expire dans ${Math.max(1, Math.round(ms / 60e3))} min`;
-    if (h < 48) return `Expire dans ${Math.round(h)} h`;
-    return `Expire dans ${Math.round(h / 24)} j`;
+    // Sixty minutes are an hour: a link just lent for 1 h said « 60 min ».
+    const min = Math.max(1, Math.round(ms / 60e3));
+    if (min < 60) return `Expire dans ${min} min`;
+    const h = Math.round(ms / 3600e3);
+    if (h < 48) return `Expire dans ${h} h`;
+    return `Expire dans ${Math.round(ms / 864e5)} j`;
   }
 
   function onKey(e) {

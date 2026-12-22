@@ -186,6 +186,11 @@ impl FakeServer {
         }
     }
 
+    /// The links are no longer known here (an account cleaned up elsewhere).
+    pub fn forget_links(&self) {
+        lock(&self.world).links.clear();
+    }
+
     /// From now on `POST /remote/leave` answers a 500 and ends nothing.
     pub fn fail_leave(&self) {
         lock(&self.world).fail_leave = true;
@@ -560,6 +565,9 @@ fn route(
             match session(world, sid) {
                 Some(_) => {
                     let id = path.trim_start_matches("/remote/links/").to_owned();
+                    if !world.links.iter().any(|link| link.id == id) {
+                        return json(404, None, &serde_json::json!({"error": "not found"}));
+                    }
                     let mut cut = 0;
                     for link in world.links.iter_mut() {
                         if link.id == id && link.alive() {

@@ -20,10 +20,9 @@
 //!   screen reads `genre_training()` (or subscribes a [`GenreListener`]), and a
 //!   failure carries its French CAUSE. The same for the local measure pass
 //!   ([`GenreMeasureListener`]).
-//! - **A list is a `ListHandle`** (rule 4): the tree's 1 000 rows never cross
-//!   whole; [`Screens::genre_tree_list`] hands the screen a handle the design
-//!   system's `rememberListWindow` pages through, so the 1 000-node acceptance is
-//!   measured on the real path.
+//! - **The tree is a handle** (rule 4): its 1 000 rows never cross to be painted
+//!   whole; [`Screens::genre_tree_list`] hands out a [`GenreTreeRows`] the design
+//!   system's `PageWindow` pages through.
 //!
 //! UniFFI merges this `impl Screens` block into the ONE Kotlin `Screens` class, so
 //! no shared file is touched (MB0's design, "The FFI boundary").
@@ -34,7 +33,6 @@ use nz_core::genres as core_genres;
 
 use crate::core::Screens;
 use crate::errors::NzError;
-use crate::lists::{ListHandle, TrackRow};
 
 // --- records -------------------------------------------------------------------
 
@@ -466,7 +464,6 @@ pub struct GenreConstruction {
 pub struct GenreModelTab {
     pub model: Option<GenreModelRow>,
     pub relabel: Option<GenreRelabelJob>,
-    pub embed: Option<GenreEmbedJob>,
     pub construction: Option<GenreConstruction>,
 }
 
@@ -475,7 +472,6 @@ impl From<core_genres::ModelTabView> for GenreModelTab {
         GenreModelTab {
             model: view.model.map(GenreModelRow::from),
             relabel: view.relabel.map(GenreRelabelJob::from),
-            embed: view.embed.map(GenreEmbedJob::from),
             construction: view.construction.map(|view| GenreConstruction {
                 labelled: view.labelled,
                 measured: view.measured,
@@ -782,6 +778,8 @@ pub struct GenreMeasure {
     pub current: String,
     pub causes: Vec<GenreCause>,
     pub stopped: Option<String>,
+    /// It waits between two tracks while music plays.
+    pub paused: bool,
 }
 
 impl From<core_genres::MeasureState> for GenreMeasure {
@@ -798,6 +796,7 @@ impl From<core_genres::MeasureState> for GenreMeasure {
                 .map(|(reason, count)| GenreCause { reason, count })
                 .collect(),
             stopped: state.stopped,
+            paused: state.paused,
         }
     }
 }
@@ -998,55 +997,13 @@ impl Screens {
         ))
     }
 
-    /// The tree's rows as a windowed list (rule 4): `expanded` is the person's
-    /// open row paths (`A/B`), `query` the SPA's search. ZERO requests — the
-    /// flattening is local, and the 1 000-node acceptance scrolls this handle
-    /// through `rememberListWindow`.
-    ///
-    /// A tree row travels in the app's one row type: `id` is the genre's name (the
-    /// input of every write), `title` its label, `artists` its parent's label,
-    /// `album` its engine family, `source` `root`/`branch`/`leaf`,
-    /// `duration_s` how many children it has, and `position` its depth (the
-    /// indent). One row type for every list is what lets the design system's
-    /// window — with its fling policy, measured in MB1 — serve this screen too.
-    pub fn genre_tree_list(
-        self: Arc<Self>,
-        expanded: Vec<String>,
-        query: String,
-    ) -> Arc<ListHandle> {
-        let studio = core_genres::attach(self.core());
-        let rows = studio.tree_rows(expanded, &query);
-        let rows: Vec<nz_core::lists::Row> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(index, row)| nz_core::lists::Row {
-                artist_refs: Vec::new(),
-                key: row.key.clone(),
-                id: row.name.clone(),
-                title: row.name.clone(),
-                artists: row.parent.clone().unwrap_or_default(),
-                album: row.family.clone().unwrap_or_default(),
-                album_id: None,
-                duration_s: row.children,
-                cover: row.color.clone(),
-                explicit: false,
-                liked: false,
-                disliked: false,
-                unavailable: false,
-                downloaded: row.open,
-                source: if row.depth == 0 {
-                    "root".to_owned()
-                } else if row.children > 0 {
-                    "branch".to_owned()
-                } else {
-                    "leaf".to_owned()
-                },
-                position: row.depth,
-                played_at: 0,
-                added_at: index as u64,
-            })
-            .collect();
-        crate::lists::open_rows(self.core(), rows)
+    /// The tree's rows, windowed (rule 4): `expanded` is the person's open row
+    /// paths (`A/B`), `query` the SPA's search. ZERO requests — the flattening
+    /// is local, and the 1 000-node acceptance scrolls this handle.
+    pub fn genre_tree_list(&self, expanded: Vec<String>, query: String) -> Arc<GenreTreeRows> {
+        Arc::new(GenreTreeRows {
+            rows: self.studio().tree_rows(expanded, &query),
+        })
     }
 
     /// `POST /api/genre/tree/edge` — put `child` under `parent`. ONE write; the
@@ -1079,20 +1036,80 @@ impl Screens {
         ))
     }
 
-    /// `POST /api/genre/tree/move` — reparent a node, from a known old parent.
-    pub async fn genre_tree_move(
+    /// `PATCH /api/genre/tree/edge` — how strong the link is, 0.1 to 1.
+    pub async fn genre_tree_weight(
         &self,
         child: String,
         parent: String,
-        old_parent: Option<String>,
         weight: f64,
     ) -> Result<GenreTree, NzError> {
         Ok(GenreTree::from(
             self.studio()
-                .tree_move(&child, &parent, old_parent.as_deref(), weight)
+                .tree_weight(&child, &parent, weight)
                 .await
                 .map_err(NzError::from)?,
         ))
+    }
+
+    /// `POST /api/genre/tree/move` — out of `from`, under `parent`; no
+    /// `parent` makes the genre a root.
+    pub async fn genre_tree_move(
+        &self,
+        child: String,
+        parent: Option<String>,
+        from: Option<String>,
+    ) -> Result<GenreTree, NzError> {
+        Ok(GenreTree::from(
+            self.studio()
+                .tree_move(&child, parent.as_deref(), from.as_deref())
+                .await
+                .map_err(NzError::from)?,
+        ))
+    }
+
+    /// « Nouveau genre » of the tree: the genre, its link when a parent was
+    /// picked, then the tree (3 requests at most).
+    pub async fn genre_tree_create(
+        &self,
+        name: String,
+        parent: Option<String>,
+    ) -> Result<GenreTree, NzError> {
+        Ok(GenreTree::from(
+            self.studio()
+                .tree_create(&name, parent.as_deref())
+                .await
+                .map_err(NzError::from)?,
+        ))
+    }
+
+    /// « Renommer » of a tree row: the genre, then the tree.
+    pub async fn genre_tree_rename(
+        &self,
+        genre: String,
+        name: String,
+    ) -> Result<GenreTree, NzError> {
+        Ok(GenreTree::from(
+            self.studio()
+                .tree_rename(&genre, &name)
+                .await
+                .map_err(NzError::from)?,
+        ))
+    }
+
+    /// « Supprimer » of a tree row: the genre, then the tree.
+    pub async fn genre_tree_remove(&self, genre: String) -> Result<GenreTree, NzError> {
+        Ok(GenreTree::from(
+            self.studio()
+                .tree_remove(&genre)
+                .await
+                .map_err(NzError::from)?,
+        ))
+    }
+
+    /// The genres `child` may be put under (never itself nor its own
+    /// sub-genres), 40 at most. Local, zero requests.
+    pub fn genre_tree_parents(&self, child: Option<String>, query: String) -> Vec<String> {
+        self.studio().tree_parents(child.as_deref(), &query)
     }
 
     /// `POST /api/genre/tree/undo` — the last edit, undone.
@@ -1146,8 +1163,7 @@ impl Screens {
         GenreModelTab::from(self.studio().cached_model_tab())
     }
 
-    /// The *Modèle* tab's three reads (relabel, embed job, construction). THREE
-    /// requests; the active head comes from the status already read.
+    /// The *Modèle* tab's two reads (relabel, construction), sent together.
     pub async fn genre_model_tab(&self) -> Result<GenreModelTab, NzError> {
         Ok(GenreModelTab::from(
             self.studio().model_tab().await.map_err(NzError::from)?,
@@ -1385,6 +1401,11 @@ impl Screens {
         self.studio().set_yielding(yielding);
     }
 
+    /// Music plays: the measure pass waits between two tracks.
+    pub fn genre_set_listening(&self, listening: bool) {
+        self.studio().set_listening(listening);
+    }
+
     /// Stops both job threads and joins them (worker rule 5).
     ///
     /// `NzCore::shutdown` is MB2's file and does not call it yet; Android kills the
@@ -1397,9 +1418,58 @@ impl Screens {
     }
 }
 
-/// The row type the tree's list hands out is the app's own: this re-export keeps
-/// the FFI file self-describing for a reader looking for `TrackRow`.
-pub type GenreTreeRow = TrackRow;
+/// One line of the tree, as the screen draws it.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct GenreTreeRow {
+    /// `A/B` — the row's path: a genre under two parents is drawn twice.
+    pub key: String,
+    pub name: String,
+    /// `None` for a root.
+    pub parent: Option<String>,
+    /// The weight of its link to `parent`, in percent.
+    pub weight: u32,
+    pub depth: u32,
+    pub children: u32,
+    pub open: bool,
+}
+
+impl From<&core_genres::TreeRowView> for GenreTreeRow {
+    fn from(row: &core_genres::TreeRowView) -> Self {
+        GenreTreeRow {
+            key: row.key.clone(),
+            name: row.name.clone(),
+            parent: row.parent.clone(),
+            weight: (row.weight * 100.0).round() as u32,
+            depth: row.depth,
+            children: row.children,
+            open: row.open,
+        }
+    }
+}
+
+/// The tree as it is opened now; an edit or a branch hands out another one.
+#[derive(uniffi::Object)]
+pub struct GenreTreeRows {
+    rows: Vec<core_genres::TreeRowView>,
+}
+
+#[allow(clippy::len_without_is_empty)] // the screen's row count, as `ListHandle::len`
+#[uniffi::export]
+impl GenreTreeRows {
+    pub fn len(&self) -> u32 {
+        self.rows.len() as u32
+    }
+
+    /// The rows from `start`, `count` at most.
+    pub fn window(&self, start: u32, count: u32) -> Vec<GenreTreeRow> {
+        self.rows
+            .iter()
+            .skip(start as usize)
+            .take(count as usize)
+            .map(GenreTreeRow::from)
+            .collect()
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1467,5 +1537,30 @@ mod tests {
         screens.genre_unsubscribe_training(u64::MAX);
         screens.genre_unsubscribe_measure(tokens[0]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A tree row crosses with its parent and its link's weight, and the whole
+    /// tree can be asked for: « Tout ouvrir » walks every row, and the track
+    /// lists' ceiling of 128 left the genres after it closed.
+    #[test]
+    fn a_tree_row_keeps_its_link_and_no_row_is_out_of_reach() {
+        let row = |index: u32| core_genres::TreeRowView {
+            name: format!("Genre {index}"),
+            parent: (index > 0).then(|| "Genre 0".to_owned()),
+            weight: 0.4,
+            ..Default::default()
+        };
+        let tree = GenreTreeRows {
+            rows: (0..300).map(row).collect(),
+        };
+        let all = tree.window(0, tree.len());
+        assert_eq!(all.len(), 300);
+        assert_eq!(all[0].parent, None);
+        assert_eq!(
+            (all[299].parent.as_deref(), all[299].weight),
+            (Some("Genre 0"), 40)
+        );
+        assert_eq!(tree.window(298, 64).len(), 2);
+        assert!(tree.window(300, 64).is_empty());
     }
 }

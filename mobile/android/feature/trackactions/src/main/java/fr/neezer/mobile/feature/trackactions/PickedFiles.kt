@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 /** A document the person picked, copied where the core can read it. */
 data class PickedFile(val path: String, val name: String)
@@ -15,7 +16,7 @@ data class PickedFile(val path: String, val name: String)
  * is copied to an app-private file first, sent, then removed.
  */
 interface PickedFiles {
-    /** Copies [document] (the picker's answer) to an app-private file. */
+    /** Copies [document] (the picker's answer) to an app-private file; a failure leaves nothing behind. */
     fun copy(document: String): PickedFile
 
     fun delete(path: String)
@@ -27,24 +28,38 @@ object NoPickedFiles : PickedFiles {
     override fun delete(path: String) = Unit
 }
 
-/** The real one, over the `ContentResolver`; the copy lives in `cache/upload/`. */
+/**
+ * The real one, over the `ContentResolver`; the copy lives in its own folder of
+ * `cache/upload/`: two imports of files with one name never overwrite each other.
+ */
 class AndroidPickedFiles(context: Context) : PickedFiles {
     private val app = context.applicationContext
 
     override fun copy(document: String): PickedFile {
         val uri = Uri.parse(document)
         val name = safeName(displayName(uri))
-        val dir = File(app.cacheDir, "upload")
-        dir.mkdirs()
-        val target = File(dir, name)
         val input = app.contentResolver.openInputStream(uri)
             ?: throw IOException("le fichier choisi n'a pas pu être ouvert")
-        input.use { source -> target.outputStream().use { source.copyTo(it, 64 * 1024) } }
+        val dir = File(app.cacheDir, "upload/${UUID.randomUUID()}")
+        val target = File(dir, name)
+        try {
+            input.use { source ->
+                dir.mkdirs()
+                target.outputStream().use { source.copyTo(it, 64 * 1024) }
+            }
+        } catch (e: Throwable) {
+            // Nobody else knows this path: a disk filled by the copy stays full otherwise.
+            dir.deleteRecursively()
+            throw e
+        }
         return PickedFile(target.path, name)
     }
 
     override fun delete(path: String) {
-        File(path).delete()
+        val file = File(path)
+        file.delete()
+        // The import's own folder, empty now (a folder that is not is left alone).
+        file.parentFile?.delete()
     }
 
     private fun displayName(uri: Uri): String? = runCatching {

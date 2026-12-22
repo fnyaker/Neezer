@@ -384,6 +384,12 @@ impl Screens {
             .map_err(NzError::from)
     }
 
+    /// The shell's startup notice, once per version: `null` when this app is up
+    /// to date, or has said it already.
+    pub async fn update_notice(&self) -> Result<Option<String>, NzError> {
+        self.core().update_notice().await.map_err(NzError::from)
+    }
+
     /// Fetches the server's APK into `destination` (`cacheDir/update`), on the
     /// `Bulk` lane: a `202` is waited out, a body shorter than its own
     /// `Content-Length` or too small to be an application is refused with its

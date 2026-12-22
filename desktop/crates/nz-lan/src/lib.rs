@@ -71,6 +71,7 @@ pub mod serve;
 pub mod service;
 pub mod sets;
 pub mod settings;
+mod socket;
 pub mod store;
 pub mod transport;
 pub mod types;

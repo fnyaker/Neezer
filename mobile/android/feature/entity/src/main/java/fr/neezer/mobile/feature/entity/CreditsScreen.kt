@@ -109,7 +109,7 @@ fun CreditsScreen(
         val wide = maxWidth >= 600.dp
         val listState = rememberLazyListState()
         val window = state.tracks?.let { source -> remember(source, state.name) { windowFor(source) } }
-        window?.let { ReportWindow(listState, it, offset = 2) }
+        window?.let { ShowWindow(listState, it, offset = 2) }
 
         LazyColumn(
             state = listState,

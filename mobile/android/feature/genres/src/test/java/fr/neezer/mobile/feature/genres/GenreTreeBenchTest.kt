@@ -12,7 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
-import fr.neezer.mobile.designsystem.ListWindow
+import fr.neezer.mobile.designsystem.PageWindow
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
@@ -29,7 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import uniffi.nz_ffi.TrackRow
+import uniffi.nz_ffi.GenreTreeRow
 
 /**
  * L'arbre de 1 000 nœuds de l'acceptation, mesuré.
@@ -53,37 +53,19 @@ class GenreTreeBenchTest {
     val rule = createAndroidComposeRule<ComponentActivity>()
 
     /** Les lignes d'un arbre synthétique : `count` nœuds, trois niveaux. */
-    private fun treeRows(count: Int): List<TrackRow> = (0 until count).map { index ->
+    private fun treeRows(count: Int): List<GenreTreeRow> = (0 until count).map { index ->
         val depth = when {
             index % 10 == 0 -> 0
             index % 3 == 0 -> 1
             else -> 2
         }
-        TrackRow(
-            key = "n$index",
-            id = "Genre $index",
-            title = "Genre $index",
-            artists = if (depth == 0) "" else "Genre ${index - index % 10}",
-            album = "",
-            albumId = null,
-            durationS = if (depth < 2) 3u else 0u,
-            cover = null,
-            explicit = false,
-            liked = false,
-            disliked = false,
-            unavailable = false,
-            downloaded = false,
-            source = if (depth == 2) "leaf" else "branch",
-            position = depth.toUInt(),
-        )
-    }
-
-    /** Le faux handle comme source du fenêtrage : un test n'a pas de `.so`. */
-    private fun rowSource(rows: List<TrackRow>) = object : fr.neezer.mobile.designsystem.NzRowSource {
-        override fun len(): Int = rows.size
-
-        override fun window(start: Int, count: Int): List<TrackRow> =
-            if (start >= rows.size) emptyList() else rows.subList(start, (start + count).coerceAtMost(rows.size))
+        FakeGenresService.treeRow(
+            name = "Genre $index",
+            parent = if (depth == 0) null else "Genre ${index - index % 10}",
+            depth = depth.toUInt(),
+            children = if (depth < 2) 3u else 0u,
+            open = false,
+        ).copy(key = "n$index")
     }
 
     private fun percentile(times: List<Long>, fraction: Double): Long {
@@ -165,11 +147,11 @@ class GenreTreeBenchTest {
 
     @Test
     fun theWindowOnlyFetchesThePagesItPaints() {
-        // The policy is the design system's (`ListWindow`), measured by MB1; this
+        // The policy is the design system's (`PageWindow`), measured by MB1; this
         // holds the one number this lot adds — a 1 000-row tree is ONE handle and
         // a page is 64 rows.
         val rows = treeRows(1_000)
-        val window = ListWindow(rowSource(rows), pageSize = 64)
+        val window = PageWindow(FakeTreeRows(rows))
         window.onVisible(0, 13, scrolling = false)
         val firstPaint = window.requests
         // A fling: the viewport jumps 600 rows in one report.

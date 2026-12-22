@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 
 /**
@@ -42,12 +43,16 @@ object NzTabReselect {
 /**
  * [state] goes back to its first item when [tab] is tapped again: a glide at
  * full motion, a jump in eco and reduced motion (M14: no displacement).
+ *
+ * `collectLatest`, not `collect`: a finger on the list cancels the glide with a
+ * `CancellationException`, which would leave `collect` and end the listening for
+ * good. Each glide is its own child here, and a new re-tap replaces a running one.
  */
 @Composable
 fun NzScrollTopOnReselect(tab: String, state: LazyListState) {
     val moves = Sillon.motion.moves
     LaunchedEffect(tab, state, moves) {
-        NzTabReselect.reselections.filter { it == tab }.collect {
+        NzTabReselect.reselections.filter { it == tab }.collectLatest {
             if (moves) state.animateScrollToItem(0) else state.scrollToItem(0)
         }
     }
@@ -58,7 +63,7 @@ fun NzScrollTopOnReselect(tab: String, state: LazyListState) {
 fun NzScrollTopOnReselect(tab: String, state: ScrollState) {
     val moves = Sillon.motion.moves
     LaunchedEffect(tab, state, moves) {
-        NzTabReselect.reselections.filter { it == tab }.collect {
+        NzTabReselect.reselections.filter { it == tab }.collectLatest {
             if (moves) state.animateScrollTo(0) else state.scrollTo(0)
         }
     }

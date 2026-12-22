@@ -60,12 +60,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.designsystem.PageWindow
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
-import fr.neezer.mobile.designsystem.ListWindow
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
@@ -79,10 +79,9 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzTopBar
 import fr.neezer.mobile.designsystem.Sillon
-import fr.neezer.mobile.designsystem.rememberListWindow
 import kotlinx.coroutines.flow.collect
 import uniffi.nz_ffi.GenreCandidate
-import uniffi.nz_ffi.TrackRow
+import uniffi.nz_ffi.GenreTreeRow
 import uniffi.nz_ffi.GenreRankedTag
 import uniffi.nz_ffi.GenreTagRow
 
@@ -151,6 +150,8 @@ fun GenresPage(
     }
     ShareReplaceSheet(model, state, actions)
     ExtractorRemoveSheet(model, state)
+    TreeSheets(model, state)
+    ModelAskSheet(model, state)
 }
 
 // --- *Étiquetage* ---------------------------------------------------------------
@@ -549,7 +550,7 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State, actions: Ge
         NzCard(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
                 Text(GenresCopy.EMBED, style = Sillon.type.label, color = Sillon.colors.tx)
-                val embed = state.embed ?: state.model.data?.embed
+                val embed = state.embed
                 if (embed != null) {
                     val label = buildString {
                         append(if (embed.running) GenresCopy.EMBED_RUNNING else GenresCopy.EMBED_DONE)
@@ -573,13 +574,13 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State, actions: Ge
                     onClick = { model.startEmbed(false) },
                     kind = NzButtonKind.Primary,
                     glyph = NzGlyph.Activity,
-                    enabled = !state.busy && (state.embed ?: state.model.data?.embed)?.running != true,
+                    enabled = !state.busy && state.embed?.running != true,
                 )
                 NzButton(
                     text = GenresCopy.EMBED_FORCE,
                     onClick = { model.startEmbed(true) },
                     kind = NzButtonKind.Ghost,
-                    enabled = !state.busy && (state.embed ?: state.model.data?.embed)?.running != true,
+                    enabled = !state.busy && state.embed?.running != true,
                 )
             }
         }
@@ -740,7 +741,17 @@ private fun TreeTab(model: GenresModel, state: GenresModel.State) {
                     enabled = folding,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+            ) {
+                NzButton(
+                    text = GenresCopy.TREE_NEW,
+                    onClick = { model.openTreeSheet(GenresModel.TreeSheet.Create) },
+                    kind = NzButtonKind.Secondary,
+                    glyph = NzGlyph.Plus,
+                    enabled = tree.data != null && !state.busy,
+                )
                 NzButton(
                     text = GenresCopy.TREE_UNDO,
                     onClick = { model.treeUndo() },
@@ -776,8 +787,7 @@ private fun TreeTab(model: GenresModel, state: GenresModel.State) {
 }
 
 /**
- * Les lignes de l'arbre, fenêtrées par le design system (`rememberListWindow` sur
- * le `ListHandle` du noyau, une source locale quand un test en fournit une).
+ * Les lignes de l'arbre, fenêtrées par le design system ([PageWindow]).
  *
  * L'acceptation est mesurée ICI : un arbre de 1 000 nœuds se fait fenêtrer, donc
  * seules les lignes visibles existent.
@@ -793,8 +803,10 @@ internal fun TreeList(model: GenresModel, state: GenresModel.State) {
         )
         return
     }
-    val window = rememberTreeWindow(rows)
+    val window = remember(rows) { PageWindow(rows) }
     val listState = rememberLazyListState()
+    // Each branch opened or closed is a new tree, so a new, empty window.
+    fr.neezer.mobile.designsystem.NzPrimeWindow(window, listState, rows = VISIBLE_ROWS)
     LaunchedEffect(window, listState) {
         snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
             .collect { (first, scrolling) -> window.onVisible(first, first + VISIBLE_ROWS, scrolling) }
@@ -812,23 +824,6 @@ internal fun TreeList(model: GenresModel, state: GenresModel.State) {
 }
 
 private const val VISIBLE_ROWS = 14
-
-@Composable
-private fun rememberTreeWindow(rows: TreeRows): ListWindow {
-    val handle = rows.handle
-    return if (handle != null) {
-        rememberListWindow(handle)
-    } else {
-        val source = remember(rows) {
-            object : fr.neezer.mobile.designsystem.NzRowSource {
-                override fun len(): Int = rows.len()
-
-                override fun window(start: Int, count: Int): List<TrackRow> = rows.window(start, count)
-            }
-        }
-        remember(source) { ListWindow(source, 64) }
-    }
-}
 
 @Composable
 private fun TreeRowPlaceholder() {
@@ -852,97 +847,69 @@ internal fun chevronSpec(motion: NzMotion): FiniteAnimationSpec<Float> =
     motion.displace(NzDur.Base, NzEase.Standard)
 
 @Composable
-private fun TreeRow(row: TrackRow, model: GenresModel, enabled: Boolean) {
+private fun TreeRow(row: GenreTreeRow, model: GenresModel, enabled: Boolean) {
     val colors = Sillon.colors
-    val branch = row.source == "branch" || row.source == "root"
-    var menu by remember { mutableStateOf(false) }
-    Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .sizeIn(minHeight = 48.dp)
-                .background(fr.neezer.mobile.designsystem.nzPageGround())
-                .clickable(enabled = branch, role = Role.Button) { model.toggleRow(row.key) }
-                .padding(
-                    start = NzSpacing.pageX + (row.position.toInt() * 14).dp,
-                    end = NzSpacing.pageX,
-                    top = NzSpacing.xs,
-                    bottom = NzSpacing.xs,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-        ) {
-            if (branch) {
-                // One glyph that TURNS, never two that swap: `ChevronRight` at 0°
-                // closed, 90° open — the SPA's 200 ms standard (T6e). The angle is
-                // a `graphicsLayer`, so a screenshot holds it, not a bound.
-                val turn by animateFloatAsState(
-                    targetValue = if (row.downloaded) 90f else 0f,
-                    animationSpec = chevronSpec(Sillon.motion),
-                    label = "genre-chevron",
-                )
-                Icon(
-                    glyph = NzGlyph.ChevronRight,
-                    size = 14.dp,
-                    tint = colors.dim,
-                    contentDescription = null,
-                    modifier = Modifier.rotate(turn),
-                )
-            } else {
-                Box(Modifier.sizeIn(minWidth = 14.dp, minHeight = 14.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                Text(row.title, style = Sillon.type.body, color = colors.tx, maxLines = 1)
-                val detail = buildList {
-                    if (row.artists.isNotEmpty()) add("sous ${row.artists}")
-                    if (row.durationS > 0u) {
-                        add(GenresCopy.countLabel(row.durationS.toInt(), "sous-genre", "sous-genres"))
-                    }
-                }
-                if (detail.isNotEmpty()) {
-                    Text(
-                        text = detail.joinToString(" · "),
-                        style = Sillon.type.labelSmall,
-                        color = colors.dim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            fr.neezer.mobile.designsystem.NzIconButton(
-                glyph = NzGlyph.More,
-                contentDescription = "Actions sur " + row.title,
-                onClick = { menu = !menu },
-                enabled = enabled,
+    val branch = row.children > 0u
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .sizeIn(minHeight = 48.dp)
+            .background(fr.neezer.mobile.designsystem.nzPageGround())
+            .clickable(enabled = branch, role = Role.Button) { model.toggleRow(row.key) }
+            .padding(
+                start = NzSpacing.pageX + (row.depth.toInt() * 14).dp,
+                end = NzSpacing.pageX,
+                top = NzSpacing.xs,
+                bottom = NzSpacing.xs,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        if (branch) {
+            // One glyph that TURNS, never two that swap: `ChevronRight` at 0°
+            // closed, 90° open — the SPA's 200 ms standard (T6e). The angle is
+            // a `graphicsLayer`, so a screenshot holds it, not a bound.
+            val turn by animateFloatAsState(
+                targetValue = if (row.open) 90f else 0f,
+                animationSpec = chevronSpec(Sillon.motion),
+                label = "genre-chevron",
             )
+            Icon(
+                glyph = NzGlyph.ChevronRight,
+                size = 14.dp,
+                tint = colors.dim,
+                contentDescription = null,
+                modifier = Modifier.rotate(turn),
+            )
+        } else {
+            Box(Modifier.sizeIn(minWidth = 14.dp, minHeight = 14.dp))
         }
-        if (menu) {
-            Row(
-                modifier = Modifier.padding(start = NzSpacing.pageX, bottom = NzSpacing.xs),
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-            ) {
-                if (row.artists.isNotEmpty()) {
-                    NzButton(
-                        text = GenresCopy.TREE_CUT,
-                        onClick = {
-                            model.treeCut(row.id, row.artists)
-                            menu = false
-                        },
-                        kind = NzButtonKind.Ghost,
-                        enabled = enabled,
-                    )
+        Column(Modifier.weight(1f)) {
+            Text(row.name, style = Sillon.type.body, color = colors.tx, maxLines = 1)
+            val detail = buildList {
+                if (row.parent != null) add("sous ${row.parent}")
+                // A partial link says so; an outright one is the norm.
+                if (row.parent != null && row.weight < 100u) add("${row.weight} %")
+                if (row.children > 0u) {
+                    add(GenresCopy.countLabel(row.children.toInt(), "sous-genre", "sous-genres"))
                 }
-                NzButton(
-                    text = GenresCopy.TREE_CREATE,
-                    onClick = {
-                        model.createTag(row.id)
-                        menu = false
-                    },
-                    kind = NzButtonKind.Ghost,
-                    enabled = enabled,
+            }
+            if (detail.isNotEmpty()) {
+                Text(
+                    text = detail.joinToString(" · "),
+                    style = Sillon.type.labelSmall,
+                    color = colors.dim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+        fr.neezer.mobile.designsystem.NzIconButton(
+            glyph = NzGlyph.More,
+            contentDescription = "Actions sur " + row.name,
+            onClick = { model.openTreeSheet(GenresModel.TreeSheet.Actions(row)) },
+            enabled = enabled,
+        )
     }
 }
 
@@ -1012,7 +979,7 @@ private fun ModelStateCard(model: GenresModel, state: GenresModel.State) {
                 Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
                     NzButton(
                         text = GenresCopy.MODEL_DISABLE,
-                        onClick = { model.disableHead() },
+                        onClick = { model.askDisableHead() },
                         kind = NzButtonKind.Ghost,
                         enabled = !state.busy,
                     )
@@ -1104,6 +1071,13 @@ private fun TrainingCard(model: GenresModel, state: GenresModel.State) {
                     checked = state.selfTrain,
                     onChange = { model.setSelfTrain(it) },
                     label = GenresCopy.SELF_TRAIN,
+                )
+            }
+            state.model.data?.construction?.takeIf { it.labelled > 0u }?.let {
+                Text(
+                    text = GenresCopy.construction(it.measured.toInt(), it.labelled.toInt()),
+                    style = Sillon.type.labelSmall,
+                    color = Sillon.colors.dim,
                 )
             }
             val training = state.training
@@ -1251,16 +1225,6 @@ private fun MeasureCard(model: GenresModel, state: GenresModel.State) {
     NzCard(modifier = Modifier.fillMaxWidth().testTag("genre-measure")) {
         Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
             SectionTitle(GenresCopy.MEASURE)
-            val construction = state.model.data?.construction
-            if (construction != null) {
-                Text(
-                    text = "${GenresCopy.CONSTRUCTION} : " +
-                        "${construction.measured}/${construction.labelled} · " +
-                        "${construction.missing} " + GenresCopy.BULK_NO_VECTOR,
-                    style = Sillon.type.labelSmall,
-                    color = Sillon.colors.dim,
-                )
-            }
             val measure = state.measure
             if (measure != null) {
                 Text(
@@ -1269,6 +1233,9 @@ private fun MeasureCard(model: GenresModel, state: GenresModel.State) {
                     style = Sillon.type.labelSmall,
                     color = Sillon.colors.dim,
                 )
+                fr.neezer.mobile.designsystem.NzAppear(visible = measure.running && measure.paused) {
+                    Text(GenresCopy.MEASURE_PAUSED, style = Sillon.type.labelSmall, color = Sillon.colors.dim)
+                }
                 if (measure.causes.isNotEmpty()) {
                     Text(
                         text = measure.causes.joinToString(" · ") { "${it.reason} (${it.count})" },
@@ -1282,7 +1249,7 @@ private fun MeasureCard(model: GenresModel, state: GenresModel.State) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
                 NzButton(
-                    text = GenresCopy.MEASURE,
+                    text = GenresCopy.MEASURE_START,
                     onClick = { model.startMeasure() },
                     kind = NzButtonKind.Secondary,
                     glyph = NzGlyph.Activity,

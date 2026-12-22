@@ -85,15 +85,15 @@ object PodcastsCopy {
         else -> "La transcription n'est pas configurée sur ce serveur."
     }
 
-    /** What a refused start says (`transcribeError`). */
-    fun transcribeCause(code: String?): String = when (code) {
+    /** What a refused start says (`transcribeError`), `null` for a code it has no sentence for. */
+    fun transcribeCause(code: String?): String? = when (code) {
         "too_long" -> "L'épisode dépasse la durée maximale de transcription."
-        "not_archived" -> "Épisode non archivé."
+        "not_archived" -> "L'épisode doit d'abord être archivé sur le serveur."
         "no_duration" -> "La durée de l'épisode est inconnue ; impossible de la borner."
         "queue_full" -> "La file de transcription est pleine."
         "already_running" -> "Cet épisode est déjà en cours de transcription."
         "no_worker" -> "Aucun ordinateur n'est enrôlé pour transcrire, et le serveur n'a pas de moteur."
-        else -> "La transcription n'a pas pu démarrer."
+        else -> null
     }
 
     /** The batch sizes the transcription card offers (`batchOptions`). */

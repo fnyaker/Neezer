@@ -1512,18 +1512,9 @@ pub fn apply_setting(cache: Option<&Cache>, key: &str, value: &Value) -> Option<
         }
         "offline.quality" => {
             // D13 stores the WIRE spelling (`Settings::write`: `quality.wire()`,
-            // so `OPUS_320` or `FLAC`), and an `OPUS_256` this build cannot
-            // decode is refused rather than stored.
+            // so `OPUS_320` or `FLAC`); every one of the web's six is a
+            // download this player can keep.
             let quality = nz_api::Quality::parse(value.as_str())?;
-            if !matches!(
-                quality,
-                nz_api::Quality::Flac
-                    | nz_api::Quality::Opus320
-                    | nz_api::Quality::Opus128
-                    | nz_api::Quality::Opus64
-            ) {
-                return None;
-            }
             let wire = quality.wire().unwrap_or("FLAC");
             let _ = kv.set("offline.quality", &wire.to_owned());
             Some(Changed::Stored(format!("offline.quality={wire}")))
@@ -1590,13 +1581,17 @@ pub fn expiry_label(expires: Option<&str>) -> String {
     if left <= 0 {
         return "Expiré".to_owned();
     }
-    let minutes = left / 60;
-    if minutes < 60 {
-        format!("Expire dans {} min", minutes.max(1))
-    } else if minutes < 48 * 60 {
-        format!("Expire dans {} h", minutes / 60)
-    } else {
-        format!("Expire dans {} j", minutes / (60 * 24))
+    left_label(left)
+}
+
+/// The time left, ROUNDED as the web rounds it: a link lent for 24 h said 23 h
+/// one second later. Sixty minutes are an hour.
+fn left_label(seconds: i64) -> String {
+    let rounded = |unit: i64| (seconds + unit / 2) / unit;
+    match (rounded(60), rounded(3600)) {
+        (minutes, _) if minutes < 60 => format!("Expire dans {} min", minutes.max(1)),
+        (_, hours) if hours < 48 => format!("Expire dans {hours} h"),
+        _ => format!("Expire dans {} j", rounded(86_400)),
     }
 }
 
@@ -1984,6 +1979,14 @@ mod tests {
 
     #[test]
     fn a_link_expiry_reads_in_french() {
+        for (seconds, said) in [
+            (20, "1 min"),
+            (3_599, "1 h"),
+            (86_399, "24 h"),
+            (7 * 86_400 - 1, "7 j"),
+        ] {
+            assert_eq!(left_label(seconds), format!("Expire dans {said}"));
+        }
         assert_eq!(expiry_label(None), "Sans limite");
         // 2026-11-16T00:00:00Z is in the past for the clock this test runs on in
         // 2026; a far-future date is what the cases need.
@@ -2057,6 +2060,15 @@ mod tests {
             parse_quality(&json!("OPUS_256")),
             None,
             "aucun barreau dans nz-audio : refusé plutôt qu'enregistré"
+        );
+        // The same rate is a fine DOWNLOAD: it used to be refused here too.
+        for wire in ["OPUS_256", "OPUS_192"] {
+            assert!(apply_setting(Some(&cache), "offline.quality", &json!(wire)).is_some());
+            assert_eq!(mirrored_value(&cache, "offline.quality"), Some(json!(wire)));
+        }
+        assert_eq!(
+            apply_setting(Some(&cache), "offline.quality", &json!("MP3")),
+            None
         );
         // A session without a store can still change the player's own rung, and
         // nothing else — the same rule the old `AppState` version had.

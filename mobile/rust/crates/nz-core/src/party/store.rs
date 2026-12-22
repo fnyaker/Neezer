@@ -79,6 +79,8 @@ pub fn load(cache: &Cache) -> Prefs {
             .unwrap_or(1.0),
         trim_ms: kv
             .get::<f64>(TRIM_KEY)
+            // The SPA's one trim for the whole device, as a migration leaves it.
+            .or_else(|| kv.get::<f64>("audio.outputTrim"))
             .map(|ms| ms.clamp(-500.0, 1000.0).round())
             .unwrap_or(0.0),
     }

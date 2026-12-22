@@ -36,7 +36,7 @@ pub const EPISODE_PAGES_MAX: u32 = 200;
 pub const FAVORITES_TITLE: &str = "Favoris";
 
 /// One title a set wants, with what a row draws.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Wanted {
     pub id: String,
     /// The row's UUID when the server sent one that differs from the stream
@@ -44,11 +44,13 @@ pub struct Wanted {
     /// it as an alias (`offline::device_keys`) or no row would say
     /// « téléchargé ».
     pub row: Option<String>,
+    /// The loudness the row carried, kept with the download (`keep.rs`).
+    pub gain: Option<f64>,
     pub label: TrackLabel,
 }
 
 /// A resolved context: what it is called, and every title it holds.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolved {
     pub title: String,
     pub tracks: Vec<Wanted>,
@@ -65,6 +67,7 @@ impl Resolved {
         self.tracks.push(Wanted {
             id: id.clone(),
             row,
+            gain: track.gain,
             label: TrackLabel {
                 id,
                 title: track.title.clone(),
@@ -87,6 +90,7 @@ impl Resolved {
         self.tracks.push(Wanted {
             id: id.clone(),
             row: None,
+            gain: None,
             label: TrackLabel {
                 id,
                 title: episode.title.clone(),
@@ -257,6 +261,7 @@ pub async fn resolve(
             tracks: vec![Wanted {
                 id: id.to_owned(),
                 row: None,
+                gain: None,
                 label: TrackLabel {
                     id: id.to_owned(),
                     title: title_hint.to_owned(),

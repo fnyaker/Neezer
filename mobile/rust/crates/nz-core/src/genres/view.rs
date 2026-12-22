@@ -568,7 +568,7 @@ pub fn tree_rows(tree: &GenreTree, expanded: &BTreeSet<String>, query: &str) -> 
         .iter()
         .map(|node| (node.name.as_str(), node))
         .collect();
-    let folded = query.trim().to_lowercase();
+    let folded = super::rank::fold(query);
     let matches = if folded.is_empty() {
         None
     } else {
@@ -594,6 +594,36 @@ pub fn tree_rows(tree: &GenreTree, expanded: &BTreeSet<String>, query: &str) -> 
         );
     }
     out
+}
+
+/// The most genres « Ranger sous… » lists at once (`GenreTree.svelte`'s `slice(0, 40)`).
+const PARENTS_MAX: usize = 40;
+
+/// The genres `child` may be put under: not itself and nothing under it (that
+/// link would close a loop), narrowed by the search.
+pub fn tree_parents(tree: &GenreTree, child: Option<&str>, query: &str) -> Vec<String> {
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for edge in &tree.edges {
+        children
+            .entry(edge.parent.as_str())
+            .or_default()
+            .push(edge.child.as_str());
+    }
+    let mut under: BTreeSet<&str> = BTreeSet::new();
+    let mut stack: Vec<&str> = child.into_iter().collect();
+    while let Some(name) = stack.pop() {
+        if under.insert(name) {
+            stack.extend(children.get(name).into_iter().flatten());
+        }
+    }
+    let needle = super::rank::fold(query);
+    tree.nodes
+        .iter()
+        .map(|node| node.name.as_str())
+        .filter(|name| !under.contains(name) && super::rank::fold(name).contains(&needle))
+        .take(PARENTS_MAX)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The names a search keeps: every match, everything under it, and the chain
@@ -630,7 +660,7 @@ fn keep_set(
         }
     };
     for node in &tree.nodes {
-        if node.name.to_lowercase().contains(needle) {
+        if super::rank::fold(&node.name).contains(needle) {
             down(&node.name, &mut keep);
             up(&node.name, &mut keep);
         }
@@ -941,12 +971,11 @@ pub struct ConstructionView {
 }
 
 /// The *Modèle* tab's own reads, together: the active head (already in the
-/// status), the reclassification, the embed job and the construction coverage.
+/// status), the reclassification and the construction coverage.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModelTabView {
     pub model: Option<ModelView>,
     pub relabel: Option<RelabelView>,
-    pub embed: Option<EmbedJobView>,
     pub construction: Option<ConstructionView>,
 }
 
@@ -1160,6 +1189,31 @@ mod tests {
             parent: parent.to_owned(),
             weight,
         }
+    }
+
+    /// « Ranger sous… » never offers a link that would close a loop: not the
+    /// genre itself, nothing under it, however deep.
+    #[test]
+    fn a_genre_is_never_offered_a_parent_from_under_it() {
+        let tree = GenreTree {
+            nodes: ["Hardcore", "Gabber", "Hardtek", "Éthio-jazz"]
+                .map(|name| node(name, None))
+                .to_vec(),
+            edges: vec![
+                edge("Gabber", "Hardcore", 1.0),
+                edge("Hardtek", "Gabber", 1.0),
+            ],
+            roots: vec![],
+            version: "v1".into(),
+            default: true,
+            can_undo: false,
+        };
+        assert_eq!(tree_parents(&tree, Some("Hardcore"), ""), ["Éthio-jazz"]);
+        assert_eq!(
+            tree_parents(&tree, Some("Hardtek"), ""),
+            ["Hardcore", "Gabber", "Éthio-jazz"]
+        );
+        assert_eq!(tree_parents(&tree, None, "ethio"), ["Éthio-jazz"]);
     }
 
     /// A genre under TWO parents is drawn once per parent, each with its own

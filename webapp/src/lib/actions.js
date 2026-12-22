@@ -38,6 +38,42 @@ import { laneWrite } from "./writelane.js";
 // build a favourite's metadata, and anything that named the download qualities.
 export { DL_QUALITIES, entityMeta } from "./trackmenu.js";
 
+// « Télécharger la liste » (TrackBrowser, the favourites): the SERVER archives
+// every title of a list. It takes at most 2 000 ids a request (webui download():
+// the rest is refused) and fewer when its archive queue is full (`dropped`): a
+// longer list is sent in lots, one after the other, and the toast says what was
+// really queued. The native half: ListArchive.kt.
+const LOT = 2000;
+export async function archiveTracks(tracks) {
+  // Only Deezer titles: an upload, an episode or a YouTube fallback is already
+  // on the server's disk — sending them made it queue nothing and say "0 titres".
+  const ids = tracks.filter((t) => !t.local && !t.podcast && t.source !== "youtube").map(trackRef);
+  if (!ids.length) {
+    toasts.push("Rien à archiver (fichiers déjà locaux)");
+    return;
+  }
+  let queued = 0;
+  let dropped = 0;
+  try {
+    for (let i = 0; i < ids.length; i += LOT) {
+      const r = await api.download(ids.slice(i, i + LOT));
+      queued += r?.queued || 0;
+      dropped += r?.dropped || 0;
+      // A full queue will not take the next lot either.
+      if (r?.busy) {
+        dropped += Math.max(0, ids.length - i - LOT);
+        break;
+      }
+    }
+    const n = (k) => `${k} titre${k > 1 ? "s" : ""}`;
+    if (dropped) toasts.push(`Archivage : ${n(queued)} en file, ${n(dropped)} refusé${dropped > 1 ? "s" : ""} (file d'archivage pleine)`, "error");
+    else toasts.push(`Téléchargement de ${n(queued)} lancé`);
+  } catch (e) {
+    const done = queued ? ` (${queued} déjà en file)` : "";
+    toasts.push(`Téléchargement impossible${done} : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
+  }
+}
+
 // Run a manual Deezer sync end-to-end: kick off the background job, poll until
 // it finishes, then refresh the playlist/favorite caches the UI reads. Shared by
 // the sidebar (desktop) and the library page (mobile); guarded against overlap
@@ -1083,7 +1119,7 @@ export async function downloadTracks(tracks, quality = null, opts = {}) {
     if (!queue[at].primed) {
       const next = queue.slice(at).filter((item) => !item.primed).slice(0, GAIN_BATCH);
       next.forEach((item) => (item.primed = true));
-      await primeGains(next.map((item) => item.track)).catch(() => {});
+      await primeGains(next.map((item) => item.track), { background: true }).catch(() => {});
     }
     const [item] = queue.splice(at, 1);
     const r = await downloadOnce(item.track, q);

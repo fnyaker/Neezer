@@ -96,7 +96,8 @@ class ContentStaging(context: Context) : UploadStaging {
  *   its name and the CAUSE, never a bare count.
  * - **Synchroniser depuis Deezer** (`actions.js#runDeezerSync`, admin): one
  *   `POST /sync`, then `GET /sync/status` every 3 s until the server's job ends
- *   (a status that fails ends the follow-up, as the SPA's does).
+ *   (five statuses that fail IN A ROW end the follow-up, as the SPA's do: one
+ *   lost on a weak link says nothing about the sync).
  *
  * [changes] counts finished runs, so the screen re-reads what they touched.
  */
@@ -167,16 +168,19 @@ class LibraryImports(
             try {
                 withContext(io) { port.deezerSyncStart() }
                 toast("Synchronisation Deezer lancée…")
+                var failed = 0
                 while (true) {
                     delay(syncPollMs)
                     val status = withContext(io) { runCatching { port.deezerSyncRunning() } }
                     val cause = status.exceptionOrNull()
                     if (cause is kotlinx.coroutines.CancellationException) throw cause
                     if (cause != null) {
+                        if (++failed < SYNC_UNKNOWN_AFTER) continue
                         // Not knowing is not « done »: the sync goes on at the server.
-                        toast("Suivi de la synchronisation interrompu : ${NzErrors.text(cause)}")
+                        toast("Synchronisation : état inconnu — ${NzErrors.text(cause)}")
                         return@launch
                     }
+                    failed = 0
                     if (status.getOrDefault(false) == false) break
                 }
                 toast("Bibliothèque à jour")
@@ -189,6 +193,11 @@ class LibraryImports(
                 _state.update { it.copy(syncing = false) }
             }
         }
+    }
+
+    private companion object {
+        /** `actions.js#SYNC_UNKNOWN_AFTER`. */
+        const val SYNC_UNKNOWN_AFTER = 5
     }
 
     private fun failureLine(name: String?, e: Exception): String {

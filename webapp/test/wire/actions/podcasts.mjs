@@ -15,7 +15,11 @@
 // third episode is running) fires after that: it is its own action
 // (`show-transcript-watch`), waited for by name.
 
+import { silence } from "../../harness.mjs";
+
 const server = ["--podcasts"];
+// Short enough to be buffered whole: an open media request is never quiet.
+const SILENCE = silence(120);
 // Covers are the SCREEN's (Cover.svelte's retry, the native image loader).
 const ignore = ["/api/cover/", "/api/podcast/cover/"];
 
@@ -37,6 +41,33 @@ async function openShow(page, base, id) {
   await page.getByRole("heading", { level: 1, name: "Les Histoires de Neezer" }).waitFor();
   await markers;
 }
+
+/** An episode's transcript open in the player's « À propos » panel: playing it
+ *  is the web's only door (the bench has no audio: silence is served here). The
+ *  show page is left first: its own 15 s re-read is row 18's contract. */
+async function openTranscriptPanel(page, base, ids, row) {
+  await page.route("**/api/stream/**", (route) =>
+    route.fulfill({ status: 200, body: SILENCE, headers: { "Content-Type": "audio/wav" } }),
+  );
+  await openShow(page, base, ids.podcast.show);
+  await page.locator(".episodes li").nth(row).locator(".pl").click();
+  await page.goto(`${base}/app/#/podcasts`);
+  await page.locator("footer.player .now").click();
+  await page.locator(".d .tabs button", { hasText: "À propos" }).click();
+}
+
+// What PLAYING asks (the stream, what comes next, the position, the queue published, the
+// silence bounds): the panel's own requests are the contract.
+const playing = [
+  ...ignore,
+  "/api/stream/",
+  "/api/download", // the next titles, archived ahead
+  "/api/track/",
+  "/api/podcast/progress",
+  "/api/remote/",
+  "/api/transcribe/settings",
+  "/api/scrobble",
+];
 
 export const actions = [
   {
@@ -248,6 +279,42 @@ export const actions = [
     async run({ page, base, ids }) {
       await openShow(page, base, ids.podcast.show);
       await answered(page, "GET", `/api/podcast/${ids.podcast.show}`, 25000);
+    },
+  },
+  {
+    // [33] The panel open on a running episode: every 10 s ONE
+    // `GET …/transcript?offset=0&limit=1`.
+    name: "panel-poll",
+    web: "webapp/src/components/TranscriptPanel.svelte:435 poll (POLL_MS)",
+    server,
+    ignore: playing,
+    async setup({ page, base, ids }) {
+      await openTranscriptPanel(page, base, ids, 2);
+      await page.getByText(/Transcription en cours — 42/).first().waitFor();
+    },
+    async run({ page, ids }) {
+      await answered(page, "GET", `/api/podcast/episode/${ids.podcast.running}/transcript`);
+    },
+  },
+  {
+    // [37] « Changer la langue et relancer… » → Anglais → « Relancer »: ONE
+    // `POST …/transcribe {force, language}`. « auto » is sent as "auto".
+    name: "transcript-relaunch",
+    web: "webapp/src/components/TranscriptPanel.svelte:880 performRelaunch",
+    server,
+    ignore: playing,
+    async setup({ page, base, ids }) {
+      await openTranscriptPanel(page, base, ids, 0);
+      await page.locator(".side .chapter-row").first().waitFor();
+      await page.locator(".side .seg-tabs button", { hasText: "Transcription" }).click();
+      await page.locator(".side .seg").first().waitFor();
+    },
+    async run({ page, ids }) {
+      const sent = answered(page, "POST", `/api/podcast/episode/${ids.podcast.ready}/transcribe`);
+      await page.getByRole("button", { name: "Options de la transcription" }).click();
+      await page.getByRole("menuitem", { name: /relancer/ }).click();
+      await page.getByRole("group", { name: "Relancer la transcription" }).getByRole("button", { name: "Relancer", exact: true }).click();
+      await sent;
     },
   },
 ];

@@ -764,6 +764,96 @@ class ShowModelTest {
         assertEquals("the request went out (old: 0)", 1, service.count("autoArchive:true"))
         assertFalse("and its answer landed", model.state.value.archiveBusy)
     }
+
+    /**
+     * `Show.svelte:284`: the server's queue is full at the third of twenty; the
+     * seventeen never sent read what they read before. Old: « En attente » each.
+     */
+    @Test
+    fun `a full queue leaves no false waiting chip`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 20, next = null))
+        // The eighth had failed before: that is what it must say again.
+        service.cardsByIndex = (0 until 20).associateWith { i ->
+            episode("ep-$i", published = 2_000L - i, transcript = if (i == 7) transcriptInfo("error") else null)
+        }.toMutableMap()
+        service.queueRoom = 2
+        val waits = mutableListOf<Int>()
+        val model = ShowModel(
+            service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope,
+            showPollMs = 1_000_000L, waitRetry = { waits += it },
+        )
+        model.load("show-1")
+        runCurrent()
+        model.onVisible(0, 19, scrolling = false)
+        runCurrent()
+        model.setBatchCount(20)
+        model.startBatch()
+        runCurrent()
+
+        val status = (0 until 20).map { model.state.value.cards[it]?.transcript?.status }
+        assertEquals(listOf("queued", "queued"), status.take(2))
+        assertEquals("error", status[7])
+        assertEquals("never sent, never waiting", 0, status.drop(2).count { it == "queued" })
+        assertEquals("two taken, the third refused, none after", 3, service.count("startTranscript:"))
+        assertEquals("a full queue is not waited out", emptyList<Int>(), waits)
+        val said = model.state.value.message.orEmpty()
+        assertTrue(said, said.endsWith("La file de transcription est pleine."))
+        assertFalse(model.state.value.transcribeBusy)
+    }
+
+    /** `Show.svelte#startBatch`: `already_running` is an episode the server has taken. */
+    @Test
+    fun `an episode already running counts as queued and the batch goes on`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 3, next = null))
+        service.cardsByIndex = (0 until 3).associateWith { i ->
+            episode("ep-$i", published = 2_000L - i)
+        }.toMutableMap()
+        service.startFailures = mutableListOf(uniffi.nz_ffi.NzException.Conflict("already_running"))
+        val model = ShowModel(
+            service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope,
+            showPollMs = 1_000_000L, waitRetry = {},
+        )
+        model.load("show-1")
+        runCurrent()
+        model.onVisible(0, 2, scrolling = false)
+        runCurrent()
+        model.setBatchCount(3)
+        model.startBatch()
+        runCurrent()
+
+        assertEquals(3, service.count("startTranscript:"))
+        assertEquals(PodcastsCopy.transcribeQueued(3), model.state.value.message)
+    }
+
+    /** One episode refused says the web's sentence, and its chip goes back. */
+    @Test
+    fun `a start refused by a full queue says so at once`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 1, next = null))
+        service.cardsByIndex = mutableMapOf(0 to episode("ep-0", published = 2_000L))
+        service.queueRoom = 0
+        val waits = mutableListOf<Int>()
+        val model = ShowModel(
+            service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope,
+            showPollMs = 1_000_000L, waitRetry = { waits += it },
+        )
+        model.load("show-1")
+        runCurrent()
+        model.onVisible(0, 0, scrolling = false)
+        runCurrent()
+        model.startOne("ep-0")
+        runCurrent()
+
+        assertEquals("La file de transcription est pleine.", model.state.value.message)
+        assertEquals(null, model.state.value.cards[0]?.transcript?.status)
+        model.restartTranscript("ep-0", "fr")
+        runCurrent()
+        assertEquals("La file de transcription est pleine.", model.state.value.message)
+        assertEquals(2, service.count("startTranscript:"))
+        assertEquals(emptyList<Int>(), waits)
+    }
 }
 
 /**

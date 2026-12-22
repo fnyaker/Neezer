@@ -1,0 +1,41 @@
+{
+  "action": "settings/accounts-import-landed",
+  "web": "webapp/src/components/MyAccounts.svelte:98 announce → invalidatePlaylists, loadFavorites(true)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/me/accounts",
+    "/api/sources",
+    "/api/access",
+    "/api/settings",
+    "/api/deezer/status",
+    "/api/cover/"
+  ],
+  "loose": [
+    "If-None-Match"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/me/favorite-ids",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

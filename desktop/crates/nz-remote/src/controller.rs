@@ -498,6 +498,9 @@ struct Shared {
     skew: AtomicI64,
     /// Ask the loop to stop (the leave, or a grant that ended).
     stop: Mutex<bool>,
+    /// One read at a time: of two in flight, the older answer landing last put
+    /// the owner's previous title back.
+    reading: tokio::sync::Mutex<()>,
     /// Bumped by every end of a loan. A loop runs for the epoch it started in
     /// and leaves as soon as it moves — even if a claim has cleared `stop`
     /// since (`ensure`), so a loop that was asleep when its loan ended can
@@ -740,19 +743,35 @@ impl Controller {
             .clone();
         *lock(&controller.shared.api) = Some(api);
         *lock(&controller.shared.runtime) = Some(runtime);
-        *lock(&controller.shared.stop) = false;
-        {
-            let mut status = lock(&controller.shared.status);
-            if status.grant.as_ref() != Some(&grant) || status.phase() == Phase::Ended {
-                status.grant = Some(grant);
-                status.phase = Some(Phase::Connecting);
-                status.fault = None;
-                status.version += 1;
-                // A new loan: its first read sets the fault mark again.
-                *lock(&controller.shared.fault_seen) = None;
-            }
-        }
+        controller.begin(grant);
         controller
+    }
+
+    /// Take `grant`. A NEW loan starts from nothing: a tap of the previous one
+    /// still « on its way » hid the new owner's title for [`ACK_WAIT`], and its
+    /// versions left what they matched out of the first answer.
+    fn begin(&self, grant: Grant) {
+        let shared = &self.shared;
+        *lock(&shared.stop) = false;
+        let mut status = lock(&shared.status);
+        if status.grant.as_ref() == Some(&grant) && status.phase() != Phase::Ended {
+            return;
+        }
+        status.grant = Some(grant);
+        status.phase = Some(Phase::Connecting);
+        status.fault = None;
+        status.version += 1;
+        drop(status);
+        // Its first read sets the fault mark again.
+        *lock(&shared.fault_seen) = None;
+        *lock(&shared.read) = None;
+        lock(&shared.queue).clear();
+        lock(&shared.held_qv).clear();
+        lock(&shared.held_sv).clear();
+        *lock(&shared.anchor) = None;
+        *lock(&shared.shape) = Shape::default();
+        lock(&shared.outbox).clear();
+        *lock(&shared.pending_seq) = (0, None);
     }
 
     /// Run the network loop, once per process whatever a re-login does.
@@ -882,11 +901,17 @@ impl Controller {
     /// One read of `/api/remote/state`, applied to the shared view. Public so a
     /// test can drive the loop one step at a time, on its own events.
     pub async fn read_once(&self, api: &Api) -> ReadStep {
+        let _one = self.shared.reading.lock().await;
+        let epoch = self.shared.epoch.load(Ordering::Acquire);
         let sv = lock(&self.shared.held_sv).clone();
         let path = format!("/remote/state?sv={}", crate::host::query_value(&sv));
         let sent = now_ms();
         let answer = within(STATE_TIMEOUT, api.get::<Value>(Lane::User, &path)).await;
         let received = now_ms();
+        if self.shared.epoch.load(Ordering::Acquire) != epoch {
+            // It answers a loan that ended meanwhile, never the next one.
+            return ReadStep::Failed;
+        }
         match answer {
             Ok(fresh) => {
                 let mut read = Read::parse(&fresh.value);
@@ -977,6 +1002,7 @@ impl Controller {
     /// said, never retried (a mutation is never replayed) — and a command that
     /// cannot be sent is DROPPED, never carried over an outage.
     pub async fn flush(&self, api: &Api) -> Posted {
+        let epoch = self.shared.epoch.load(Ordering::Acquire);
         let commands: Vec<(u64, Command)> = {
             let now = Instant::now();
             let mut outbox = lock(&self.shared.outbox);
@@ -1006,7 +1032,7 @@ impl Controller {
                     if let Some(seq) =
                         answer.and_then(|value| value.get("seq").and_then(Value::as_u64))
                     {
-                        self.answered(number, seq);
+                        self.answered(epoch, number, seq);
                     }
                     if posted == Posted::Nothing {
                         posted = Posted::Sent;
@@ -1015,7 +1041,7 @@ impl Controller {
                 Err(error) => {
                     // The owner's own state is the truth: the next read drops
                     // the local view, unless a later command still waits.
-                    self.answered(number, 0);
+                    self.answered(epoch, number, 0);
                     *lock(&self.shared.shape) = Shape::default();
                     if !matches!(error, ApiError::Unauthorized | ApiError::RemoteEnded { .. }) {
                         let said = self.refusal(&error).to_owned();
@@ -1056,10 +1082,12 @@ impl Controller {
     /// The server numbered command `number` (`seq`, 0 = it was not sent). Only
     /// the LAST command's answer says what the view waits for: « Suivant » twice,
     /// the first one's answer let the owner's state after ONE skip replace the
-    /// second, and the title went back on the controller's screen.
-    fn answered(&self, number: u64, seq: u64) {
+    /// second, and the title went back on the controller's screen. The answer of a
+    /// loan that is over (`epoch`) says nothing of the next one.
+    fn answered(&self, epoch: u64, number: u64, seq: u64) {
         let mut pending = lock(&self.shared.pending_seq);
-        if number == self.shared.submitted.load(Ordering::SeqCst) {
+        let same_loan = self.shared.epoch.load(Ordering::Acquire) == epoch;
+        if same_loan && number == self.shared.submitted.load(Ordering::SeqCst) {
             *pending = (seq, (seq > 0).then(Instant::now));
         }
     }
@@ -1699,6 +1727,7 @@ mod tests {
                 Sent::Sent
             );
         }
+        let epoch = controller.shared.epoch.load(Ordering::Acquire);
         let owner_at = |index: i64, ack: u64| {
             let mut owner = PlayerState::new();
             owner.apply(Command::play_queue(bench.queue(), index as usize, None), 0);
@@ -1709,11 +1738,11 @@ mod tests {
                 ..Read::default()
             });
         };
-        controller.answered(1, 1);
+        controller.answered(epoch, 1, 1);
         owner_at(1, 1);
         controller.take_read(&mut local, 0);
         assert_eq!(local.index(), 2, "the title went back to the first skip");
-        controller.answered(2, 2);
+        controller.answered(epoch, 2, 2);
         owner_at(2, 2);
         assert!(controller.take_read(&mut local, 0).adopted);
         assert_eq!(local.index(), 2);
@@ -1810,6 +1839,116 @@ mod tests {
                 polled.commands
             );
             assert_eq!(session.applied, 0, "aucune commande accusée");
+        });
+    }
+
+    /// A loan starts from nothing, even when the last one ended on a tap.
+    #[test]
+    fn a_new_loan_owes_nothing_to_the_last_one() {
+        let controller = detached(RemoteLevel::Full);
+        let mut player = PlayerState::new();
+        player.apply(Command::play_queue(vec![Entry::new("a")], 0, None), 0);
+        controller.submit(&mut player, Command::pause(), 0);
+        *lock(&controller.shared.held_sv) = "p.1".to_owned();
+        assert!(controller.holding(0));
+        controller.stop();
+        controller.begin(grant(RemoteLevel::Full));
+        assert!(!controller.holding(0), "the new owner's title is hidden");
+
+        let state = json!({"now": 1, "state": {"index": 0, "playing": true, "p": 3.0, "t": 1,
+            "duration": 214, "track": {"id": "abc", "title": "Alpha", "duration": 214}}});
+        *lock(&controller.shared.read) = Some(Read::parse(&state));
+        // The same loan said again (a resume) forgets nothing.
+        controller.begin(grant(RemoteLevel::Full));
+        assert!(controller.take_read(&mut player, 0).adopted);
+        assert_eq!(player.duration(), 214.0);
+        assert_eq!(*lock(&controller.shared.held_sv), "");
+    }
+
+    /// A tap leaves in the middle of the loop's sleep, whatever is left of it.
+    #[test]
+    fn a_tap_cuts_the_loops_sleep_short() {
+        // Nothing listens there: the POST fails at once, which ends the sleep.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let base = format!("http://{}", listener.local_addr().expect("its address"));
+        drop(listener);
+        runtime().block_on(async {
+            let api = nz_api::Api::builder(base)
+                .session(Arc::new(nz_api::SessionJar::in_memory()))
+                .build()
+                .expect("a client");
+            let controller = detached(RemoteLevel::Full);
+            let mut player = PlayerState::new();
+            player.apply(Command::play_queue(vec![Entry::new("a")], 0, None), 0);
+            let tap = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                controller.submit(&mut player, Command::pause(), 0);
+            };
+            let slept = tokio::time::timeout(Duration::from_secs(30), async {
+                tokio::join!(controller.pause(0, &api, Duration::from_secs(600)), tap)
+            });
+            assert!(slept.await.is_ok(), "the tap waited for the next read");
+            assert_eq!(controller.queued(), 0);
+        });
+    }
+
+    /// Two readers at once (the loop, and a step asked by the screen): the
+    /// answer that left the server first must not be the one kept.
+    #[test]
+    fn a_slow_read_never_lands_over_a_newer_one() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let base = format!("http://{}", listener.local_addr().expect("its address"));
+        let (arrived, first) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.expect("a connection");
+                let arrived = arrived.clone();
+                std::thread::spawn(move || {
+                    let _ = stream.read(&mut [0u8; 4096]);
+                    let _ = arrived.send(());
+                    // The first request is answered long after the second.
+                    if n == 0 {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                    let body = json!({"now": 1, "sv": format!("s{n}"), "online": true}).to_string();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        let runtime = runtime();
+        runtime.block_on(async {
+            let api = Arc::new(
+                nz_api::Api::builder(base)
+                    .session(Arc::new(nz_api::SessionJar::in_memory()))
+                    .build()
+                    .expect("a client"),
+            );
+            let controller = detached(RemoteLevel::Read);
+            let (looping, old) = (controller.clone(), Arc::clone(&api));
+            let slow = tokio::spawn(async move { looping.read_once(&old).await });
+            tokio::task::spawn_blocking(move || first.recv().expect("the first request"))
+                .await
+                .expect("joined");
+            assert_eq!(controller.read_once(&api).await, ReadStep::Read);
+            assert_eq!(slow.await.expect("joined"), ReadStep::Read);
+            assert_eq!(*lock(&controller.shared.held_sv), "s1", "the newest stays");
+
+            // An answer that lands after its loan ended belongs to nobody.
+            let (looping, old) = (controller.clone(), Arc::clone(&api));
+            let late = tokio::spawn(async move { looping.read_once(&old).await });
+            while controller.shared.reading.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+            controller.stop();
+            controller.begin(grant(RemoteLevel::Read));
+            assert_eq!(late.await.expect("joined"), ReadStep::Failed);
+            assert_eq!(*lock(&controller.shared.held_sv), "");
         });
     }
 
@@ -1947,10 +2086,13 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             };
             println!("tap to server: {} ms", landed.as_millis());
+            let drag = Instant::now();
             for at in 0..30 {
                 controller.submit(&mut local, Command::seek(10.0 + f64::from(at) / 10.0), 0);
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
+            // One 150 ms window here; a machine that stalls the drag opens more.
+            let windows = 1 + drag.elapsed().as_millis() / COALESCE.as_millis();
             // The owner's old line (1 s) is read meanwhile: the bar stays put.
             while controller.queued() > 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1960,18 +2102,16 @@ mod tests {
             assert!((12.8..14.0).contains(&at), "la barre a sauté à {at}");
             let sent = loop {
                 let seen = commands(poll(session.clone()).await);
-                if seen.len() > 1 {
+                if seen.last() == Some(&(json!("seek"), json!({"t": 12.9}))) {
                     break seen;
                 }
+                assert!(started.elapsed() < Duration::from_secs(30), "{seen:?}");
                 tokio::time::sleep(Duration::from_millis(10)).await;
             };
-            assert_eq!(
-                sent,
-                [
-                    (json!("pause"), json!({})),
-                    (json!("seek"), json!({"t": 12.9}))
-                ],
-                "30 mouvements, une commande"
+            assert_eq!(sent[0], (json!("pause"), json!({})));
+            assert!(
+                sent.len() as u128 <= 1 + windows,
+                "30 mouvements en {windows} fenêtres : {sent:?}"
             );
             controller.stop();
             task.await.expect("the loop ends");

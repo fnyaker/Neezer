@@ -61,6 +61,9 @@ interface SettingsService {
     suspend fun setDefaultAccount(id: String?): AccountsData
     suspend fun importAccount(id: String, kinds: List<String>): AccountsData
 
+    /** An import ended with something new: the hearts, the playlists and Biblio's shelves follow. */
+    suspend fun importLanded()
+
     /** « Choisir ce qui est importé »: one kind of an account's listing. */
     suspend fun accountItems(id: String, kind: String, fresh: Boolean): uniffi.nz_ffi.AccountItemsData
 
@@ -131,6 +134,17 @@ class NzSettingsService(private val api: SettingsApi) : SettingsService {
 
     override suspend fun importAccount(id: String, kinds: List<String>): AccountsData =
         api.importAccount(id, kinds)
+
+    override suspend fun importLanded() {
+        api.importLanded()
+        fr.neezer.mobile.bridge.NzLikes.reread()
+        fr.neezer.mobile.bridge.NzLibrary.changed(
+            fr.neezer.mobile.bridge.NzShelf.Favorites,
+            fr.neezer.mobile.bridge.NzShelf.Playlists,
+            fr.neezer.mobile.bridge.NzShelf.Albums,
+            fr.neezer.mobile.bridge.NzShelf.Artists,
+        )
+    }
 
     override suspend fun accountItems(id: String, kind: String, fresh: Boolean): uniffi.nz_ffi.AccountItemsData =
         api.accountItems(id, kind, fresh)

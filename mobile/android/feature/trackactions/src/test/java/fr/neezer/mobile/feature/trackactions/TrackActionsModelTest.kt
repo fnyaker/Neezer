@@ -434,7 +434,7 @@ class TrackActionsModelTest {
     }
 
     /** « Écouter »'s player: what it was asked to play, and at which level. */
-    private class FakeAudition : ClipPreview {
+    private open class FakeAudition : ClipPreview {
         val log = mutableListOf<String>()
         var starts = true
         var playing = false
@@ -1661,5 +1661,76 @@ class TrackActionsModelTest {
         assertEquals(listOf("Import impossible : réseau coupé"), cut.toasts.texts())
         assertEquals(2, picked.deleted.size)
         assertEquals(0, cut.closed)
+    }
+
+    /// Closing on a dead link: the stream stops BEFORE its player is let go. Old: after.
+    @Test
+    fun stopping_a_candidate_stops_its_stream_before_its_player() {
+        lateinit var harness: Harness
+        val order = mutableListOf<Int>()
+        val audition = object : FakeAudition() {
+            override fun release() {
+                order += harness.service.sources.last().closed
+                super.release()
+            }
+        }
+        harness = Harness(audition = audition)
+        harness.model.openReplace()
+        harness.model.toggleAudition(TrackActionsFixtures.candidate())
+        harness.model.close()
+        assertEquals(listOf(1), order)
+    }
+
+    /// A stop while the decoder still opens: the player it ends up starting is
+    /// released, not only paused. Old: "pause" last, one leaked `MediaPlayer`.
+    @Test
+    fun a_player_that_starts_after_the_stop_is_released() {
+        lateinit var harness: Harness
+        val audition = object : FakeAudition() {
+            override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean {
+                harness.model.stopAudition()
+                return super.play(source, fromSeconds, volume)
+            }
+        }
+        harness = Harness(audition = audition)
+        harness.model.openReplace()
+        harness.model.toggleAudition(TrackActionsFixtures.candidate())
+        assertEquals(listOf("play from 0.0 at 1.00", "pause", "release"), audition.log.takeLast(3))
+    }
+
+    /// A second candidate tapped while the first still opens: the first's late
+    /// player is let go before the second starts, never on top of it.
+    @Test
+    fun a_second_candidate_waits_for_the_first_to_let_go() {
+        lateinit var harness: Harness
+        val second = TrackActionsFixtures.candidate(key = "deezer:9", id = "9", title = "Autre", source = "deezer", local = false)
+        val opened = java.util.concurrent.CountDownLatch(1)
+        val secondPlays = java.util.concurrent.CountDownLatch(1)
+        val plays = java.util.concurrent.atomic.AtomicInteger()
+        val lateRelease = java.util.concurrent.CountDownLatch(2)
+        val audition = object : FakeAudition() {
+            override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean {
+                val first = plays.getAndIncrement() == 0
+                if (first) opened.await() else secondPlays.countDown()
+                return super.play(source, fromSeconds, volume)
+            }
+            override fun release() {
+                super.release()
+                lateRelease.countDown()
+            }
+        }
+        val within = java.util.concurrent.TimeUnit.SECONDS
+        harness = Harness(audition = audition, io = Dispatchers.IO)
+        harness.model.openReplace()
+        // The candidates' own reads run on `io` too: the sheet is there once drawn.
+        harness.model.toggleAudition(TrackActionsFixtures.candidate())
+        while (plays.get() == 0) Thread.sleep(5)
+        harness.model.toggleAudition(second)
+        // Old: the second plays here, over a first that still opens.
+        assertFalse("starts over the first", secondPlays.await(300, java.util.concurrent.TimeUnit.MILLISECONDS))
+        opened.countDown()
+        assertTrue("the first is let go", lateRelease.await(10, within))
+        assertTrue("then the second plays", secondPlays.await(10, within))
+        assertEquals(second.key, harness.model.state.value.replace!!.previewing)
     }
 }

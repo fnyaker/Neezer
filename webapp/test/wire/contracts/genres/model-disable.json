@@ -1,0 +1,43 @@
+{
+  "action": "genres/model-disable",
+  "web": "webapp/src/routes/Genres.svelte:957 disableModel",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "unordered": true,
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/genre/model",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/relabel",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/genre/status",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

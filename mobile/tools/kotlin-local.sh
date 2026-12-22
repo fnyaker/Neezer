@@ -20,12 +20,22 @@ export ANDROID_HOME="$ANDROID_SDK_ROOT"
 target="${CARGO_TARGET_DIR:-$root/mobile/rust/target}"
 out="$root/mobile/android/bridge/build/generated/uniffi"
 
+# Two checkouts may share one CARGO_TARGET_DIR, where their crates have the SAME
+# hashes: cargo then takes the other one's library for a fresh build of this one
+# (Kotlin compiled against functions this tree does not have). So this tree's
+# sources are made newer than any build, and the bindings are read from a copy
+# taken as soon as the build ends, before another checkout writes over it.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
 (
     cd "$root/mobile/rust"
+    find "$root/mobile/rust/crates" "$root/desktop/crates" "$root/webapp" \
+        \( -name node_modules -o -name target \) -prune -o -name '*.rs' -exec touch {} +
     cargo build --locked -p nz-ffi
+    cp "$target/debug/libnz_ffi.so" "$work/"
     mkdir -p "$out"
     cargo run --quiet --locked -p nz-bindgen -- generate \
-        --library "$target/debug/libnz_ffi.so" \
+        --library "$work/libnz_ffi.so" \
         --language kotlin --no-format --config uniffi.toml --out-dir "$out"
 )
 
@@ -38,8 +48,8 @@ name="rustls-platform-verifier"
 archive="https://github.com/rustls/$name/raw/maven-archive/android-release-support/maven"
 if ! curl -fsSLo /dev/null "$archive/org/rustls/$name/$version/$name-$version.pom"; then
     echo "kotlin-local.sh: $name $version is out of reach, an empty AAR stands in" >&2
-    stub="$(mktemp -d)"
-    trap 'rm -rf "$stub"' EXIT
+    stub="$work/stub"
+    mkdir "$stub"
     python3 - "$stub" "$name" "$version" <<'PY'
 import io, pathlib, sys, zipfile
 

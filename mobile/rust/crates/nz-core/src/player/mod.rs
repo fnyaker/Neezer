@@ -1258,7 +1258,8 @@ impl Player {
         };
         let (engine, sink) = Engine::new_external(config, source);
         let store = Store::new(core.cache());
-        let mut audio = store.load_audio();
+        let mut audio =
+            crate::audiofx::AudioFx::stored_chain(&core.cache().kv(), store.load_audio());
         // The crossfade block the card SHOWS is `kv`'s (the SPA's keys, which a
         // migration from the web app fills): the engine plays with the same.
         let (crossfade_s, skip_fade_s) =
@@ -1283,7 +1284,9 @@ impl Player {
         }
         let (mut state, restore_effects) = match store.load_queue() {
             Some(snapshot) => PlayerState::restore(snapshot),
-            None => (PlayerState::new(), Vec::new()),
+            // No queue: the shuffle, the repeat and the volume are still this
+            // person's (the SPA keeps them apart from the queue).
+            None => PlayerState::restore(store.empty_session()),
         };
         state.set_shuffle_seed(
             std::time::SystemTime::now()
@@ -3195,6 +3198,13 @@ impl Player {
             return;
         }
 
+        // A download carries its loudness: applied with no link, asked of nobody
+        // with one (`gaincache.js#gainFor`).
+        self.recall_gains(work);
+        if let Some(loudness) = work.loudness.get(&reference).copied() {
+            work.meta.entry(reference.clone()).or_default().loudness = loudness;
+        }
+
         let Ok(api) = self.core.api() else {
             return;
         };
@@ -3384,11 +3394,26 @@ impl Player {
         });
     }
 
+    /// The window's loudness the downloads keep (`offline/keep.rs`).
+    fn recall_gains(&self, work: &mut Work) {
+        let machine = self.lock();
+        let index = machine.state.index().max(0) as usize;
+        for row in machine.state.queue().iter().skip(index).take(PRIME_WINDOW) {
+            if let Some(id) = row.reference()
+                && !work.loudness.contains_key(id)
+                && let Some(gain) = self.core.kept_gain(id)
+            {
+                work.loudness.insert(id.to_owned(), Some(gain));
+            }
+        }
+    }
+
     /// The window's loudness when the row being heard changed and some of it is
     /// not known (`Player.svelte#maybePrimeGains`, reactive on the index): a
     /// row that began from its preloaded voice primed nothing at its load, and
     /// a failed ask is asked again here.
     fn regain_window(&self, work: &mut Work) {
+        self.recall_gains(work);
         let (normalization, ids) = {
             let machine = self.lock();
             let index = machine.state.index().max(0) as usize;

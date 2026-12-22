@@ -862,6 +862,12 @@ impl SettingsApi {
         Ok(AccountsData::from(core_settings::accounts_view(&accounts)))
     }
 
+    /// An import ended with something new: the hearts and the playlists are
+    /// read again (`MyAccounts.svelte#announce`).
+    pub async fn import_landed(&self) {
+        self.core.import_landed().await;
+    }
+
     /// `GET /api/me/accounts/<id>/library/<kind>` — what that account lists
     /// (`fresh`: « Réessayer » asks for a new listing).
     pub async fn account_items(

@@ -227,12 +227,16 @@ class SearchModel(
                     recent = known.recent,
                     showsAvailable = known.admin,
                     youtubeAvailable = known.youtube,
-                    podcastMode = known.admin || known.cachedPages > 0,
+                    podcastMode = known.admin || known.cachedPages > 0 || transcriptsReady > 0,
                 )
             }
-            // A member: ONE status read per screen, the SPA's (`onMount`), off the
+            // A member: ONE status read, the SPA's (`$transcribeStatus.state ===
+            // "idle"`: a later term handed over asks nothing more), off the
             // terms' lane so a slow link never holds the recent chips.
-            if (!known.admin) scope.launch { readTranscriptsReady(known.cachedPages) }
+            if (!known.admin && !statusAsked) {
+                statusAsked = true
+                scope.launch { readTranscriptsReady(known.cachedPages) }
+            }
         }
         val initial = term?.trim().orEmpty()
         if (initial.length >= service.minTerm) {
@@ -240,6 +244,12 @@ class SearchModel(
             submit()
         }
     }
+
+    /** The transcripts' status was asked for: answered or failed, once is enough. */
+    private var statusAsked = false
+
+    /** What that one read answered: a later [start] still offers « Podcasts ». */
+    private var transcriptsReady = 0
 
     /** What the session knows before any search (read once, on `io`). */
     private data class Known(val recent: List<String>, val admin: Boolean, val youtube: Boolean, val cachedPages: Int)
@@ -257,6 +267,7 @@ class SearchModel(
         } catch (e: Exception) {
             0
         }
+        transcriptsReady = ready
         val offered = ready > 0 || cachedPages > 0
         _state.update { it.copy(podcastMode = it.podcastMode || offered) }
         if (!_state.value.podcastMode && _state.value.scope == SearchScope.PODCASTS) {

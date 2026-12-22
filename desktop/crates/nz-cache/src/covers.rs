@@ -9,12 +9,15 @@
 //!
 //! - **A download's art is PINNED.** An album prepared for a plane keeps its
 //!   pochette even when the 300 MB cap is reached; `lib/offline.js` keeps its
-//!   own copy of every downloaded cover for exactly that reason.
+//!   own copy of every downloaded cover for exactly that reason. It also lives
+//!   beside the downloads, not in the cache directory: a system that is short of
+//!   space empties that one (Android does), and a phone full of downloads is
+//!   exactly the one that is short of space.
 //! - **A row whose file is gone heals.** The row is dropped on read, so the art
 //!   is fetched again instead of being permanently artless.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use rusqlite::params;
 use tracing::debug;
@@ -27,6 +30,11 @@ pub const DEFAULT_CAP_BYTES: i64 = 300 * 1024 * 1024;
 /// The quality of a downscaled sleeve (`Covers::variant`): 82 keeps a 128 px
 /// cover under ~6 KB while staying visually clean on the 240 Hz panel.
 const VARIANT_QUALITY: u8 = 82;
+
+/// Where a pinned file lives, under the downloads' own directory. It is also
+/// the prefix of its name in the `file` column, so a row says where it is and a
+/// store written before this existed reads unchanged.
+const KEPT: &str = "covers/";
 
 /// The cover-art store.
 pub struct Covers<'a> {
@@ -131,7 +139,7 @@ impl<'a> Covers<'a> {
         let Some(file) = file else {
             return Ok(false);
         };
-        let _ = fs::remove_file(self.cache.covers_dir().join(file));
+        let _ = fs::remove_file(self.place(&file));
         self.cache.write(|cache, conn| {
             cache.exec(conn, "DELETE FROM covers WHERE url = ?1", params![url])?;
             Ok(())
@@ -164,17 +172,25 @@ impl<'a> Covers<'a> {
         self.len().unwrap_or(1) == 0
     }
 
-    /// Evicts least-recently-used covers until at most `cap_bytes` remain,
-    /// never touching a pinned one.
+    /// Evicts least-recently-used covers until at most `cap_bytes` of EVICTABLE
+    /// art remain, never touching a pinned one. The pinned bytes are not counted
+    /// against the cap: with more than a cap of them, every picture the screen
+    /// had just fetched was evicted on the spot.
     ///
     /// Returns the bytes freed. A row whose file has already disappeared counts
     /// as freed: the accounting is repaired instead of being believed.
     pub fn evict_to(&self, cap_bytes: i64) -> Result<u64> {
-        let total = self.total_bytes()?;
+        let total: i64 = self.cache.read(|conn| {
+            self.cache.query(
+                conn,
+                "SELECT COALESCE(SUM(bytes), 0) FROM covers WHERE pinned = 0",
+                [],
+                |row| row.get(0),
+            )
+        })?;
         if total <= cap_bytes {
             return Ok(0);
         }
-        let file = |dir: &Path, name: &str| dir.join(name);
         let rows = self.cache.read(|conn| {
             self.cache.rows(
                 conn,
@@ -196,7 +212,7 @@ impl<'a> Covers<'a> {
             if total - freed <= cap_bytes {
                 break;
             }
-            let _ = fs::remove_file(file(&self.cache.covers_dir(), &name));
+            let _ = fs::remove_file(self.place(&name));
             self.cache.write(|cache, conn| {
                 cache.exec(conn, "DELETE FROM covers WHERE url = ?1", params![url])?;
                 Ok(())
@@ -219,7 +235,7 @@ impl<'a> Covers<'a> {
         })?;
         let mut freed = 0i64;
         for (name, bytes) in rows {
-            let _ = fs::remove_file(self.cache.covers_dir().join(name));
+            let _ = fs::remove_file(self.place(&name));
             freed += bytes.max(0);
         }
         self.cache.write(|cache, conn| {
@@ -229,15 +245,55 @@ impl<'a> Covers<'a> {
         Ok(freed as u64)
     }
 
+    /// The file a row's name stands for.
+    fn place(&self, name: &str) -> PathBuf {
+        match name.strip_prefix(KEPT) {
+            Some(bare) => self.kept_dir().join(bare),
+            None => self.cache.covers_dir().join(name),
+        }
+    }
+
+    fn kept_dir(&self) -> PathBuf {
+        self.cache.offline_dir().join("covers")
+    }
+
     fn set_pinned(&self, url: &str, pinned: bool) -> Result<()> {
+        // A row whose file is gone has nothing to pin: `lookup` drops it.
+        let Some(from) = self.lookup(url, false)? else {
+            return Ok(());
+        };
+        let bare = from
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = if pinned {
+            format!("{KEPT}{bare}")
+        } else {
+            bare
+        };
+        let to = self.place(&name);
+        if to != from {
+            if pinned {
+                fs::create_dir_all(self.kept_dir())?;
+            }
+            // Two directories may be two file systems (XDG): copy there. The
+            // row still names the first file until the second one is whole.
+            if fs::hard_link(&from, &to).is_err() {
+                fs::copy(&from, &to)?;
+            }
+        }
         self.cache.write(|cache, conn| {
             cache.exec(
                 conn,
-                "UPDATE covers SET pinned = ?2 WHERE url = ?1",
-                params![url, i64::from(pinned)],
+                "UPDATE covers SET pinned = ?2, file = ?3 WHERE url = ?1",
+                params![url, i64::from(pinned), name],
             )?;
             Ok(())
-        })
+        })?;
+        if to != from {
+            let _ = fs::remove_file(from);
+        }
+        Ok(())
     }
 
     fn lookup(&self, url: &str, touch: bool) -> Result<Option<PathBuf>> {
@@ -252,7 +308,7 @@ impl<'a> Covers<'a> {
         let Some(name) = stored else {
             return Ok(None);
         };
-        let path = self.cache.covers_dir().join(&name);
+        let path = self.place(&name);
         if !path.is_file() {
             // The row outlived its file: drop it, so the art is fetched again
             // rather than never showing.
@@ -277,40 +333,48 @@ impl<'a> Covers<'a> {
     }
 
     fn store(&self, url: &str, bytes: &[u8], pinned: bool) -> Result<PathBuf> {
-        let name = format!("{}.{}", url_digest(url), sniff_extension(bytes));
-        let dir = self.cache.covers_dir();
-        let target = dir.join(&name);
+        let previous = self.cache.read(|conn| {
+            self.cache.query_optional(
+                conn,
+                "SELECT file, pinned FROM covers WHERE url = ?1",
+                params![url],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0)),
+            )
+        })?;
+        // A download's art stays one when the screen stores it again.
+        let pinned = pinned || previous.as_ref().is_some_and(|(_, pinned)| *pinned);
+        let bare = format!("{}.{}", url_digest(url), sniff_extension(bytes));
+        let (dir, name) = if pinned {
+            (self.kept_dir(), format!("{KEPT}{bare}"))
+        } else {
+            (self.cache.covers_dir(), bare)
+        };
+        if pinned {
+            fs::create_dir_all(&dir)?;
+        }
+        let target = self.place(&name);
         // Published only once whole, like every other file this crate writes.
         let temporary = dir.join(format!("{}.part", url_digest(url)));
         fs::write(&temporary, bytes)?;
         fs::rename(&temporary, &target)?;
-
-        let previous = self.cache.read(|conn| {
-            self.cache.query_optional(
-                conn,
-                "SELECT file FROM covers WHERE url = ?1",
-                params![url],
-                |row| row.get::<_, String>(0),
-            )
-        })?;
 
         self.cache.write(|cache, conn| {
             cache.exec(
                 conn,
                 "INSERT INTO covers(url, file, bytes, used_at, pinned) VALUES(?1, ?2, ?3, ?4, ?5) \
                  ON CONFLICT(url) DO UPDATE SET file = excluded.file, bytes = excluded.bytes, \
-                 used_at = excluded.used_at, pinned = MAX(covers.pinned, excluded.pinned)",
+                 used_at = excluded.used_at, pinned = excluded.pinned",
                 params![url, name, bytes.len() as i64, now_ms(), i64::from(pinned)],
             )?;
             Ok(())
         })?;
 
-        // The same URL in another format (a re-encoded sleeve): the old file is
-        // not reachable anymore, so it would sit in the directory forever.
-        if let Some(previous) = previous
+        // The same URL in another format (a re-encoded sleeve) or another place:
+        // the old file is not reachable anymore and would sit there forever.
+        if let Some((previous, _)) = previous
             && previous != name
         {
-            let _ = fs::remove_file(dir.join(previous));
+            let _ = fs::remove_file(self.place(&previous));
         }
         Ok(target)
     }
@@ -421,10 +485,41 @@ mod tests {
         assert!(!evictable.exists());
         assert_eq!(covers.len()?, 1);
 
+        // The system emptied the cache directory (Android, short of space): the
+        // download's art is not in it.
+        fs::remove_dir_all(cache.covers_dir())?;
+        fs::create_dir_all(cache.covers_dir())?;
+        let kept = covers.get("/api/cover/album-1").expect("still there");
+        assert_eq!(fs::read(&kept)?, JPEG);
+
         // Unpinned, it goes like everything else.
         covers.unpin("/api/cover/album-1")?;
         covers.evict_to(0)?;
         assert!(!pinned.exists());
+        assert!(covers.is_empty());
+        Ok(())
+    }
+
+    /// A download's art does not eat the cap: with a cap's worth of it pinned,
+    /// the picture just fetched for the screen used to be evicted on the spot.
+    #[test]
+    fn pinned_art_leaves_the_cap_to_the_screen() -> Result<()> {
+        let dir = TempDir::new("covers-cap");
+        let cache = dir.open();
+        let covers = cache.covers();
+        // A copy the screen fetched before the download: pinned where it is.
+        let shown = covers.put("/api/cover/album-1", JPEG)?;
+        covers.pin("/api/cover/album-1")?;
+        assert!(!shown.exists(), "moved out of the evictable directory");
+        assert!(covers.file("/api/cover/album-1").is_some());
+        // Stored again by a screen: still the download's.
+        covers.put("/api/cover/album-1", PNG)?;
+        let on_screen = covers.put("/api/cover/album-2", JPEG)?;
+        assert_eq!(covers.evict_to(JPEG.len() as i64)?, 0);
+        assert!(on_screen.exists());
+        covers.evict_to(0)?;
+        let kept = covers.file("/api/cover/album-1").expect("kept");
+        assert_eq!(fs::read(kept)?, PNG);
         Ok(())
     }
 

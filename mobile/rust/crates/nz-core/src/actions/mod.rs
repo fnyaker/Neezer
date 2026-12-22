@@ -579,9 +579,9 @@ impl Core {
     /// list's debounced refresh — the SPA's order (`replace.js#applyReplacement`,
     /// `ReplaceSheet.svelte#removeTrack`). The write already landed: a failure
     /// here is the web's `catch {}`, the hearts keep what they showed.
-    async fn reload_hearts(&self) {
+    pub(crate) async fn reload_hearts(&self) {
         if let Err(cause) = self.favorite_ids().await {
-            tracing::debug!(?cause, "hearts not re-read after a replacement");
+            tracing::debug!(?cause, "hearts not re-read");
         }
     }
 

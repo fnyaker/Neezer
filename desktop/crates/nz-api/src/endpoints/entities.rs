@@ -217,13 +217,15 @@ impl Api {
         skipped: &[String],
         exclude: &[String],
     ) -> Result<TrackList, ApiError> {
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "seed": seed,
-            "n": n,
             "recent": recent,
             "skipped": skipped,
             "exclude": exclude,
         });
+        if let Some(n) = n {
+            body["n"] = n.into();
+        }
         self.send_json(Method::POST, "/radio/next", &body).await
     }
 

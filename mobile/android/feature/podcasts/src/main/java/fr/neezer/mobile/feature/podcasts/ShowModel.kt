@@ -81,6 +81,8 @@ class ShowModel(
     private val watchShow: Boolean = true,
     /** The session's settings, read once across shows (`lib/transcript.js`'s store). */
     private val settingsMemo: TranscribeSettingsMemo = TranscribeSettingsMemo.Session,
+    /** A failure's sentence; a JVM test has no core to ask for a typed one. */
+    private val causeText: (Throwable) -> String = { NzErrors.text(it) },
     /**
      * How a `429`'s `Retry-After` is waited out before the ONE retry
      * (`withRateLimitRetry`); a test passes its own clock.
@@ -669,6 +671,17 @@ class ShowModel(
             call()
         }
 
+    /** The server's code of a refused start, all its `detail` holds (`wire.rs#start_refusal`). */
+    private fun startCode(error: Throwable): String? = when (error) {
+        is uniffi.nz_ffi.NzException.Server -> error.detail
+        is uniffi.nz_ffi.NzException.Conflict -> error.detail
+        else -> null
+    }
+
+    /** `transcribeError`: the web's sentence for a refused start. */
+    private fun startCause(error: Throwable): String =
+        PodcastsCopy.transcribeCause(startCode(error)) ?: causeText(error)
+
     private fun tooMany(seconds: Int) {
         _state.update {
             it.copy(message = PodcastsCopy.rateLimited(seconds), version = it.version + 1)
@@ -806,7 +819,7 @@ class ShowModel(
             } catch (error: Throwable) {
                 _state.update { setTranscript(it, episodeId, before) }
                 _state.update {
-                    it.copy(message = NzErrors.text(error), version = it.version + 1)
+                    it.copy(message = startCause(error), version = it.version + 1)
                 }
             }
         }
@@ -814,8 +827,8 @@ class ShowModel(
 
     /**
      * `startBatch`: the newest eligible episodes, ONE request each, in order.
-     * A full queue (429) stops the batch — the SPA's rule — and the count that
-     * was accepted is what the toast says.
+     * A full queue stops the batch at once and a second 429 does too (the SPA's
+     * rule); the count that was accepted is what the toast says.
      */
     fun startBatch() {
         val state = _state.value
@@ -832,26 +845,33 @@ class ShowModel(
             var accepted = 0
             var skipped = 0
             var cause: String? = null
-            for (episode in wanted) {
+            for ((index, episode) in wanted.withIndex()) {
                 try {
                     withRateLimitRetry(onWait = ::tooMany) {
                         core { startTranscript(episode.id, language = null, force = false) }
                     }
                     accepted += 1
                 } catch (error: Throwable) {
-                    val already = error is uniffi.nz_ffi.NzException.Conflict &&
-                        error.detail.contains("already_running")
-                    if (already) {
+                    val code = startCode(error)
+                    if (code == "already_running") {
                         accepted += 1
                         _state.update { setTranscript(it, episode.id, QUEUED) }
                         continue
                     }
                     skipped += 1
-                    cause = cause ?: NzErrors.text(error)
+                    cause = cause ?: startCause(error)
                     _state.update { setTranscript(it, episode.id, previous[episode.id]) }
-                    val full = error is uniffi.nz_ffi.NzException.NotReady ||
+                    val full = code == "queue_full" || error is uniffi.nz_ffi.NzException.NotReady ||
                         (error is uniffi.nz_ffi.NzException.Server && error.status.toInt() == 429)
-                    if (full) break
+                    if (full) {
+                        // Never sent: these are not « En attente » (`Show.svelte:284`).
+                        _state.update { current ->
+                            wanted.drop(index + 1).fold(current) { next, rest ->
+                                setTranscript(next, rest.id, previous[rest.id])
+                            }
+                        }
+                        break
+                    }
                 }
             }
             _state.update {
@@ -899,7 +919,7 @@ class ShowModel(
                 watchShowTranscripts()
             } catch (error: Throwable) {
                 _state.update {
-                    it.copy(message = NzErrors.text(error), version = it.version + 1)
+                    it.copy(message = startCause(error), version = it.version + 1)
                 }
             }
         }

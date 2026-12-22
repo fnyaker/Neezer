@@ -57,9 +57,9 @@ pub use cache_trait::{NoCache, ResponseCache, is_cacheable};
 pub use cert::{CertificateInfo, PROBE_TIMEOUT, fingerprint, hex_fingerprint, parse_fingerprint};
 pub use client::{
     ANSWER_TIMEOUT, Api, ApiBuilder, BACKGROUND_HEADER, CONNECT_TIMEOUT, DOWNLOAD_HEADER,
-    DownloadReport, Fresh, HeadAnswer, MAX_REDIRECTS, NO_RETRY_HEADER, Quality, SHARED_QUALITY,
-    STALL_TIMEOUT, START_HEADER, StreamReady, StreamResponse, TrackId, shared_download_path,
-    shared_stream_path,
+    DownloadReport, Fresh, GET_DEADLINE, GET_PATIENCE, HeadAnswer, MAX_REDIRECTS, NO_RETRY_HEADER,
+    Quality, SHARED_QUALITY, SLOW_GET_DEADLINE, SLOW_GETS, STALL_TIMEOUT, START_HEADER,
+    StreamReady, StreamResponse, TrackId, shared_download_path, shared_stream_path,
 };
 pub use endpoints::entities::RadioSeed;
 pub use endpoints::library::DownloadQueued;

@@ -61,6 +61,26 @@ pub struct UpdateFile {
     pub bytes: u64,
 }
 
+/// The version last announced at startup: said once, never again (`kv`).
+const KEY_ANNOUNCED: &str = "update.announced";
+
+/// `lib/appversion.js#compareVersions`, as « `a` is newer than `b` »: numeric,
+/// segment by segment ("1.10.2" over "1.4.0"), a missing one counts 0.
+fn is_newer(a: &str, b: &str) -> bool {
+    let parts = |version: &str| {
+        version
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|part| !part.is_empty())
+            .map(|part| part.parse::<u64>().unwrap_or(u64::MAX))
+            .collect::<Vec<_>>()
+    };
+    let (mut a, mut b) = (parts(a), parts(b));
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    a > b
+}
+
 /// The Android ABI this build runs on, spelled as `mobile.yaml` names its
 /// splits. `None` (an architecture this app has no split for) asks for the
 /// universal APK, which installs anywhere.
@@ -94,6 +114,31 @@ impl Core {
             return Ok(None);
         }
         Ok(native.version.filter(|value| !value.trim().is_empty()))
+    }
+
+    /// The startup notice (`appversion.js#checkAndroidUpdate`), in its own
+    /// words: the server's version is newer than this build, and this device was
+    /// never told of it. Answering it spends it. One `GET /api/version`, on the
+    /// lane that yields.
+    pub async fn update_notice(&self) -> Result<Option<String>, CoreError> {
+        let Some(version) = self.native_update_version().await? else {
+            return Ok(None);
+        };
+        let installed = &self.config().app_version;
+        let kv = self.cache().kv();
+        if !is_newer(&version, installed)
+            || kv.get::<String>(KEY_ANNOUNCED).as_deref() == Some(version.as_str())
+        {
+            return Ok(None);
+        }
+        kv.set(KEY_ANNOUNCED, &version)
+            .map_err(|error| CoreError::Internal {
+                detail: format!("{KEY_ANNOUNCED} : {error}"),
+            })?;
+        Ok(Some(format!(
+            "Une nouvelle version de l'application Android ({version}) est disponible — \
+             vous utilisez la {installed}."
+        )))
     }
 
     /// Fetches the server's NATIVE APK into `destination` (a directory this app
@@ -353,6 +398,66 @@ mod tests {
         // origin is what the fetch needs.
         core.set_server(base).await.expect("the version probe");
         core.fetch_update(&dir.path().join("update")).await
+    }
+
+    #[test]
+    fn versions_compare_as_the_web_compares_them() {
+        for (a, b, newer) in [
+            ("1.10.2", "1.4.0", true),
+            ("1.4.0", "1.10.2", false),
+            ("v2.0.1", "2.0.0", true),
+            ("2.0", "2.0.0", false),
+            ("2.0.0", "2.0.0-debug", false),
+            ("2.1.0", "0.0.0-test", true),
+            ("", "2.0.0", false),
+            ("n'importe quoi", "2.0.0", false),
+            ("99999999999999999999.0", "2.0.0", true),
+        ] {
+            assert_eq!(is_newer(a, b), newer, "{a} / {b}");
+        }
+    }
+
+    /// Said once per version: not at the next start, but again for the next
+    /// version; and never for the version installed or the WebView app's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_version_is_announced_once() {
+        let of = |native: &str| {
+            Hop {
+            body: format!(
+                r#"{{"version":"0.1.0","android":{{"native":{{"version":"{native}","apk":true}}}}}}"#
+            )
+            .into_bytes(),
+            ..version()
+        }
+        };
+        let (base, _seen, server) = server(vec![
+            version(),
+            of("1.6.3"),
+            of("1.6.3"),
+            of("1.7.0"),
+            of("0.0.0"),
+            version_old_server(),
+        ]);
+        let dir = TempDir::new("update-notice");
+        let core = dir.core("test");
+        core.set_server(&base).await.expect("the version probe");
+        assert_eq!(
+            core.update_notice().await.expect("an answer").as_deref(),
+            Some(
+                "Une nouvelle version de l'application Android (1.6.3) est disponible — \
+                 vous utilisez la 0.0.0-test."
+            )
+        );
+        core.shutdown();
+        drop(core);
+        let core = dir.core("test");
+        assert_eq!(core.update_notice().await.expect("an answer"), None);
+        let next = core.update_notice().await.expect("an answer");
+        assert!(next.is_some_and(|text| text.contains("(1.7.0)")));
+        assert_eq!(core.update_notice().await.expect("an answer"), None);
+        assert_eq!(core.update_notice().await.expect("an answer"), None);
+        server.join().expect("the server thread");
+        assert!(core.update_notice().await.is_err(), "no server, no claim");
     }
 
     /// The happy path: the bytes land in `update/neezer-native.apk`, counted, and the

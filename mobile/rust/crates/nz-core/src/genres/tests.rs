@@ -388,9 +388,9 @@ fn a_refusal_keeps_its_cause() {
     assert!(format!("{error}").contains("cycle"), "{error}");
 }
 
-/// The *Modèle* tab: three reads cold, zero warm.
+/// The *Modèle* tab: two reads cold, zero warm.
 #[test]
-fn the_model_tab_costs_three_requests_then_nothing() {
+fn the_model_tab_costs_two_requests_then_nothing() {
     let bench = Bench::start("model-tab");
     bench
         .runtime
@@ -402,64 +402,54 @@ fn the_model_tab_costs_three_requests_then_nothing() {
         .block_on(bench.studio.model_tab())
         .expect("the tab");
     assert!(!tab.relabel.expect("relabel").running);
-    let embed = tab.embed.expect("embed");
-    assert_eq!(embed.failed, 1);
-    assert_eq!(embed.causes[0].reason, "ffmpeg a disparu");
-    assert_eq!(embed.failures[0].title, "Casse");
     assert_eq!(tab.construction.expect("construction").missing, 2);
-    assert_eq!(bench.server.count(), 3);
+    assert_eq!(bench.server.count(), 2);
     bench.server.forget();
     let warm = bench.studio.cached_model_tab();
     assert_eq!(warm.construction.expect("the copy").measured, 50);
     assert_eq!(bench.server.count(), 0);
 }
 
-/// The tab's three reads go out TOGETHER, as the page's `onMount` fires them:
-/// the fake holds `/genre/relabel` until the two others have arrived, which
-/// only concurrent code sends (MOBILERS02-09). One round trip, not three.
+/// The tab's two reads go out TOGETHER, as the page's `onMount` fires them:
+/// the fake holds `/genre/relabel` until the other has arrived, which
+/// only concurrent code sends (MOBILERS02-09). One round trip, not two.
 #[test]
-fn the_model_tab_asks_its_three_reads_together() {
+fn the_model_tab_asks_its_two_reads_together() {
     let bench = Bench::start("model-tab-together");
-    bench.server.hold_until(
-        "/api/genre/relabel",
-        &["/api/genre/embed", "/api/genre/construction"],
-    );
+    bench
+        .server
+        .hold_until("/api/genre/relabel", &["/api/genre/construction"]);
     let tab = bench
         .runtime
         .block_on(bench.studio.model_tab())
         .expect("the tab");
-    assert!(tab.relabel.is_some() && tab.embed.is_some() && tab.construction.is_some());
+    assert!(tab.relabel.is_some() && tab.construction.is_some());
     assert_eq!(
         bench.server.overlapped(),
         1,
-        "the three were in flight at once"
+        "the two were in flight at once"
     );
-    assert_eq!(bench.server.count(), 3);
+    assert_eq!(bench.server.count(), 2);
 }
 
-/// One card's read failing does not blank the two others: each card stands on
+/// One card's read failing does not blank the other: each card stands on
 /// its own answer, as each of the page's loaders has its own `catch`.
 #[test]
-fn a_failed_card_leaves_the_other_two() {
+fn a_failed_card_leaves_the_other() {
     let bench = Bench::start("model-tab-partial");
     bench.server.break_code("/api/genre/relabel", 500, "boom");
     let tab = bench
         .runtime
         .block_on(bench.studio.model_tab())
-        .expect("two cards out of three");
+        .expect("one card out of two");
     assert!(tab.relabel.is_none());
-    assert_eq!(tab.embed.expect("embed").failed, 1);
     assert_eq!(tab.construction.expect("construction").missing, 2);
     let warm = bench.studio.cached_model_tab();
-    assert!(warm.embed.is_some() && warm.construction.is_some(), "kept");
+    assert!(warm.construction.is_some(), "kept");
 
-    // All three failing is the tab's own failure, with its cause.
+    // Both failing is the tab's own failure, with its cause.
     let bench = Bench::start("model-tab-down");
-    for route in [
-        "/api/genre/relabel",
-        "/api/genre/embed",
-        "/api/genre/construction",
-    ] {
+    for route in ["/api/genre/relabel", "/api/genre/construction"] {
         bench.server.break_code(route, 403, "forbidden");
     }
     let error = bench
@@ -491,6 +481,8 @@ fn the_embed_job_is_polled_until_it_ends() {
     assert!(!done.running, "and finished on the second");
     assert_eq!(done.done, 119);
     assert_eq!(done.failed, 1);
+    assert_eq!(done.causes[0].reason, "ffmpeg a disparu");
+    assert_eq!(done.failures[0].title, "Casse");
 }
 
 /// The scope is what `webui/genre.py#_bulk_tracks` reads: an artist alone, or
@@ -813,15 +805,72 @@ fn the_measure_pass_ends_on_an_empty_todo_list() {
     assert!(!state.running);
     assert_eq!(state.failed, 0, "{state:?}");
     assert!(state.causes.is_empty(), "{state:?}");
-    assert!(
+    // The plan gives the count the card shows, then one page of the list.
+    assert_eq!(
+        bench.server.routes(),
+        ["GET /api/analysis/plan", "GET /api/analysis/todo"]
+    );
+}
+
+/// The same refusal on every track is this device's, not the tracks': the pass
+/// stops at the fifth instead of downloading the whole library's FLAC to fail
+/// (`runner.js#SAME_MEASURE_FAILURES`). The count comes from the plan at once.
+#[test]
+fn the_same_measure_failure_five_times_ends_the_pass() {
+    let bench = Bench::start("measure-same-failure");
+    bench.server.set_unreadable(9);
+    let waiter = Arc::new(MeasureWaiter::default());
+    bench
+        .studio
+        .subscribe_measure(Arc::clone(&waiter) as Arc<dyn MeasureSink>);
+    bench.runtime.block_on(async {
+        bench.studio.start_measure().expect("the measure starts");
+    });
+    waiter.wait();
+    let state = bench.studio.measure();
+    assert_eq!((state.done, state.failed, state.total), (0, 5, 12));
+    assert_eq!(state.causes.len(), 1, "{state:?}");
+    let stopped = state.stopped.expect("the pass says why it ended");
+    assert!(stopped.contains("5 échecs identiques"), "{stopped}");
+    let streamed = bench
+        .server
+        .routes()
+        .iter()
+        .filter(|route| route.starts_with("GET /api/stream/"))
+        .count();
+    assert_eq!(streamed, 5, "no sixth FLAC");
+}
+
+/// Started while music plays, the pass downloads no track and says it waits;
+/// the music stopping lets it go.
+#[test]
+fn the_pass_waits_while_music_plays() {
+    let bench = Bench::start("measure-listening");
+    bench.server.set_unreadable(1);
+    bench.studio.set_listening(true);
+    let gate = Arc::new(MeasureWaiter::default());
+    bench
+        .studio
+        .subscribe_measure(Arc::clone(&gate) as Arc<dyn MeasureSink>);
+    bench.runtime.block_on(async {
+        bench.studio.start_measure().expect("the measure starts");
+    });
+    let state = bench.studio.measure();
+    assert!(state.running && state.paused, "{state:?}");
+    let streams = |bench: &Bench| {
         bench
             .server
             .routes()
             .iter()
-            .all(|route| route.starts_with("GET /api/analysis/todo")),
-        "{:?}",
-        bench.server.routes()
-    );
+            .filter(|route| route.starts_with("GET /api/stream/"))
+            .count()
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(streams(&bench), 0, "a FLAC travelled under the music");
+    bench.studio.set_listening(false);
+    gate.wait();
+    assert_eq!(streams(&bench), 1);
+    assert!(!bench.studio.measure().paused);
 }
 
 /// A screen opened AFTER the pass started (the person left the studio and came

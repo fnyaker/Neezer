@@ -695,11 +695,17 @@ impl Screens {
     /// `POST /api/dislike` with `on: false` — « Retirer » on the dislikes list
     /// (`DislikedTracks.svelte#remove`). The screen drops the row first and puts
     /// it back with a toast when this fails.
-    pub async fn remove_dislike(&self, reference: String) -> Result<(), NzError> {
+    pub async fn remove_dislike(&self, key: String) -> Result<(), NzError> {
         self.core()
-            .remove_dislike(&reference)
+            .remove_dislike(&key)
             .await
             .map_err(NzError::from)
+    }
+
+    /// The ids « Télécharger la liste » archives for the favourites: the whole
+    /// list this device holds, Deezer titles only — **0 requests**.
+    pub fn favorites_archive_refs(&self) -> Vec<String> {
+        self.core().favorites_archive_refs()
     }
 
     /// The unavailable rows from the device's copy.

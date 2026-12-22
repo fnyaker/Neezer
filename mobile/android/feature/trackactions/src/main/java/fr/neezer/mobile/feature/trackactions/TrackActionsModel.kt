@@ -902,6 +902,7 @@ class TrackActionsModel(
         stopAudition()
         _state.update { it.copy(replace = it.replace?.copy(previewing = candidate.key)) }
         val generation = ++auditionGeneration
+        val before = auditionJob
         auditionJob = scope.launch {
             try {
                 // The settings are read off the main thread (synchronous FFI).
@@ -915,16 +916,19 @@ class TrackActionsModel(
                     return@launch
                 }
                 auditionSource = source
+                // The one stopped just before may still be opening: its late
+                // player is let go before this one starts, never after.
+                before?.join()
                 val started = try {
                     withContext(io) { audition.play(source, 0.0, level) }
                 } catch (e: CancellationException) {
                     // `play` blocks while the decoder opens, and the player it
-                    // starts is only reachable once it returns: stop it here.
-                    runCatching { audition.pause() }
+                    // starts is only reachable once it returns: let it go here.
+                    letPlayerGo()
                     throw e
                 }
                 if (generation != auditionGeneration) {
-                    runCatching { audition.pause() }
+                    letPlayerGo()
                     return@launch
                 }
                 if (!started) {
@@ -957,17 +961,19 @@ class TrackActionsModel(
     fun stopAudition() {
         auditionGeneration++
         auditionJob?.cancel()
-        auditionJob = null
         val source = auditionSource
         auditionSource = null
-        if (source != null || _state.value.replace?.previewing != null) {
-            runCatching { audition.pause() }
-            runCatching { audition.release() }
-        }
+        // The stream first: a decoder blocked on a dead link holds its player.
         source?.let { runCatching { it.close() } }
+        if (source != null || _state.value.replace?.previewing != null) letPlayerGo()
         if (_state.value.replace?.previewing != null) {
             _state.update { it.copy(replace = it.replace?.copy(previewing = null)) }
         }
+    }
+
+    private fun letPlayerGo() {
+        runCatching { audition.pause() }
+        runCatching { audition.release() }
     }
 
     /** `el.volume`: 1, or `10^(gain/20)` in 0..1 when the player normalizes. */

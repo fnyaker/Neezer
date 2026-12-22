@@ -871,6 +871,15 @@
     .boot-banner {
       left: var(--page-x);
     }
+    /* Above the player, where a scroll can bring out what they cover: the page
+       ends that much later (see Notices.svelte). */
+    main :global(.notices) {
+      top: auto;
+      bottom: calc(var(--mini-h) + var(--tabbar-h) + var(--safe-bottom) + 16px);
+    }
+    main {
+      padding-bottom: calc(40px + var(--notices-h, 0px));
+    }
     .layout,
     .layout.np-open {
       grid-template-columns: 1fr;

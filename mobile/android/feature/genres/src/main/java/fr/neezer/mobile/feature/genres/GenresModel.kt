@@ -32,6 +32,7 @@ import uniffi.nz_ffi.GenreStudio
 import uniffi.nz_ffi.GenreTagRow
 import uniffi.nz_ffi.GenreTraining
 import uniffi.nz_ffi.GenreTree
+import uniffi.nz_ffi.GenreTreeRow
 
 /**
  * L'état du studio des genres (lot MB18).
@@ -49,7 +50,7 @@ import uniffi.nz_ffi.GenreTree
  * - **Le classement vit dans le noyau** (`ranked`) : l'ordre décide quel genre
  *   `Entrée` prend, et deux appareils ne peuvent pas en inventer deux.
  * - **Chaque écriture d'arbre renvoie l'arbre ENTIER**, que l'écran peint — jamais
- *   sa supposition. Les lignes viennent d'un `ListHandle` (règle 4) : un arbre de
+ *   sa supposition. Les lignes viennent d'un handle (règle 4) : un arbre de
  *   1 000 nœuds ne traverse pas la frontière en entier.
  * - **Le travail long dit où il en est** (règle 2) : l'entraînement rend la main,
  *   sa progression arrive par le fil qui l'exécute, et son échec porte sa CAUSE.
@@ -62,8 +63,8 @@ class GenresModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val toast: (String) -> Unit = { NzToasts.show(it) },
     private val causeText: (Throwable) -> String = { NzErrors.text(it) },
-    /** Un travail du serveur se sonde toutes les 400 ms, et seulement tant qu'il travaille. */
-    private val pollMs: Long = 400,
+    /** Un travail du serveur se sonde au rythme de la page (1,2 s), et seulement tant qu'il travaille. */
+    private val pollMs: Long = 1_200,
     /**
      * The tag sheet opened from elsewhere (the track menu's « Étiqueter le
      * genre… », [GenreTagHost]): a label closes it, as `GenreTagSheet.svelte`
@@ -115,6 +116,25 @@ class GenresModel(
         ) : Sheet
     }
 
+    /** What the tree edits, one sheet at a time (`GenreTree.svelte`'s menu and pickers). */
+    sealed interface TreeSheet {
+        data class Actions(val row: GenreTreeRow) : TreeSheet
+
+        /** « Ranger « X » sous ». */
+        data class Under(val row: GenreTreeRow) : TreeSheet
+
+        /** « Poids du lien ». */
+        data class Weight(val row: GenreTreeRow) : TreeSheet
+        data class Rename(val row: GenreTreeRow) : TreeSheet
+        data class Remove(val row: GenreTreeRow) : TreeSheet
+
+        /** « Nouveau genre ». */
+        data object Create : TreeSheet
+    }
+
+    /** What the *Modèle* tab asks before doing (`confirmDialog` on the page). */
+    enum class Ask { DisableModel, SendPoorModel }
+
     data class State(
         val tab: String = GenresCopy.TAB_TAG,
         val studio: Section<GenreStudio> = Section(),
@@ -133,6 +153,11 @@ class GenresModel(
         val treeExpanded: Set<String> = emptySet(),
         val treeQuery: String = "",
         val treeRows: TreeRows? = null,
+        /** The tree's open sheet (a row's actions, a picker, the new genre). */
+        val treeSheet: TreeSheet? = null,
+        val treeParentQuery: String = "",
+        /** Where the genre of [treeSheet] may go. */
+        val treeParents: List<String> = emptyList(),
         // -- le modèle -------------------------------------------------------
         val model: Section<GenreModelTab> = Section(),
         val training: GenreTraining = GenreTraining(
@@ -149,6 +174,7 @@ class GenresModel(
         val mode: String = "auto",
         val selfTrain: Boolean = true,
         val extractorTest: GenreExtractorTest? = null,
+        val ask: Ask? = null,
         /** Le calcul des empreintes, lu ou lancé depuis n'importe quel onglet. */
         val embed: GenreEmbedJob? = null,
         val measure: GenreMeasure? = null,
@@ -233,10 +259,9 @@ class GenresModel(
     private var relabelJob: Job? = null
     private var embedJob: Job? = null
     private var extractorJob: Job? = null
-    private var measureJob: Job? = null
     private var sharePoll: Job? = null
     private var shareResumed = false
-    private var explorerRead = false
+    private var libraryRead = false
     private var explorerSave: Job? = null
 
     // --- opening ------------------------------------------------------------
@@ -250,6 +275,8 @@ class GenresModel(
         loadCandidates()
     }
 
+    /** `probeTries` : au plus huit relectures de deux secondes d'un extracteur « checking ». */
+    private var probeTries = 0
     private var studioJob: Job? = null
     private var modelJob: Job? = null
 
@@ -259,7 +286,27 @@ class GenresModel(
             screenFlow(
                 cached = { withContext(io) { service.cachedStudio() } },
                 fresh = { withContext(io) { service.studio() } },
-            ).collect { applyStudio(it) }
+            ).collect {
+                applyStudio(it)
+                // The first status after the server's boot answers before its probe
+                // of the extractor ends: read again until it is a verdict.
+                if (it is ScreenState.Ready && !it.stale) probeExtractor(it.data)
+            }
+        }
+    }
+
+    private var probeJob: Job? = null
+
+    private fun probeExtractor(studio: GenreStudio) {
+        probeJob?.cancel()
+        if (studio.extractor.sessionState != "checking" || probeTries >= PROBE_TRIES) {
+            probeTries = 0
+            return
+        }
+        probeTries += 1
+        probeJob = scope.launch {
+            delay(PROBE_MS)
+            loadStudio()
         }
     }
 
@@ -298,7 +345,8 @@ class GenresModel(
         candidatesJob = scope.launch {
             screenFlow(
                 cached = { withContext(io) { service.cachedCandidates(state.sort) } },
-                fresh = { withContext(io) { service.candidates(state.sort, null) } },
+                // `last` : les voisins, dans l'arbre, du dernier genre choisi remontent.
+                fresh = { withContext(io) { service.candidates(state.sort, state.last?.tagName) } },
             ).collect { incoming ->
                 state = when (incoming) {
                     // A manual reload keeps what is drawn (the empty state and
@@ -349,7 +397,7 @@ class GenresModel(
     /** L'ordre des candidats : `plays` reste le défaut, `active` trie par incertitude. */
     fun setSort(sort: String) {
         if (sort == state.sort) return
-        state = state.copy(sort = sort, cursor = 0, last = null)
+        state = state.copy(sort = sort, cursor = 0)
         loadCandidates()
     }
 
@@ -431,6 +479,7 @@ class GenresModel(
         if (size == 0) return
         // The last candidate: the page asks for another set (`Genres.svelte`), no dead button.
         if (state.cursor >= size - 1) {
+            state = state.copy(cursor = 0)
             loadCandidates()
             return
         }
@@ -518,16 +567,20 @@ class GenresModel(
 
     // --- the tree ------------------------------------------------------------
 
+    private var treeJob: Job? = null
+
     fun loadTree() {
         if (state.tree.loading) return
-        state = state.copy(tree = state.tree.copy(loading = state.tree.data == null))
-        scope.launch {
+        state = state.copy(tree = state.tree.copy(loading = state.tree.data == null, failure = null))
+        treeJob?.cancel()
+        treeJob = scope.launch {
             screenFlow(
                 cached = { withContext(io) { service.cachedTree() } },
                 fresh = { withContext(io) { service.tree() } },
             ).collect { incoming ->
                 state = when (incoming) {
-                    is ScreenState.Loading -> state.copy(tree = Section(loading = true))
+                    // What is drawn stays while it is read again.
+                    is ScreenState.Loading -> state.copy(tree = state.tree.copy(loading = state.tree.data == null))
                     is ScreenState.Ready -> {
                         val roots = if (state.treeExpanded.isEmpty()) incoming.data.roots.toSet() else state.treeExpanded
                         state.copy(
@@ -581,8 +634,8 @@ class GenresModel(
             grew = false
             val flat = runCatching { service.treeList(expanded.toList(), "") }.getOrNull() ?: break
             for (row in flat.window(0, flat.len())) {
-                if (row.durationS == 0u || row.key in expanded) continue
-                if (onItsOwnPath(row.key, row.id)) continue
+                if (row.children == 0u || row.key in expanded) continue
+                if (onItsOwnPath(row.key, row.name)) continue
                 expanded += row.key
                 grew = true
             }
@@ -610,34 +663,108 @@ class GenresModel(
         state = state.copy(treeRows = rows)
     }
 
-    fun treeAdd(child: String, parent: String, weight: Double = 1.0) =
-        treeWrite { service.treeAdd(child, parent, weight) }
+    // --- editing the tree (`GenreTree.svelte`) --------------------------------
 
-    fun treeCut(child: String, parent: String) = treeWrite { service.treeCut(child, parent) }
+    fun openTreeSheet(sheet: TreeSheet) {
+        state = state.copy(treeSheet = sheet).withParents("")
+    }
 
-    fun treeMove(child: String, parent: String, oldParent: String?, weight: Double = 1.0) =
-        treeWrite { service.treeMove(child, parent, oldParent, weight) }
+    fun closeTreeSheet() {
+        state = state.copy(treeSheet = null)
+    }
 
-    fun treeUndo() = treeWrite { service.treeUndo() }
+    fun setTreeParentQuery(query: String) {
+        state = state.withParents(query)
+    }
 
-    fun treeReset() = treeWrite { service.treeReset() }
+    private fun State.withParents(query: String): State {
+        val child = when (val sheet = treeSheet) {
+            is TreeSheet.Under -> sheet.row.name
+            TreeSheet.Create -> null
+            else -> return copy(treeParentQuery = "", treeParents = emptyList())
+        }
+        return copy(
+            treeParentQuery = query,
+            treeParents = runCatching { service.treeParents(child, query) }.getOrDefault(emptyList()),
+        )
+    }
 
-    private fun treeWrite(action: suspend () -> GenreTree) {
+    /** « Ranger sous… » : hors du parent de cette ligne, sous [parent] (`null` = une racine). */
+    fun treeMove(row: GenreTreeRow, parent: String?) {
+        closeTreeSheet()
+        treeWrite(GenresCopy.treeMoved(row.name, parent)) { service.treeMove(row.name, parent, row.parent) }
+    }
+
+    /** « + second parent » : le lien de cette ligne reste, un autre s'ajoute à 50 %. */
+    fun treeSecondParent(row: GenreTreeRow, parent: String) {
+        closeTreeSheet()
+        treeWrite(GenresCopy.treeSecond(parent)) { service.treeAdd(row.name, parent, SECOND_PARENT) }
+    }
+
+    fun treeWeight(row: GenreTreeRow, weight: Double) {
+        val parent = row.parent ?: return
+        treeWrite { service.treeWeight(row.name, parent, weight) }
+    }
+
+    fun treeCut(row: GenreTreeRow) {
+        val parent = row.parent ?: return
+        closeTreeSheet()
+        treeWrite(GenresCopy.TREE_CUT_DONE) { service.treeCut(row.name, parent) }
+    }
+
+    fun treeRename(row: GenreTreeRow, name: String) {
+        closeTreeSheet()
+        if (name.isBlank() || name.trim() == row.name) return
+        treeWrite(vocabulary = true) { service.treeRename(row.name, name.trim()) }
+    }
+
+    fun treeRemove(row: GenreTreeRow) {
+        closeTreeSheet()
+        treeWrite(GenresCopy.TREE_REMOVED, vocabulary = true) { service.treeRemove(row.name) }
+    }
+
+    /** Un refus garde la feuille et ce qu'on y a tapé : « Créer » se retente. */
+    fun treeCreate(name: String, parent: String?) {
+        val wanted = name.trim()
+        if (wanted.isEmpty()) return
+        treeWrite(GenresCopy.treeCreated(wanted), vocabulary = true, done = ::closeTreeSheet) {
+            service.treeCreate(wanted, parent)
+        }
+    }
+
+    fun treeUndo() = treeWrite(GenresCopy.TREE_UNDONE) { service.treeUndo() }
+
+    fun treeReset() = treeWrite(GenresCopy.TREE_RESET_DONE) { service.treeReset() }
+
+    /** @param vocabulary the write changed the genres themselves: the studio's list is read again. */
+    private fun treeWrite(
+        said: String? = null,
+        vocabulary: Boolean = false,
+        done: () -> Unit = {},
+        action: suspend () -> GenreTree,
+    ) {
         if (state.busy) return
         state = state.copy(busy = true)
+        // A re-read in flight would paint the tree from before this write.
+        treeJob?.cancel()
         scope.launch {
             try {
                 val tree = withContext(io) { action() }
-                state = state.copy(
-                    tree = Section(data = tree),
-                    busy = false,
-                    actionError = null,
-                )
+                state = state.copy(tree = Section(data = tree), busy = false, actionError = null)
                 rebuildTree()
+                done()
+                if (said != null) toast(said)
+                if (vocabulary) loadStudio()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 state = state.copy(busy = false, actionError = causeText(e))
+                // The core may have adopted a newer tree before refusing (a genre
+                // created whose link alone failed): paint what it now holds.
+                runCatching { service.cachedTree() }.getOrNull()?.let {
+                    state = state.copy(tree = Section(data = it))
+                    rebuildTree()
+                }
                 toast(causeText(e))
             }
         }
@@ -645,6 +772,7 @@ class GenresModel(
 
     // --- the model tab -------------------------------------------------------
 
+    /** Une fois par studio ouvert, comme la page ; `Réessayer` la relit. */
     fun loadModel() {
         resumeShare()
         if (state.model.loading) return
@@ -667,6 +795,10 @@ class GenresModel(
                         relabelRunning = incoming.data.relabel?.running == true,
                     )
                     is ScreenState.Failed -> state.copy(model = Section(failure = incoming.cause))
+                }
+                // A pass started elsewhere is followed to its end (rule 2).
+                if (incoming is ScreenState.Ready && !incoming.stale) {
+                    incoming.data.relabel?.takeIf { it.running }?.let { job -> followRelabel { job } }
                 }
             }
         }
@@ -733,7 +865,11 @@ class GenresModel(
                 Relay.service = service
             }
         }
-        state = state.copy(training = runCatching { service.training() }.getOrDefault(state.training))
+        state = state.copy(
+            training = runCatching { service.training() }.getOrDefault(state.training),
+            // A pass still running since the last visit shows at once.
+            measure = runCatching { service.measure() }.getOrNull()?.takeIf { it.running },
+        )
     }
 
     internal fun onTrainProgress(stage: String, fraction: Double) {
@@ -777,7 +913,33 @@ class GenresModel(
         scope.launch { update() }
     }
 
+    /** `sendModel` : un modèle jugé peu fiable se confirme avant de partir. */
     fun sendHead() {
+        if (state.training.head?.healthLevel == "poor") {
+            state = state.copy(ask = Ask.SendPoorModel)
+        } else {
+            sendHeadNow()
+        }
+    }
+
+    fun askDisableHead() {
+        state = state.copy(ask = Ask.DisableModel)
+    }
+
+    fun dismissAsk() {
+        state = state.copy(ask = null)
+    }
+
+    fun confirmAsk() {
+        val ask = state.ask ?: return
+        state = state.copy(ask = null)
+        when (ask) {
+            Ask.DisableModel -> disableHead()
+            Ask.SendPoorModel -> sendHeadNow()
+        }
+    }
+
+    private fun sendHeadNow() {
         scope.launch {
             try {
                 val sent = withContext(io) { service.sendHead() }
@@ -800,12 +962,12 @@ class GenresModel(
         }
     }
 
-    fun disableHead() {
+    private fun disableHead() {
         scope.launch {
             try {
                 withContext(io) { service.disableHead() }
+                watchRelabel()
                 loadStudio()
-                loadModel()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -822,11 +984,17 @@ class GenresModel(
         )
     }
 
-    fun relabelNow() {
+    fun relabelNow() = followRelabel(say = true) { service.relabelStart() }
+
+    /** Un reclassement qu'on ne peut pas lire n'est pas une erreur d'écran. */
+    private fun watchRelabel() = followRelabel { service.relabel() }
+
+    /** Le reclassement se sonde SEULEMENT tant qu'il dit `running`. */
+    private fun followRelabel(say: Boolean = false, first: suspend () -> GenreRelabelJob) {
         relabelJob?.cancel()
         relabelJob = scope.launch {
             try {
-                var job = withContext(io) { service.relabelStart() }
+                var job = withContext(io) { first() }
                 showRelabel(job)
                 while (job.running) {
                     delay(pollMs)
@@ -836,55 +1004,38 @@ class GenresModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                state = state.copy(actionError = causeText(e))
-            }
-        }
-    }
-
-    /** Le reclassement se sonde SEULEMENT tant qu'il dit `running`. */
-    private fun watchRelabel() {
-        relabelJob?.cancel()
-        relabelJob = scope.launch {
-            try {
-                var job = withContext(io) { service.relabel() }
-                showRelabel(job)
-                while (job.running) {
-                    delay(pollMs)
-                    job = withContext(io) { service.relabel() }
-                    showRelabel(job)
+                if (say) {
+                    state = state.copy(actionError = causeText(e))
+                    toast(causeText(e))
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Un reclassement qu'on ne peut pas lire n'est pas une erreur d'écran.
             }
         }
     }
 
-    private fun showEmbed(job: GenreEmbedJob) {
-        state = state.copy(
-            embed = job,
-            model = state.model.copy(data = state.model.data?.copy(embed = job)),
-        )
-    }
 
     fun startEmbed(force: Boolean = false) {
         if (state.embed?.running == true && embedJob?.isActive == true) return
+        followEmbed(say = true) { service.embedStart(force) }
+    }
+
+    private fun followEmbed(say: Boolean = false, first: suspend () -> GenreEmbedJob) {
         embedJob?.cancel()
         embedJob = scope.launch {
             try {
-                var job = withContext(io) { service.embedStart(force) }
-                showEmbed(job)
+                var job = withContext(io) { first() }
+                state = state.copy(embed = job)
                 while (job.running) {
                     delay(pollMs)
                     job = withContext(io) { service.embed() }
-                    showEmbed(job)
+                    state = state.copy(embed = job)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                state = state.copy(actionError = causeText(e))
-                toast(causeText(e))
+                if (say) {
+                    state = state.copy(actionError = causeText(e))
+                    toast(causeText(e))
+                }
             }
         }
     }
@@ -893,15 +1044,7 @@ class GenresModel(
         if (extractorJob?.isActive == true) return
         extractorJob = scope.launch {
             try {
-                var test = withContext(io) { service.extractorTestStart() }
-                state = state.copy(extractorTest = test)
-                // The server runs the check on a thread and answers at once: follow it to its verdict.
-                while (test.running) {
-                    delay(pollMs)
-                    test = withContext(io) { service.extractorTest() }
-                    state = state.copy(extractorTest = test)
-                }
-                if (test.ok == true) toast(GenreFilesCopy.EXTRACTOR_VERIFIED)
+                followExtractor(withContext(io) { service.extractorTestStart() })
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -911,19 +1054,52 @@ class GenresModel(
         }
     }
 
-    /** La mesure locale : le noyau la conduit, l'écran affiche son état. */
+    /**
+     * Le serveur vérifie sur un fil et répond tout de suite : on le suit jusqu'à
+     * son verdict. Une lecture perdue se refait, de plus en plus lentement
+     * (`jobpoll.js`) ; elle n'est pas la fin de la vérification.
+     */
+    private suspend fun followExtractor(first: GenreExtractorTest) {
+        var test = first
+        var wait = EXTRACTOR_FIRST_MS
+        var failures = 0
+        state = state.copy(extractorTest = test)
+        while (test.running) {
+            delay(wait)
+            try {
+                test = withContext(io) { service.extractorTest() }
+                failures = 0
+                wait = pollMs
+                state = state.copy(extractorTest = test)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failures += 1
+                wait = (pollMs shl failures.coerceAtMost(8)).coerceAtMost(POLL_MAX_MS)
+            }
+        }
+        if (test.ok == true) toast(GenreFilesCopy.EXTRACTOR_VERIFIED)
+    }
+
+    /** Une vérification lancée avant (`GenreExtractor.svelte#onMount`) : UNE lecture, puis le suivi. */
+    private fun resumeExtractor() {
+        if (extractorJob?.isActive == true) return
+        extractorJob = scope.launch {
+            val test = runCatching { withContext(io) { service.extractorTest() } }.getOrNull() ?: return@launch
+            if (test.running) {
+                followExtractor(test)
+            } else if (test.ok != null || test.error != null) {
+                state = state.copy(extractorTest = test)
+            }
+        }
+    }
+
+    /** La mesure locale : le noyau la conduit et dit chaque pas ([onMeasure]). */
     fun startMeasure() {
-        measureJob?.cancel()
-        measureJob = scope.launch {
+        scope.launch {
             try {
                 withContext(io) { service.measureStart() }
-                var current = withContext(io) { service.measure() }
-                state = state.copy(measure = current)
-                while (current.running) {
-                    delay(pollMs)
-                    current = withContext(io) { service.measure() }
-                    state = state.copy(measure = current)
-                }
+                state = state.copy(measure = service.measure())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -934,7 +1110,6 @@ class GenresModel(
     }
 
     fun stopMeasure() {
-        measureJob?.cancel()
         runCatching { service.measureStop() }
     }
 
@@ -1419,10 +1594,16 @@ class GenresModel(
 
     // --- « Exploration automatique » (`GenreLibrary.svelte`) -------------------
 
-    /** UNE lecture à la première ouverture de *Bibliothèque* ; un échec cache la carte. */
-    fun loadExplorer() {
-        if (explorerRead) return
-        explorerRead = true
+    /**
+     * La première ouverture de *Bibliothèque* : trois lectures, une par carte
+     * (l'exploration, les empreintes, la vérification de l'extracteur) ; un échec
+     * cache la carte, un travail en cours est suivi.
+     */
+    fun loadLibrary() {
+        if (libraryRead) return
+        libraryRead = true
+        if (embedJob?.isActive != true) followEmbed { service.embed() }
+        resumeExtractor()
         scope.launch {
             val explorer = runCatching { withContext(io) { service.explorer() } }.getOrNull()
             if (explorer != null) state = state.copy(explorer = explorer)
@@ -1465,9 +1646,10 @@ class GenresModel(
         if (state.tab == tab) return
         state = state.copy(tab = tab)
         when (tab) {
-            GenresCopy.TAB_TREE -> if (state.tree.data == null) loadTree()
-            GenresCopy.TAB_MODEL -> loadModel()
-            GenresCopy.TAB_LIBRARY -> loadExplorer()
+            // The page mounts the tree each time: read again, behind what is drawn.
+            GenresCopy.TAB_TREE -> loadTree()
+            GenresCopy.TAB_MODEL -> if (state.model.data == null || state.model.stale) loadModel()
+            GenresCopy.TAB_LIBRARY -> loadLibrary()
         }
     }
 
@@ -1486,6 +1668,18 @@ class GenresModel(
 
         /** `health.js#MIN_EXAMPLES` : sous cinq titres un genre n'est pas apprenable. */
         const val MIN_EXAMPLES = 5
+
+        private const val PROBE_MS = 2_000L
+        private const val PROBE_TRIES = 8
+
+        /** `poll.later(800)` : la vérification de l'extracteur est souvent courte. */
+        private const val EXTRACTOR_FIRST_MS = 800L
+
+        /** `jobpoll.js#maxDelay`. */
+        private const val POLL_MAX_MS = 15_000L
+
+        /** « + second parent » : un lien partiel. */
+        private const val SECOND_PARENT = 0.5
 
         /** Au plus autant de passes de « Tout ouvrir » que de niveaux (une borne, pas un réglage). */
         const val MAX_TREE_DEPTH = 64

@@ -251,6 +251,94 @@ async fn a_playlist_download_sends_what_the_web_sends() {
     done(core, dir);
 }
 
+/// A set queued from `add`, walked to its end, against its contract.
+async fn assert_download<F, Fut>(bench: &Bench, core: Core, dir: PathBuf, contract: &str, add: F)
+where
+    F: FnOnce(Arc<nz_core::offline::Offline>) -> Fut,
+    Fut: std::future::Future<Output = nz_core::offline::SetRow>,
+{
+    let core = Arc::new(core);
+    let offline = Arc::new(nz_core::offline::Offline::start(Arc::clone(&core)));
+    offline.start_session().await;
+    let mark = bench.wire_mark();
+    let set = add(Arc::clone(&offline)).await;
+    let (kind, id) = set.context.split_once(':').expect("kind:id");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !offline.progress(kind, id).is_some_and(|set| set.complete()) {
+        assert!(Instant::now() < deadline, "the set never completed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    bench.assert_wire(mark, contract);
+    offline.shutdown();
+    drop(offline);
+    let core = Arc::try_unwrap(core).unwrap_or_else(|_| panic!("the only owner"));
+    done(core, dir);
+}
+
+/// [A23] An album page's « Télécharger » (`DownloadsModel.add` →
+/// `addShownSet("album")`): the page's own titles, no read of it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_album_download_sends_what_the_web_sends() {
+    let bench = Bench::start(&["--audio-all"]);
+    let (core, dir) = on_the_library(&bench).await;
+    let favorites = core.favorites().await.expect("the favourites");
+    let album = favorites[0].album_id.clone().expect("its album");
+    core.album(&album).await.expect("the album page");
+    assert_download(
+        &bench,
+        core,
+        dir,
+        "library/download-album",
+        |offline| async move {
+            offline
+                .add_shown_set("album", &album, "")
+                .await
+                .expect("queued")
+        },
+    )
+    .await;
+}
+
+/// [A25] A card's « Télécharger » (`DownloadsModel.add` → `addSet`): ONE read
+/// of the list, then its titles.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_download_sends_what_the_web_sends() {
+    let bench = Bench::start(&["--audio-all"]);
+    let (core, dir) = on_the_library(&bench).await;
+    let id = bench.small_playlist();
+    assert_download(
+        &bench,
+        core,
+        dir,
+        "library/download-card",
+        |offline| async move {
+            offline
+                .add_set("playlist", &id, "", "", "")
+                .await
+                .expect("queued")
+        },
+    )
+    .await;
+}
+
+/// [A3] « Télécharger la liste » of the favourites
+/// (`LibraryModel.archiveFavorites` → `archiveInLots`): the ids in hand, one
+/// `POST /download` a lot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_favourites_archive_sends_what_the_web_sends() {
+    let bench = Bench::start(&[]);
+    let (core, dir) = on_the_library(&bench).await;
+    let rows = core.favorites().await.expect("the favourites");
+    let mark = bench.wire_mark();
+    let ids = core.favorites_archive_refs();
+    assert_eq!(ids.len(), rows.len(), "the bench's favourites are Deezer's");
+    // The bench has no Deezer: the server refuses, after the request it is about.
+    let refused = core.archive_tracks(&ids).await;
+    assert!(refused.is_err(), "{refused:?}");
+    bench.assert_wire(mark, "library/archive-favorites");
+    done(core, dir);
+}
+
 /// Two short real audio files the server imports (`library.mjs#audioFiles`).
 fn audio_files() -> Vec<PathBuf> {
     let dir = std::env::temp_dir().join(format!("nz-wire-upload-{}", std::process::id()));

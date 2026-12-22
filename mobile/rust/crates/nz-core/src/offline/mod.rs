@@ -38,6 +38,7 @@
 //! "offline:attach" }` before that, which is a cause a screen prints rather than
 //! a panic.
 
+mod keep;
 mod rate;
 mod sets;
 #[cfg(test)]
@@ -116,6 +117,14 @@ struct Inner {
     /// One set's `(stream id, row id)` pairs, by context: what lets a list row
     /// keyed by its UUID say « téléchargé » for a title stored by stream id.
     aliases: Mutex<HashMap<String, Vec<(String, String)>>>,
+    /// One set's loudness, by context (`keep.rs`).
+    gains: Mutex<keep::KeptGains>,
+    /// The sleeves of titles taken back, for `nz-keep` to give up.
+    released: Mutex<HashSet<String>>,
+    /// `nz-keep` sleeps here.
+    keep_bell: Doorbell,
+    keep_stop: nz_offline::Stop,
+    keeper: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Bumped each time the device's kept set changed (a download landed or
     /// went): the Kotlin side re-reads the rows it shows when it moves.
     downloaded_version: AtomicU64,
@@ -208,6 +217,7 @@ impl Offline {
         let worker = nz_offline::Offline::start(core.cache().clone());
         let labels = load_labels(core.cache());
         let aliases = load_aliases(core.cache(), labels.keys());
+        let gains = keep::load_gains(core.cache(), labels.keys());
         let labels = Mutex::new(labels);
         let inner = Arc::new(Inner {
             core,
@@ -215,6 +225,11 @@ impl Offline {
             listeners: Mutex::new(Vec::new()),
             labels,
             aliases: Mutex::new(aliases),
+            gains: Mutex::new(gains),
+            released: Mutex::default(),
+            keep_bell: Doorbell::default(),
+            keep_stop: nz_offline::Stop::new(),
+            keeper: Mutex::new(None),
             downloaded_version: AtomicU64::new(0),
             configured: Mutex::new(None),
             runtime: Mutex::new(tokio::runtime::Handle::try_current().ok()),
@@ -234,6 +249,15 @@ impl Offline {
         // What the store already holds marks the lists from the first frame,
         // not from the loop's first tick two seconds later.
         offline.sync_kept();
+        keep::publish(&inner);
+        let kept = Arc::clone(&inner);
+        match std::thread::Builder::new()
+            .name("nz-keep".to_owned())
+            .spawn(move || keep::run(&kept))
+        {
+            Ok(thread) => *lock(&inner.keeper) = Some(thread),
+            Err(error) => warn!(%error, "the downloads' sleeves are not kept"),
+        }
         let looped = Arc::clone(&inner);
         let spawned = std::thread::Builder::new()
             .name("nz-offline".to_owned())
@@ -259,7 +283,13 @@ impl Offline {
     /// Stop the loop, join it, then stop `nz-bulk` and join it. Idempotent.
     pub fn shutdown(&self) {
         self.inner.stop.store(true, Ordering::Release);
+        self.inner.keep_stop.set();
+        self.inner.keep_bell.ring();
         self.wake();
+        let keeper = lock(&self.inner.keeper).take();
+        if let Some(thread) = keeper {
+            let _ = thread.join();
+        }
         let thread = lock(&self.inner.thread).take();
         if let Some(thread) = thread {
             let _ = thread.join();
@@ -874,6 +904,22 @@ impl Offline {
                 aliases.insert(context.clone(), pairs);
             }
         }
+        // The loudness the page carried is the download's: 0 requests. The rest
+        // is asked by `nz-keep`, which this wakes.
+        let carried = resolved
+            .tracks
+            .iter()
+            .filter(|wanted| wanted.gain.is_some())
+            .map(|wanted| keep::KeptGain {
+                id: wanted.id.clone(),
+                gain: wanted.gain,
+                at: now_ms(),
+            })
+            .collect::<Vec<_>>();
+        if !carried.is_empty() {
+            keep::store_gains(&self.inner, &context, carried);
+        }
+        self.inner.keep_bell.ring();
         let choices = resolved
             .tracks
             .iter()
@@ -930,7 +976,8 @@ impl Offline {
         self.inner.worker.remove_set(kind, id);
         {
             let mut labels = lock(&self.inner.labels);
-            labels.remove(&context);
+            let gone = labels.remove(&context);
+            self.release(gone.iter().flat_map(|queued| &queued.tracks));
             save_labels(
                 self.inner.core.cache(),
                 &labels,
@@ -939,6 +986,8 @@ impl Offline {
         }
         lock(&self.inner.aliases).remove(&context);
         save_alias(self.inner.core.cache(), &context, &[]);
+        keep::forget_gains(&self.inner, &context);
+        self.inner.keep_bell.ring();
         self.wake();
         Ok(())
     }
@@ -973,6 +1022,7 @@ impl Offline {
             let mut touched = Vec::new();
             for (context, queued) in labels.iter_mut() {
                 let before = queued.tracks.len();
+                self.release(queued.tracks.iter().filter(|label| label.id == key));
                 queued.tracks.retain(|label| label.id != key);
                 if queued.tracks.len() != before {
                     touched.push(context.clone());
@@ -981,8 +1031,14 @@ impl Offline {
             labels.retain(|_, queued| !queued.tracks.is_empty());
             save_labels(self.inner.core.cache(), &labels, &touched);
         }
+        self.inner.keep_bell.ring();
         self.wake();
         Ok(())
+    }
+
+    /// The sleeves of titles that go: `nz-keep` gives up those nobody else uses.
+    fn release<'a>(&self, gone: impl Iterator<Item = &'a TrackLabel>) {
+        lock(&self.inner.released).extend(gone.filter_map(|label| label.cover.clone()));
     }
 
     /// « Tout effacer » (`Settings.svelte#wipe`): every set taken back, then
@@ -1001,6 +1057,10 @@ impl Offline {
         {
             let mut labels = lock(&self.inner.labels);
             let touched: Vec<String> = labels.keys().cloned().collect();
+            self.release(labels.values().flat_map(|queued| &queued.tracks));
+            for context in &touched {
+                keep::forget_gains(&self.inner, context);
+            }
             labels.clear();
             save_labels(self.inner.core.cache(), &labels, &touched);
         }
@@ -1011,6 +1071,7 @@ impl Offline {
             }
             aliases.clear();
         }
+        self.inner.keep_bell.ring();
         self.wake();
         Ok(snapshot.downloaded.len())
     }
@@ -1235,9 +1296,13 @@ impl Doorbell {
     /// `timeout`; answers whether it was a ring. The ring is consumed.
     fn wait(&self, timeout: Duration) -> bool {
         let rung = lock(&self.rung);
+        // `Condvar` refuses a deadline past the clock's end: `Duration::MAX` is
+        // « until rung », a day at a time.
         let (mut rung, _) = self
             .bell
-            .wait_timeout_while(rung, timeout, |rung| !*rung)
+            .wait_timeout_while(rung, timeout.min(Duration::from_secs(86_400)), |rung| {
+                !*rung
+            })
             .unwrap_or_else(|error| error.into_inner());
         std::mem::take(&mut *rung)
     }
@@ -1289,7 +1354,10 @@ fn supervise(inner: Arc<Inner>) {
 
 fn run(inner: Arc<Inner>) {
     let mut seen_version = 0u64;
+    // What was on the device at the start waits for the walk's own delay.
+    let mut seen_downloaded = inner.downloaded_version.load(Ordering::Acquire);
     let mut seen_failures: HashSet<String> = HashSet::new();
+    let mut was_online = true;
     loop {
         if inner.stop.load(Ordering::Acquire) {
             return;
@@ -1308,6 +1376,12 @@ fn run(inner: Arc<Inner>) {
             inner: Arc::clone(&inner),
         }
         .configure();
+        // What the link's loss left to keep is taken up when it returns.
+        let online = inner.core.api().is_ok_and(|api| api.is_online());
+        if online && !was_online {
+            inner.keep_bell.ring();
+        }
+        was_online = online;
         if busy {
             sample_link_inner(&inner);
         }
@@ -1322,6 +1396,11 @@ fn run(inner: Arc<Inner>) {
             // already say it (fix 7 of the 2026-12-03 audit).
             offline.sync_kept();
             let state = offline.state();
+            // A title landed: its sleeve is kept with it.
+            if state.downloaded_version != seen_downloaded {
+                seen_downloaded = state.downloaded_version;
+                inner.keep_bell.ring();
+            }
             offline.publish(&state);
             let failures: HashSet<String> = snapshot
                 .failures

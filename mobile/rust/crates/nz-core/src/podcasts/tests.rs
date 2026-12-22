@@ -648,6 +648,34 @@ async fn the_transcription_card_knows_availability_and_what_it_queued() {
     core.delete_transcript(EPISODE).await.expect("deleted");
 }
 
+/// A refused start crosses with the server's CODE, what the screen decides on
+/// (`Show.svelte#startBatch`): a full queue is final, an episode already being
+/// transcribed counts as taken, and only the dated 429 is a wait.
+#[tokio::test]
+async fn a_refused_start_keeps_its_code_and_only_a_throttle_waits() {
+    use super::testing::{EPISODE_QUEUE_FULL, EPISODE_RUNNING, EPISODE_THROTTLED};
+    let (server, _dir, core) = configured("refused-start").await;
+    server.forget();
+    assert_eq!(
+        core.start_transcript(EPISODE_QUEUE_FULL, None, false).await,
+        Err(CoreError::Server {
+            status: 503,
+            detail: "queue_full".to_owned()
+        })
+    );
+    assert_eq!(server.count(), 1, "a full queue is asked once");
+    assert_eq!(
+        core.start_transcript(EPISODE_RUNNING, None, false).await,
+        Err(CoreError::Conflict {
+            detail: "already_running".to_owned()
+        })
+    );
+    assert_eq!(
+        core.start_transcript(EPISODE_THROTTLED, None, false).await,
+        Err(CoreError::NotReady { retry_after_s: 7 })
+    );
+}
+
 /// A forced restart describes a text that no longer exists, so the device's
 /// pages of the OLD text are dropped with it.
 #[tokio::test]

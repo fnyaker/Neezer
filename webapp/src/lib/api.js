@@ -55,13 +55,19 @@ function reportServerError(status, path) {
 //    a cold page that is merely slow is not cut.
 // A mutation has NO default deadline (an import, a sync, an upload may be
 // long, and aborting one does not undo it); `timeout` (ms, 0 = none) sets one
-// per call. The body is not timed: a big library on a slow link is progress.
+// per call, which the person's own switches do (SWITCH_MS below). The body is not timed: a big library on a slow link is progress.
 export const GET_PATIENCE_MS = 8000;
 export const GET_DEADLINE_MS = 30000;
 // The few GETs the server answers by doing the work inline: walking the whole
 // archive (`/storage`, the cleanup preview) or asking YouTube (yt-dlp).
 export const SLOW_GET_MS = 120000;
 const SLOW_GET = { timeout: SLOW_GET_MS };
+// A heart, a « je n'aime pas », a follow: a switch the person just flipped, not
+// a long job. Without a deadline, a tap made in a tunnel stayed drawn for as
+// long as the browser held the socket (minutes), and every later tap on the
+// same heart queued behind it (writelane.js). It says where it should be
+// (`on`), so tapping again after an unknown outcome cannot double anything.
+const SWITCH_MS = GET_DEADLINE_MS;
 
 // A JSON document, by its first character: what tells an API answer from the
 // HTML page a captive portal serves with a 200. Cheap on purpose (no parse).
@@ -255,6 +261,12 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
       return req(path, opts, attempt + 1, true); // the server IS reachable
     }
     if (res.status >= 500 && !background) reportServerError(res.status, path);
+    // A server that is restarting (its proxy answers for it): the copy this
+    // device holds beats an error page (RFC 5861, `stale-if-error`).
+    if (cacheable && !background && TRANSIENT.has(res.status)) {
+      const cached = await cacheGet(path);
+      if (cached != null) return cached;
+    }
     let info = null;
     try {
       info = await res.json();
@@ -470,8 +482,12 @@ export const api = {
   // ReplayGain for volume normalization; backfilled + cached server-side.
   trackGain: (id) => req("/gain/" + id),
   // A whole run of tracks in one call — see lib/gaincache.js.
-  trackGains: (ids) =>
-    req("/gains", { method: "POST", body: body({ ids: (ids || []).map(String) }) }),
+  trackGains: (ids, { background = false } = {}) =>
+    req("/gains", {
+      method: "POST",
+      body: body({ ids: (ids || []).map(String) }),
+      ...(background ? { headers: { "X-NS-Background": "1" } } : {}),
+    }),
 
   // Tempo + style for a whole run of tracks, measured server-side once per
   // file — see neezer/deezer/analysis.py and lib/analysis.js.
@@ -930,13 +946,14 @@ export const api = {
   favoriteIds: () => req("/me/favorite-ids"),
   // "Je n'aime pas": the title leaves the Flow, the radios and the mixes, with
   // what sounds almost the same; `on` false brings it back.
-  dislike: (ref, on) => req("/dislike", { method: "POST", body: body({ id: ref, on }) }),
+  dislike: (ref, on) =>
+    req("/dislike", { method: "POST", body: body({ id: ref, on }), timeout: SWITCH_MS }),
   myDislikes: () => req("/me/dislikes"),
 
   // mutations
   // `ref` names the track the way the server resolves it (trackkey.js#trackRef).
   favorite: (ref, on) =>
-    req("/favorite", { method: "POST", body: body({ id: ref, on }) }),
+    req("/favorite", { method: "POST", body: body({ id: ref, on }), timeout: SWITCH_MS }),
   // `meta` ({ title, artist, artist_id }) names the entity for the server when
   // it has never imported it (a star is local, the row is made from this).
   // `ref` is the entity's id, or the provider id of a catalogue result the
@@ -946,6 +963,7 @@ export const api = {
     req("/favorite/" + kind, {
       method: "POST",
       body: body({ ...meta, [/^[0-9]+$/.test(String(ref)) ? "deezer_id" : "id"]: ref, on }),
+      timeout: SWITCH_MS,
     }),
   createPlaylist: (title, tracks, folder = null) =>
     req("/playlists", { method: "POST", body: body({ title, tracks, folder }) }),

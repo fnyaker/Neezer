@@ -191,7 +191,7 @@
   }
   @media (max-width: 640px) {
     .pill:not(.top) {
-      bottom: calc(60px + 56px + 10px + env(safe-area-inset-bottom, 0px));
+      bottom: calc(60px + 56px + 10px + env(safe-area-inset-bottom, 0px) + var(--notices-h, 0px));
     }
   }
 

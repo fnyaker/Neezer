@@ -5,9 +5,9 @@ name: Web app
 # catalogue and drivers, the listen-party scheduler, the genre trainers...) and
 # its production build. It used to run nowhere but on a developer's machine.
 #
-# `phone-benches` runs two of the browser benches (`test/queue/run.mjs --phone`,
-# `test/import/run.mjs --phone`) against the built SPA: they were red on master
-# for weeks because nothing in CI ran them.
+# `phone-benches` runs browser benches (`test/queue/run.mjs --phone`,
+# `test/import/run.mjs --phone`, `test/genretree/run.mjs`…) against the built SPA:
+# the first two were red on master for weeks because nothing in CI ran them.
 #
 # viz.test.mjs reads the genre vocabulary out of neezer/deezer/analysis.py,
 # so that file is a dependency of this suite too.
@@ -163,12 +163,12 @@ jobs:
       - name: Wire contracts (what the native core must send too)
         run: node test/wire/run.mjs --shard ${{ matrix.shard }}/4
 
-  # The two phone benches, on every SPA change. They were red on master for
+  # The phone benches, on every SPA change. The first two were red on master for
   # weeks and nothing said so: `npm test` only picks up `*.test.mjs`, and no
-  # workflow referenced `test/**/run.mjs`. One job, two benches — a later lot can
-  # widen it. `needs: test` because a broken unit suite is the more useful red.
+  # workflow referenced `test/**/run.mjs`. `needs: test` because a broken unit
+  # suite is the more useful red.
   phone-benches:
-    name: phone benches (queue, import)
+    name: phone benches (queue, import, genre tree)
     runs-on: ubuntu-latest
     # 14.5 and 15.5 min on the two last green runs (2026-12-21, 8 of them the
     # crossfade bench), before the mini player card and the contextual menu
@@ -229,6 +229,12 @@ jobs:
 
       - name: Import, phone (every action and chip on a 412 px screen)
         run: node test/import/run.mjs --phone
+
+      # The genre tree at 1280, 412 and 360 px. A notice hung under the top bar
+      # hid the page's tabs on a narrow phone for as long as it stayed (the
+      # click on « Arbre » timed out, 2026-12-22): it covers no control now.
+      - name: Genre tree, phone (tabs under a notice, windowed tree, move, undo)
+        run: node test/genretree/run.mjs
 
       # The sleep timer on the audio elements the browser really plays. Its
       # « À la fin du titre » check was red on master and no job ran it: the

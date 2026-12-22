@@ -1052,6 +1052,35 @@ class SettingsModelTest {
     }
 
     /**
+     * `MyAccounts.svelte#announce`: an import that ends with something new says
+     * so once and the library follows; one that brought nothing only says so.
+     */
+    @Test
+    fun an_import_that_ends_is_announced_and_the_library_follows() = runTest {
+        val service = FakeSettingsService()
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.open("sources")
+        model.importNow(model.state.accounts.data!!.accounts.first())
+        advanceTimeBy(SettingsModel.IMPORT_POLL_MS + 100)
+        assertTrue("still running: nothing said", toasts.isEmpty())
+
+        val ended = SettingsFixtures.account().copy(lastAdded = listOf(uniffi.nz_ffi.CountData("tracks", 3u)))
+        service.accounts = SettingsFixtures.accounts(listOf(ended))
+        advanceTimeBy(60_000)
+        assertEquals(listOf("Import Deezer terminé : 3 titres ajoutés"), toasts)
+        assertEquals("the hearts and the playlists, once", 1, service.calls.count { it == "importLanded" })
+
+        // An import over inside its own answer, with nothing new.
+        service.importRuns = false
+        service.accounts = SettingsFixtures.accounts()
+        model.importNow(model.state.accounts.data!!.accounts.first())
+        advanceTimeBy(60_000)
+        assertEquals("Import Deezer terminé : rien de nouveau", toasts.last())
+        assertEquals(1, service.calls.count { it == "importLanded" })
+    }
+
+    /**
      * ONE loop for the imports: a second start joins the running one. Before,
      * each `pollImports()` launched its own loop (measured on the old code: 2
      * reads per tick after two starts; now 1).

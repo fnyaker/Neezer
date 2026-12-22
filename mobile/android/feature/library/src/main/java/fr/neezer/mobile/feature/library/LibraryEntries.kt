@@ -218,6 +218,7 @@ fun LibraryEntry(
             playLeaf = { next -> model.playAll(next) },
             shuffleFavorites = model::shuffleFavorites,
             shuffleLeaf = { leaf -> model.shuffleLeaf(leaf) },
+            archiveFavorites = model::archiveFavorites,
             openExport = { exportModel?.open(ExportTarget.Favorites) },
             playFrom = { row -> TrackActions.tap(row, nav) { model.playFrom(row) } },
             queueNext = model::queueNext,

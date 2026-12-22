@@ -149,7 +149,13 @@ interface LibraryService {
 
     suspend fun dislikes(): LibraryRows
 
-    suspend fun removeDislike(reference: String)
+    suspend fun removeDislike(key: String)
+
+    /** The favourites « Télécharger la liste » archives: the list in hand, 0 requests. */
+    suspend fun favoritesArchiveRefs(): List<String> = emptyList()
+
+    /** `POST /api/download`, one lot (`archiveInLots`). */
+    suspend fun archiveTracks(ids: List<String>): uniffi.nz_ffi.ArchiveLot = error("unused")
 
     /** « J'aime » / retirer, from a row's heart (`PUT`/`DELETE /api/me/favorites`). */
     suspend fun setLiked(key: String, liked: Boolean) {}
@@ -275,7 +281,11 @@ class NzLibraryService(
 
     override suspend fun dislikes(): LibraryRows = HandleRows(screens.dislikes())
 
-    override suspend fun removeDislike(reference: String) = screens.removeDislike(reference)
+    override suspend fun removeDislike(key: String) = screens.removeDislike(key)
+
+    override suspend fun favoritesArchiveRefs(): List<String> = screens.favoritesArchiveRefs()
+
+    override suspend fun archiveTracks(ids: List<String>) = screens.archiveTracks(ids)
 
     override suspend fun setLiked(key: String, liked: Boolean) {
         if (liked) screens.like(key) else screens.unlike(key)

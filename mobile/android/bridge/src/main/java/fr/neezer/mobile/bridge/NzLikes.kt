@@ -83,6 +83,9 @@ object NzLikes {
         changed()
     }
 
+    /** The core read the starred ids again (a sync ended): its word wins over every tap. */
+    fun reread() = announced(touched.keys.toList())
+
     /** Signed out: no tap of the last account counts. */
     fun forget() {
         touched.clear()

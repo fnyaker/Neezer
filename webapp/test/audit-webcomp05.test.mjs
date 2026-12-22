@@ -188,9 +188,15 @@ test("cards that could not read their list say why and offer Réessayer", () => 
 });
 
 test("a big list is archived in lots the server accepts, and the toast says what was refused", () => {
-  const src = script(read("components/TrackBrowser.svelte"));
+  const src = read("lib/actions.js");
   assert.match(src, /const LOT = 2000;/);
   assert.match(src, /dropped \+= r\?\.dropped/);
+  // The favourites used to send every id at once: past 2 000 the server refused
+  // the rest and the toast said nothing of it.
+  for (const f of ["components/TrackBrowser.svelte", "routes/Library.svelte"]) {
+    assert.match(script(read(f)), /archiveTracks\(/, f);
+    assert.doesNotMatch(script(read(f)), /api\.download\(/, f);
+  }
 });
 
 test("a setting changed while another is saving is queued, not dropped", () => {

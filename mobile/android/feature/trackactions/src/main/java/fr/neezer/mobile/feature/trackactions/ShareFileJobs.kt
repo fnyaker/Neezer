@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -251,6 +252,11 @@ interface ClipPreview {
     /** Seconds into the title while it plays; `null` once it stopped or ended. */
     fun position(): Double?
 
+    /**
+     * Lets the player go. Close the [PreviewSource] FIRST: a decoder blocked in
+     * its [PreviewSource.readAt] holds the player for as long as the link takes
+     * to die. Never blocks the caller.
+     */
     fun release()
 }
 
@@ -261,12 +267,23 @@ object NoClipPreview : ClipPreview {
     override fun release() = Unit
 }
 
-class AndroidClipPreview : ClipPreview {
-    private var player: android.media.MediaPlayer? = null
+class AndroidClipPreview(
+    /** Where a player is freed: `MediaPlayer.release()` waits for its decoder, so never on the main thread. */
+    private val freeing: java.util.concurrent.Executor = Dispatchers.IO.asExecutor(),
+) : ClipPreview {
+    // Written by the thread that plays, taken by the one that releases.
+    private val held = java.util.concurrent.atomic.AtomicReference<android.media.MediaPlayer?>()
+    private val player: android.media.MediaPlayer? get() = held.get()
 
-    override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean = runCatching {
+    override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean {
         release()
         val media = android.media.MediaPlayer()
+        val started = runCatching { start(media, source, fromSeconds, volume) }.isSuccess
+        if (started) held.set(media) else free(media)
+        return started
+    }
+
+    private fun start(media: android.media.MediaPlayer, source: PreviewSource, fromSeconds: Double, volume: Float) {
         media.setAudioAttributes(
             android.media.AudioAttributes.Builder()
                 .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
@@ -279,12 +296,9 @@ class AndroidClipPreview : ClipPreview {
         media.prepare()
         if (fromSeconds > 0) media.seekTo((fromSeconds * 1000).toInt())
         media.start()
-        player = media
-        true
-    }.getOrElse {
-        release()
-        false
     }
+
+    private fun free(media: android.media.MediaPlayer) = freeing.execute { runCatching { media.release() } }
 
     override fun setVolume(volume: Float) {
         val level = volume.coerceIn(0f, 1f)
@@ -301,8 +315,7 @@ class AndroidClipPreview : ClipPreview {
     }.getOrNull()
 
     override fun release() {
-        runCatching { player?.release() }
-        player = null
+        held.getAndSet(null)?.let(::free)
     }
 }
 

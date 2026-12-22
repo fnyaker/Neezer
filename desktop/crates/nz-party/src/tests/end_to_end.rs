@@ -206,8 +206,11 @@ fn a_guest_hears_the_host_within_a_millisecond() {
         paths: HashMap::new(),
     };
     opener.paths.insert("host".into(), source.clone());
+    // The run is faster than real time, so the decoder may get the whole track
+    // ahead: with the app's half second the sink outran it on a busy machine.
     let config = |dir: &Path| EngineConfig {
         sample_rate: 48_000,
+        ring_seconds: 45.0,
         spool_dir: dir.join("spool"),
         ..EngineConfig::default()
     };
@@ -245,7 +248,7 @@ fn a_guest_hears_the_host_within_a_millisecond() {
     let mut planner = Planner::new(48_000);
     let gaps = Gaps::default();
     let mut believed: Option<nz_model::PartyPublish> = None;
-    let mut published_at: Option<Instant> = None;
+    let mut published_ms: Option<f64> = None;
     let mut host_clicks: Vec<usize> = Vec::new();
     let mut guest_clicks: Vec<usize> = Vec::new();
     let mut heard_at: Vec<f64> = Vec::new();
@@ -254,6 +257,9 @@ fn a_guest_hears_the_host_within_a_millisecond() {
     let mut host_peak = 0.0f32;
     let mut guest_peak = 0.0f32;
     const STEP_MS: f64 = 10.0;
+    const STEP_FRAMES: usize = 480;
+    // Five times real time.
+    const STEP_WALL: Duration = Duration::from_millis(2);
     // 12 s of playback: long enough for two chunk seams and a steady join.
     let steps = 1_200;
     // The devices' wall clock, in the same domain as their streams: the offline
@@ -261,14 +267,14 @@ fn a_guest_hears_the_host_within_a_millisecond() {
     // engines never see (D5's own pitfall).
     let mut sim_ms = now_ms();
     for step in 0..steps {
+        std::thread::sleep(STEP_WALL);
         sim_ms += STEP_MS;
         let host_buffer = render(&mut host_sink, 480);
         host_peak = host_buffer
             .iter()
             .fold(host_peak, |peak, sample| peak.max(sample.abs()));
         for frame in clicks(&host_buffer) {
-            host_clicks.push(step);
-            let _ = frame;
+            host_clicks.push(step * STEP_FRAMES + frame);
         }
         // The host's own tick: four readings a second.
         let local = sim_ms;
@@ -290,7 +296,9 @@ fn a_guest_hears_the_host_within_a_millisecond() {
                 generation: host.output_clock().generation,
                 next: None,
             };
-            let since = published_at.map(|at| at.elapsed()).unwrap_or(Duration::MAX);
+            let since = published_ms.map_or(Duration::MAX, |at| {
+                Duration::from_secs_f64((local - at) / 1000.0)
+            });
             let decision = decide(Tick {
                 snapshot: Some(&snapshot),
                 line: &mut line,
@@ -303,7 +311,7 @@ fn a_guest_hears_the_host_within_a_millisecond() {
             });
             if let Some(publish) = decision.publish {
                 believed = Some(publish);
-                published_at = Some(Instant::now());
+                published_ms = Some(local);
             }
         }
         // The guest's tick: every 100 ms it reads the line, the output
@@ -312,9 +320,8 @@ fn a_guest_hears_the_host_within_a_millisecond() {
         guest_peak = guest_buffer
             .iter()
             .fold(guest_peak, |peak, sample| peak.max(sample.abs()));
-        for (index, frame) in clicks(&guest_buffer).into_iter().enumerate() {
-            guest_clicks.push(step);
-            let _ = (index, frame);
+        for frame in clicks(&guest_buffer) {
+            guest_clicks.push(step * STEP_FRAMES + frame);
         }
         let clock = guest.output_clock();
         if step % 10 == 9 {
@@ -362,6 +369,7 @@ fn a_guest_hears_the_host_within_a_millisecond() {
             }
         }
     }
+    let starved = host.underruns();
     host.shutdown();
     guest.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
@@ -373,7 +381,7 @@ fn a_guest_hears_the_host_within_a_millisecond() {
         .and_then(|guest| {
             host_clicks
                 .iter()
-                .position(|host| (*host as i64 - *guest as i64).abs() <= 15)
+                .position(|host| (*host as i64 - *guest as i64).abs() <= 15 * 48)
         })
         .unwrap_or(0);
     let mut errors: Vec<f64> = Vec::new();
@@ -381,8 +389,11 @@ fn a_guest_hears_the_host_within_a_millisecond() {
         let Some(host) = host_clicks.get(index + offset) else {
             break;
         };
-        errors.push((*guest as f64 - *host as f64) * STEP_MS);
+        errors.push((*guest as f64 - *host as f64) / 48.0);
     }
+    // A host that skips has no line to follow: every failure of this test on a
+    // busy machine was this one (5 starved buffers = 50 ms, 71 = 680 ms).
+    assert_eq!(starved, 0, "the test's own decoder did not keep up");
     assert!(host_peak > 0.5, "the host played: {host_peak}");
     assert!(guest_peak > 0.5, "the guest played: {guest_peak}");
     assert!(
@@ -395,19 +406,14 @@ fn a_guest_hears_the_host_within_a_millisecond() {
         .iter()
         .fold(0.0f64, |worst, error| worst.max(error.abs()));
     println!(
-        "{} clicks compared, guest minus host: p50 {:+.1} ms, worst {:+.1} ms \
+        "{} clicks compared, guest minus host: p50 {:+.3} ms, worst {:+.3} ms \
          ({} chunks placed)",
         errors.len(),
         median(errors.clone()),
         worst,
         heard_at.len()
     );
-    // The plan's criterion: the guest within 5 ms of the host, p95 under
-    // 15. A real room hears one beat, not an echo.
-    assert!(
-        median(errors.clone()).abs() <= 5.0,
-        "median {} ms",
-        median(errors.clone())
-    );
-    assert!(worst <= 15.0, "worst {worst} ms");
+    // The plan's criterion is 5 ms (p95 under 15); a run where neither side
+    // starves is sample-exact, so this holds the name's millisecond.
+    assert!(worst <= 1.0, "worst {worst} ms");
 }

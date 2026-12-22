@@ -13,7 +13,7 @@
   // stack reorders through `flipSmall`, which is allowed here because a screen
   // never holds more than a handful of toasts (M4: ≤ 5).
   import { rise, flipSmall, MOVE } from "../lib/motion.js";
-  import { toasts, playlistPicker } from "../lib/stores.js";
+  import { toasts, playlistPicker, immersiveOpen } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
 
   // A toast born over the playlist sheet goes to the TOP: at the bottom it
@@ -45,7 +45,7 @@
   }
 </script>
 
-<div class="toasts" class:top={anchorTop} role="status" aria-live="polite">
+<div class="toasts" class:top={anchorTop} class:page={!$immersiveOpen} role="status" aria-live="polite">
   {#each $toasts as t (t.id)}
     <!-- The slot carries BOTH directives, and that is load-bearing: Svelte's
          local rule only plays an intro whose own block has already run, so a
@@ -168,6 +168,11 @@
     .toasts {
       bottom: calc(var(--mini-h) + var(--tabbar-h) + var(--safe-bottom) + 16px);
       max-width: calc(100vw - 24px);
+    }
+    /* Over the page, a notice stands there: the toast goes above it. The full
+       player hides the notices. */
+    .toasts.page:not(.top) {
+      bottom: calc(var(--mini-h) + var(--tabbar-h) + var(--safe-bottom) + 16px + var(--notices-h, 0px));
     }
     .toast {
       padding: 11px 18px;

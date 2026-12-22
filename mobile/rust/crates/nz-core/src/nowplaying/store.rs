@@ -30,10 +30,19 @@ use crate::core::{Core, CoreError};
 /// path separator into a file name.
 pub(super) const LYRICS: &str = "lyrics";
 pub(super) const STYLE: &str = "style";
+/// The verdicts' generation this account last heard.
+pub(super) const GENERATION: &str = "gen";
 
 /// The stored body for `(kind, key)`, or `None` the first time.
 pub(super) fn read(core: &Core, kind: &str, key: &str) -> Option<String> {
     std::fs::read_to_string(path(core, kind, key)).ok()
+}
+
+/// Whether the kept answer was written less than `max` ago.
+pub(super) fn fresh(core: &Core, kind: &str, key: &str, max: std::time::Duration) -> bool {
+    std::fs::metadata(path(core, kind, key))
+        .and_then(|file| file.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < max))
 }
 
 /// Keeps `body` as the answer for `(kind, key)`.
@@ -59,8 +68,13 @@ pub(super) fn write(core: &Core, kind: &str, key: &str, body: &str) -> Result<()
     }
 }
 
+/// Drops the kept answer for `(kind, key)`.
+pub(super) fn forget(core: &Core, kind: &str, key: &str) {
+    let _ = std::fs::remove_file(path(core, kind, key));
+}
+
 /// Where `(kind, key)` lives for the signed-in account.
-fn path(core: &Core, kind: &str, key: &str) -> PathBuf {
+pub(super) fn path(core: &Core, kind: &str, key: &str) -> PathBuf {
     core.cache_path(&format!(
         "nowplaying-{:016x}-{kind}-{:016x}.json",
         fnv1a(owner(core).as_bytes()),

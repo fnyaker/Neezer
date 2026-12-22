@@ -37,10 +37,14 @@ pub const PLAY_CACHE_CAPS: [(i64, &str); 5] = [
     (4 * 1024 * 1024 * 1024, "4 Go"),
 ];
 
-/// The qualities the picker offers: the rungs `nz-audio` can decode.
-pub const QUALITIES: [(Quality, &str, &str); 4] = [
+/// The qualities the picker offers: `Settings.svelte`'s six, labels and hints
+/// included. `nz-audio` has no 256/192 RUNG (it never streams them), and a
+/// download needs none: it is an ordinary Opus file, opened by its path.
+pub const QUALITIES: [(Quality, &str, &str); 6] = [
     (Quality::Flac, "FLAC", "Sans perte — lourd"),
     (Quality::Opus320, "Opus 320", "Haute qualité (recommandé)"),
+    (Quality::Opus256, "Opus 256", "Haute qualité"),
+    (Quality::Opus192, "Opus 192", "Bon compromis"),
     (Quality::Opus128, "Opus 128", "Standard, léger"),
     (Quality::Opus64, "Opus 64", "Données réduites"),
 ];

@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -97,5 +98,31 @@ class TabReselectTest {
         NzTabReselect.reselect(NzTabReselect.HOME)
         rule.waitForIdle()
         assertEquals(0, scroll.value)
+    }
+
+    /**
+     * A finger on the list stops the glide, not the listening: the next re-tap
+     * still goes to the top. Old: the cancellation left `collect`, for good.
+     */
+    @Test
+    fun aGlideStoppedByAFingerLeavesTheNextReselectAlive() {
+        val state = lazyPage(NzMotionLevel.Full)
+        rule.mainClock.autoAdvance = false
+        NzTabReselect.reselect(NzTabReselect.LIBRARY)
+        repeat(3) { rule.mainClock.advanceTimeByFrame() }
+        assertTrue("gliding", state.isScrollInProgress)
+        rule.onNodeWithTag("page").performTouchInput {
+            down(center)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, -200f))
+        }
+        repeat(3) { rule.mainClock.advanceTimeByFrame() }
+        rule.onNodeWithTag("page").performTouchInput { up() }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertTrue("the finger stopped it at ${state.firstVisibleItemIndex}", state.firstVisibleItemIndex > 0)
+
+        NzTabReselect.reselect(NzTabReselect.LIBRARY)
+        rule.waitForIdle()
+        assertEquals(0, state.firstVisibleItemIndex)
     }
 }

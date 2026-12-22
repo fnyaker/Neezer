@@ -839,38 +839,123 @@ fn the_drop_bench_in_its_own_process() {
     );
 }
 
-/// The picker offers exactly the rungs an engine can decode.
-///
-/// This is the deliberate difference from the SPA's six: the server also answers
-/// `OPUS_256`/`OPUS_192`, but no decoder in either app has a rung for them, so
-/// downloading one would fetch a file the app can play only by accident.
+/// The picker is the SPA's (`Settings.svelte#QUALITIES`), and the settings keep
+/// each of its six choices across a restart. It used to offer four.
 #[test]
-fn the_picker_offers_only_the_rungs_the_engine_decodes() {
-    let mut offered = Vec::new();
-    for (quality, label, hint) in QUALITIES {
-        // A lossy rung names itself on the wire; FLAC is the absence of `q`.
-        if let Some(wire) = quality.wire() {
-            assert!(
-                nz_audio::Quality::parse(wire).is_some(),
-                "« {label} » ({wire}) is a rung the engine decodes — {hint}"
-            );
-        } else {
-            assert_eq!(quality, Quality::Flac, "only FLAC is spelled by silence");
-        }
-        offered.push(quality);
+fn the_picker_offers_the_webs_six_and_keeps_each() {
+    let offered: Vec<&str> = QUALITIES
+        .iter()
+        .map(|(quality, _, _)| quality.wire().unwrap_or("FLAC"))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            "FLAC", "OPUS_320", "OPUS_256", "OPUS_192", "OPUS_128", "OPUS_64"
+        ]
+    );
+    let scratch = Scratch::new("six-qualities");
+    let store = scratch.store();
+    for (quality, label, _) in QUALITIES {
+        assert_eq!(quality_label(quality), label);
+        let settings = Settings {
+            quality,
+            ..Settings::default()
+        };
+        settings.write(&store);
+        assert_eq!(Settings::read(&store), settings, "{label}");
     }
-    assert_eq!(offered.len(), 4, "four rungs, not the SPA's six");
-    for wire in ["OPUS_256", "OPUS_192"] {
-        // The server answers them, the crate can name them, no engine decodes one.
-        assert!(
-            Quality::parse(Some(wire)).is_some(),
-            "{wire} is a known quality"
-        );
-        assert!(
-            nz_audio::Quality::parse(wire).is_none(),
-            "{wire} has no rung: the picker must not offer it"
-        );
+}
+
+/// The engine's window on a downloads directory and nothing else: no network.
+struct OnlyTheDownload(std::path::PathBuf);
+
+impl nz_audio::StreamOpener for OnlyTheDownload {
+    fn open(
+        &self,
+        _id: &str,
+        _quality: nz_audio::Quality,
+        _start: Option<f64>,
+        _from_byte: Option<u64>,
+        _lane: nz_audio::Lane,
+    ) -> Result<Box<dyn nz_audio::ByteStream>, nz_audio::SourceError> {
+        Err(nz_audio::SourceError::Offline)
     }
+
+    fn ready(
+        &self,
+        _id: &str,
+        _quality: nz_audio::Quality,
+    ) -> Result<nz_audio::StreamReady, nz_audio::SourceError> {
+        Err(nz_audio::SourceError::Offline)
+    }
+
+    fn local(&self, _id: &str, _quality: nz_audio::Quality) -> Option<std::path::PathBuf> {
+        Some(self.0.clone())
+    }
+}
+
+/// Opus 256 has no rung in `nz_audio::Quality`, which is why the picker used to
+/// leave it out. A real one is downloaded and heard, with the link cut.
+#[test]
+fn an_opus_256_download_plays() {
+    let scratch = Scratch::new("opus-256");
+    let store = scratch.store();
+    let source = scratch.dir().join("tone.opus");
+    let encoded = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("aevalsrc=0.2*cos(2*PI*440*t):s=48000:d=5:c=stereo")
+        .args(["-c:a", "libopus", "-b:a", "256k"])
+        .arg(&source)
+        .status()
+        .is_ok_and(|status| status.success());
+    if !encoded {
+        assert!(
+            std::env::var_os("NS_REQUIRE_FFMPEG").is_none(),
+            "ffmpeg is required here"
+        );
+        return;
+    }
+    let bodies = [(
+        "t256".to_owned(),
+        Payload::Bytes(std::fs::read(&source).expect("the tone")),
+    )]
+    .into();
+    let server = TestServer::start(Link::new(None), bodies);
+    let runtime = runtime();
+    let service = Offline::start(store.clone());
+    service.configure(api_for(&server, &store, &scratch), runtime.handle().clone());
+    service.set_quality(Quality::Opus256);
+    service.choose("track", "t256", "Titre", choices(&["t256"]));
+    assert!(wait_for(Duration::from_secs(20), || {
+        service.snapshot().progress.done == 1
+    }));
+    let (path, quality) = service.local("t256").expect("on disk");
+    assert_eq!(quality, Quality::Opus256);
+    drop(server);
+
+    let config = nz_audio::EngineConfig {
+        spool_dir: store.audio_dir(),
+        ..nz_audio::EngineConfig::default()
+    };
+    let (engine, mut sink) = nz_audio::Engine::new_offline(config, Arc::new(OnlyTheDownload(path)));
+    engine.load("t256", nz_audio::Quality::Opus320, None);
+    engine.play();
+    let mut buffer = vec![0f32; 960];
+    assert!(
+        wait_for(Duration::from_secs(20), || {
+            sink.render(&mut buffer);
+            buffer.iter().any(|sample| sample.abs() > 0.05)
+        }),
+        "the tone is heard from the 256 kb/s file"
+    );
 }
 
 /// A publication reaches a waiter through `events`, without a poll and without

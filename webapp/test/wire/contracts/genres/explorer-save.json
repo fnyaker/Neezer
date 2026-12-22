@@ -1,0 +1,30 @@
+{
+  "action": "genres/explorer-save",
+  "web": "webapp/src/components/GenreLibrary.svelte:176 saveExplorer",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/analysis/"
+  ],
+  "requests": [
+    {
+      "m": "PUT",
+      "p": "/api/explorer",
+      "q": {},
+      "b": [
+        "archive",
+        "enabled",
+        "pool"
+      ],
+      "h": {}
+    }
+  ]
+}

@@ -209,6 +209,17 @@ fun accountStatus(account: AccountData, nowMillis: Long = System.currentTimeMill
     }
 }
 
+/** `MyAccounts.svelte#announce`: what an import that just ended says; `null` when it left no result. */
+fun importEnded(account: AccountData): String? {
+    if (account.lastAt == null) return null
+    return when {
+        account.lastReason == "auth" -> "${account.name} refuse la connexion : reliez le compte à nouveau"
+        account.lastReason == "network" -> "${account.name} ne répond pas : l'import reprendra dans l'heure"
+        account.lastError != null -> "Import ${account.name} interrompu : ${account.lastError}"
+        else -> "Import ${account.name} terminé : ${countsText(account.lastAdded)}"
+    }
+}
+
 // -- the local settings --------------------------------------------------------
 
 /**

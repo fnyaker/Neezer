@@ -1190,9 +1190,11 @@ impl Core {
         let running = answer
             .map(|status| status.running)
             .map_err(CoreError::from)?;
-        // `actions.js#syncFromDeezer`: the sync is over, the lists refetch.
+        // `actions.js#runDeezerSync`: the sync is over, the playlists and the
+        // hearts are read again.
         if !running {
             self.invalidate_playlists();
+            self.reload_hearts().await;
         }
         Ok(running)
     }
@@ -1219,23 +1221,31 @@ impl Core {
         answer
     }
 
-    /// `POST /api/dislike` with `on: false` — « Retirer » on the dislikes list
-    /// (`DislikedTracks.svelte#remove`). MB10 owns the ONE menu's like/dislike;
-    /// this route is the one thing this screen does itself, exactly as the SPA
-    /// does it here. The kept copy is dropped so the next visit cannot resurrect
-    /// the row.
-    pub async fn remove_dislike(&self, reference: &str) -> Result<(), CoreError> {
-        let api = self.api()?;
-        let api = Arc::new(api.with_tag(TAG_LIBRARY));
-        let before = traffic(&api);
-        let answer = async {
-            api.dislike(reference, false).await?;
-            store::forget(self, store::DISLIKES, "");
-            Ok::<_, CoreError>(())
+    /// « Retirer » on the dislikes list (`DislikedTracks.svelte#remove`): the
+    /// menu's own write, on the title's own lane (a tap in the player and one
+    /// here keep their order). ONE request: the title leaves the kept list
+    /// instead of the list being asked again, so the next visit paints without
+    /// it, with or without a link.
+    pub async fn remove_dislike(&self, key: &str) -> Result<(), CoreError> {
+        self.set_track_dislike(key, false).await?;
+        if let Some(body) = store::read(self, store::DISLIKES, "") {
+            match wire::without_track(&body, crate::actions::reference_of(key)) {
+                Some(left) => {
+                    let _ = store::write(self, store::DISLIKES, "", &left);
+                }
+                // Not a body this build reads: never a copy that lies.
+                None => store::forget(self, store::DISLIKES, ""),
+            }
         }
-        .await;
-        note_traffic(self, &api, before);
-        answer
+        Ok(())
+    }
+
+    /// The ids « Télécharger la liste » archives for the favourites
+    /// (`Library.svelte#archiveFavorites`): the whole list this device holds,
+    /// Deezer titles only — **0 requests**. Sent by lots
+    /// ([`Core::archive_tracks`]).
+    pub fn favorites_archive_refs(&self) -> Vec<String> {
+        crate::playlist::archive_refs(&self.cached_favorites().unwrap_or_default())
     }
 
     /// The unavailable rows as this device last saw them.
