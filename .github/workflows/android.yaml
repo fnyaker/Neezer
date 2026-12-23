@@ -20,12 +20,18 @@ on:
       - android/**
       - webapp/rhythm/**
       - mobile/tools/sdk-install.sh
+      - mobile/tools/ci-gradle.sh
+      - mobile/tools/skipped-tests.py
+      - tools/ci-retry.sh
       - .github/workflows/android.yaml
   pull_request:
     paths:
       - android/**
       - webapp/rhythm/**
       - mobile/tools/sdk-install.sh
+      - mobile/tools/ci-gradle.sh
+      - mobile/tools/skipped-tests.py
+      - tools/ci-retry.sh
       - .github/workflows/android.yaml
   workflow_dispatch:
 
@@ -45,6 +51,16 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  # A registry that answers badly is asked again; a build never is.
+  CARGO_NET_RETRY: "10"
+
+# `bash` by its name adds `pipefail`: without it a step is green whatever the left
+# side of a `|` did (tests/test_workflows.py). A job's own `defaults` REPLACES this.
+defaults:
+  run:
+    shell: bash
 
 jobs:
   apk:
@@ -79,8 +95,8 @@ jobs:
       # JNI entry points, then the three device ABIs packed into the APK.
       - name: Set up Rust
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          tools/ci-retry.sh rustup toolchain install stable --profile minimal
+          tools/ci-retry.sh rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -91,7 +107,7 @@ jobs:
 
       - name: Native core tests
         run: |
-          (cd webapp && npm ci --no-audit --no-fund)
+          (cd webapp && ../tools/ci-retry.sh npm ci --no-audit --no-fund)
           cd android/nscore
           cargo test --release
           cargo build --release
@@ -128,62 +144,20 @@ jobs:
 
       # RangeBody's contract with the WebView's own range handling (a download
       # served to the page's <audio> element), on the JVM.
-      # Each Gradle invocation below resolves its own dependencies from Maven
-      # Central, so each gets the 429-only retry loop `mobile.yaml` already runs
-      # (a runner shares its IP with the fleet; Robolectric's cold runtime
-      # download and `kotlin-reflect` both answered 429 here). The loop retries
-      # THE SAME invocation only when the log carries that 429, never a test,
-      # lint or compile failure; the tasks and flags are unchanged.
+      # `ci-gradle.sh`: what Maven refused is asked again, a red test never is.
       - name: Unit tests
         run: |
-          attempts=0
-          while true; do
-            attempts=$((attempts + 1))
-            log="$RUNNER_TEMP/gradle-android-unit-$attempts.log"
-            if gradle -p android testReleaseUnitTest 2>&1 | tee "$log"; then
-              break
-            fi
-            if (( attempts >= 3 )) || ! grep -q "status code 429" "$log"; then
-              exit 1
-            fi
-            echo "::warning::Maven Central rate-limited a dependency download; retry $attempts/3 in 60 s"
-            sleep 60
-          done
+          mobile/tools/ci-gradle.sh -p android testReleaseUnitTest
+          mobile/tools/skipped-tests.py test android
 
       - name: Lint
-        run: |
-          attempts=0
-          while true; do
-            attempts=$((attempts + 1))
-            log="$RUNNER_TEMP/gradle-android-lint-$attempts.log"
-            if gradle -p android lintDebug 2>&1 | tee "$log"; then
-              break
-            fi
-            if (( attempts >= 3 )) || ! grep -q "status code 429" "$log"; then
-              exit 1
-            fi
-            echo "::warning::Maven Central rate-limited a dependency download; retry $attempts/3 in 60 s"
-            sleep 60
-          done
+        run: mobile/tools/ci-gradle.sh -p android lintDebug
 
       - name: Build release APK
         env:
           VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: ${{ github.ref_type == 'tag' && github.ref_name || format('1.0.{0}', github.run_number) }}
-        run: |
-          attempts=0
-          while true; do
-            attempts=$((attempts + 1))
-            log="$RUNNER_TEMP/gradle-android-assemble-$attempts.log"
-            if gradle -p android assembleRelease 2>&1 | tee "$log"; then
-              break
-            fi
-            if (( attempts >= 3 )) || ! grep -q "status code 429" "$log"; then
-              exit 1
-            fi
-            echo "::warning::Maven Central rate-limited a dependency download; retry $attempts/3 in 60 s"
-            sleep 60
-          done
+        run: mobile/tools/ci-gradle.sh -p android assembleRelease
 
       - name: Collect APK
         run: |
@@ -217,7 +191,7 @@ jobs:
           fi
           echo "$out" | grep -v "not protected by signature" || true
           for scheme in "v1 scheme" "v2 scheme" "v3 scheme"; do
-            if ! echo "$out" | grep -q "^Verified using $scheme .*: true$"; then
+            if ! grep -q "^Verified using $scheme .*: true$" <<<"$out"; then
               echo "signed with no $scheme" >&2
               exit 1
             fi
@@ -315,12 +289,12 @@ jobs:
       # fails — on `version.json`'s ENOENT first, which hid the missing module.
       # Built here by the same recipe as `webapp.yaml` and the Dockerfile.
       - name: Set up Rust
-        run: rustup target add wasm32-unknown-unknown
+        run: tools/ci-retry.sh rustup target add wasm32-unknown-unknown
 
       - name: Build the SPA the WebView will load
         working-directory: webapp
         run: |
-          npm ci --no-audit --no-fund
+          ../tools/ci-retry.sh npm ci --no-audit --no-fund
           node measure/build.mjs
           npm run build
 
@@ -401,15 +375,15 @@ jobs:
           set -euo pipefail
           for _ in 1 2 3 4 5 6; do
             names=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
-            if echo "$names" | grep -qx neezer.apk; then break; fi
+            if grep -qx neezer.apk <<<"$names"; then break; fi
             sleep 5
           done
           echo "$names"
-          if ! echo "$names" | grep -qx neezer.apk; then
+          if ! grep -qx neezer.apk <<<"$names"; then
             echo "neezer.apk is not attached to $TAG" >&2
             exit 1
           fi
-          if echo "$names" | grep -qx nsupysonic.apk; then
+          if grep -qx nsupysonic.apk <<<"$names"; then
             echo "$TAG still carries nsupysonic.apk" >&2
             exit 1
           fi

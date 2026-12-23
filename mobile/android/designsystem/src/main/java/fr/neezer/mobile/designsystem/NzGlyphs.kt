@@ -49,6 +49,8 @@ enum class NzGlyph {
     Leaf,
     Activity,
     Monitor,
+    Car,
+    Smartphone,
     Cast,
     Info,
     Alert,
@@ -320,11 +322,27 @@ private val ActivityVector: ImageVector by lazy {
     }
 }
 
+private val SmartphoneVector: ImageVector by lazy {
+    vector("smartphone") {
+        addPath(pathData = addPathNodes("M7,2h10a2,2 0 0,1 2,2v16a2,2 0 0,1 -2,2h-10a2,2 0 0,1 -2,-2v-16a2,2 0 0,1 2,-2z"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        addPath(pathData = addPathNodes("M12 18h.01"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+    }
+}
+
 private val MonitorVector: ImageVector by lazy {
     vector("monitor") {
         addPath(pathData = addPathNodes("M4,3h16a2,2 0 0,1 2,2v10a2,2 0 0,1 -2,2h-16a2,2 0 0,1 -2,-2v-10a2,2 0 0,1 2,-2z"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
         addPath(pathData = addPathNodes("M8 21h8"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
         addPath(pathData = addPathNodes("M12 17v4"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+    }
+}
+
+private val CarVector: ImageVector by lazy {
+    vector("car") {
+        addPath(pathData = addPathNodes("M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        addPath(pathData = addPathNodes("M5,17a2,2 0 1,0 4,0a2,2 0 1,0 -4,0"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        addPath(pathData = addPathNodes("M9 17h6"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        addPath(pathData = addPathNodes("M15,17a2,2 0 1,0 4,0a2,2 0 1,0 -4,0"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
     }
 }
 
@@ -879,6 +897,8 @@ fun nzVector(glyph: NzGlyph): ImageVector = when (glyph) {
     NzGlyph.Leaf -> LeafVector
     NzGlyph.Activity -> ActivityVector
     NzGlyph.Monitor -> MonitorVector
+    NzGlyph.Car -> CarVector
+    NzGlyph.Smartphone -> SmartphoneVector
     NzGlyph.Cast -> CastVector
     NzGlyph.Info -> InfoVector
     NzGlyph.Alert -> AlertVector

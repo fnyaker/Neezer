@@ -23,8 +23,8 @@ import uniffi.nz_ffi.Screens
 /**
  * Nouveautés — lot MB14 (docs/agents/mobile.md, feature inventory).
  *
- * `routes/Releases.svelte`: the two shelf cards, "Toutes les sorties" and the
- * unseen pill. Every door is here, so the screen never reaches for a
+ * `routes/Releases.svelte`: the unseen pill, the two doors and the releases as
+ * cards. Every door is here, so the screen never reaches for a
  * `NavController`: a shelf card is `AppLink.ReleaseShelf(kind)` (the variant this
  * lot added), a row's ⋯ is MB10's ONE menu.
  */
@@ -35,7 +35,7 @@ fun ReleasesEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
     val service = remember(screens) { screens?.let(::NzDiscoveryService) }
     val player = remember { DiscoveryPlayer.port() }
     // Kept with the page's place in the back stack: « Retour » from a release finds
-    // « Tout voir » and the open releases as they were left, with no request.
+    // the open release as it was left, with no request.
     val model = rememberEntryModel(core) { scope -> service?.let { ReleasesModel(it, player, scope) } }
 
     if (model == null) {
@@ -50,15 +50,14 @@ fun ReleasesEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
         state = state,
         actions = ReleasesActions(
             playAll = model::playAll,
-            playGroup = model::playGroup,
-            toggleGroup = model::toggleGroup,
-            favoriteGroup = model::favoriteGroup,
-            toggleAll = model::toggleAll,
+            play = model::play,
+            toggle = model::toggle,
+            favorite = model::favorite,
             // No `POST /releases/seen` here: the visit's own read already sent
             // it when the feed carried a badge (`loadReleasesFeed`), and the
             // web's shelf asks nothing (contract `search/release-shelf`).
             openShelf = { kind -> nav.go(AppLink.ReleaseShelf(shelfKindOrFirst(kind))) },
-            playGroupAt = model::playGroupAt,
+            playAt = model::playAt,
             retry = model::retry,
             openRelease = { release -> nav.go(AppLink.Album(release.key)) },
             trackMenu = { row -> fr.neezer.mobile.feature.trackactions.TrackActions.open(row, nav) },

@@ -13,6 +13,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.size
@@ -38,9 +44,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,6 +51,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
@@ -65,8 +70,9 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzSliderSnap
+import fr.neezer.mobile.designsystem.nzSliderStop
+import kotlinx.coroutines.launch
 import uniffi.nz_ffi.FxState
-import uniffi.nz_ffi.FxWarning
 
 /** The ten sliders' centres, low to high (`nscore::dsp::EQ_FREQS`). */
 private val BAND_HZ = listOf(31, 62, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000)
@@ -100,7 +106,10 @@ fun AudioFxSections(modifier: Modifier = Modifier) {
         return
     }
     val model = remember(backend) { AudioFxModel(backend) }
-    LaunchedEffect(model) { model.start() }
+    LaunchedEffect(model) {
+        model.start()
+        model.syncPresets()
+    }
     MeterWhileSeen(model)
     // The route watcher had no caller: the engine's route stayed `default` for the
     // life of the process, so no headset ever showed and a verdict taken on a
@@ -120,15 +129,20 @@ fun AudioFxSections(modifier: Modifier = Modifier) {
 
 /**
  * The meter is the CARD's: it runs while the card is SEEN and is stopped and
- * joined when the card leaves or the screen goes off — 25 frames a second for
- * nobody otherwise.
+ * joined when the card leaves or the screen goes off.
  */
 @Composable
 internal fun MeterWhileSeen(model: AudioFxModel) {
+    var seen by remember { mutableStateOf(false) }
     LifecycleStartEffect(model) {
         model.openMeter()
-        onStopOrDispose { model.closeMeter() }
+        seen = true
+        onStopOrDispose {
+            seen = false
+            model.closeMeter()
+        }
     }
+    MeterFrames(model, seen)
 }
 
 /** The cards themselves, over a model — what the screenshot test renders. */
@@ -301,14 +315,27 @@ private fun AudioCard(model: AudioFxModel, state: FxState) {
             }
         }
         Spacer(Modifier.height(NzSpacing.m))
-        Text(FxCopy.NORMALIZATION, style = Sillon.type.label, color = Sillon.colors.tx)
-        Spacer(Modifier.height(NzSpacing.xs))
-        FxChoiceRow(
-            options = FxCopy.NORM_LEVELS.map { it.first },
-            selected = FxCopy.NORM_LEVELS.indexOfFirst { it.second == state.normalization }
-                .coerceAtLeast(0),
-            onSelect = { index -> model.setNormalization(FxCopy.NORM_LEVELS[index].second) },
-            label = FxCopy.NORMALIZATION,
+        val normOn = state.normalization != "off"
+        val notches = FxCopy.NORM_NOTCHES
+        val notch = notches.indexOfFirst {
+            it.second == if (normOn) state.normalization else state.normalizationLast
+        }.coerceAtLeast(0)
+        FxSwitchRow(
+            FxCopy.NORMALIZATION,
+            normOn,
+            { on -> model.setNormalization(if (on) state.normalizationLast else "off") },
+        )
+        FxSlider(
+            value = notch / (notches.size - 1f),
+            onChange = { at ->
+                val next = notches[nzSliderStop(at, notches.size)].second
+                if (next != state.normalization) model.setNormalization(next)
+            },
+            label = FxCopy.NORMALIZATION_LEVEL,
+            valueText = notches[notch].first,
+            valueWidth = 104.dp,
+            enabled = normOn,
+            positions = notches.size,
         )
         Spacer(Modifier.height(NzSpacing.m))
         Text(FxCopy.BASS, style = Sillon.type.label, color = Sillon.colors.tx)
@@ -333,53 +360,55 @@ private fun EqualizerCard(model: AudioFxModel, state: FxState) {
         MeterBlock(model, state)
         Spacer(Modifier.height(NzSpacing.m))
         FadersBlock(model, state)
-        // The saturation warning lives in its own RESERVED slot under the
-        // bands: it used to be inserted above them, and every time it came or
-        // went the ten bands (and the Transitions card) jumped under the finger
-        // that was moving them (reported 2026-12-17). Nothing above or below it
-        // moves any more — `AudioFxStabilityTest` measures the tops.
         Spacer(Modifier.height(NzSpacing.s))
-        FxWarningSlot(
-            warning = model.meter?.warning,
-            canReduce = !model.busy,
-            onReduce = { cut -> model.reduceVolume(cut) },
-        )
+        GainBlock(model, state)
     }
 }
 
+/** The preset in force on one line, whatever their number; the list is a sheet. */
 @Composable
 private fun PresetsBlock(model: AudioFxModel, state: FxState) {
-    val builtins = state.presets.filter { it.builtin }
-    val mine = state.presets.filter { !it.builtin }
-    val selectedId = model.selectedId()
-    FxGroupHeader(FxCopy.BUILTINS, builtins.size.toString(), onAdd = null)
-    FxBandsWrap {
-        builtins.forEach { preset ->
-            NzChip(
-                text = preset.name,
-                onClick = { model.usePreset(preset) },
-                selected = state.activePreset == preset.id,
+    val selection = state.presets.firstOrNull { it.id == model.selectedId() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .clip(RoundedCornerShape(NzRadius.field))
+            .background(Sillon.colors.s2)
+            .clickable(role = Role.Button, onClick = model::openPresets)
+            .padding(horizontal = NzSpacing.m),
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PresetCurve(state.bands, Sillon.colors.acText)
+        Column(Modifier.weight(1f)) {
+            Text(
+                selection?.name ?: FxCopy.CUSTOM_SETTING,
+                style = Sillon.type.body,
+                fontWeight = FontWeight.SemiBold,
+                color = Sillon.colors.tx,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val modified = selection?.modified == true
+            Text(
+                text = when {
+                    selection == null -> FxCopy.NOT_SAVED
+                    modified -> FxCopy.MODIFIED
+                    selection.builtin -> FxCopy.HOLDS_CURVE
+                    else -> FxCopy.HOLDS_ALL
+                },
+                style = Sillon.type.bodySmall,
+                color = if (modified) Sillon.colors.acText else Sillon.colors.dim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+        Icon(NzGlyph.ChevronRight, size = 18.dp, tint = Sillon.colors.dim)
     }
+    PresetSheet(model, state)
     Spacer(Modifier.height(NzSpacing.s))
-    FxGroupHeader(FxCopy.MINE, mine.size.toString()) { model.openNaming() }
-    if (mine.isEmpty()) {
-        Text(FxCopy.NO_PRESETS, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
-    } else {
-        FxBandsWrap {
-            mine.forEach { preset ->
-                NzChip(
-                    text = preset.name,
-                    onClick = { model.usePreset(preset) },
-                    selected = selectedId == preset.id,
-                )
-            }
-        }
-    }
-    Spacer(Modifier.height(NzSpacing.xs))
     val draftName = model.draftName
-    val selection = state.presets.firstOrNull { it.id == selectedId }
     if (draftName != null) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -399,47 +428,21 @@ private fun PresetsBlock(model: AudioFxModel, state: FxState) {
             NzButton(FxCopy.CANCEL, { model.cancelNaming() }, kind = NzButtonKind.Ghost)
         }
     } else {
-        // `.pstate`: what the curve is, in the web's words — a built-in, one of
-        // mine (« modifié » in bold once the curve or the level moved), or
-        // nothing named at all. Above the buttons, on its own line: beside them
-        // it was squeezed into a two-character column (the first capture).
-        Text(
-            text = buildAnnotatedString {
-                when {
-                    selection == null -> append(FxCopy.CUSTOM_SETTING)
-                    selection.builtin -> append("« ${selection.name} » · intégré")
-                    selection.modified -> {
-                        append("« ${selection.name} » · ")
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Sillon.colors.tx)) {
-                            append(FxCopy.MODIFIED)
-                        }
-                    }
-                    else -> append("« ${selection.name} »")
-                }
-            },
-            style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
-            modifier = Modifier.fillMaxWidth(),
-        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (selection?.builtin == true || selection == null) {
-                NzButton(FxCopy.SAVE_AS, { model.openNaming() }, kind = NzButtonKind.Secondary)
-            } else {
-                // Disabled until there is something to write (the SPA's
-                // `disabled={!dirty}`): pressing it on an unchanged preset did a
-                // write that changed nothing and said nothing.
+            if (selection != null && !selection.builtin) {
+                // Disabled until there is something to write.
                 NzButton(
                     FxCopy.UPDATE,
                     { model.updateSelected() },
                     kind = NzButtonKind.Secondary,
                     enabled = selection.modified,
                 )
-                NzButton(FxCopy.DELETE, { model.deleteSelected() }, kind = NzButtonKind.Ghost)
             }
+            NzButton(FxCopy.SAVE_AS, { model.openNaming() }, kind = NzButtonKind.Ghost)
         }
     }
 }
@@ -486,7 +489,7 @@ private fun MeterBlock(model: AudioFxModel, state: FxState) {
             ) {
                 FxReading(FxCopy.METER_PEAK, FxFormat.db(frame.peakDb))
                 FxReading(FxCopy.METER_HEADROOM, FxFormat.db(frame.headroomDb))
-                FxReading(FxCopy.METER_LIMITER, FxFormat.db(frame.reductionDb))
+                FxReading(FxCopy.METER_LIMITER, FxFormat.db(frame.reductionDb)) { FxLamp(model.gauge) }
             }
         }
     }
@@ -503,7 +506,6 @@ private fun MeterBlock(model: AudioFxModel, state: FxState) {
  */
 @Composable
 private fun FadersBlock(model: AudioFxModel, state: FxState) {
-    val levels = model.meter?.bands.orEmpty()
     val em = with(LocalDensity.current) { 14.sp.toDp() }
     val side = em * 2.6f
     val figures = Sillon.type.label.copy(fontFeatureSettings = "tnum")
@@ -525,20 +527,21 @@ private fun FadersBlock(model: AudioFxModel, state: FxState) {
                     softWrap = false,
                     modifier = Modifier.width(side).clearAndSetSemantics {},
                 )
-                NzSlider(
-                    value = (db - BAND_DB_MIN) / BAND_DB_SPAN,
-                    onValueChange = { fraction ->
-                        val next = bandDb(fraction)
-                        if (next != db) model.setBand(index, next)
-                    },
-                    modifier = Modifier.weight(1f),
-                    label = "${FxFormat.frequency(hz)} Hz",
-                    enabled = state.eqEnabled,
-                    positions = BAND_POSITIONS,
-                    origin = 0.5f,
-                    level = levels.getOrElse(index) { 0f },
-                    stateText = "${FxFormat.gain(db)} dB",
-                )
+                Box(Modifier.weight(1f)) {
+                    FxBandLevel(model.gauge, index)
+                    NzSlider(
+                        value = (db - BAND_DB_MIN) / BAND_DB_SPAN,
+                        onValueChange = { fraction ->
+                            val next = bandDb(fraction)
+                            if (next != db) model.setBand(index, next)
+                        },
+                        label = "${FxFormat.frequency(hz)} Hz",
+                        enabled = state.eqEnabled,
+                        positions = BAND_POSITIONS,
+                        origin = 0.5f,
+                        stateText = "${FxFormat.gain(db)} dB",
+                    )
+                }
                 Text(
                     text = FxFormat.gain(db),
                     style = figures,
@@ -569,6 +572,17 @@ internal const val BAND_POSITIONS = 33
 internal fun bandDb(fraction: Float): Float =
     (nzSliderSnap(fraction, BAND_POSITIONS) * BAND_DB_SPAN + BAND_DB_MIN).coerceIn(BAND_DB_MIN, -BAND_DB_MIN)
 
+/** The « Gain » bar: ±20 dB by half decibels (`loudness.js#clampPreamp`). */
+internal const val GAIN_DB_MIN = -20f
+internal const val GAIN_DB_SPAN = 40f
+internal const val GAIN_POSITIONS = 81
+
+internal fun gainDb(fraction: Float): Float =
+    (nzSliderSnap(fraction, GAIN_POSITIONS) * GAIN_DB_SPAN + GAIN_DB_MIN).coerceIn(GAIN_DB_MIN, -GAIN_DB_MIN)
+
+/** A transition's length, in tenths of a second (the web's `step="0.1"`). */
+internal fun tenths(seconds: Float): Float = kotlin.math.round(seconds * 10f) / 10f
+
 @Composable
 private fun TransitionsCard(model: AudioFxModel, state: FxState) {
     FxCard(FxCopy.TRANSITIONS_TITLE) {
@@ -579,7 +593,7 @@ private fun TransitionsCard(model: AudioFxModel, state: FxState) {
         )
         FxSlider(
             value = state.crossfadeS / 12f,
-            onChange = { fraction -> model.setCrossfade(state.crossfadeEnabled, fraction * 12f) },
+            onChange = { fraction -> model.setCrossfade(state.crossfadeEnabled, tenths(fraction * 12f)) },
             label = FxCopy.CROSSFADE_DURATION,
             valueText = FxFormat.fade(state.crossfadeS),
             valueWidth = 104.dp,
@@ -594,7 +608,7 @@ private fun TransitionsCard(model: AudioFxModel, state: FxState) {
         )
         FxSlider(
             value = state.crossfadeSkipS / 5f,
-            onChange = { fraction -> model.setSkipFade(state.crossfadeOnSkip, fraction * 5f) },
+            onChange = { fraction -> model.setSkipFade(state.crossfadeOnSkip, tenths(fraction * 5f)) },
             label = FxCopy.SKIP_DURATION,
             valueText = FxFormat.skipFade(state.crossfadeSkipS),
             valueWidth = 104.dp,
@@ -611,8 +625,27 @@ private fun TransitionsCard(model: AudioFxModel, state: FxState) {
             valueWidth = 104.dp,
             enabled = state.trim,
         )
+        Spacer(Modifier.height(NzSpacing.m))
+        ResumePlaylistsRow()
     }
 }
+
+/** `play.resumePlaylists`, on unless the person turned it off (`AudioEffects.svelte`). */
+@Composable
+private fun ResumePlaylistsRow() {
+    val settings = remember { runCatching { NzBridge.core?.settings() }.getOrNull() }
+    var on by remember { mutableStateOf(settings?.get(RESUME_PLAYLISTS_KEY) != "false") }
+    FxSwitchRow(
+        FxCopy.RESUME_PLAYLISTS,
+        on,
+        { chosen ->
+            on = chosen
+            NzWrites.scope.launch { runCatching { settings?.set(RESUME_PLAYLISTS_KEY, chosen.toString()) } }
+        },
+    )
+}
+
+private const val RESUME_PLAYLISTS_KEY = "play.resumePlaylists"
 
 // -- the pieces ----------------------------------------------------------------
 
@@ -625,34 +658,6 @@ private fun FxCard(title: String, content: @Composable () -> Unit) {
             Spacer(Modifier.height(NzSpacing.xs))
             content()
         }
-    }
-}
-
-@Composable
-private fun FxGroupHeader(title: String, count: String, onAdd: (() -> Unit)?) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-    ) {
-        Text(title, style = Sillon.type.label, color = Sillon.colors.tx)
-        Text(count, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
-        Spacer(Modifier.weight(1f))
-        if (onAdd != null) {
-            NzChip(FxCopy.NEW_PRESET, onAdd, selected = false, glyph = NzGlyph.Plus)
-        }
-    }
-}
-
-/** Chips wrap, they never squeeze: six preset names are wider than a phone. */
-@Composable
-private fun FxBandsWrap(content: @Composable () -> Unit) {
-    androidx.compose.foundation.layout.FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-    ) {
-        content()
     }
 }
 
@@ -725,6 +730,10 @@ private fun FxSlider(
      * (the balance has its labels under the rail).
      */
     valueWidth: Dp = 52.dp,
+    /** The stops of a discrete slider, marked by the design system. */
+    positions: Int = 0,
+    /** Where the fill starts: 0 dB, for a gain. */
+    origin: Float? = null,
 ) {
     val colors = Sillon.colors
     Row(
@@ -734,13 +743,18 @@ private fun FxSlider(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        NzSlider(
-            value = value,
-            onValueChange = onChange,
-            modifier = Modifier.weight(1f),
-            label = label,
-            enabled = enabled,
-        )
+        Box(Modifier.weight(1f)) {
+            NzSlider(
+                value = value,
+                onValueChange = onChange,
+                label = label,
+                enabled = enabled,
+                positions = positions,
+                dots = positions > 1,
+                origin = origin,
+                stateText = valueText.takeIf { positions > 0 || origin != null },
+            )
+        }
         if (valueWidth > 0.dp) {
             Text(
                 text = valueText,
@@ -758,128 +772,86 @@ private fun FxSlider(
 
 /** One number with its name, in the meter's header. */
 @Composable
-private fun FxReading(name: String, value: String) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+private fun FxReading(name: String, value: String, mark: (@Composable () -> Unit)? = null) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(name, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
-        Text(value, style = Sillon.type.bodySmall, color = Sillon.colors.tx)
+        mark?.invoke()
+        Text(
+            value,
+            style = Sillon.type.bodySmall.copy(fontFeatureSettings = "tnum"),
+            color = Sillon.colors.tx,
+        )
     }
 }
 
 /**
- * The saturation warning's slot: always laid out, as tall as the LONGEST warning
- * the card can show (« Risque de saturation », « … de plus depuis votre
- * réglage », a two-digit cut), so its coming, its going and a change of tone or
- * of numbers never move a control above or below it — the bands under the
- * finger least of all. The warning itself fades in and out over it (`fast`,
- * nothing at eco, capped under reduced motion: M13/M14). Empty, the slot is
- * blank space at the foot of the card, never a box.
+ * One preamplifier for the whole chain, under the bands, and what the settings
+ * ask of the limiter. The words sit on the title's own line, so their coming and
+ * going moves nothing (`AudioFxStabilityTest`).
  */
 @Composable
-private fun FxWarningSlot(
-    warning: FxWarning?,
-    canReduce: Boolean,
-    onReduce: (Double) -> Unit,
-) {
+private fun GainBlock(model: AudioFxModel, state: FxState) {
+    val gain = model.gainDb
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        Text(FxCopy.GAIN, style = Sillon.type.label, color = Sillon.colors.tx)
+        FxRisk(model.risk, Modifier.weight(1f))
+    }
+    FxSlider(
+        value = (gain - GAIN_DB_MIN) / GAIN_DB_SPAN,
+        onChange = { fraction ->
+            val next = gainDb(fraction)
+            if (next != state.gainDb) model.setGain(next)
+        },
+        label = FxCopy.GAIN,
+        valueText = FxFormat.db(gain.toDouble(), plus = true),
+        valueWidth = 72.dp,
+        enabled = !state.gainAuto,
+        origin = 0.5f,
+    )
+    FxSwitchRow(FxCopy.GAIN_AUTO, state.gainAuto, model::setGainAuto)
+}
+
+/** The forecast's words, fading over the space they always have. */
+@Composable
+private fun FxRisk(level: String, modifier: Modifier = Modifier) {
     val motion = Sillon.motion
-    // The last warning shown, so the fade-out still draws its words.
-    val held = remember { arrayOfNulls<FxWarning>(1) }
-    if (warning != null) held[0] = warning
-    Box(Modifier.fillMaxWidth()) {
-        FxWarningBanner(
-            tone = FxWarningLongest.TONE,
-            reduction = FxWarningLongest.DB,
-            fromChange = true,
-            cut = FxWarningLongest.DB,
-            canReduce = false,
-            onReduce = {},
-            modifier = Modifier.alpha(0f).clearAndSetSemantics {},
-        )
+    // The last words shown, so the fade-out still draws them.
+    val held = remember { arrayOf("possible") }
+    if (level != "none") held[0] = level
+    Box(
+        modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        contentAlignment = Alignment.CenterEnd,
+    ) {
+        // The words' own height, held while there are none: their line is one
+        // pixel taller than the title's.
+        Text(" ", Modifier.clearAndSetSemantics {}, style = Sillon.type.bodySmall)
         AnimatedVisibility(
-            visible = warning != null,
+            visible = level != "none",
             enter = fadeIn(motion.fast()),
             exit = fadeOut(motion.tween(NzDur.Fast, NzEase.Exit)),
         ) {
-            val shown = warning ?: held[0]
-            if (shown != null) {
-                FxWarningBanner(
-                    tone = shown.tone,
-                    reduction = FxFormat.db(shown.reductionDb),
-                    fromChange = shown.fromChange,
-                    cut = FxFormat.db(shown.cutDb),
-                    canReduce = canReduce && warning != null,
-                    onReduce = { onReduce(shown.cutDb) },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+            ) {
+                Icon(
+                    NzGlyph.Alert,
+                    size = 15.dp,
+                    tint = if (held[0] == "sure") Sillon.colors.ac else Sillon.colors.acMark,
+                )
+                Text(
+                    FxCopy.risk(held[0]).orEmpty(),
+                    style = Sillon.type.bodySmall,
+                    color = Sillon.colors.tx,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-    }
-}
-
-/** The widest warning the slot is sized for (a cut of two digits, the longer tone). */
-internal object FxWarningLongest {
-    const val TONE = "warn"
-    const val DB = "\u221288,8 dB"
-}
-
-/**
- * The warning: what the equalizer is doing, and the one button that answers it.
- * The tone colours it — amber for a warning, the theme's alert red for a clip —
- * never a colour the theme does not own.
- */
-@Composable
-private fun FxWarningBanner(
-    tone: String,
-    reduction: String,
-    fromChange: Boolean,
-    cut: String,
-    canReduce: Boolean,
-    onReduce: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Sillon.colors
-    val clip = tone == "clip"
-    // A bare block, not a card inside the card: the equalizer card already is one.
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(NzRadius.field))
-            .background(colors.s2)
-            .padding(NzSpacing.s),
-        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Icon(NzGlyph.Alert, size = 18.dp, tint = if (clip) colors.ac else colors.acMark)
-            Column(Modifier.weight(1f)) {
-                // The tone is what TalkBack announces (the SPA's `warnAnnounce`
-                // changes on the tone only): a live region on the numbers would
-                // speak 25 times a second.
-                Text(
-                    text = if (clip) FxCopy.clip() else FxCopy.warn(),
-                    style = Sillon.type.label,
-                    color = colors.tx,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-                Text(
-                    text = FxCopy.limiterPulls(
-                        reduction,
-                        if (fromChange) FxCopy.moreSinceChange() else "",
-                    ),
-                    style = Sillon.type.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    color = colors.dim,
-                )
-            }
-        }
-        // The button gets its own line: beside the sentence it halved the text's
-        // width and wrapped « le limiteur réduit de 6,4 dB » into three lines.
-        NzButton(
-            text = FxCopy.reduceVolume(cut),
-            onClick = onReduce,
-            kind = NzButtonKind.Secondary,
-            enabled = canReduce,
-        )
     }
 }
 

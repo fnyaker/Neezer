@@ -163,7 +163,7 @@ class AboutModel(
             if (found == null) {
                 val cause = answer.exceptionOrNull()
                     ?.let { "Titres similaires indisponibles : ${NowPlayingCore.cause(it)}." }
-                    ?: "Deezer ne répond pas pour le moment."
+                    ?: "Titres similaires indisponibles pour le moment."
                 _state.update {
                     if (it.key == key) it.copy(loading = false, similarFailed = true, similarCause = cause) else it
                 }

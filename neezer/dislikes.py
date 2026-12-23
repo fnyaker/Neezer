@@ -219,13 +219,14 @@ def _mutes_and(user, question):
     return [(str(p), str(r)) for p, r, _yes in rows if p is not None], bool(rows and rows[0][2])
 
 
-def artist_state(user, artist=None, ref=None, name=None):
+def artist_state(user, artist=None, ref=None, name=None, entity=None):
     """``(followed, disliked)`` for an artist page: its row, or the Deezer id
-    and name of one the library does not hold. One statement unless the person
+    and name of one the library does not hold (from another source, ``entity``: the
+    id its row will have). One statement unless the person
     dislikes some artist."""
     from .deezer import ids as dz_ids
 
-    entity = artist.id if artist is not None else dz_ids.artist_uuid(ref)
+    entity = artist.id if artist is not None else entity or dz_ids.artist_uuid(ref)
     pairs, follows = _mutes_and(
         user,
         StarredArtist.select(StarredArtist.starred)

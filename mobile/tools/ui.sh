@@ -77,12 +77,25 @@ ui_text() {
     dump_ui | sed -e 's/&quot;/"/g' -e "s/&#39;/'/g" -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
 }
 
+# Is <needle> on the screen NOW? For a text that must NOT be there: a screen
+# that cannot be read says « no » to everything, so it stops the script instead.
+#
+# Never `ui_text | grep -q`, here or below: grep leaves at the first match, sed
+# dies on the closed pipe, and `pipefail` turns « found » into « absent » (200
+# times of 200 on a dump of 4 000 nodes). A forbidden text went by unseen.
+shows() {
+    local screen
+    screen="$(ui_text)"
+    [[ -n "$screen" ]] || fail_screen "the screen could not be read, so « $1 » cannot be ruled out"
+    grep -qF -- "$1" <<<"$screen"
+}
+
 # Waits until a node whose text contains <needle> exists. 10 s for a tap's
 # repaint (the default), 30 s for a cold launch — every caller passes its own.
 await_text() {
     local needle="$1" budget="${2:-10}" started=$SECONDS
     while (( SECONDS - started < budget )); do
-        if ui_text | grep -qF -- "$needle"; then
+        if grep -qF -- "$needle" <<<"$(ui_text)"; then
             return 0
         fi
     done
@@ -124,7 +137,7 @@ ui_swipe_up() {
 
 # Hides the keyboard when — and only when — it is shown.
 hide_keyboard() {
-    if adb_dev shell dumpsys input_method 2>/dev/null | grep -qE "mInputShown=true|isInputViewShown=true"; then
+    if grep -qE "mInputShown=true|isInputViewShown=true" <<<"$(adb_dev shell dumpsys input_method 2>/dev/null)"; then
         adb_ui shell input keyevent KEYCODE_BACK >/dev/null
     fi
 }
@@ -172,12 +185,12 @@ tap_desc() {
 scroll_to_text() {
     local needle="$1" swipes="${2:-5}" attempt
     for attempt in $(seq 1 "$swipes"); do
-        if ui_text | grep -qF -- "text=\"$needle\""; then
+        if grep -qF -- "text=\"$needle\"" <<<"$(ui_text)"; then
             return 0
         fi
         ui_swipe_up
     done
-    ui_text | grep -qF -- "text=\"$needle\""
+    grep -qF -- "text=\"$needle\"" <<<"$(ui_text)"
 }
 
 # Types <text> into the <n>-th text field of the screen (1-based, tree order):
@@ -203,7 +216,7 @@ type_into() {
         adb_ui shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2)) >/dev/null
         adb_ui shell input text "${text// /%s}" >/dev/null
         # The password field shows dots, never the text: its proof is the login.
-        if [[ "${3:-}" == secret ]] || ui_text | grep -qF -- "text=\"$text\""; then
+        if [[ "${3:-}" == secret ]] || grep -qF -- "text=\"$text\"" <<<"$(ui_text)"; then
             return 0
         fi
     done

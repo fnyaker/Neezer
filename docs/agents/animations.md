@@ -30,8 +30,8 @@ means for a green check.
 
 **Animations** (`webapp/src/lib/viz/`): a mode registry (`off`, `bars`, `pulse`, `scope`, `aurora`,
 `smart` — `modes.js`), a palette whose SOURCE the user picks (cover art / the spectrum itself / fixed
-schemes) — except the player's strip, which is ONE colour read from the app's own theme accent, and
-changes live with the theme — and quality tiers that `auto`-resolve from the device. Two kinds of
+schemes), which the player's strip takes too (one flat fill per bead, the theme's accent only while a
+title has no sleeve) — and quality tiers that `auto`-resolve from the device. Two kinds of
 scene come out of
 `lib/viz/index.js`, and the host has to know which: **`gl`** — EVERY mode is the WebGL2 engine
 (`scenes/gl.js`) with a policy for which WORLD it shows (`pulse`, `aurora`, `bars` and `scope` are
@@ -424,12 +424,9 @@ the reader named outright, and both were structural.
   block's own palette uses. There is deliberately **no tempo drift on a zoned row**: the drift exists
   so a one-colour palette does not sit still, and rotating the sleeve's colours away from the sleeve
   behind them drew a violet row on a blue cover (measured: 53° of drift over one arrangement).
-- **The fallback is the full-screen row's — and the strip's only when the host cannot measure an
-  accent.** No artwork, or a palette source that is not the cover (Néon, Braise, Glace, Monochrome,
-  Spectre), and the row draws its old low→high walk — which is exactly what the parity oracle
-  (`test/reference/bars.js`) pins against the Rust levelling, picture by picture. The player's strip
-  draws the theme's accent instead (see *THE STRIP IS THE THEME'S*); a host that hands no accent
-  gets this walk there too.
+- **With no artwork, or a palette source that is not the cover** (Néon, Braise, Glace, Monochrome,
+  Spectre), the row draws its low→high walk, which the parity oracle (`test/reference/bars.js`) pins
+  against the Rust levelling, picture by picture.
 
 Measured on this machine, and the numbers the rules are worth: the canvas row's SLEEVE walk (the
 full-screen row, or a strip whose host hands no accent) at **520×56** costs **0.205 ms a frame**
@@ -445,7 +442,12 @@ bands by construction). The whole check sweep is green on 49 of 50 worlds; `wobb
 its light behind the cover, which it does identically at `HEAD` (measured in a clean worktree:
 mean 0.208, cover 30 % — a pre-existing contract failure of that world, not of the bars).
 
-**THE STRIP IS THE THEME'S, AND IT HAS NO BACKGROUND (the 2026-11 third pass).** The person named
+**THE STRIP IS THE PALETTE'S, AND IT HAS NO BACKGROUND.** (2026-11: no background, and the theme's
+accent for everything. 2026-12-22, `lib/viz/row.js` and its port `VizRow.kt`: the accent made « Pochette » a lie —
+on the Pochette theme it is `--tx`, so the bars were WHITE on every sleeve. The strip now takes the
+palette's own colours, moved in luminance only as far as 3:1 against the scrim asks (`legible`), and the accent only
+while « Pochette » has no sleeve, easing between the two; a black-and-white sleeve gives silver. The
+accent figures below hold for a title with no sleeve.) In 2026-11 the person named
 both halves of what was left: a rectangle of background behind the row, and a salmon→red walk across
 it taken from the sleeve. Both were structural, and the pixel probe said which:
 
@@ -504,18 +506,28 @@ beads are a few pixels wide) and makes the canvas row ONE flat fill per bead, wi
 no axis core and no peak ghost. The strip is that already, so eco changes nothing in its picture.
 Nothing about the music changes; the finish does.
 
-**Papier's strip is the theme's ink, and now it is simply the theme.** The player's scrim is the
-theme's `--bg`, so on Papier the strip sits on cream, not near-black; a lemon bar there is 1.02:1 and
-disappears. The accent read from the theme is already the readable ink on Papier (`--ac-text` is
-#14130f; on Pochette it is `--tx`), so the strip needs no theme branch at all — measured on the real
-player: **8.9:1** against the cream scrim, 9.6:1 on Encre and 10.1:1 on Pochette. `Visualizer`
-still reads `data-theme` and passes a `light` flag; `gl.js` keeps it in `uCtl.w` (the one unused
-component of the control slot, so the block layout is unchanged) as the FALLBACK for a host that
-cannot measure an accent: then the strip draws the band's hue at an ink value with a pale axis core
-(measured before the accent existed: 3.5:1 body, 4.8:1 treble, against 10.7:1 for the light row on
-Encre). This is the STRIP's business only: a full-screen row is transparent over the page's backdrop
-and stays the light one, because the screen it is on (the projector, the settings preview) is a dark
-field on every theme.
+**Papier's strip is ink.** The player's scrim is the theme's `--bg`, so on Papier the strip sits on
+cream: `legible(rgb, light)` takes the sleeve's colour DOWN to a luminance of 0.16 there (3:1 or
+better), and up to 0.2 on the dark themes. A full-screen row stays light: its screen is a dark field
+on every theme.
+
+**The row stands on each bar's own recent past, not on a level** (2026-12-22, `viz_bars.rs`). The old
+levelling divided a zone by its mean, then multiplied everything by the loudness: a limited master
+has a flat mean and no dynamics left, so every bar sat at the same height (« beaucoup trop aplaties »),
+and the native surface multiplied by a mean of those bars a SECOND time. Now: height = (band − recent mean)
+/ recent spread, mean and spread per bar and zone (τ 1.2 and 1.6 s), and the passage's loudness counts
+against its own recent peak only (so a breakdown is lower than the drop, and a quiet album is not a
+flat one). Measured on a real loop, 20 bars, mean of each bar's standard deviation over time:
+plain **0.061 → 0.186**, −24 dB **0.052 → 0.205**, through a hard limiter **0.045 → 0.174**; spread
+across the row 0.091 → 0.164, 0.078 → 0.140, 0.081 → 0.175. `loud` is INSIDE the core's output: a
+renderer that multiplies by a level again flattens the row again.
+
+**« Intensité » is the height of the row** (`rowGain`: 0.3 at 0, exactly 1 at the shipped 0.7, 1.3 at
+1), for the bars and the strip's beam alike. Before, it reached no bar on the web.
+
+**An effect that is offered shows in the player** (`modes.js#inStrip`): the oscilloscope drew only as a
+full-bleed ground on the web and nowhere on native. It has its own strip (`scope.js#drawStrip`,
+`VizDraw.scopeStrip`): the triggered signal as one beam on a cleared canvas, no glass, no phosphor.
 
 **The strip no longer draws an afterglow, and that is also a saving.** The peak ghost was a dark
 patch around short bars over a light backdrop and read as a 2005 sticker; the full row keeps its

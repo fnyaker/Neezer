@@ -80,7 +80,7 @@ class NextTrackYieldsTestCase(unittest.TestCase):
             p = mock.patch(target, fake)
             p.start()
             self.addCleanup(p.stop)
-        p = mock.patch.object(prefetch, "renice", lambda delta=10: None)
+        p = mock.patch.object(workload, "renice", lambda delta=10: None)
         p.start()
         self.addCleanup(p.stop)
         self.row = Row()
@@ -89,8 +89,7 @@ class NextTrackYieldsTestCase(unittest.TestCase):
         pf = prefetch.DeezerPrefetcher(provider=object(), workers=1, dl_workers=1)
 
         def stop():
-            pf._queue.put(None)
-            pf._dl_queue.put((99, 10**9, None))
+            pf.queue.stop()
 
         self.addCleanup(stop)
         return pf

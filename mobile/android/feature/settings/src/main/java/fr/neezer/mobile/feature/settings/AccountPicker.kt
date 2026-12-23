@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.settings
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +48,7 @@ import fr.neezer.mobile.designsystem.NzSheetWindow
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzKeyboardActions
+import fr.neezer.mobile.designsystem.nzItems
 import java.text.Normalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -290,7 +291,7 @@ internal fun AccountPickerSheet(model: AccountPickerModel, onDismiss: () -> Unit
         } else {
             listing.notice?.let { Text(it, style = Sillon.type.bodySmall, color = colors.dim) }
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                items(state.shown, key = { it.reference }) { item ->
+                nzItems(state.shown, key = { it.reference }) { item ->
                     PickRow(
                         item = item,
                         kind = state.kind,
@@ -330,6 +331,11 @@ private fun PickRow(item: AccountItemData, kind: String, enabled: Boolean, onTog
                 sizeDp = 44.dp,
                 shape = if (round) CircleShape else RoundedCornerShape(NzRadius.cover),
                 seed = item.reference,
+                art = when (kind) {
+                    "artists" -> NzArt.Artist
+                    "albums" -> NzArt.Album
+                    else -> NzArt.Playlist
+                },
             )
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

@@ -115,6 +115,9 @@
   }
   .play {
     position: absolute;
+    /* Over the sleeve's art, which stacks at 1 (Cover.svelte): without it the
+       button goes under the picture as soon as its entrance is over. */
+    z-index: 2;
     right: 8px;
     bottom: 8px;
     width: 40px;

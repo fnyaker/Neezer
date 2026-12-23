@@ -223,26 +223,26 @@ export const scenarios = [
     },
   },
 
-  // O22 — RemoteSheet, the remote-control button of the player bar.
+  // O22 — DevicesSheet, the devices button of the player bar.
   {
-    name: "O22 télécommande",
+    name: "O22 appareils",
     midway: true,
     async setup(page) {
       await dismiss(page);
       await at(page, "#/library");
       await page.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
       await quiet(page);
-      state.ready = (await page.locator('button[aria-label^="Contrôle à distance"]:visible').count()) > 0;
+      state.ready = (await page.locator('button[aria-label^="Appareils"]:visible').count()) > 0;
       if (!state.ready)
         unreachable("O22", "le shell téléphone cache cette rangée : le bouton est dans le lecteur plein écran");
     },
     async act(page) {
       if (!state.ready) return;
-      await page.locator('button[aria-label^="Contrôle à distance"]:visible').first().click();
+      await page.locator('button[aria-label^="Appareils"]:visible').first().click();
     },
     async settle(page) {
       if (!state.ready) return frames(page);
-      await settleOn(page, '.sheet[aria-label="Contrôle à distance"]');
+      await settleOn(page, '.sheet[aria-label="Appareils"]');
     },
   },
 

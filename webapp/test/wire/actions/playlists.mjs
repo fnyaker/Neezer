@@ -256,6 +256,45 @@ export const actions = [
     },
   },
   {
+    // « Retirer de la playlist » from the third title's own menu, then
+    // « Annuler »: the title goes back to its place, ONE request each way.
+    name: "remove-undone",
+    web: "webapp/src/routes/Playlist.svelte removeRow → putBack (lib/trackmenu.js « Retirer de la playlist »)",
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+    },
+    async run({ page, ids }) {
+      const removed = answered(page, "DELETE", `/playlist/${ids.small}/tracks`);
+      await page.getByRole("main").getByRole("button", { name: "Plus d'options" }).nth(2).click();
+      await menuItem(page, "Retirer de la playlist").click();
+      await removed;
+      const back = answered(page, "POST", `/playlist/${ids.small}/tracks`);
+      const refetch = answered(page, "GET", "/me/playlists");
+      await page.getByRole("button", { name: "Annuler", exact: true }).click();
+      await back;
+      await refetch;
+    },
+  },
+  {
+    // ⋯ → « Mélanger l'ordre des titres », then « Annuler ».
+    name: "shuffle-order",
+    web: "webapp/src/routes/Playlist.svelte shuffleOrder (⋯ « Mélanger l'ordre des titres »)",
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+    },
+    async run({ page, ids }) {
+      const drawn = answered(page, "POST", `/playlist/${ids.small}/shuffle`);
+      await playlistActions(page).click();
+      await menuItem(page, "Mélanger l'ordre des titres").click();
+      await drawn;
+      const undone = answered(page, "POST", `/playlist/${ids.small}/shuffle`);
+      const refetch = answered(page, "GET", "/me/playlists");
+      await page.getByRole("button", { name: "Annuler", exact: true }).click();
+      await undone;
+      await refetch;
+    },
+  },
+  {
     // [15] « Ajouter des titres » on « Playlist 0 » (6 of the 12 titles), the
     // name of a title it does not hold typed in the box, then THAT row's box
     // ticked: the search once the box rests (280 ms), then ONE POST per tapped

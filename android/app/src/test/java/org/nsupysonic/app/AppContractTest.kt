@@ -1,7 +1,6 @@
 package org.nsupysonic.app
 
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.w3c.dom.Element
 import java.io.File
@@ -43,7 +42,7 @@ class AppContractTest {
     @Test
     fun aDisplayOrTextSettingDoesNotRecreateTheActivity() {
         val f = source("src/main/AndroidManifest.xml")
-        assumeTrue("AndroidManifest.xml not found from ${System.getProperty("user.dir")}", f != null)
+        assertTrue("AndroidManifest.xml not found from ${System.getProperty("user.dir")}", f != null)
         val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = false }
             .newDocumentBuilder().parse(f)
         val activities = doc.getElementsByTagName("activity")
@@ -53,7 +52,7 @@ class AppContractTest {
             val name = e.getAttribute("android:name")
             if (name == ".MainActivity" || name == "org.nsupysonic.app.MainActivity") main = e
         }
-        assumeTrue("MainActivity not in the manifest", main != null)
+        assertTrue("MainActivity not in the manifest", main != null)
         val declared = main!!.getAttribute("android:configChanges").split("|").toSet()
         // The ones Android delivers for a display/locale change. Without them the
         // activity is recreated and the audio stops mid-song.
@@ -72,7 +71,7 @@ class AppContractTest {
     @Test
     fun theActivityTellsThePageWhenItStartsAndStops() {
         val f = source("src/main/java/org/nsupysonic/app/MainActivity.kt")
-        assumeTrue("MainActivity.kt not found from ${System.getProperty("user.dir")}", f != null)
+        assertTrue("MainActivity.kt not found from ${System.getProperty("user.dir")}", f != null)
         val src = f!!.readText()
         // The hooks Player.svelte installs (webapp/src/components/Player.svelte).
         assertTrue(

@@ -114,15 +114,19 @@ dependencies {
 val repoRoot = rootProject.layout.projectDirectory.dir("../..")
 
 // T3: the ONE committed golden root. The rule compares against it by absolute
-// path, and `inputs.dir` makes a golden change rerun this module's tests. The
+// path, and `inputs` makes a golden change rerun this module's tests. The
 // plugin keeps its OWN output directory (`build/outputs/roborazzi`): its finalize
 // task copies the verify input back, and a shared directory raced between the
 // modules Gradle runs in parallel (measured: a truncated PNG and an IIOException
 // in `:feature:entity`).
 val goldenRoot = rootProject.layout.projectDirectory.dir("screenshots")
+// The first word of this module's goldens (`ScreenGoldenRule` refuses another):
+// a picture redrawn in one module does not rerun the tests of the seventeen others.
+val goldens = listOf("entity")
 
 tasks.withType<Test>().configureEach {
     systemProperty("nz.repoRoot", repoRoot.asFile.absolutePath)
     systemProperty("nz.goldens", goldenRoot.asFile.absolutePath)
-    inputs.dir(goldenRoot)
+    systemProperty("nz.goldens.mine", goldens.joinToString(","))
+    inputs.files(fileTree(goldenRoot) { include(goldens.map { "$it-*.png" }) })
 }

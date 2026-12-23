@@ -383,14 +383,14 @@ fun whenOf(event: HistoryEventData, zone: ZoneId = ZoneId.systemDefault()): Stri
 }
 
 /** `History.svelte#verdict`: which of the three outcomes a row states. */
+/** Only the exceptions: a listen is what a history is made of. */
 enum class HistoryVerdict(val label: String) {
-    Listen("Écouté"),
     Skip("Passé"),
     Partial("Partiel"),
 }
 
-fun verdictOf(event: HistoryEventData): HistoryVerdict = when {
-    event.outcome > 0 -> HistoryVerdict.Listen
+fun verdictOf(event: HistoryEventData): HistoryVerdict? = when {
+    event.outcome > 0 -> null
     event.outcome < 0 -> HistoryVerdict.Skip
     else -> HistoryVerdict.Partial
 }

@@ -34,6 +34,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -41,8 +42,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.hypot
 import uniffi.nz_ffi.TrackRow
 
 // -- the Sillon groove --------------------------------------------------------
@@ -130,6 +135,8 @@ fun CoverImage(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(NzRadius.cover),
     seed: String? = null,
+    /** What the sleeve belongs to; `null` for a ground (a blurred backdrop). */
+    art: NzArt? = NzArt.Track,
 ) {
     val loader = LocalNzCoverLoader.current
     // The requested pixels are the DRAWN pixels: a 3× guess decoded a sleeve
@@ -144,12 +151,38 @@ fun CoverImage(
     // down here, so eco (0 ms) and reduced motion (capped) hold for every sleeve.
     val fade = rememberArrivalFade()
     Box(modifier = modifier.size(sizeDp).clip(shape)) {
-        Canvas(Modifier.size(sizeDp)) { nzPaintGroove(a, b) }
+        val glyph = art?.let { rememberVectorPainter(nzVector(it.glyph)) }
+        // The groove and its glyph are there from the FIRST frame, under the
+        // picture: one that arrives fades in over them, one that never does
+        // changes nothing, so neither outcome is a pop.
+        Canvas(Modifier.size(sizeDp)) {
+            nzPaintGroove(a, b)
+            if (glyph != null) nzPaintArtGlyph(glyph)
+        }
         if (url != null && loader != null) {
             CompositionLocalProvider(LocalNzCoverFade provides fade) {
                 loader.Image(url, sizePx)
             }
         }
+    }
+}
+
+/** What a sleeve belongs to, and the glyph that says it (`Cover.svelte#PLACEHOLDER`). */
+enum class NzArt(internal val glyph: NzGlyph) {
+    Track(NzGlyph.Music),
+    Album(NzGlyph.Disc),
+    Artist(NzGlyph.User),
+    Playlist(NzGlyph.Library),
+    Genre(NzGlyph.Tag),
+    Mix(NzGlyph.Radio),
+    Podcast(NzGlyph.Mic),
+}
+
+/** `Cover.svelte`'s `.ph svg`: 34 % of the tile, 12 to 72 dp, the groove's light ink. */
+private fun DrawScope.nzPaintArtGlyph(glyph: Painter) {
+    val side = (size.minDimension * 0.34f).coerceIn(12.dp.toPx(), 72.dp.toPx())
+    translate((size.width - side) / 2f, (size.height - side) / 2f) {
+        with(glyph) { draw(Size(side, side), alpha = 0.72f, colorFilter = ColorFilter.tint(NzGrooves.ink)) }
     }
 }
 
@@ -169,21 +202,36 @@ private fun rememberArrivalFade(): NzCoverFade {
  * backdrop that invented its own pattern would be a placeholder the judge
  * cannot name.
  *
- * `repeating-radial-gradient(circle at 68% 32%, a 0 5px, b 5px 6px)` from
- * `webapp/src/lib/sillon.js`, with a 6 dp step.
+ * `webapp/src/lib/sillon.js#grooveBackground`: a soft tint of the pair, crossed
+ * by the few grooves of a record centred in the top-right corner. Everything is
+ * a share of the tile, so it is the same drawing at 40 dp and at 400.
  */
 internal fun DrawScope.nzPaintGroove(a: Color, b: Color) {
-    drawRect(color = a)
-    val cx = size.width * 0.68f
-    val cy = size.height * 0.32f
-    val step = 6.dp.toPx()
-    var radius = 0f
-    val maxRadius = size.maxDimension
-    while (radius < maxRadius) {
-        drawCircle(color = b, radius = radius + step * 0.9f, center = Offset(cx, cy), style = Stroke(step * 0.15f))
-        radius += step
+    drawRect(
+        Brush.linearGradient(
+            0f to mix(a, b, 0.45f),
+            0.75f to a,
+            start = Offset.Zero,
+            end = Offset(size.width, size.height),
+        ),
+    )
+    val centre = Offset(size.width * 0.82f, size.height * 0.18f)
+    // `farthest-corner`: the bottom-left one.
+    val step = hypot(size.width * 0.82f, size.height * 0.82f) * RING_STEP
+    for (k in 1..(1f / RING_STEP).toInt()) {
+        // The CSS ring rises from 0.86 of a step, holds at 0.92-0.95, falls to 1.
+        drawCircle(b.copy(alpha = 0.4f), step * (k - 0.07f), centre, style = Stroke(step * 0.11f))
+        drawCircle(b, step * (k - 0.065f), centre, style = Stroke(step * 0.045f))
     }
 }
+
+private const val RING_STEP = 0.13f
+
+private fun mix(a: Color, b: Color, k: Float) = Color(
+    a.red + (b.red - a.red) * k,
+    a.green + (b.green - a.green) * k,
+    a.blue + (b.blue - a.blue) * k,
+)
 
 /**
  * The groove painted behind any surface (`grooveBackground(seed)` as a CSS

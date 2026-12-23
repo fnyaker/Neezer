@@ -21,9 +21,9 @@ export function createLedger() {
       if (index < 0 || index >= confirmed.length) return;
       confirmed = confirmed.filter((_, i) => i !== index);
     },
-    /** The server accepted these titles at the end of the list. */
-    added(batch) {
-      confirmed = [...confirmed, ...(batch || [])];
+    /** The server accepted these titles, at the end of the list or at `at`. */
+    added(batch, at = confirmed.length) {
+      confirmed = [...confirmed.slice(0, at), ...(batch || []), ...confirmed.slice(at)];
     },
     /** The server accepted this order (the rows as the page held them). */
     reordered(list) {

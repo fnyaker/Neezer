@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.bridge.NzLoan
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzGlyph
@@ -92,6 +93,15 @@ fun listPlaybackOf(snapshot: PlayerSnapshot): ListPlayback = ListPlayback(
     error = snapshot.error,
 )
 
+/** The player driven from here, as a list header reads it. */
+internal fun listPlaybackOf(driven: NzLoan.Driven): ListPlayback = ListPlayback(
+    kind = driven.contextKind,
+    id = driven.contextId,
+    hasCurrent = driven.key != null,
+    playing = driven.playing,
+    currentKey = driven.key,
+)
+
 /**
  * The player's context and intent for every list header of the process.
  *
@@ -105,9 +115,23 @@ object PlayingList {
     private val _now = MutableStateFlow<ListPlayback?>(null)
     val now: StateFlow<ListPlayback?> = _now.asStateFlow()
 
+    /** This phone's own player, kept while another one is driven. */
+    @Volatile
+    private var own: ListPlayback? = null
+
+    init {
+        NzLoan.onDriven { say() }
+    }
+
     /** The feed's latest snapshot. Cheap and lock-free: it may run on a Rust thread. */
     fun publish(snapshot: PlayerSnapshot?) {
-        val now = snapshot?.let(::listPlaybackOf)
+        own = snapshot?.let { listPlaybackOf(it) }
+        say()
+    }
+
+    /** The player a tap reaches: the one driven, as the web's `$player` is. */
+    private fun say() {
+        val now = NzLoan.driven?.let { listPlaybackOf(it) } ?: own
         _now.value = now
         // The row every list highlights (`TrackRow.svelte`'s `isCurrent`).
         NzPlayingRow.publish(now?.takeIf { it.hasCurrent }?.currentKey)

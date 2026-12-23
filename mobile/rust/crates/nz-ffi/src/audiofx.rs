@@ -1,5 +1,5 @@
 //! Audio effects: the equalizer, the bass lift, mono and balance, the output's
-//! verdict, the volume warning — and the meter that feeds it (lot MB12).
+//! verdict, the gain and its forecast — and the meter beside it (lot MB12).
 //!
 //! Owned by **MB12** (docs/agents/mobile.md, "Module and file ownership"): the
 //! lot fills this file — its own `#[uniffi::export] impl` blocks, its own
@@ -18,7 +18,8 @@
 //! # One meter per process
 //!
 //! The meter's thread belongs to the equalizer CARD: `fx_meter_subscribe` starts
-//! it (25 Hz, its own analysis subscription), `fx_meter_unsubscribe` stops AND
+//! it (its own analysis subscription), `fx_meter_request` asks it for one reading
+//! per frame the screen draws, `fx_meter_unsubscribe` stops AND
 //! JOINS it, and `fx_meter_stats()` answers how many readings it took — the
 //! number "0 analysis CPU quand la carte disparaît" is held to. Subscribing while
 //! one runs replaces it: the card is one screen, and two meters would be two
@@ -34,16 +35,16 @@
 use std::sync::{Arc, Mutex};
 
 use nz_core::audiofx::{
-    self, AudioFx, MeterFrame, MeterSink, Mode, Path, Preset, Tone, Why, describe_balance,
+    self, AudioFx, MeterFrame, MeterSink, Mode, Path, Preset, Why, describe_balance,
 };
 
+use crate::errors::NzError;
 use crate::player::PlayerApi;
 
 /// Kotlin receives a frame on Rust's own thread and hands it to a Flow at once.
 #[uniffi::export(callback_interface)]
 pub trait AudioFxListener: Send + Sync {
-    /// One reading, at 25 Hz while the card is on screen, and never after it
-    /// leaves.
+    /// One reading per `fx_meter_request`, and never after the card leaves.
     fn on_meter(&self, frame: FxMeterFrame);
 }
 
@@ -58,30 +59,17 @@ pub struct FxMeterFrame {
     pub headroom_db: f64,
     /// The limiter's gain reduction, dB, `>= 0`.
     pub reduction_db: f64,
-    /// `ok` | `warn` | `clip`.
+    /// What the settings ask of the limiter, for the title playing at the volume
+    /// in force: `none` | `possible` | `sure`.
     pub risk: String,
+    /// What the « Gain » bar holds, dB: its own value or the automatic one.
+    pub gain_db: f64,
     /// The ten bands, 0..1 over −60..0 dBFS.
     pub bands: Vec<f32>,
     /// The same in dBFS.
     pub bands_db: Vec<f32>,
-    /// The banner, if an episode is open.
-    pub warning: Option<FxWarning>,
     /// `idle` or `direct` when `available` is false, empty otherwise.
     pub reason: String,
-}
-
-/// The warning banner: what the equalizer is doing to the sound, and what the
-/// card offers to do about it.
-#[derive(uniffi::Record, Debug, Clone, PartialEq)]
-pub struct FxWarning {
-    /// `warn` | `clip`.
-    pub tone: String,
-    /// The reduction above the episode's baseline, dB.
-    pub reduction_db: f64,
-    /// What "Réduire le volume" should ask for, dB.
-    pub cut_db: f64,
-    /// Measured since the person's own change, not since the track started.
-    pub from_change: bool,
 }
 
 /// The meter's counters, for the acceptance: a card that leaves takes no more
@@ -100,8 +88,12 @@ pub struct FxPreset {
     pub name: String,
     /// True for a shipped curve: never writable, never deletable.
     pub builtin: bool,
-    /// The heights of the curve at a glance (the chip's sparkline, 0..1).
-    pub spark: Vec<f32>,
+    /// The ten gains, dB: the small curve of its row.
+    pub bands: Vec<f32>,
+    /// One of the favourites.
+    pub fav: bool,
+    /// When it was last chosen on this phone (ms), 0 for never.
+    pub used_ms: i64,
     /// « Mettre à jour » would change it: one of mine whose curve or bass lift
     /// differs from the live chain (`eqpresets.js#presetNeedsUpdate`). The
     /// switch and the normalization are not compared, as on the web: the button
@@ -129,8 +121,22 @@ pub struct FxState {
     pub bands: Vec<f32>,
     /// 0..1.
     pub bass: f32,
-    /// `off` | `low` | `medium` | `high`.
+    /// The « Gain » bar in dB, ±20, kept while the automatic one holds it.
+    #[uniffi(default = 0.0)]
+    pub gain_db: f32,
+    #[uniffi(default = false)]
+    pub gain_auto: bool,
+    /// What the bar shows: `gain_db`, or what the forecast asks for this title.
+    #[uniffi(default = 0.0)]
+    pub gain_shown_db: f64,
+    /// `none` | `possible` | `sure`: whether the limiter will work.
+    #[uniffi(default = "none")]
+    pub risk: String,
+    /// `off`, or a notch: `low`, `low-medium`, `medium`, `medium-high`, `high`.
     pub normalization: String,
+    /// The notch the switch comes back to.
+    #[uniffi(default = "medium")]
+    pub normalization_last: String,
     pub mono: bool,
     /// −1 … 1.
     pub balance: f32,
@@ -170,6 +176,9 @@ struct MeterSlot {
     session: nz_core::audiofx::MeterSession,
 }
 
+/// The last preset deleted and its row, for « Annuler ».
+static DELETED: Mutex<Option<(Preset, usize)>> = Mutex::new(None);
+
 static METER: Mutex<Option<MeterSlot>> = Mutex::new(None);
 
 /// The listener adapter: a Kotlin object behind the core's sink trait.
@@ -189,45 +198,24 @@ impl From<MeterFrame> for FxMeterFrame {
             peak_db: frame.peak_db,
             headroom_db: frame.headroom_db,
             reduction_db: frame.reduction_db,
-            risk: frame.risk.as_str().to_owned(),
+            risk: frame.risk.to_owned(),
+            gain_db: frame.gain_db,
             bands: frame.bands,
             bands_db: frame.bands_db,
-            warning: frame.warning.map(FxWarning::from),
             reason: frame.reason,
-        }
-    }
-}
-
-impl From<audiofx::Warning> for FxWarning {
-    fn from(warning: audiofx::Warning) -> FxWarning {
-        FxWarning {
-            tone: warning.tone.as_str().to_owned(),
-            reduction_db: warning.reduction_db,
-            cut_db: warning.cut_db,
-            from_change: warning.from_change,
         }
     }
 }
 
 impl FxPreset {
     fn of(preset: &Preset, chain: audiofx::Chain<'_>) -> FxPreset {
-        // The chip's sparkline: the same 10..90 % mapping the SPA's `sparkHeight`
-        // gives, so two curves named alike are told apart before applying them.
-        let spark = preset
-            .bands
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .map(|db| {
-                let v = f64::from(*db).clamp(-16.0, 16.0);
-                (10.0 + ((v + 16.0) / 32.0) * 80.0) as f32 / 100.0
-            })
-            .collect();
         FxPreset {
             id: preset.id.clone(),
             name: preset.name.clone(),
             builtin: audiofx::is_builtin(preset),
-            spark,
+            bands: preset.bands.clone().unwrap_or_default(),
+            fav: preset.fav,
+            used_ms: 0,
             modified: audiofx::preset_needs_update(preset, chain),
         }
     }
@@ -254,7 +242,12 @@ fn state_record(state: audiofx::FxState) -> FxState {
         eq_enabled: settings.eq_enabled,
         bands: settings.bands.clone(),
         bass: settings.bass,
+        gain_db: settings.gain_db,
+        gain_auto: settings.gain_auto,
+        gain_shown_db: state.gain_shown,
+        risk: state.risk.to_owned(),
         normalization: settings.normalization.clone(),
+        normalization_last: state.normalization_last.clone(),
         mono: settings.mono,
         balance: settings.balance,
         pan_text: describe_balance(f64::from(settings.balance)),
@@ -272,7 +265,10 @@ fn state_record(state: audiofx::FxState) -> FxState {
         presets: state
             .presets
             .iter()
-            .map(|preset| FxPreset::of(preset, settings.chain()))
+            .map(|preset| FxPreset {
+                used_ms: state.presets_used.get(&preset.id).copied().unwrap_or(0),
+                ..FxPreset::of(preset, settings.chain())
+            })
             .collect(),
         active_preset: state.active_preset,
         verdicts: state
@@ -317,8 +313,41 @@ impl PlayerApi {
     }
 }
 
+/// What an exchange of the presets with the account did.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct FxSynced {
+    /// The list on screen moved: read the state again.
+    pub changed: bool,
+    /// The account's limit when it refused some, 0 otherwise.
+    pub refused: u32,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl PlayerApi {
+    /// ONE request: the changes made here, or a read. Called when the card opens
+    /// and a second after a change. An error leaves the changes waiting here.
+    pub async fn fx_sync_presets(&self) -> Result<FxSynced, NzError> {
+        let Some(fx) = self.fx() else {
+            return Ok(FxSynced {
+                changed: false,
+                refused: 0,
+            });
+        };
+        let done = fx.sync_presets().await.map_err(NzError::from)?;
+        Ok(FxSynced {
+            changed: done.changed,
+            refused: done.refused,
+        })
+    }
+}
+
 #[uniffi::export]
 impl PlayerApi {
+    /// Does the account miss something changed here?
+    pub fn fx_presets_unsent(&self) -> bool {
+        self.fx().is_some_and(|fx| fx.presets_unsent())
+    }
+
     /// The whole card's state — this device's settings, the presets, the output's
     /// verdict. **Synchronous and request-free**: `kv` reads only, which is what
     /// lets the card paint on the frame it opens.
@@ -326,9 +355,13 @@ impl PlayerApi {
         match self.fx() {
             Some(fx) => state_record(fx.state()),
             None => state_record(audiofx::FxState {
+                normalization_last: "medium".to_owned(),
+                gain_shown: 0.0,
+                risk: "none",
                 settings: audiofx::FxSettings::default().clamped(),
                 presets: audiofx::preset_items(&[]),
                 active_preset: None,
+                presets_used: Default::default(),
                 route: audiofx::Route::default(),
                 plan: audiofx::Plan {
                     path: Path::Processed,
@@ -361,6 +394,17 @@ impl PlayerApi {
     /// The bass lift, 0..1 (`fx.bass`): the chain gets `× 12` dB.
     pub fn fx_set_bass(&self, lift: f32) -> FxState {
         self.fx_with(|s| s.bass = lift)
+    }
+
+    /// The « Gain » bar, dB, ±20 by half decibels: one factor with the
+    /// normalisation and the volume, before the tone.
+    pub fn fx_set_gain(&self, db: f32) -> FxState {
+        self.fx_with(|s| s.gain_db = db)
+    }
+
+    /// « Gain automatique »: the forecast holds the gain, the bar's own value waits.
+    pub fn fx_set_gain_auto(&self, on: bool) -> FxState {
+        self.fx_with(|s| s.gain_auto = on)
     }
 
     pub fn fx_set_normalization(&self, level: String) -> FxState {
@@ -430,13 +474,62 @@ impl PlayerApi {
     }
 
     pub fn fx_delete_preset(&self, id: String) -> bool {
-        self.fx().map(|fx| fx.delete_preset(&id)).unwrap_or(false)
+        let Some(fx) = self.fx() else {
+            return false;
+        };
+        let custom = fx.custom_presets();
+        let row = custom.iter().position(|p| p.id == id);
+        *DELETED.lock().unwrap_or_else(|e| e.into_inner()) = row.map(|i| (custom[i].clone(), i));
+        fx.delete_preset(&id)
+    }
+
+    /// « Annuler » after « Supprimer »: the last deleted one, where it was.
+    pub fn fx_restore_preset(&self) -> FxState {
+        let row = DELETED.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let (Some(fx), Some((preset, index))) = (self.fx(), row) {
+            fx.restore_preset(preset, index);
+        }
+        self.fx_state()
+    }
+
+    pub fn fx_rename_preset(&self, id: String, name: String) -> FxState {
+        if let Some(fx) = self.fx() {
+            fx.rename_preset(&id, &name);
+        }
+        self.fx_state()
+    }
+
+    pub fn fx_favourite_preset(&self, id: String, on: bool) -> FxState {
+        if let Some(fx) = self.fx() {
+            fx.favourite_preset(&id, on);
+        }
+        self.fx_state()
+    }
+
+    pub fn fx_copy_preset(&self, id: String) -> FxState {
+        if let Some(fx) = self.fx() {
+            fx.copy_preset(&id);
+        }
+        self.fx_state()
+    }
+
+    /// « Revenir »: the values a preset can touch, as `was` had them.
+    pub fn fx_revert(&self, was: FxState) -> FxState {
+        self.fx_with(|s| {
+            s.eq_enabled = was.eq_enabled;
+            s.bands = was.bands;
+            s.bass = was.bass;
+            s.gain_db = was.gain_db;
+            s.gain_auto = was.gain_auto;
+            s.normalization = was.normalization;
+        })
     }
 
     /// Apply a preset: its curve, its switch, its lift and its level.
     pub fn fx_apply_preset(&self, id: String) -> Option<FxState> {
         let fx = self.fx()?;
         fx.apply_preset(&id)?;
+        fx.use_preset_now(&id);
         Some(state_record(fx.state()))
     }
 
@@ -471,12 +564,12 @@ impl PlayerApi {
         }
     }
 
-    /// A deliberate change (a band, the switch, a preset, the bass, the level):
-    /// the warning's next episode starts from the reading on screen.
-    pub fn fx_meter_note_change(&self, key: String) {
+    /// The screen is drawing a frame: one reading for it, on the meter's thread.
+    /// Cheap enough for `withFrameNanos`: a flag and a channel.
+    pub fn fx_meter_request(&self) {
         let slot = METER.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(slot) = slot.as_ref() {
-            slot.session.note_change(&key);
+            slot.session.request();
         }
     }
 
@@ -527,12 +620,6 @@ impl PlayerApi {
             fx.forget_glitch(&key);
         }
     }
-}
-
-/// The card's own tone vocabulary, for a Kotlin `when` that never guesses.
-#[uniffi::export]
-pub fn fx_risk_tone(value: String) -> String {
-    Tone::parse(&value).as_str().to_owned()
 }
 
 /// The mode's stored spelling, so the screen and the file cannot disagree.
@@ -599,7 +686,7 @@ mod tests {
             ["Plat", "Basses+", "Voix", "Aigus+", "Loudness"]
         );
         assert!(state.presets.iter().all(|p| p.builtin));
-        assert_eq!(state.presets[1].spark.len(), 10);
+        assert_eq!(state.presets[1].bands.len(), 10);
         // The app's own player: processed, and the card says which player.
         assert_eq!(state.path_text, "Lecteur Android");
         assert_eq!(core.stats().iter().map(|s| s.requests).sum::<u64>(), 0);
@@ -641,6 +728,38 @@ mod tests {
         let state = player.fx_set_crossfade(false, 4.0);
         assert_eq!(state.crossfade_s, 4.0);
         assert_eq!(player.audio().crossfade_s, 0.0);
+        core.shutdown();
+    }
+
+    /// The « Gain » bar and the automatic gain reach the live engine, and the card
+    /// is told what they do to the title playing.
+    #[test]
+    fn fx_set_gain_reaches_the_live_player() {
+        let core = test_core("gain-live");
+        let api = core.player();
+        let live = api.player().expect("the live player");
+        assert_eq!(api.fx_state().risk, "none");
+        let state = api.fx_set_gain(6.2);
+        assert_eq!((state.gain_db, state.gain_shown_db), (6.0, 6.0));
+        assert_eq!(state.risk, "sure", "+6 dB on a finished master");
+        assert_eq!(live.audio().gain_db, 6.0);
+        api.fx_set_gain(0.0);
+        api.fx_set_eq_enabled(true);
+        assert_eq!(api.fx_set_band(1, 6.0).risk, "sure");
+        let state = api.fx_set_gain_auto(true);
+        assert_eq!(state.risk, "none");
+        assert!(
+            (-6.0..-2.0).contains(&state.gain_shown_db),
+            "62 Hz +6 dB: {}",
+            state.gain_shown_db
+        );
+        assert_eq!(state.gain_db, 0.0, "the bar's own value waits");
+        // A quality change goes through the other record: it carries neither.
+        api.set_audio(api.audio());
+        assert!(live.audio().gain_auto);
+        // Hostile values.
+        assert_eq!(api.fx_set_gain(f32::NAN).gain_db, 0.0);
+        assert_eq!(api.fx_set_gain(-99.0).gain_db, -20.0);
         core.shutdown();
     }
 

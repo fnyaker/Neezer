@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -36,6 +35,7 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzCount
+import fr.neezer.mobile.designsystem.nzItems
 import uniffi.nz_ffi.PeerSetFfi
 
 /**
@@ -152,7 +152,7 @@ private fun PeerSetsListBody(modifier: Modifier = Modifier) {
     }
     Column(modifier = modifier) {
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-            items(rows, key = { PeerSetsModel.keyOf(it) }) { set ->
+            nzItems(rows, key = { PeerSetsModel.keyOf(it) }) { set ->
                 val key = PeerSetsModel.keyOf(set)
                 PeerSetRow(set = set, checked = key in state.selected, onToggle = { built.toggle(key) })
             }

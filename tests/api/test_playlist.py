@@ -319,6 +319,15 @@ class PlaylistTestCase(ApiTestBase):
         self._make_request("deletePlaylist", {"id": str(playlist.id)}, skip_post=True)
         self.assertPlaylistCountEqual(1)
 
+    def test_a_name_is_cut_at_what_the_column_holds(self):
+        self._make_request("createPlaylist", {"name": "n" * 300})
+        playlist = Playlist.get(Playlist.name == "n" * 256)
+        self._make_request(
+            "updatePlaylist", {"playlistId": str(playlist.id), "name": "m" * 300, "comment": "c" * 300}
+        )
+        playlist = Playlist[playlist.id]
+        self.assertEqual((playlist.name, playlist.comment), ("m" * 256, "c" * 256))
+
     def test_update_playlist(self):
         self._make_request("updatePlaylist", error=10)
         self._make_request("updatePlaylist", {"playlistId": 1234}, error=0)

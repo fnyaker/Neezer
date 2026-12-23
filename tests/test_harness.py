@@ -38,6 +38,7 @@ _SAMPLES = {
     "IntegerConverter": 1234,
     "FloatConverter": 1.5,
     "UUIDConverter": uuid.UUID(int=0xABCDEF),
+    "AnyConverter": "title.woff2",  # the one rule that lists its values (webui/spa.py)
 }
 
 

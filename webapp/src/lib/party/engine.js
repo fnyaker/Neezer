@@ -32,6 +32,7 @@
 // AudioContext and checks where the sound actually lands.
 
 import { reportedLag } from "../audio/latency.js";
+import { joinNorm, normalizationGain } from "../audio/loudness.js";
 import { adopt, release, requireCore } from "../appcore/core.js";
 import {
   KEEP_MS,
@@ -71,12 +72,8 @@ const HANDOVER_TOL = 0.05; // s
 
 // Normalisation, exactly as the host's graph computes it (lib/audio/graph.js),
 // so a track sits at the same relative level on every device in the room.
-const RG_REFERENCE = 18.4;
-const NORM_OFFSET = { off: 0, low: 2, medium: 5, high: 8 };
 export function normGain(gainDb, level) {
-  if (!level || level === "off" || typeof gainDb !== "number") return 1;
-  const db = Math.max(-24, Math.min(12, -(gainDb + RG_REFERENCE) + (NORM_OFFSET[level] || 0)));
-  return Math.pow(10, db / 20);
+  return typeof gainDb === "number" ? normalizationGain(gainDb, level) : 1;
 }
 
 // Equal-power quarter circle, same shape as the host's crossfade.
@@ -414,7 +411,7 @@ export class PartyEngine {
   startVoice(tl, track, from, fadeIn, power = fadeIn > SKIP_FADE) {
     const out = this.ctx.createGain();
     out.connect(this.master);
-    const level = normGain(track.gain, this.state && this.state.norm);
+    const level = normGain(track.gain, joinNorm(this.state?.norm, this.state?.normStep));
     const v = {
       id: tl.id,
       tl: { t: tl.t, p: tl.p, playing: true },

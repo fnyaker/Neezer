@@ -48,6 +48,8 @@ internal object RemoteCore {
             try {
                 remoteAttach(core)
                 attached.set(true)
+                // What the other devices of the account call this one.
+                runCatching { core.remote().setDeviceLabel(android.os.Build.MODEL.orEmpty()) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -146,7 +148,7 @@ fun interface RemoteSubscription {
  * turns that into a French cause with « Réessayer » (rule 3), never a blank
  * button.
  */
-object NzRemoteService : RemoteService {
+object NzRemoteService : RemoteService, DevicesService {
     private class Unavailable : IllegalStateException("la télécommande n'est pas reliée au noyau")
 
     private suspend fun api(): RemoteApi = RemoteCore.api() ?: throw Unavailable()
@@ -194,6 +196,27 @@ object NzRemoteService : RemoteService {
     override suspend fun send(command: RemoteCommand) {
         api().send(command)
     }
+
+    override suspend fun devices() = api().devices()
+
+    override suspend fun rename(name: String) = api().renameDevice(name)
+
+    override suspend fun drive(device: String, name: String, bring: Boolean) = api().drive(device, name, bring)
+
+    override suspend fun comeBack() {
+        api().leave()
+    }
+
+    override suspend fun takeBack() = api().takeBack()
+
+    override suspend fun screens() = api().screens()
+
+    override suspend fun screenCreate(code: String?) = api().screenCreate(code)
+
+    override suspend fun screenSet(id: String, name: String?, view: String?, quality: String?) =
+        api().screenSet(id, name, view, quality)
+
+    override suspend fun screenCut(id: String) = api().screenCut(id)
 
     override suspend fun startHost() {
         api().startHost()
@@ -263,7 +286,10 @@ data class RemoteControllerRow(
     val level: String,
     val levelLabel: String,
     val label: String,
-)
+) {
+    /** One of the account's own devices (« Appareils »), not a link. */
+    val own: Boolean get() = link.startsWith("own:")
+}
 
 fun RemoteController.toRow() = RemoteControllerRow(
     link = link,
@@ -319,6 +345,10 @@ data class RemoteStatusFi(
     val fault: String? = null,
     /** Moves once per new [fault] (`RemoteStatus.faults`): toast when it moves. */
     val faults: Long = 0,
+    /** The account's own device this phone drives (« Appareils »), by its name. */
+    val driving: String? = null,
+    /** Moves when another device changed the hearts or the playlists. */
+    val elsewhere: Long = 0,
 ) {
     /** `« Contrôlé par Léa »`, `« Contrôlé par 2 appareils »`. */
     val live: Boolean get() = driven
@@ -341,6 +371,8 @@ fun RemoteStatus.toFi() = RemoteStatusFi(
     restored = restored,
     fault = fault,
     faults = faults.toLong(),
+    driving = driving,
+    elsewhere = elsewhere.toLong(),
 )
 
 /**
@@ -385,6 +417,8 @@ data class RemoteNowFi(
     val status: String,
     val online: Boolean,
     val queueVersion: Long,
+    val contextKind: String? = null,
+    val contextId: String? = null,
 )
 
 fun RemoteNow.toFi() = RemoteNowFi(
@@ -401,6 +435,8 @@ fun RemoteNow.toFi() = RemoteNowFi(
     status = status,
     online = online,
     queueVersion = queueVersion.toLong(),
+    contextKind = contextKind,
+    contextId = contextId,
 )
 
 /**

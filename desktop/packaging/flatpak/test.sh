@@ -15,7 +15,7 @@ app="fr.neezer.Desktop"
 
 # The runtime comes from a remote: `--runtime-repo` in the bundle names flathub,
 # and this makes a machine that never added it work.
-if ! flatpak --user remotes | grep -q "^$remote"; then
+if ! grep -q "^$remote" <<<"$(flatpak --user remotes)"; then
   flatpak --user remote-add --if-not-exists "$remote" \
     https://dl.flathub.org/repo/flathub.flatpakrepo
 fi
@@ -40,7 +40,7 @@ flatpak run --command=sh "$app" -c 'ls -1 "$XDG_RUNTIME_DIR" 2>/dev/null | head 
   sed 's/^/    /' >&2
 runtime_files="$(flatpak run --command=sh "$app" -c 'ls -1 "$XDG_RUNTIME_DIR" 2>/dev/null')"
 if [ "${NEEZER_REQUIRE_PIPEWIRE:-0}" = 1 ]; then
-  printf '%s\n' "$runtime_files" | grep -qx 'pipewire-0' ||
+  grep -qx 'pipewire-0' <<<"$runtime_files" ||
     neezer_die "pas de socket PipeWire dans le bac à sable ($runtime_files)"
 fi
 

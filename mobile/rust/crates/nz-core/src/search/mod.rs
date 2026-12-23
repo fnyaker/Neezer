@@ -14,7 +14,8 @@
 //! | [`wire`] | the three reads, the rows, the kept answer, the highlights |
 //! | [`link`] | `lib/linkimport.js#playlistLink` (a pasted link is an import) |
 //! | [`Core::search`], [`Core::cached_search`] | `Search.svelte#run`, the visit's copy |
-//! | [`Core::youtube_hits`] | `Search.svelte#runYoutube` |
+//! | [`Core::search_whole`] | the second read of a slow source (`pending`) |
+//! | [`Core::search_sources`], [`Core::source_hits`] | `lib/sourcesearch.js`, one read per source |
 //! | [`Core::youtube_wide`] | « Chercher plus largement sur YouTube » (`Search.svelte#runWide`) |
 //! | [`Core::youtube_video`] | a shared YouTube link (the Android share sheet) |
 //! | [`Core::search_as_radio`] | `Search.svelte#launchRadio` |
@@ -22,8 +23,9 @@
 //! # The request budget (rule 3)
 //!
 //! One settled query costs **two** requests, the SPA's own two: `GET /api/search`
-//! on the [`Core::search`] call, and `GET /api/youtube/search` once the answer is
-//! on screen ([`Core::youtube_hits`]). They are two calls because the SPA has two
+//! on the [`Core::search`] call, and `GET /api/search/source/<id>` once the answer
+//! is on screen ([`Core::source_hits`], one per source asked by itself: two at
+//! most, the one that leads and the first fallback). They are two calls because the SPA has two
 //! BEATS (280 ms for the list, 800 ms for the fallback): a person who pauses
 //! mid-word pays for one search, not for one search plus one YouTube query per
 //! pause. Every request is counted under [`TAG_SEARCH`], so `NzCore::stats()`
@@ -44,7 +46,7 @@
 //! typed, never a server string.
 //!
 //! The same file is what makes [`Core::search_as_radio`] and
-//! [`Core::youtube_hits`] cost nothing extra: a launch reads the answer the
+//! [`Core::source_hits`] cost nothing extra: a launch reads the answer the
 //! screen is already drawing instead of asking the catalogue again.
 
 mod link;
@@ -195,6 +197,33 @@ pub enum YoutubeFailure {
     Failed,
 }
 
+/// A source whose hits are asked for by themselves (`/me`'s `sources[]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchSource {
+    pub id: String,
+    /// What the screen calls it.
+    pub name: String,
+    /// It can search wider than its plain search.
+    pub wide: bool,
+    /// It leads: its hits are this server's catalogue, not extras.
+    pub leads: bool,
+    /// A server that predates `/api/search/source/<id>`: YouTube's own route.
+    pub(crate) first_door: bool,
+}
+
+/// The mark of the rows of one `source` ([`Core::source_marks`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceMark {
+    pub source: String,
+    /// « YT »; empty: the source's icon.
+    pub label: String,
+    /// What it means, for who asks (`TrackRow.svelte`'s tooltips).
+    pub words: String,
+}
+
+/// `TrackRow.svelte#YT_TITLE`.
+const YT_TITLE: &str = "Trouvé sur YouTube, absent du catalogue : qualité Opus, plus basse. Archivé sur ce serveur à la première écoute.";
+
 /// The answer of « Chercher plus largement sur YouTube »: the videos the strict
 /// list did not show, best match first ([`rank::wide_hits`]).
 ///
@@ -221,6 +250,9 @@ pub struct SearchData {
     /// answer under a new query.
     pub term: String,
     pub scope: Scope,
+    /// The library alone: the source that leads is slow today, and
+    /// [`Core::search_whole`] has the rest (what was asked is not asked again).
+    pub pending: bool,
     pub top: Option<TopRow>,
     /// The list the screen draws, the fallback's hits woven in
     /// ([`rank::rank_search_results`]): up to [`TOP_TRACKS`] are shown on the
@@ -357,6 +389,14 @@ pub fn min_term(scope: Scope) -> usize {
     }
 }
 
+/// One hand at a time on the kept answers: two sources answer at once, and each
+/// adds its hits to what the other wrote.
+fn one_writer() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl Core {
     /// The answer this device kept for `term` — disk only, no request.
     ///
@@ -381,11 +421,31 @@ impl Core {
     /// first); `Scope::Podcasts` is `GET /api/transcripts/search`; `Scope::Shows`
     /// is `GET /api/search/podcasts`. ONE request each, and the answer is kept
     /// for the next visit.
+    ///
+    /// The library never waits for a slow source: past
+    /// [`wire::LIBRARY_WAIT_MS`] it comes back by itself, [`SearchData::pending`]
+    /// says so, and [`Core::search_whole`] has the rest.
     pub async fn search(
         &self,
         term: &str,
         scope: Scope,
         fallback: bool,
+    ) -> Result<SearchData, CoreError> {
+        self.settle(term, scope, fallback, true).await
+    }
+
+    /// The same library search, all of it: asked after a `pending` answer. The
+    /// server joins what it is already waiting for.
+    pub async fn search_whole(&self, term: &str, fallback: bool) -> Result<SearchData, CoreError> {
+        self.settle(term, Scope::Library, fallback, false).await
+    }
+
+    async fn settle(
+        &self,
+        term: &str,
+        scope: Scope,
+        fallback: bool,
+        wait: bool,
     ) -> Result<SearchData, CoreError> {
         let term = term.trim();
         // A pasted playlist link is an IMPORT, not a query: the SPA answers
@@ -397,20 +457,24 @@ impl Core {
         let api = self.api()?;
         let api = Arc::new(api.with_tag(TAG_SEARCH));
         let before = wire::totals(&api);
-        let answer = self.read(&api, term, scope).await;
+        let answer = self.read(&api, term, scope, wait).await;
         wire::note_traffic(self, &api, before);
         let mut stored = answer?;
         stored.term = term.to_owned();
         stored.scope = scope;
+        let _one = one_writer();
         // A fresh answer replaces what the device kept for this term, but keeps
-        // the fallback's hits once they arrived: a Réessayer must not make the
+        // the sources' hits once they arrived: a Réessayer must not make the
         // woven rows disappear for a beat.
-        if let Some(previous) = wire::read_snapshot(self, term, scope)
-            && previous.youtube_failure.is_none()
-        {
-            stored.youtube = previous.youtube;
-            stored.youtube_answered = previous.youtube_answered;
-            stored.youtube_failure = previous.youtube_failure;
+        if let Some(previous) = wire::read_snapshot(self, term, scope) {
+            if stored.pending && !previous.pending {
+                // The whole answer this device kept says more than the library
+                // alone: it stays until the rest is there.
+                let mut kept = self.build(&previous, fallback);
+                kept.pending = true;
+                return Ok(kept);
+            }
+            stored.keep_sources(previous);
         }
         if let Err(cause) = wire::write_snapshot(self, &stored) {
             // A cache that cannot be written never costs the screen: the fresh
@@ -465,56 +529,174 @@ impl Core {
         Ok(self.build(&stored, false))
     }
 
-    /// `GET /api/youtube/search?q=` — the fallback, asked once per settled query
-    /// and woven into the SAME list ([`rank::rank_search_results`]).
+    /// The sources this person's search asks by themselves: the one that leads
+    /// when the library's search does not carry it, then the first fallback that
+    /// can be searched (`lib/sourcesearch.js#askedSources`).
     ///
-    /// A failure is a STATE, never an error: the catalogue's list stays on screen
-    /// and the screen says why the fallback added nothing, with « Réessayer »
-    /// (rule 3). Without a kept answer for this term the catalogue is asked once
-    /// first, so the woven list is never half a list.
-    pub async fn youtube_hits(&self, term: &str) -> Result<SearchData, CoreError> {
+    /// A server that predates the grants (`access` empty) offers them, exactly as
+    /// `lib/access.js#canUse` does — the server still decides.
+    pub fn search_sources(&self) -> Vec<SearchSource> {
+        let Some(me) = self.me() else {
+            return Vec::new();
+        };
+        let own = |place: &str| {
+            me.user
+                .sources
+                .iter()
+                .filter(|source| source.place.as_deref() == Some(place))
+                .filter(|source| source.search.unwrap_or(source.id == "youtube"))
+                .find(|source| me.user.access.is_empty() || me.allows(&source.id, "search"))
+                .map(|source| SearchSource {
+                    id: source.id.clone(),
+                    name: source.name.clone(),
+                    wide: source.wide.unwrap_or(source.id == "youtube"),
+                    leads: place == "main",
+                    first_door: source.search.is_none(),
+                })
+        };
+        [own("main"), own("fallback")]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// What the source that leads this server is called (`lib/sources.js#mainSource`);
+    /// `None` when nothing leads or the server predates `/me`'s `sources`.
+    pub fn main_source_name(&self) -> Option<String> {
+        let me = self.me()?;
+        let lead = me
+            .user
+            .sources
+            .iter()
+            .find(|source| source.place.as_deref() == Some("main"))?;
+        Some(lead.name.clone()).filter(|name| !name.is_empty())
+    }
+
+    /// What a row says of where it comes from, by its `source`, as the web's row
+    /// does (`TrackRow.svelte`: `leads`, `offMain`, `localFile`, `sourceTitle`).
+    /// A source not in the answer needs no mark; a row of the catalogue has none.
+    /// Empty before the session is known.
+    pub fn source_marks(&self) -> Vec<SourceMark> {
+        let Some(me) = self.me() else {
+            return Vec::new();
+        };
+        let sources = &me.user.sources;
+        let main = sources
+            .iter()
+            .find(|source| source.place.as_deref() == Some("main"));
+        let missing = main
+            .map(|main| format!(" (pas sur {})", main.name))
+            .unwrap_or_default();
+        let mut marks = Vec::new();
+        if main.is_none_or(|main| main.id != "youtube") {
+            marks.push(SourceMark {
+                source: "youtube".to_owned(),
+                label: "YT".to_owned(),
+                words: YT_TITLE.to_owned(),
+            });
+        }
+        marks.extend(
+            sources
+                .iter()
+                .filter(|source| {
+                    source.id != "youtube" && crate::lists::is_other_source(&source.id)
+                })
+                .filter(|source| main.is_none_or(|main| main.id != source.id))
+                .map(|source| SourceMark {
+                    source: source.id.clone(),
+                    label: String::new(),
+                    words: format!("Source : {}{missing}", source.name),
+                }),
+        );
+        // A source that leads and answers on its own names its hits, not its
+        // rows: under it nothing says that a row is an upload.
+        if !main.is_some_and(|main| main.search == Some(true)) {
+            marks.extend(["upload", "local"].map(|own| SourceMark {
+                source: own.to_owned(),
+                label: String::new(),
+                words: format!("Fichier local{missing}"),
+            }));
+        }
+        marks
+    }
+
+    /// Whether the server uses this source (`lib/sources.js#isOn`). An older one
+    /// says nothing: everything it names is.
+    pub fn source_is_on(&self, id: &str) -> bool {
+        self.me().is_none_or(|me| {
+            me.user.sources.is_empty()
+                || me
+                    .user
+                    .sources
+                    .iter()
+                    .any(|source| source.id == id && source.place.as_deref() != Some("off"))
+        })
+    }
+
+    /// One source's hits, asked once per settled query and woven into the SAME
+    /// list: the source that leads after the library, a fallback where
+    /// [`rank::rank_search_results`] puts it. Each source is its own call, so a
+    /// slow one holds nothing another found.
+    ///
+    /// A failure is a STATE, never an error: the list stays on screen and the
+    /// screen says why the source added nothing, with « Réessayer » (rule 3).
+    /// Without a kept answer for this term the library is asked once first, so
+    /// the woven list is never half a list.
+    pub async fn source_hits(&self, term: &str, source: &str) -> Result<SearchData, CoreError> {
         let term = term.trim();
+        let asked = self.search_sources();
+        let Some(source) = asked.iter().find(|one| one.id == source) else {
+            return Ok(self.empty(term, Scope::Library));
+        };
         if term.is_empty() {
             return Ok(self.empty(term, Scope::Library));
         }
         if wire::read_snapshot(self, term, Scope::Library).is_none() {
             // The screen's own search did not land (a launch from a deep link, a
-            // process that died): one request, so the fallback's rows join a
-            // complete list instead of an empty one.
-            self.search(term, Scope::Library, true).await?;
+            // process that died): one request, so the hits join a complete list
+            // instead of an empty one.
+            self.search_whole(term, true).await?;
         }
-        let Some(mut stored) = wire::read_snapshot(self, term, Scope::Library) else {
-            return Ok(self.empty(term, Scope::Library));
-        };
         let api = self.api()?;
         let api = Arc::new(api.with_tag(TAG_SEARCH));
         let before = wire::totals(&api);
-        let answer = wire::fetch_youtube(&api, term).await;
+        let answer = wire::fetch_source(&api, source, term, false).await;
         wire::note_traffic(self, &api, before);
-        match answer {
-            Ok(hits) => {
-                stored.youtube = hits;
-                stored.youtube_answered = true;
-                stored.youtube_failure = None;
-            }
+        // Read AFTER the answer: another source may have written its own hits
+        // meanwhile, and one never erases the other's.
+        let _one = one_writer();
+        let Some(mut stored) = wire::read_snapshot(self, term, Scope::Library) else {
+            return Ok(self.empty(term, Scope::Library));
+        };
+        let hits = match answer {
+            Ok(hits) => hits,
             Err(cause) => {
-                // Told to THIS screen only (`Search.svelte#runYoutube` keeps it
-                // in memory): written down, it would be a verdict on the term.
-                tracing::debug!(%cause, "the fallback added nothing");
-                stored.youtube = Vec::new();
-                stored.youtube_answered = true;
-                stored.youtube_failure = Some(youtube_failure(&cause));
-                return Ok(self.build(&stored, true));
+                // Told to THIS screen only (`Search.svelte` keeps it in memory):
+                // written down, it would be a verdict on the term.
+                tracing::debug!(%cause, source = %source.id, "the source added nothing");
+                let mut told = self.build(&stored, true);
+                told.youtube_answered = true;
+                told.youtube_failure = Some(youtube_failure(&cause));
+                return Ok(told);
             }
+        };
+        if source.leads {
+            stored.leads = hits;
+        } else {
+            stored.youtube = hits;
         }
+        stored.answered.retain(|id| *id != source.id);
+        stored.answered.push(source.id.clone());
+        stored.youtube_answered = asked.iter().all(|one| stored.answered.contains(&one.id));
         if let Err(cause) = wire::write_snapshot(self, &stored) {
-            tracing::debug!(%cause, "the fallback's hits were not kept");
+            tracing::debug!(%cause, "the source's hits were not kept");
         }
         Ok(self.build(&stored, true))
     }
 
-    /// « Chercher plus largement sur YouTube »: `GET /api/youtube/search?q=&wide=1`,
-    /// ONE request on the `User` lane, counted under [`TAG_SEARCH`].
+    /// « Chercher plus largement sur YouTube »: one wider search of
+    /// the source that offers it (`/api/search/source/<id>?q=&wide=1`), ONE request
+    /// on the `User` lane, counted under [`TAG_SEARCH`].
     ///
     /// The hits are NOT held to [`YOUTUBE_MIN`] (the person asked for
     /// everything); what the list already shows for the term is removed — the
@@ -534,6 +716,9 @@ impl Core {
         if term.is_empty() {
             return answer;
         }
+        let Some(source) = self.search_sources().into_iter().find(|one| one.wide) else {
+            return answer;
+        };
         let api = match self.api() {
             Ok(api) => Arc::new(api.with_tag(TAG_SEARCH)),
             Err(cause) => {
@@ -542,7 +727,7 @@ impl Core {
             }
         };
         let before = wire::totals(&api);
-        let fetched = wire::fetch_youtube_wide(&api, term).await;
+        let fetched = wire::fetch_source(&api, &source, term, true).await;
         wire::note_traffic(self, &api, before);
         let hits = match fetched {
             Ok(hits) => hits,
@@ -556,12 +741,8 @@ impl Core {
         // What the list shows for this term, exactly as `build` weaves it.
         let shown = match wire::read_snapshot(self, term, Scope::Library) {
             Some(stored) => {
-                let youtube: &[nz_model::Track] = if stored.youtube_answered && fallback {
-                    &stored.youtube
-                } else {
-                    &[]
-                };
-                rank::rank_search_results(term, &stored.catalogue.tracks, youtube).tracks
+                let (catalogue, extras) = stored.woven(fallback);
+                rank::rank_search_results(term, &catalogue, extras).tracks
             }
             None => Vec::new(),
         };
@@ -612,35 +793,48 @@ impl Core {
             return Ok(RadioPlan::default());
         }
         if wire::read_snapshot(self, term, Scope::Library).is_none() {
-            self.search(term, Scope::Library, true).await?;
+            self.search_whole(term, true).await?;
         }
         let Some(stored) = wire::read_snapshot(self, term, Scope::Library) else {
             return Ok(RadioPlan::default());
         };
-        let youtube: &[nz_model::Track] = if stored.youtube_answered {
-            &stored.youtube
-        } else {
-            &[]
+        let (tracks, _) = stored.woven(true);
+        let youtube: &[nz_model::Track] = &stored.youtube;
+        let catalogue = wire::Catalogue {
+            tracks,
+            ..stored.catalogue.clone()
         };
         let total = radio::count_search_results(
             term,
-            &stored.catalogue,
+            &catalogue,
             youtube,
             self.me().is_some_and(|me| me.user.admin),
         );
-        let tracks = radio::relevant_tracks(term, &stored.catalogue, youtube);
-        let Some(seed) = radio::radio_seed(term, &stored.catalogue, &tracks) else {
+        let tracks = radio::relevant_tracks(term, &catalogue, youtube);
+        let Some(seed) = radio::radio_seed(term, &catalogue, &tracks) else {
             return Ok(RadioPlan {
                 total,
                 ..RadioPlan::default()
             });
         };
         let context = radio::radio_context(term, &seed);
+        // « Je n'aime pas » on an artist: their titles do not open a radio,
+        // unless the search is about them (`queryradio.js`, `unwanted`).
+        let artist = |track: &nz_model::Track| track.artist.deezer_id.to_string();
+        let about = tracks.first().map(artist);
+        let kept = |(position, track): &(usize, &nz_model::Track)| {
+            let artist = artist(track);
+            *position == 0
+                || about.as_ref() == Some(&artist)
+                || self.artist_disliked(&[&artist]) != Some(true)
+        };
         Ok(RadioPlan {
             tracks: tracks
                 .iter()
                 .enumerate()
-                .map(|(position, track)| wire::row(track, position as u32))
+                .filter(kept)
+                .enumerate()
+                .map(|(position, (_, track))| wire::row(track, position as u32))
                 .collect(),
             context_kind: context.kind,
             context_id: context.id,
@@ -722,35 +916,27 @@ impl Core {
         }
     }
 
-    /// Whether this account may search the fallback at all: the source is
-    /// configured as a fallback AND the person holds `youtube:search`.
-    ///
-    /// A server that predates the grants (`access` empty) offers it, exactly as
-    /// `lib/access.js#canUse` does — the server still decides.
-    pub fn youtube_available(&self) -> bool {
-        let Some(me) = self.me() else {
-            return false;
-        };
-        let Some(source) = me.user.sources.iter().find(|source| source.id == "youtube") else {
-            return false;
-        };
-        if source.place.as_deref() != Some("fallback") {
-            return false;
-        }
-        me.user.access.is_empty() || me.allows("youtube", "search")
-    }
-
     // -- internals ------------------------------------------------------------
 
     /// The one request of one scope.
-    async fn read(&self, api: &Api, term: &str, scope: Scope) -> Result<wire::Stored, CoreError> {
+    async fn read(
+        &self,
+        api: &Api,
+        term: &str,
+        scope: Scope,
+        wait: bool,
+    ) -> Result<wire::Stored, CoreError> {
         let mut stored = wire::Stored {
             term: term.to_owned(),
             scope,
             ..wire::Stored::default()
         };
         match scope {
-            Scope::Library => stored.catalogue = wire::fetch_search(api, term).await?,
+            Scope::Library => {
+                let carried = !self.search_sources().iter().any(|one| one.leads);
+                (stored.catalogue, stored.pending) =
+                    wire::fetch_search(api, term, carried, wait).await?;
+            }
             Scope::Podcasts => {
                 stored.transcript = Some(wire::fetch_transcripts(api, term, term).await?)
             }
@@ -764,7 +950,7 @@ impl Core {
         SearchData {
             term: term.to_owned(),
             scope,
-            youtube_available: self.youtube_available(),
+            youtube_available: !self.search_sources().is_empty(),
             ..SearchData::default()
         }
     }
@@ -776,9 +962,9 @@ impl Core {
         let mut data = SearchData {
             term: term.clone(),
             scope: stored.scope,
-            youtube_available: self.youtube_available(),
+            youtube_available: !self.search_sources().is_empty(),
+            pending: stored.pending,
             youtube_answered: stored.youtube_answered,
-            youtube_failure: stored.youtube_failure,
             ..SearchData::default()
         };
         match stored.scope {
@@ -790,23 +976,18 @@ impl Core {
                     &stored.catalogue.podcasts,
                     admin,
                 );
-                let youtube: &[nz_model::Track] = if stored.youtube_answered && fallback {
-                    &stored.youtube
-                } else {
-                    &[]
-                };
-                let ranked = rank::rank_search_results(&term, &stored.catalogue.tracks, youtube);
+                let (catalogue, extras) = stored.woven(fallback);
+                let ranked = rank::rank_search_results(&term, &catalogue, extras);
                 data.tracks = ranked
                     .tracks
                     .iter()
                     .enumerate()
                     .map(|(position, track)| wire::row(track, position as u32))
                     .collect();
-                data.youtube = data
-                    .tracks
-                    .iter()
-                    .filter(|row| row.source == "youtube")
-                    .count() as u32;
+                // How many the sources asked by themselves added to the list.
+                data.youtube = (catalogue.len() - stored.catalogue.tracks.len()
+                    + ranked.promoted
+                    + ranked.appended) as u32;
 
                 let top_artist = match &top {
                     Some(rank::Top::Artist(artist)) => Some(artist),
@@ -874,8 +1055,11 @@ impl Core {
                 if admin {
                     data.podcasts = stored.catalogue.podcasts.iter().map(show_row).collect();
                 }
-                data.radio_total =
-                    radio::count_search_results(&term, &stored.catalogue, youtube, admin);
+                let counted = wire::Catalogue {
+                    tracks: catalogue,
+                    ..stored.catalogue.clone()
+                };
+                data.radio_total = radio::count_search_results(&term, &counted, extras, admin);
                 data.radio_offered = radio::offer_radio(data.radio_total);
             }
             Scope::Podcasts => {
@@ -1269,7 +1453,10 @@ mod lot_tests {
                 .is_some(),
             "the answer is kept before the fallback is asked"
         );
-        let woven = core.youtube_hits("daft punk").await.expect("the fallback");
+        let woven = core
+            .source_hits("daft punk", "youtube")
+            .await
+            .expect("the fallback");
         assert_eq!(
             server.routes(),
             vec!["GET /api/search", "GET /api/youtube/search"],
@@ -1354,7 +1541,9 @@ mod lot_tests {
             "the cause is the link, not a timeout"
         );
         assert_eq!(
-            core.youtube_hits("daft punk").await.expect_err("offline"),
+            core.source_hits("daft punk", "youtube")
+                .await
+                .expect_err("offline"),
             CoreError::Offline
         );
         assert_eq!(server.accepted(), before, "not one socket was opened");
@@ -1377,7 +1566,7 @@ mod lot_tests {
 
         server.break_route("/api/youtube/search", 503);
         let data = core
-            .youtube_hits("daft punk")
+            .source_hits("daft punk", "youtube")
             .await
             .expect("the answer, not an error");
         assert_eq!(data.youtube_failure, Some(YoutubeFailure::Unavailable));
@@ -1391,7 +1580,7 @@ mod lot_tests {
         server.forget();
         server.break_route("/api/youtube/search", 403);
         let data = core
-            .youtube_hits("daft punk")
+            .source_hits("daft punk", "youtube")
             .await
             .expect("still an answer");
         assert_eq!(data.youtube_failure, Some(YoutubeFailure::Denied));
@@ -1408,7 +1597,10 @@ mod lot_tests {
             .await
             .expect("a search");
         server.break_route("/api/youtube/search", 503);
-        let told = core.youtube_hits("daft punk").await.expect("an answer");
+        let told = core
+            .source_hits("daft punk", "youtube")
+            .await
+            .expect("an answer");
         assert_eq!(told.youtube_failure, Some(YoutubeFailure::Unavailable));
         assert!(told.youtube_answered, "the screen that asked is told");
 
@@ -1424,7 +1616,10 @@ mod lot_tests {
 
         // The visit that wants the fallback asks for it again.
         server.forget();
-        let retried = core.youtube_hits("daft punk").await.expect("an answer");
+        let retried = core
+            .source_hits("daft punk", "youtube")
+            .await
+            .expect("an answer");
         assert_eq!(retried.youtube_failure, Some(YoutubeFailure::Unavailable));
         assert!(
             server
@@ -1558,7 +1753,9 @@ mod lot_tests {
         core.search("daft punk", Scope::Library, true)
             .await
             .expect("a search");
-        core.youtube_hits("daft punk").await.expect("the fallback");
+        core.source_hits("daft punk", "youtube")
+            .await
+            .expect("the fallback");
         server.forget();
         let plan = core.search_as_radio("daft punk").await.expect("a radio");
         assert_eq!(server.count(), 0);
@@ -1568,6 +1765,44 @@ mod lot_tests {
         );
         assert!(plan.tracks.iter().any(|row| row.source == "youtube"));
         assert_eq!(plan.total, 10, "9 results, plus the fallback's woven video");
+    }
+
+    /// « Je n'aime pas » on an artist keeps their titles out of a search's radio,
+    /// unless the search is about them; the first title always stays.
+    #[tokio::test]
+    async fn a_disliked_artist_does_not_open_a_search_radio() {
+        let (server, _dir, core) = testing::configured().await;
+        let title = |n: u32, artist: u32| {
+            format!(
+                r#"{{"deezer_id":"{n}","title":"Duo {n}","duration":180,
+                    "artist":{{"deezer_id":"{artist}","name":"Artiste {artist}"}},
+                    "display_artist":"Artiste {artist}",
+                    "album":{{"deezer_id":"6","title":"A","cover":null}}}}"#
+            )
+        };
+        let tracks = [title(1, 71), title(2, 72), title(3, 71), title(4, 72)].join(",");
+        server.say(
+            "/api/search",
+            &format!(
+                r#"{{"tracks":[{tracks}],"artists":[],"albums":[],"playlists":[],"podcasts":[]}}"#
+            ),
+        );
+        let plan = || async { core.search_as_radio("duo").await.expect("a radio").tracks };
+        let all = plan().await;
+        assert_eq!(all.len(), 4);
+        // 1 and 3 are 71's, 2 and 4 are 72's.
+        let of = |id: &str| if id == "1" || id == "3" { "71" } else { "72" };
+        let lead = of(&all[0].id);
+        let other = if lead == "71" { "72" } else { "71" };
+
+        core.mark_artist_disliked(&[lead.to_owned()], true);
+        assert_eq!(plan().await.len(), 4, "the search is about them");
+
+        core.mark_artist_disliked(&[other.to_owned()], true);
+        let kept = plan().await;
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].id, all[0].id, "the first title always stays");
+        assert!(kept.iter().all(|row| of(&row.id) == lead));
     }
 
     /// A term the device never searched asks the catalogue once — the SPA's own
@@ -1656,12 +1891,177 @@ mod lot_tests {
     #[tokio::test]
     async fn the_fallback_is_offered_from_the_session_s_own_answer() {
         let (_server, _dir, core) = testing::configured().await;
-        assert!(core.youtube_available(), "a fallback source and the grant");
+        assert!(
+            !core.search_sources().is_empty(),
+            "a fallback source and the grant"
+        );
         let data = core
             .search("daft punk", Scope::Library, true)
             .await
             .expect("a search");
         assert!(data.youtube_available);
+    }
+
+    /// A server without Deezer: YouTube leads, Qobuz-like « maison » helps. The
+    /// library is not held by either (`lead=0`), each source is its own request
+    /// at the route that names it, and one's hits never erase the other's.
+    #[tokio::test]
+    async fn each_source_is_asked_by_itself_and_keeps_what_the_other_found() {
+        let (server, _dir, core) = testing::configured_as(Some(ALONE)).await;
+        let asked = core.search_sources();
+        assert_eq!(
+            asked
+                .iter()
+                .map(|one| (one.id.as_str(), one.leads, one.wide))
+                .collect::<Vec<_>>(),
+            [("youtube", true, true), ("maison", false, false)],
+            "« muette » cannot be searched and « refusee » is not this person's"
+        );
+        // Its rows need no mark, « maison »'s do, in the web's words.
+        let marks = core.source_marks();
+        let of = |id: &str| marks.iter().find(|mark| mark.source == id);
+        assert_eq!(
+            of("maison").map(|mark| (mark.label.as_str(), mark.words.as_str())),
+            Some(("", "Source : Maison (pas sur YouTube)"))
+        );
+        assert!(of("youtube").is_none() && of("upload").is_none() && of("deezer").is_none());
+        // « Disponible sur YouTube », and nothing of Deezer's own is offered.
+        assert_eq!(core.main_source_name().as_deref(), Some("YouTube"));
+        assert!(core.source_is_on("maison") && !core.source_is_on("deezer"));
+        server.say("/api/search", r#"{"tracks":[{"id":"l","deezer_id":"1","title":"Kaya","local":true,"artist":{"name":"Bob Marley"}}]}"#);
+        server.say("/api/search/source/youtube", r#"{"tracks":[{"deezer_id":"yt:a","title":"Autre chose","source":"youtube","artist":{"name":"X"}}]}"#);
+        server.say("/api/search/source/maison", r#"{"tracks":[{"deezer_id":"maison:b","title":"Kaya","source":"maison","artist":{"name":"Kaya"}}]}"#);
+        server.forget();
+        let alone = core
+            .search("kaya", Scope::Library, true)
+            .await
+            .expect("the library");
+        assert_eq!(alone.tracks.len(), 1);
+        assert!(!alone.youtube_answered);
+        assert_eq!(
+            server.last_query("/api/search", "lead").as_deref(),
+            Some("0")
+        );
+        let (one, two) = tokio::join!(
+            core.source_hits("kaya", "youtube"),
+            core.source_hits("kaya", "maison")
+        );
+        let (one, two) = (one.expect("youtube"), two.expect("maison"));
+        assert_ne!(
+            one.youtube_answered, two.youtube_answered,
+            "the last one completes it"
+        );
+        let kept = core
+            .cached_search("kaya", Scope::Library, true)
+            .expect("kept");
+        assert_eq!(server.count(), 3, "one request each");
+        assert!(kept.youtube_answered);
+        assert_eq!(kept.youtube, 2);
+        let mut sources: Vec<&str> = kept.tracks.iter().map(|row| row.source.as_str()).collect();
+        sources.sort_unstable();
+        assert_eq!(sources, ["maison", "upload", "youtube"]);
+        // The chip off: the library alone, and no request.
+        let bare = core
+            .cached_search("kaya", Scope::Library, false)
+            .expect("kept");
+        assert_eq!((bare.tracks.len(), bare.youtube), (1, 0));
+        // Wider: the source that can, at the same route.
+        core.youtube_wide("kaya", true).await;
+        assert_eq!(
+            server
+                .last_query("/api/search/source/youtube", "wide")
+                .as_deref(),
+            Some("1")
+        );
+        // A source that fails is one line, and the other's hits stay.
+        server.break_route("/api/search/source/youtube", 503);
+        let told = core.source_hits("kaya", "youtube").await.expect("a state");
+        assert_eq!(told.youtube_failure, Some(YoutubeFailure::Unavailable));
+        assert_eq!(told.youtube, 2);
+    }
+
+    const ALONE: &str = r#"{"user":{"id":"u","name":"Nadia","admin":false,
+     "access":{"youtube":["search"],"maison":["search"],"muette":["search"]},
+     "sources":[{"id":"youtube","name":"YouTube","place":"main","rank":0,"search":true,"wide":true},
+                {"id":"muette","name":"Muette","place":"fallback","rank":1,"search":false,"wide":false},
+                {"id":"refusee","name":"Refusée","place":"fallback","rank":2,"search":true,"wide":true},
+                {"id":"maison","name":"Maison","place":"fallback","rank":3,"search":true,"wide":false}]}}"#;
+
+    /// Under a catalogue: YouTube, another source and an upload are marked, it is not.
+    #[tokio::test]
+    async fn under_a_catalogue_every_other_source_is_marked() {
+        const LED: &str = r#"{"user":{"id":"u","name":"Nadia","admin":false,"access":{},
+         "sources":[{"id":"deezer","name":"Deezer","place":"main","rank":0,"search":false,"wide":false},
+                    {"id":"youtube","name":"YouTube","place":"fallback","rank":1,"search":true,"wide":true},
+                    {"id":"maison","name":"Maison","place":"fallback","rank":2,"search":true,"wide":false}]}}"#;
+        let (_server, _dir, core) = testing::configured_as(Some(LED)).await;
+        let said: Vec<_> = core
+            .source_marks()
+            .into_iter()
+            .map(|mark| (mark.source, mark.label, mark.words))
+            .collect();
+        let row = |source: &str, label: &str, words: &str| {
+            (source.to_owned(), label.to_owned(), words.to_owned())
+        };
+        assert_eq!(
+            said,
+            [
+                row("youtube", "YT", YT_TITLE),
+                row("maison", "", "Source : Maison (pas sur Deezer)"),
+                row("upload", "", "Fichier local (pas sur Deezer)"),
+                row("local", "", "Fichier local (pas sur Deezer)"),
+            ]
+        );
+    }
+
+    /// The source that leads is slow: the library comes back by itself, the
+    /// second read has all of it, and a whole answer this device kept is not
+    /// replaced by the library alone.
+    #[tokio::test]
+    async fn a_slow_source_leaves_the_library_on_screen_then_completes_it() {
+        let (server, _dir, core) = testing::configured().await;
+        let whole = core
+            .search("daft punk", Scope::Library, true)
+            .await
+            .expect("a search");
+        assert!(!whole.pending);
+        assert_eq!(
+            server.last_query("/api/search", "wait").as_deref(),
+            Some("800")
+        );
+        assert_eq!(
+            server.last_query("/api/search", "lead"),
+            None,
+            "/api/search carries Deezer"
+        );
+
+        let library =
+            r#"{"pending":true,"tracks":[{"id":"l","deezer_id":"1","title":"Kaya","local":true}]}"#;
+        server.say("/api/search", library);
+        let kept = core
+            .search("daft punk", Scope::Library, true)
+            .await
+            .expect("a search");
+        assert!(kept.pending);
+        assert_eq!(
+            kept.tracks.len(),
+            whole.tracks.len(),
+            "what was kept says more"
+        );
+
+        let first = core
+            .search("kaya", Scope::Library, true)
+            .await
+            .expect("a search");
+        assert!(first.pending);
+        assert_eq!(first.tracks.len(), 1);
+        server.say("/api/search", r#"{"tracks":[{"id":"l","deezer_id":"1","title":"Kaya","local":true},{"deezer_id":"2","title":"Kaya","artist":{"name":"Bob"}}]}"#);
+        server.forget();
+        let rest = core.search_whole("kaya", true).await.expect("the rest");
+        assert!(!rest.pending);
+        assert_eq!(rest.tracks.len(), 2);
+        assert_eq!(server.count(), 1);
+        assert_eq!(server.last_query("/api/search", "wait"), None);
     }
 
     /// The car mode asks the server's STRONG bias: one request, `bias=car` on
@@ -1759,7 +2159,9 @@ mod lot_tests {
         core.search("daft punk", Scope::Library, true)
             .await
             .expect("a search");
-        core.youtube_hits("daft punk").await.expect("the fallback");
+        core.source_hits("daft punk", "youtube")
+            .await
+            .expect("the fallback");
         server.forget();
 
         let wide = core.youtube_wide("  daft punk ", true).await;

@@ -18,6 +18,7 @@ import importlib
 import os
 import re
 import shutil
+import tempfile
 import unittest
 
 from datetime import datetime, timedelta
@@ -58,6 +59,8 @@ from neezer.db import (
 )
 from neezer.managers.user import UserManager
 
+from .api import test_list_cost
+
 URI = os.environ.get("NEEZER_TEST_DATABASE", "").strip()
 REQUIRE_DATABASE = os.environ.get("NS_REQUIRE_DATABASE") == "1"
 LOT = (
@@ -75,6 +78,9 @@ LOT = (
     "20261204",
     "20261207",
     "20261220",
+    "20261224",
+
+    "20261226",
 )
 
 EXPECTED_SHAPE = {
@@ -90,6 +96,7 @@ EXPECTED_SHAPE = {
         "last_edited_by",
         "last_edited_at",
     ),
+    "sound_preset": ("user_id", "id", "name", "at", "gone", "fav", "data"),
     "playlist_folder": ("id", "user_id", "name", "position", "created"),
     "playlist_placement": ("user_id", "playlist_id", "folder_id", "position"),
     "playlist_member": ("playlist_id", "user_id", "role", "added"),
@@ -1249,6 +1256,17 @@ class UpgradeFrom20261206TestCase(_ExternalDatabaseTestCase):
         self.assertEqual(TrackAnalysis.select().count(), 1)
 
 
+class SubsonicListsTestCase(test_list_cost.ListCostTestCase):
+    """What the Subsonic lists answer and cost, on this engine: ``getStarred``
+    never answered on PostgreSQL once a folder was starred, and averages went
+    out as text there."""
+
+    def database_uri(self, path):
+        release_database()
+        _wipe()
+        return URI
+
+
 class RepairPathTestCase(_ExternalDatabaseTestCase):
     """A database marked current but missing a table or a column is repaired at
     boot: this is the shape check that reads information_schema, and the replays
@@ -1295,6 +1313,77 @@ class RepairPathTestCase(_ExternalDatabaseTestCase):
         self.assertEqual(PlaylistPlacement.select().count(), 1)
         self.assertEqual(User.get(User.name == "Alice").name_key, "alice")
         self.assertIsNotNone(UserManager.try_auth("Alice", "Alic3"))
+
+
+class SumsTestCase(_ExternalDatabaseTestCase):
+    """MySQL and MariaDB add integers up in Decimal, which refuses a float: the
+    search never knew what its person listens to, the genre explorer stopped."""
+
+    def test_what_is_added_up_is_a_number_python_can_use(self):
+        from neezer import search_affinity
+        from neezer.db import Album, Artist, Folder, ListenEvent, now
+        from neezer.deezer import explorer
+
+        alice, _bob = _seed_users()
+        artist = Artist.create(name="A", deezer_id="5")
+        album = Album.create(name="B", artist=artist, deezer_id="6")
+        folder = Folder.create(root=True, name="m", path="/m")
+        track = Track.create(
+            disc=1, number=1, title="T", duration=60, album=album, artist=artist, bitrate=320,
+            path="/m/t.flac", last_modification=1, root_folder=folder, folder=folder,
+            deezer_id="7", play_count=3,
+        )
+        TrackAnalysis.create(track=track, style="techno", style_confidence=0.9)
+        for _ in range(3):
+            ListenEvent.create(user=alice, track=track, at=now(), listened=60, outcome=1)
+        self.assertGreater(search_affinity.build(alice).track["7"], 0)
+        taste, _have = explorer._library_profile()
+        self.assertEqual(list(taste.values()), [7.0])
+
+
+class HostileIdTestCase(_ExternalDatabaseTestCase):
+    """SQLite takes any text for an id; PostgreSQL refuses what its uuid type
+    cannot read, and a NUL anywhere: each was a 500 anybody signed in could ask for."""
+
+    def test_an_id_no_column_can_hold_is_not_found(self):
+        from neezer.config import DefaultConfig
+        from neezer.web import create_application
+
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        release_database()
+
+        class Config(DefaultConfig):
+            TESTING = True
+
+            def __init__(self):
+                super().__init__()
+                self.BASE = dict(self.BASE, database_uri=URI)
+                self.WEBAPP = dict(self.WEBAPP, cache_dir=folder)
+
+        app = create_application(Config())
+        UserManager.add("alice", "Alic3")
+        client = app.test_client()
+        client.post("/api/login", json={"username": "alice", "password": "Alic3"})
+        for bad in ("-1", "a%00b", "%F0%9F%98%80", "9" * 400):
+            for method, path in (
+                ("GET", "/api/cover/"), ("PATCH", "/api/cast/links/"), ("DELETE", "/api/cast/links/"),
+            ):
+                r = client.open(path + bad, method=method, json={"name": "x"})
+                self.assertEqual(r.status_code, 404, (method, path, bad))
+
+    def test_no_route_breaks_on_what_a_client_can_send(self):
+        """The walk of ``test_hostile_input`` where a NUL, a text too long and an
+        id that is no uuid are errors: eight 500s that SQLite never showed."""
+        from . import hostile
+        from .test_hostile_input import walk
+
+        if _CONFIG["provider"] != "postgres":
+            self.skipTest("the rows are put back with PostgreSQL's own statements")
+        release_database()
+        bench = hostile.Bench(URI)
+        self.addCleanup(bench.close)
+        walk(self, bench, bench.routes())
 
 
 if __name__ == "__main__":

@@ -29,6 +29,10 @@ The worker is reniced and lets a tapped title arrive first (``_Gate``); it does
 not wait for the music to stop, which for a person listening is never.
 ``DELETE`` is « Annuler ».
 
+A source without excerpts (YouTube alone) answers from the playlists people named
+after the style, ranked by what they agree on (``neezer/stylelists.py``): the same
+routes, budget and worker, one sweep for the five levels, kept a week.
+
 ``GET`` NEVER starts work (it is the poller): with no cache and no worker it
 answers ``state: idle``. Only a POST starts a discovery, and only a POST that
 actually starts one spends the person's budget (6 / 10 min, 30 / h) — a cached
@@ -52,15 +56,18 @@ import re
 import threading
 import time
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
-from .. import discover, dislikes, genretree
+from .. import catalogues, discover, dislikes, genrepicture, genretree, jsonbody, stylelists
 from ..db import Meta, db
 from deezerpy.errors import is_transport_failure
 
+from ..deezer import ids
 from ..numparse import read_int
-from . import _dz_live, _tracks_in_order, login_required, same_origin_guard
+from ..providers.errors import ProviderError
+from . import _dz_live, _hit_track, _tracks_in_order, login_required, same_origin_guard
 from .discover import _catalog_track
+from .refs import cover_url_for
 
 logger = logging.getLogger(__name__)
 
@@ -75,11 +82,12 @@ PROVIDER_TTL = 60
 #: escaping; the pointer row holds the count, the write time and the TTL.
 CHUNK = 240
 LEVELS = (1, 2, 3, 4, 5)
+ANY_LEVEL = 0  # a sweep that no level changes (``_lists_source``)
 #: The cache is a bounded number of (pointer + chunks) groups. A discovery is
 #: a few KB and a busy screen can ask for many styles; without this cap the
 #: 256-char rows would add up to tens of thousands over months.
 CACHE_MAX = 512
-_POINTER_RE = re.compile(r"\A[0-9a-f]{8}:[1-5]\Z")
+_POINTER_RE = re.compile(r"\A[0-9a-f]{8}:[0-5]\Z")
 
 #: A POST body is two short fields. Refuse anything bigger BEFORE parsing it.
 MAX_BODY = 8 * 1024
@@ -132,9 +140,21 @@ def explorer_styles():
     Reads the cached taste profile (120 s) and the genre tree; no provider is
     asked. An account with no listening and no analysed title gets an empty
     list and a ``source`` that says so — the library's styles are never passed
-    off as their taste.
+    off as their taste. Each carries the ``picture`` of its tile (null: none yet),
+    chosen for the genre the tile is NAMED after: the parent of a leaf.
     """
-    return jsonify(discover.parent_styles(request.webuser, discover.STYLES_TOP))
+    out = discover.parent_styles(request.webuser, discover.STYLES_TOP)
+    shown = {
+        row["name"]: (row["parent"] or row["family"] or row["name"]) if row["leaf"] else row["name"]
+        for row in out["styles"]
+    }
+    chosen = genrepicture.choose(
+        shown.values(), dislikes.artist_identity(request.webuser).rows
+    )
+    for row in out["styles"]:
+        album = chosen.get(shown[row["name"]])
+        row["picture"] = cover_url_for(album) if album else None
+    return jsonify(out)
 
 
 # -- the per-style discovery --------------------------------------------------
@@ -403,7 +423,7 @@ def _start(app, provider, style, level, uid):
         if not allowed:
             return "budget", retry
         thread = threading.Thread(
-            target=_run, args=(app, provider, style, level),
+            target=_run_lists if level == ANY_LEVEL else _run, args=(app, provider, style, level),
             name="explorer-style", daemon=True,
         )
         _inflight[key] = thread
@@ -437,7 +457,7 @@ def _post_data():
         if len(raw) > MAX_BODY:
             return None, (jsonify({"error": "body too large"}), 413)
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = jsonbody.loads(raw)
         except (UnicodeDecodeError, ValueError):
             return None, (jsonify({"error": "invalid body"}), 400)
         return data, None
@@ -529,7 +549,7 @@ def _library_unheard(user, style, level, disliked):
     return _tracks_in_order(ids)
 
 
-def _known_lists(user, style, level, disliked):
+def _known_lists(user, style, level, disliked, source=None):
     """What this server can answer at once, as entries the screens already
     draw: the titles heard before in the style, then the library's own that
     this person never played. A failure here never costs the sweep."""
@@ -537,7 +557,8 @@ def _known_lists(user, style, level, disliked):
 
     out = []
     try:
-        found = X.found_already(style, level)
+        # Deezer's finds: nothing plays them where another source answers.
+        found = X.found_already(style, level) if source is None else []
         owned = X._owned_ids(f[0] for f in found)
         found = [dict(info, deezer_id=did, style=node, confidence=round(conf, 3))
                  for did, node, conf, info in found if did not in owned]
@@ -555,16 +576,18 @@ def _known_lists(user, style, level, disliked):
     return out
 
 
-def _answer(payload, known=True, job=None):
+def _answer(payload, known=True, job=None, source=None):
     """One answer, for the person asking: the shared part filtered, what is
     known in front of it, and how far the sweep is."""
     user = request.webuser
     disliked = dislikes.load(user)
     style, level = payload["style"], payload["level"]
-    out = dict(payload, playlists=_filtered(payload["playlists"], disliked))
+    out = dict(payload, playlists=(
+        _filtered(payload["playlists"], disliked) if source is None
+        else _agreed(source, style, level, payload["playlists"])))
     if known:
         seen = {t["deezer_id"] for p in out["playlists"] for t in p["tracks"]}
-        for p in _known_lists(user, style, level, disliked):
+        for p in _known_lists(user, style, level, disliked, source):
             p["tracks"] = [t for t in p["tracks"] if t["deezer_id"] not in seen]
             p["matched"] = p["nb_tracks"] = len(p["tracks"])
             if p["tracks"]:
@@ -572,21 +595,97 @@ def _answer(payload, known=True, job=None):
     if job is not None:
         out["progress"] = {"done": job.done, "total": job.total}
     # Something to play is an answer, even with the provider away.
-    if out.get("error") == "provider" and any(p["tracks"] for p in out["playlists"]):
+    if (out.get("error") == "provider" or out.get("unsupported")) and any(p["tracks"] for p in out["playlists"]):
         del out["error"]
         out["offline"] = True
     return jsonify(out)
 
 
+# -- a source without excerpts (``neezer/stylelists.py``) ----------------------
+
+
+def _lists_source():
+    """The source that leads when it has playlists and no excerpts, else None."""
+    lead = current_app.providers.main()
+    if lead is None or lead.id == catalogues.LEGACY or _dz_live() is not None or not stylelists.offered(lead):
+        return None
+    return lead
+
+
+def _slot(level):
+    """One sweep of a source's playlists serves the five levels."""
+    return level if _lists_source() is None else ANY_LEVEL
+
+
+def _agreed(source, style, level, lists):
+    """The playlists as this person is shown them: no « vérifiés », nobody
+    listened to them, so there is no ``matched`` (null reads as 0 in an older app)."""
+    user = request.webuser
+    disliked = dislikes.load(user)
+    names = {dislikes._fold(name) for name, _dz in dislikes.artist_identity(user).rows.values()}
+    out = []
+    for one in stylelists.ranked(source.id, style, level, lists):
+        tracks, hits = [], []
+        for hit, verdict in one["tracks"]:
+            tid = ids.entity_uuid(source.id, "track", hit["ref"])
+            if disliked.out(tid) or any(dislikes._fold(a.get("name")) in names for a in hit.get("artists") or []):
+                continue
+            hits.append(hit)
+            tracks.append(dict(_hit_track(source, tid, hit), **(
+                {"style": verdict[0], "confidence": round(verdict[1], 3)} if verdict else {})))
+        if tracks:
+            catalogues.remember(source.id, hits)
+            out.append({"id": one["id"], "title": one["title"], "cover": tracks[0]["album"]["cover"],
+                        "nb_tracks": len(tracks), "tracks": tracks})
+    return out
+
+
+def _run_lists(app, source, style, _level):
+    """The worker of a source's playlists: a few requests, behind any play."""
+    from ..db import close_connection, open_connection
+
+    key = (style, ANY_LEVEL)
+    with _inflight_lock:
+        job = _jobs.setdefault(key, _Job())
+    try:
+        with app.app_context():
+            open_connection(reuse=True)
+            try:
+                gate = _Gate(job)
+                gate.enter()
+                lists = stylelists.sweep(source, style, gate.wait, job.report)
+                if not job.stopped.is_set():
+                    stylelists.keep(source.id, style, lists)
+            except Exception as exc:
+                logger.info("explorer: playlists of %s stopped: %s", style, exc)
+                _cache_write(style, ANY_LEVEL, _payload(style, ANY_LEVEL, error=(
+                    "provider" if isinstance(exc, ProviderError) else "failed")))
+            finally:
+                close_connection()
+    finally:
+        with _inflight_lock:
+            if _jobs.get(key) is job:
+                _inflight.pop(key, None)
+                _jobs.pop(key, None)
+
+
 def _cached_or_none(style, level):
+    source = _lists_source()
+    if source is not None:
+        lists = stylelists.kept(source.id, style)
+        if lists is not None:
+            return _answer(_payload(style, level, lists), source=source)
+        failed = _cache_read(style, ANY_LEVEL)
+        return _answer(dict(failed, level=level)) if failed is not None else None
     cached = _cache_read(style, level)
     return _answer(cached) if cached is not None else None
 
 
 def _pending(style, level):
     """The sweep's own state: what it has verified so far."""
-    job = _jobs.get((style, level))
-    return _answer(_payload(style, level, job.playlists if job else [], state="pending"), job=job)
+    job = _jobs.get((style, _slot(level)))
+    return _answer(_payload(style, level, list(job.playlists) if job else [], state="pending"),
+                   job=job, source=_lists_source())
 
 
 def _get_state(style, level):
@@ -594,7 +693,7 @@ def _get_state(style, level):
     answer = _cached_or_none(style, level)
     if answer is not None:
         return answer
-    if _running(style, level):
+    if _running(style, _slot(level)):
         return _pending(style, level)
     return jsonify(_payload(style, level, [], state="idle"))
 
@@ -603,15 +702,23 @@ def _post_discover(style, level):
     answer = _cached_or_none(style, level)
     if answer is not None:
         return answer
-    from flask import current_app
-
     provider = _dz_live()
+    source = _lists_source()
+    if source is not None:
+        provider = source
     if provider is None:
         # Not a verdict about the style: the provider is said to be away, unless
         # this server knows titles of its own.
+        lead = current_app.providers.main()
+        if lead is not None and lead.id != catalogues.LEGACY:
+            # Not away: this source has neither excerpts nor playlists to look in,
+            # and every client shows these words as they come. Asking again
+            # changes nothing.
+            out = _payload(style, level, [], error=f"{lead.name} n'a rien à proposer par style.")
+            return _answer(dict(out, unsupported=True))
         return _answer(_payload(style, level, [], error="provider"))
     state, retry = _start(
-        current_app._get_current_object(), provider, style, level, request.webuser.id
+        current_app._get_current_object(), provider, style, _slot(level), request.webuser.id
     )
     if state in ("started", "running"):
         return _pending(style, level)
@@ -624,7 +731,7 @@ def _cancel(style, level):
     """« Annuler »: this person no longer waits. The sweep stops when nobody
     does; what it verified is kept."""
     with _inflight_lock:
-        job = _jobs.get((style, level))
+        job = _jobs.get((style, _slot(level)))
         if job is not None:
             job.askers.discard(str(request.webuser.id))
             if not job.askers:

@@ -10,8 +10,7 @@ import org.junit.Test
 /**
  * The effects card's rules, on the JVM over [FakeAudioFx]: every control writes
  * once and draws what the store answered, a refused write puts the old value back
- * and says why, the meter runs only while the card is open, and the warning's
- * button moves the player's volume — and can undo it.
+ * and says why, and the meter runs only while the card is open.
  *
  * The numbers in the assertions are the ones the SPA's own rules produce
  * (`webapp/test/eqpresets.test.mjs`, `test/eq/run.mjs`).
@@ -38,14 +37,11 @@ class AudioFxModelTest {
 
         model.setEqEnabled(false)
         assertFalse(model.state!!.eqEnabled)
-        // The write, then the episode it starts: a switch is a deliberate change.
-        assertEquals("change=eq", backend.writes.last())
-        assertEquals("eq=false", backend.writes.dropLast(1).last())
+        assertEquals("eq=false", backend.writes.last())
 
         model.setBand(4, 9f)
         assertEquals(9f, model.state!!.bands[4])
-        assertEquals("change=band:4", backend.writes.last())
-        assertEquals("band:4=9.0", backend.writes.dropLast(1).last())
+        assertEquals("band:4=9.0", backend.writes.last())
 
         model.setBass(1.7f)
         assertEquals("the bass is a 0..1 lift", 1f, model.state!!.bass, 1e-6f)
@@ -127,14 +123,69 @@ class AudioFxModelTest {
         model.updateSelected()
         assertTrue(backend.writes.contains("update=p-new"))
 
-        model.deleteSelected()
+        model.deletePreset(model.state!!.presets.first { it.id == "p-new" })
         assertNull(model.selected)
         assertTrue(model.state!!.presets.none { it.id == "p-new" })
+        val toast = fr.neezer.mobile.designsystem.NzToasts.toasts.last()
+        assertEquals("Annuler", toast.actionLabel)
+        toast.onAction!!()
+        assertTrue("« Annuler » gives it back", model.state!!.presets.any { it.id == "p-new" })
+        assertEquals("save, update, delete, undo: each goes to the account", List(4) { true }, backend.syncs)
+        fr.neezer.mobile.designsystem.NzToasts.clear()
 
         // An empty name saves nothing at all.
         model.openNaming()
         model.confirmSave()
         assertNotNull("the field stays open", model.draftName)
+    }
+
+    /** In the sheet a tap is heard at once; « Revenir » gives back what played. */
+    @Test
+    fun aPresetIsTriedAndGivenBack() {
+        val backend = FakeAudioFx(state = FxFixtures.state(activePreset = "bass"))
+        val model = AudioFxModel(backend)
+        model.start()
+        val was = model.state!!.bands
+        model.openPresets()
+        assertFalse(model.tried)
+        model.usePreset(model.state!!.presets.first { it.id == "p-car" })
+        assertTrue("the sheet stays for the next one", model.choosing)
+        assertTrue(model.tried)
+        model.revertPreset()
+        assertEquals(was, model.state!!.bands)
+        assertEquals("bass", model.selectedId())
+        assertFalse(model.tried)
+        assertTrue("a preset tried is not a preset changed", backend.syncs.isEmpty())
+    }
+
+    /** What the account brought is drawn; what it refused is said. */
+    @Test
+    fun theAccountsAnswerReachesTheCard() {
+        val backend = FakeAudioFx()
+        val model = AudioFxModel(backend)
+        model.start()
+        backend.state = backend.state.copy(presets = backend.state.presets.filter { it.builtin })
+        backend.account = uniffi.nz_ffi.FxSynced(changed = true, refused = 200u)
+        model.syncPresets()
+        assertTrue(model.state!!.presets.all { it.builtin })
+        assertEquals(FxCopy.accountFull(200), fr.neezer.mobile.designsystem.NzToasts.toasts.last().text)
+        fr.neezer.mobile.designsystem.NzToasts.clear()
+    }
+
+    /** Fifty presets: favourites, mine, built-ins; the last chosen first, or by name. */
+    @Test
+    fun theSheetsGroups() {
+        val list = FxFixtures.presets() + FxFixtures.presets().first { it.id == "p-car" }
+            .copy(id = "p-ete", name = "Été", fav = true)
+        val used = mapOf("p-night" to 5L)
+        val recent = presetGroups(list, used = used)
+        assertEquals(listOf(FxCopy.FAVOURITES, FxCopy.MINE, FxCopy.BUILTINS), recent.map { it.title })
+        assertEquals(listOf("Nuit", "Voiture"), recent[1].items.map { it.name })
+        assertEquals("flat", recent[2].items.first().id)
+        val named = presetGroups(list.map { it.copy(fav = false) }, byName = true, used = used)
+        assertEquals(listOf("Été", "Nuit", "Voiture"), named[0].items.map { it.name })
+        assertEquals(listOf("Été"), presetGroups(list, "ete").flatMap { it.items }.map { it.name })
+        assertTrue(presetGroups(list, "zzz").isEmpty())
     }
 
     /**
@@ -169,7 +220,7 @@ class AudioFxModelTest {
         backend.pushFrame(FxFixtures.measured())
         assertNotNull(model.meter)
         assertEquals(7.3, model.meter!!.peakDb, 1e-9)
-        assertEquals("clip", model.meter!!.warning!!.tone)
+        assertEquals("sure", model.risk)
 
         model.closeMeter()
         assertTrue(backend.meterStopped)
@@ -183,23 +234,27 @@ class AudioFxModelTest {
         assertEquals("two opens are one subscription", before + 1, backend.subscribeCalls)
     }
 
+    /** The bar keeps the person's gain; the automatic one follows the title. */
     @Test
-    fun theWarningButtonLowersTheVolumeAndCanUndoIt() {
-        val backend = FakeAudioFx(level = 0.8f)
+    fun theAutomaticGainFollowsTheTitleAndGivesTheBarBack() {
+        val backend = FakeAudioFx()
         val model = AudioFxModel(backend)
         model.start()
-        model.openMeter()
-        backend.pushFrame(FxFixtures.measured())
+        model.setGain(3f)
+        assertEquals(3f, model.gainDb, 0f)
+        assertEquals("sure", model.risk)
 
-        // 6,5 dB of cut is ×0.4732: 0.8 → 0.3786.
-        model.reduceVolume(6.5)
-        assertEquals(0.3786f, backend.level, 1e-3f)
-        assertEquals("a new episode starts", "change=volume", backend.writes.last())
-        // The toast carries the undo; pressing it restores the level exactly.
-        val toast = fr.neezer.mobile.designsystem.NzToasts.toasts.last()
-        assertEquals("Volume réduit de 6,5 dB", toast.text)
-        toast.onAction?.invoke()
-        assertEquals(0.8f, backend.level, 1e-6f)
+        model.setGainAuto(true)
+        model.openMeter()
+        backend.pushFrame(FxFixtures.measured(risk = "none", gain = -4.2))
+        assertEquals("this title's", -4.2f, model.gainDb, 1e-4f)
+        assertEquals("none", model.risk)
+        backend.pushFrame(FxFixtures.measured(risk = "none", gain = -1.5))
+        assertEquals("the next title's, at once", -1.5f, model.gainDb, 1e-4f)
+
+        model.setGainAuto(false)
+        assertEquals("the person's own value waited", 3f, model.gainDb, 0f)
+        assertEquals(listOf("gain=3.0", "gainAuto=true", "gainAuto=false"), backend.writes)
     }
 
     /**
@@ -219,7 +274,6 @@ class AudioFxModelTest {
         assertEquals("a hundredth, like the SPA's step", 0.42f, backend.level, 1e-6f)
         assertFalse("a level unmutes", model.muted)
         assertFalse(backend.muted)
-        assertEquals("change=volume", backend.writes.last())
 
         model.toggleMute()
         assertTrue(model.muted)

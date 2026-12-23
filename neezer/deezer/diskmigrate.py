@@ -24,13 +24,14 @@ per track, resumable (``libjob.LibraryJob``'s checkpoint) and never needs Deezer
 an unreachable Deezer only leaves the tempo to be learnt later, by the analysis.
 """
 
+import json
 import logging
 import os
 import shutil
 import threading
 import time
 
-from ..db import Track, close_connection, open_connection
+from ..db import Meta, Track, close_connection, open_connection
 from ..libjob import LibraryJob
 from . import library
 from .workload import quiet_wait
@@ -38,6 +39,14 @@ from .workload import quiet_wait
 logger = logging.getLogger(__name__)
 
 CURSOR_KEY = "disk_migrate"
+#: What the last complete pass did, and for which format: without it every night
+#: would open every archived file to find nothing to change.
+DONE_KEY = "disk_migrate_done"
+#: The format this module writes. Bump it when it writes something new: the next
+#: night brings the whole archive to it.
+FORMAT = 1
+#: A pass that left files behind (unreadable, full disk) is tried again after this.
+RETRY_AFTER = 30 * 24 * 3600
 #: Fields of the sidecar's ``gw`` block the detachment no longer keeps.
 DROPPED_GW = ("GAIN", "RANK_SNG", "PROVIDER_ID", "LYRICS_ID")
 #: Between two public requests for a tempo (the API is shared with search).
@@ -205,7 +214,47 @@ def migrate_track(track, provider=None):
     return None
 
 
-def make_job(provider=None, force=False):
+def _stamp():
+    row = Meta.get_or_none(Meta.key == DONE_KEY)
+    try:
+        value = json.loads(row.value) if row is not None else {}
+        return value if isinstance(value, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _write_stamp(snap):
+    value = json.dumps(
+        {"format": FORMAT, "at": time.time(), "done": snap["done"], "failed": snap["failed"]}
+    )
+    if Meta.update(value=value).where(Meta.key == DONE_KEY).execute():
+        return
+    if Meta.get_or_none(Meta.key == DONE_KEY) is None:
+        Meta.create(key=DONE_KEY, value=value)
+
+
+def checkpoint_force():
+    """The ``force`` of the pass a checkpoint was left by, or None without one."""
+    for force in (False, True):
+        if make_job(force=force)._checkpoint_read() is not None:
+            return force
+    return None
+
+
+def due() -> bool:
+    """Whether a night has files to bring to the current format."""
+    if checkpoint_force() is not None:
+        return True
+    stamp = _stamp()
+    if stamp.get("format") != FORMAT:
+        return True
+    try:
+        return bool(stamp.get("failed")) and time.time() - float(stamp["at"]) > RETRY_AFTER
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
+def make_job(provider=None, force=False, throttle=None):
     query = Track.select().where(Track.deezer_id.is_null(False), Track.last_modification > 0)
     return LibraryJob(
         "disk-migrate",
@@ -213,6 +262,7 @@ def make_job(provider=None, force=False):
         lambda track: migrate_track(track, provider),
         cursor_key=CURSOR_KEY,
         force=force,
+        throttle=throttle,
     )
 
 
@@ -224,6 +274,11 @@ def status() -> dict:
         "name": "disk-migrate", "running": False, "done": 0, "failed": 0,
         "failures": [], "failure_reasons": {}, "error": None,
     }
+    if job is None:
+        # Since the start of this server nothing ran: say what the last pass did.
+        stamp = _stamp()
+        snap["done"] = int(stamp.get("done") or 0)
+        snap["failed"] = int(stamp.get("failed") or 0)
     return {**snap, "counts": counts}
 
 
@@ -235,7 +290,9 @@ def _run(app, job):
     with app.app_context():
         try:
             open_connection(reuse=True)
-            job.run()
+            snap = job.run()
+            if snap["finished"]:
+                _write_stamp(snap)
         except Exception as exc:
             logger.warning("Disk migration crashed", exc_info=True)
             job.crash(exc)
@@ -246,14 +303,14 @@ def _run(app, job):
                 pass
 
 
-def start(app, force=False, *, wait=False):
+def start(app, force=False, *, wait=False, throttle=None):
     """Start the migration on a daemon thread; a no-op while one is running."""
     global _job, _counts
     with _lock:
         if _job is not None and _job.snapshot()["running"]:
             return False
         provider = getattr(app, "deezer", None)
-        _job = make_job(provider, force)
+        _job = make_job(provider, force, throttle)
         _counts = _new_counts()
         job = _job
         # Marked running now, so a poll right after the POST already says so.
@@ -263,32 +320,3 @@ def start(app, force=False, *, wait=False):
     if wait:
         t.join()
     return True
-
-
-#: Let the server finish coming up before a library job takes the disk.
-RESUME_DELAY = 45
-
-
-def resume_if_interrupted(app):
-    """Pick the migration back up after a restart that cut it short."""
-
-    def go():
-        time.sleep(RESUME_DELAY)
-        with app.app_context():
-            try:
-                open_connection(reuse=True)
-                fresh = make_job()._checkpoint_read() is not None
-                forced = make_job(force=True)._checkpoint_read() is not None
-            except Exception:
-                logger.debug("Could not read the migration checkpoint", exc_info=True)
-                return
-            finally:
-                try:
-                    close_connection()
-                except Exception:  # nosec B110 - the thread is done with the database either way
-                    pass
-        if fresh or forced:
-            logger.info("Resuming the interrupted archive migration")
-            start(app, force=forced and not fresh)
-
-    threading.Thread(target=go, name="disk-migrate-resume", daemon=True).start()

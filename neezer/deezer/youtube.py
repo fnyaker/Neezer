@@ -41,12 +41,10 @@ play.
 from __future__ import annotations
 
 import contextlib
-import itertools
 import json
 import logging
 import os
 import os.path
-import queue
 import re
 import shutil
 import tempfile
@@ -55,17 +53,13 @@ import time
 import weakref
 from collections import OrderedDict
 
-from peewee import IntegrityError
-
-from .. import sources
-from ..db import Album, Artist, EntityRef, Folder, Track, db
+from ..db import Track, db
+from ..livefile import LiveFile
+from ..providers import pictures
 from . import ids, library
 
 logger = logging.getLogger(__name__)
 
-# Where YouTube archives live, under the archive directory: kept apart from the
-# Deezer tree so a person browsing the folders sees where a file came from.
-DIR_NAME = "YouTube"
 # Downloads are staged in a dot-directory: the local scanner skips those, so a
 # half-written file is never imported as somebody's upload.
 STAGING_DIR = ".youtube-staging"
@@ -73,6 +67,12 @@ STAGING_DIR = ".youtube-staging"
 # A video id is eleven characters of base64url. Anything else never reaches a
 # URL we build.
 _VIDEO_ID_RE = re.compile(r"\A[A-Za-z0-9_-]{11}\Z")
+
+#: Where its pictures are, measured on every page the client reads (2026-12-23):
+#: sleeves and portraits, a video's frame, a person's avatar.
+IMAGE_HOSTS = frozenset({
+    "yt3.googleusercontent.com", "lh3.googleusercontent.com", "yt3.ggpht.com", "i.ytimg.com",
+})
 
 SEARCH_TTL = 24 * 3600          # a query's answer, positive or empty
 SEARCH_CACHE_MAX = 256          # queries kept in memory
@@ -189,6 +189,9 @@ def _check_failed(video_id: str) -> None:
 def reset() -> None:
     """Forget every cache and hold (tests)."""
     global _held_until, _held_reason, _ytmusic
+    from ..providers import ytcatalog
+
+    ytcatalog.reset()
     with _lock:
         _search_cache.clear()
         _hits.clear()
@@ -234,7 +237,7 @@ def _best_thumb(thumbs) -> str | None:
     if best is None:
         return None
     url = str(best["url"])
-    if not url.startswith("https://"):
+    if pictures.allowed(IMAGE_HOSTS, url) is None:
         return None
     return re.sub(r"=w\d+-h\d+", "=w544-h544", url)
 
@@ -551,70 +554,11 @@ def normalize_stored(data) -> dict | None:
         "album_id": (str(data["album_id"])[:64] if data.get("album_id") else None),
         "duration": max(0, int(data.get("duration") or 0)),
         "explicit": bool(data.get("explicit")),
-        "thumb": thumb if isinstance(thumb, str) and thumb.startswith("https://") else None,
+        "thumb": pictures.allowed(IMAGE_HOSTS, thumb),
     }
 
 
 # -- rows ----------------------------------------------------------------------------
-
-
-def _artist_row(hit: dict) -> Artist:
-    first = (hit.get("artists") or [{}])[0]
-    name = first.get("name") or "[unknown]"
-    key = first.get("id") or name
-    aid = ids.youtube_artist_uuid(key)
-    row = Artist.get_or_none(Artist.id == aid)
-    if row is not None:
-        return row
-    if first.get("id"):
-        # An artist the library already maps this channel to (a followed
-        # artist imported from YouTube Music, matched to its Deezer row).
-        mapped = (
-            Artist.select()
-            .join(EntityRef, on=(EntityRef.entity == Artist.id))
-            .where(
-                (EntityRef.kind == "artist")
-                & (EntityRef.provider == "youtube")
-                & (EntityRef.ref == str(first["id"]))
-            )
-            .first()
-        )
-        if mapped is not None:
-            return mapped
-    return library.create_or_get(
-        lambda: Artist.create(id=aid, name=name, deezer_id=None),
-        lambda: Artist.get_or_none(Artist.id == aid),
-    )
-
-
-def _album_row(hit: dict, artist: Artist) -> Album:
-    name = hit.get("album") or hit["title"]
-    key = hit.get("album_id") or f"{artist.id}/{name}"
-    aid = ids.youtube_album_uuid(key)
-    row = Album.get_or_none(Album.id == aid)
-    if row is not None:
-        return row
-    return library.create_or_get(
-        lambda: Album.create(
-            id=aid, name=name, artist=artist, deezer_id=None, cover_md5=None
-        ),
-        lambda: Album.get_or_none(Album.id == aid),
-    )
-
-
-def _folder(root: Folder, artist_name: str, album_name: str) -> Folder:
-    path = os.path.join(
-        root.path, DIR_NAME, library.sanitize(artist_name), library.sanitize(album_name)
-    )
-    row = Folder.get_or_none(Folder.path == path)
-    if row is not None:
-        return row
-    return library.create_or_get(
-        lambda: Folder.create(
-            root=False, name=library.sanitize(album_name), path=path, parent=root
-        ),
-        lambda: Folder.get_or_none(Folder.path == path),
-    )
 
 
 def display_artist(hit: dict) -> str:
@@ -624,45 +568,10 @@ def display_artist(hit: dict) -> str:
 
 def upsert_track(hit: dict, archive_dir: str) -> Track:
     """The row for a hit (created once; nothing is downloaded here)."""
-    tid = track_uuid(hit["video_id"])
-    row = Track.get_or_none(Track.id == tid)
-    if row is not None:
-        return row
-    root = library.get_root_folder(archive_dir)
-    artist = _artist_row(hit)
-    album = _album_row(hit, artist)
-    folder = _folder(root, artist.name, album.name)
-    fname = f"{library.sanitize(hit['title'])} [{hit['video_id']}].opus"
-    path = os.path.join(folder.path, fname)
-    try:
-        with db.atomic():
-            track = Track.create(
-                id=tid,
-                deezer_id=None,
-                youtube_id=hit["video_id"],
-                disc=1,
-                number=1,
-                title=hit["title"],
-                year=None,
-                genre=None,
-                duration=hit.get("duration") or 0,
-                has_art=False,
-                album=album,
-                artist=artist,
-                bitrate=0,  # known once the file is here
-                gain=None,
-                path=path,
-                last_modification=0,  # "not archived", like a Deezer row
-                root_folder=root,
-                folder=folder,
-            )
-            sources.attach_new(track, "youtube", hit["video_id"])
-            return track
-    except IntegrityError:
-        row = Track.get_or_none(Track.id == tid)
-        if row is None:
-            raise
-        return row
+    from .. import hits
+    from ..providers.youtube import YoutubeAdapter, hit_from_youtube
+
+    return hits.upsert(YoutubeAdapter, hit_from_youtube(hit), archive_dir)
 
 
 def find_track(video_id: str) -> Track | None:
@@ -813,20 +722,8 @@ def download_audio(video_id: str, workdir: str) -> str:
 
 def fetch_thumbnail(url: str | None) -> bytes | None:
     """The square art (Google's image CDN, not YouTube's API). Best-effort."""
-    if not url or not url.startswith("https://"):
-        return None
-    try:
-        from deezerpy import _Session
-
-        with _Session() as s:
-            r = s.get(url, timeout=(5, 10))
-        if r.status_code == 200 and r.content[:3] == b"\xff\xd8\xff":
-            return r.content[: 4 * 1024 * 1024]
-        if r.status_code == 200 and r.content[:8] == b"\x89PNG\r\n\x1a\n":
-            return _to_jpeg(r.content)
-    except Exception:
-        logger.debug("YouTube art fetch failed for %s", url, exc_info=True)
-    return None
+    data = pictures.fetch(IMAGE_HOSTS, url)
+    return _to_jpeg(data) if data and data.startswith(b"\x89PNG") else data
 
 
 def _to_jpeg(data: bytes) -> bytes | None:
@@ -1057,88 +954,26 @@ def _ensure_archived(track, archive_dir, hit, produced) -> Track:
 # one at a time, reniced, after the person in front of the app (`quiet_wait`),
 # and the client's next ask finds the file.
 
-# Titles waiting at once: a playlist of 4 000 YouTube titles asks one by one and
-# never fills this; past it the answer is « plus tard », not a growing queue.
-BULK_QUEUE_MAX = 512
-# Smallest priority first (``workload.Priority``: the next title goes before a
-# playlist's five hundred), first come first served between equals.
-_bulk_jobs: "queue.PriorityQueue[tuple]" = queue.PriorityQueue()
-_bulk_seq = itertools.count()
-_bulk_pending: "dict[str, int]" = {}  # video -> the priority it waits at
-_bulk_cond = threading.Condition()
-_bulk_thread: "threading.Thread | None" = None
-
-
-def bulk_pending() -> int:
-    """Titles waiting in the background queue, the one downloading included."""
-    with _bulk_cond:
-        return len(_bulk_pending)
 
 
 def queue_archive(
-    track: Track, archive_dir: str, hit: dict | None = None, priority: int | None = None
+    app, track: Track, archive_dir: str, hit: dict | None = None, priority: int | None = None
 ) -> bool:
-    """Archive this row's video in the background, behind every person's play.
+    """Archive this row's video in the background (``neezer/downloads.py``).
 
     ``True`` when it is queued or already running (one download per video, whoever
     asks and however often), ``False`` when the queue is full and the caller
     must ask again later.
     """
-    global _bulk_thread
+    from .. import downloads
     from . import workload
 
     vid = track.youtube_id
     if not valid_video_id(vid):
         raise YoutubeError("not a YouTube track")
-    order = workload.Priority.BULK if priority is None else int(priority)
-    with _bulk_cond:
-        waiting = _bulk_pending.get(vid)
-        if waiting is not None and waiting <= order:
-            return True
-        if waiting is None and len(_bulk_pending) >= BULK_QUEUE_MAX:
-            return False
-        # Asked again, sooner (the next title of a list being downloaded): a
-        # second entry in front, and the first one finds nothing left to do.
-        _bulk_pending[vid] = order
-        _bulk_jobs.put((order, next(_bulk_seq), track, archive_dir, hit))
-        if _bulk_thread is None or not _bulk_thread.is_alive():
-            _bulk_thread = threading.Thread(target=_bulk_run, name="youtube-bulk", daemon=True)
-            _bulk_thread.start()
-    return True
 
-
-def wait_bulk(timeout: float = 30.0) -> bool:
-    """Block until the background queue is empty (tests, shutdown)."""
-    with _bulk_cond:
-        return _bulk_cond.wait_for(lambda: not _bulk_pending, timeout)
-
-
-def _bulk_run() -> None:
-    global _bulk_thread
-    from . import workload
-
-    workload.renice()
-    while True:
+    def run(_priority):
         try:
-            _order, _n, track, archive_dir, hit = _bulk_jobs.get(timeout=60)
-        except queue.Empty:
-            with _bulk_cond:
-                # A job queued between the timeout and this lock is not lost.
-                if _bulk_jobs.empty():
-                    _bulk_thread = None
-                    return
-            continue
-        vid = track.youtube_id
-        with _bulk_cond:
-            if vid not in _bulk_pending:
-                continue
-        try:
-            # The person in front of the app comes first: wait out their play.
-            workload.quiet_wait()
-            try:
-                db.connect(reuse_if_open=True)
-            except Exception:  # nosec B110 - the default connection is used instead  # pragma: no cover
-                pass
             ensure_archived(track, archive_dir, hit, background=True)
         except YoutubeError as exc:
             # Remembered (`failed_recently`) or marked unavailable by
@@ -1146,28 +981,18 @@ def _bulk_run() -> None:
             logger.info("YouTube background archive of %s failed: %s", vid, exc)
         except Exception:
             logger.warning("YouTube background archive of %s crashed", vid, exc_info=True)
-        finally:
-            try:
-                db.close()
-            except Exception:  # nosec B110 - the thread goes on either way  # pragma: no cover
-                pass
-            with _bulk_cond:
-                _bulk_pending.pop(vid, None)
-                _bulk_cond.notify_all()
+
+    # One place: YouTube refuses whoever takes several videos at once.
+    order = workload.Priority.BULK if priority is None else priority
+    return downloads.of(app).submit("youtube", vid, run, order, seats=1)
 
 
 # -- a first play, heard while it downloads ---------------------------------------
 
-# A live fetch whose file has not grown for this long is given up by its readers
-# (the download itself goes on, bounded by yt-dlp's own socket timeout).
-LIVE_STALL_SECONDS = 30
-# Bytes a tail reads at once: the block yt-dlp writes is of the same order.
-LIVE_BLOCK = 65536
-
 _live: "dict[str, LiveFetch]" = {}
 
 
-class LiveFetch:
+class LiveFetch(LiveFile):
     """One video's first play while yt-dlp downloads it: what a listener tails.
 
     The first play used to send nothing until the whole download, the remux,
@@ -1177,27 +1002,17 @@ class LiveFetch:
     per block, ``'ab'`` across its 10 MiB range chunks, renamed only at the
     end) and reports each block to a progress hook. When the format is
     WebM/Opus — YouTube's 251/250, which the format selector asks for first — a
-    reader opens that file and follows it while it grows; an open descriptor
-    survives the rename and the staging cleanup (POSIX). Anything else (an
-    AAC fallback) is served once archived, as before.
+    reader follows that file while it grows. Anything else (an AAC fallback) is
+    served once archived, as before.
 
-    The download is ``ensure_archived`` itself, on a thread of its own: the
-    archive is written once, whoever listens, and a listener who leaves does
-    not cancel it. A second listener of the same video joins this fetch.
+    The download is ``ensure_archived`` itself: the archive is written once.
     """
 
+    Cut = YoutubeError
+
     def __init__(self, video_id: str):
+        super().__init__()
         self.video_id = video_id
-        self.cond = threading.Condition()
-        self.part: str | None = None  # the file yt-dlp is writing
-        self.opus = False  # WebM/Opus: tailable and remuxable to Ogg as is
-        self.abr = 0  # the source's kbit/s, as YouTube states it
-        self.downloaded = 0
-        self.total: int | None = None  # the download's final size, once finished
-        self.done = False  # ensure_archived returned or raised
-        self.error: BaseException | None = None
-        self.started = time.monotonic()
-        self.first_byte_at: float | None = None
 
     def progress(self, d: dict) -> None:
         """yt-dlp's progress hook (``YoutubeDL.py``, *progress_hooks*)."""
@@ -1208,9 +1023,9 @@ class LiveFetch:
                 tmp = d.get("tmpfilename")
                 if tmp and tmp != "-" and self.part is None:
                     self.part = tmp
-                    self.opus = (
-                        str(info.get("acodec") or "").lower() == "opus"
-                        and str(info.get("ext") or "").lower() == "webm"
+                    self.fmt = str(info.get("ext") or "").lower()
+                    self.tailable = (
+                        str(info.get("acodec") or "").lower() == "opus" and self.fmt == "webm"
                     )
                     try:
                         self.abr = int(float(info.get("abr") or 0))
@@ -1223,84 +1038,11 @@ class LiveFetch:
                 self.total = int(d.get("total_bytes") or d.get("downloaded_bytes") or 0)
             self.cond.notify_all()
 
-    def _finish(self, error: BaseException | None) -> None:
-        with self.cond:
-            self.done = True
-            self.error = error
-            self.cond.notify_all()
+    def finish(self, error=None) -> None:
+        super().finish(error)
         with _lock:
             if _live.get(self.video_id) is self:
                 del _live[self.video_id]
-
-    def wait_start(self, timeout: float | None = None, tail: bool = True) -> str:
-        """Block until there is something to answer with.
-
-        ``"tail"``: Opus bytes are on disk and growing — open them with
-        ``open_tail``. ``"done"``: the file is archived (or the format is not
-        tailable and it finished). ``"failed"``: see ``error``. ``"waiting"``:
-        ``timeout`` passed first. ``tail=False`` waits for the end only (the
-        ``.part`` was renamed before a reader could open it).
-        """
-        deadline = None if timeout is None else time.monotonic() + timeout
-        with self.cond:
-            while True:
-                if self.done:
-                    return "failed" if self.error is not None else "done"
-                if tail and self.opus and self.part and self.downloaded > 0:
-                    return "tail"
-                left = None if deadline is None else deadline - time.monotonic()
-                if left is not None and left <= 0:
-                    return "waiting"
-                self.cond.wait(left if left is not None else 1.0)
-
-    def open_tail(self):
-        """The ``.part`` file, opened for reading from its first byte, or None
-        when it is already gone (the download finished in between)."""
-        with self.cond:
-            path = self.part
-        try:
-            return open(path, "rb", buffering=0)  # noqa: SIM115 - the tail owns it
-        except (OSError, TypeError):
-            return None
-
-    def tail(self, fh, stall: float = LIVE_STALL_SECONDS):
-        """Every byte of the download, as it is written; ends with the last.
-
-        Raises ``YoutubeError`` when the fetch failed, the file was rewritten
-        under it (yt-dlp restarting a chunk from zero) or nothing came for
-        ``stall`` seconds: the listener's body is then cut, and its player's
-        retry meets the failure the module remembers (``FAIL_TTL``).
-        """
-        pos = 0
-        quiet_since = time.monotonic()
-        try:
-            while True:
-                data = fh.read(LIVE_BLOCK)
-                if data:
-                    pos += len(data)
-                    quiet_since = time.monotonic()
-                    yield data
-                    continue
-                with self.cond:
-                    if self.total is not None and pos >= self.total:
-                        return
-                    if self.done and self.error is not None:
-                        raise YoutubeError(f"YouTube fetch failed: {self.error}")
-                    if self.done and self.total is None:
-                        raise YoutubeError("YouTube fetch ended without its last byte")
-                    try:
-                        size = os.fstat(fh.fileno()).st_size
-                    except OSError:
-                        size = pos
-                    if size < pos:
-                        raise YoutubeError("the download was restarted under its reader")
-                    if size > pos:
-                        continue
-                    if time.monotonic() - quiet_since > stall:
-                        raise YoutubeError(f"YouTube fetch stalled for {stall} s")
-                    self.cond.wait(0.5)
-        finally:
-            fh.close()
 
 
 def live_fetch(video_id: str) -> LiveFetch | None:
@@ -1345,7 +1087,7 @@ def start_live(track: Track, archive_dir: str, hit: dict | None = None) -> LiveF
             error = exc
         finally:
             _tls.progress = None
-            live._finish(error)
+            live.finish(error)
             try:
                 db.close()
             except Exception:  # nosec B110 - the thread is ending either way  # pragma: no cover

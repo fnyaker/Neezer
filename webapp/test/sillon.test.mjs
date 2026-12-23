@@ -165,7 +165,8 @@ test("consecutive ids are not all the same disc", () => {
 
 test("a missing cover draws a groove, not a flat square", () => {
   const css = grooveBackground("42|Titre|7|album");
-  assert.match(css, /^repeating-radial-gradient\(circle at 68% 32%/);
+  assert.match(css, /^repeating-radial-gradient\(circle farthest-corner at 82% 18%/);
+  assert.doesNotMatch(css, /px/, "the rings are a share of the tile, never pixels");
   const [a, b] = grooveFor("42|Titre|7|album");
   assert.ok(css.includes(a) && css.includes(b));
   assert.notEqual(grooveBackground("a"), grooveBackground("b"));

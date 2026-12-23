@@ -10,15 +10,17 @@ import json
 import logging
 import threading
 
-from peewee import fn
+from peewee import JOIN, fn
 
-from ..db import Meta, Track, TrackEnrichment
+from ..db import Meta, Track, TrackEnrichment, now
 from ..libjob import LibraryJob
 from . import queue as _queue
 
 logger = logging.getLogger(__name__)
 
 CURSOR_KEY = "enrich_cursor"
+#: Failed asks in a row that mean the service, not the titles.
+UNREACHABLE_STREAK = 5
 
 
 def _archived():
@@ -66,18 +68,57 @@ def _checkpoint_force():
         return None
 
 
-def resume_if_interrupted(app):
-    """Restart the catch-up a restart cut, as the run it was: a forced run
-    resumes forced (its checkpoint is only read by a job of the same kind).
-    The job is the module's live one, so ``current()`` shows it."""
-    force = _checkpoint_force()
-    if force is None:
-        return []
-    job = make_job(force=force)
-    if job._checkpoint_read() is None:
-        return []
-    start(app, job)
-    return [job]
+def _due():
+    """Never tried, or tried long enough ago to be worth another ask: the rule
+    of ``queue._fresh`` in SQL, so a night on a finished library reads nothing."""
+    at = now()
+    retry = (
+        TrackEnrichment.track.is_null(True)
+        | ((TrackEnrichment.status == "error") & (TrackEnrichment.tried <= at - _queue.ERROR_RETRY))
+        | ((TrackEnrichment.status == "nomatch") & (TrackEnrichment.tried <= at - _queue.NOMATCH_RETRY))
+    )
+    return (
+        Track.select(Track)
+        .join(TrackEnrichment, JOIN.LEFT_OUTER, on=(TrackEnrichment.track == Track.id))
+        .where(_archived() & retry)
+    )
+
+
+def make_nightly_job(throttle):
+    """What a night has to ask, or None. A forced run left half-way (asked from
+    an older app, cut by a restart) is finished as the run it was."""
+    forced = _checkpoint_force()
+    if forced:
+        job = make_job(force=True)
+        if job._checkpoint_read() is None:
+            forced = False  # too old to be worth resuming
+    if not forced:
+        job = make_job()
+        job.query = _due()
+    job.throttle = throttle
+    job.work = _until_unreachable(job)
+    count = job.query.count()
+    if not count:
+        return None
+    job._stats["total"] = count
+    return job
+
+
+def _until_unreachable(job):
+    """MusicBrainz out of reach is no verdict on the titles: after a few in a row
+    the night ends there instead of marking the whole library as failed."""
+    work = job.work
+    streak = 0
+
+    def one(track):
+        nonlocal streak
+        reason = work(track)
+        streak = streak + 1 if reason else 0
+        if streak >= UNREACHABLE_STREAK:
+            job.stop()
+        return reason
+
+    return one
 
 
 def total():
@@ -111,16 +152,22 @@ _live = None  # (job, thread) of the catch-up in flight
 
 
 def current():
-    """The catch-up in flight (started here or resumed at boot), or None."""
+    """The catch-up in flight (asked by hand or the night's), or None."""
     with _live_lock:
         live = _live
     return live[0] if live is not None and live[1].is_alive() else None
 
 
+def last():
+    """The catch-up in flight, else the last one of this server's life, or None."""
+    with _live_lock:
+        return _live[0] if _live is not None else None
+
+
 def start(app, job):
     """Run ``job`` on a thread. ONE catch-up walks the library at a time: they
     share a cursor, and two would overwrite each other's checkpoint and ask
-    every track twice. A job still in flight (resumed at boot, say) is asked
+    every track twice. A job still in flight (the night's, say) is asked
     to stop at the end of its page, and this one takes over from its cursor."""
     global _live
 

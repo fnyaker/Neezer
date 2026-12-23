@@ -532,6 +532,7 @@ impl Screen {
                     tracks: entries,
                     start: 0,
                     context,
+                    at: None,
                 },
             }
         };

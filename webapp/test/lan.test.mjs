@@ -327,3 +327,14 @@ test("the friend picker costs ZERO requests once the library is cached", async (
     api.peek = realPeek;
   }
 });
+
+test("a device whose key ran out says « expiré », apart from a revoked one, and both leave the live list", () => {
+  const live = { id: "a", revoked: null, expired: false };
+  const old = { id: "b", revoked: "2026-10-01T00:00:00Z", expired: true };
+  const out = { id: "c", revoked: "2026-10-01T00:00:00Z", expired: false };
+  assert.deepEqual([live, old, out].map(lan.deviceState), ["enrolled", "expired", "revoked"]);
+  const { live: kept, gone } = lan.splitDevices([out, live, old]);
+  assert.deepEqual([kept.map((d) => d.id), gone.map((d) => d.id)], [["a"], ["c", "b"]]);
+  // A server from before this field says neither: it stays « révoqué ».
+  assert.equal(lan.deviceState({ id: "d", revoked: "2026-10-01T00:00:00Z" }), "revoked");
+});

@@ -50,6 +50,7 @@ import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.itemKey
 import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDangerInk
 import fr.neezer.mobile.designsystem.nzDuration
@@ -127,7 +128,7 @@ internal fun LazyListScope.deadRows(
             modifier = enter,
         )
     }
-    items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
+    items(window.len, key = { index -> window.itemKey(index) }) { index ->
         val row = window.rowAt(index)
         if (row == null) {
             SkeletonRow(modifier = enter)
@@ -472,7 +473,12 @@ private fun SuggestionChip(candidate: ReplaceCandidate, onClick: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 when {
                     candidate.source != "deezer" && candidate.source != "local" ->
-                        Icon(NzGlyph.Youtube, size = 11.dp, tint = colors.dim, contentDescription = candidate.source)
+                        Icon(
+                            glyph = if (candidate.source == "youtube") NzGlyph.Youtube else NzGlyph.Music,
+                            size = 11.dp,
+                            tint = colors.dim,
+                            contentDescription = candidate.source,
+                        )
                     candidate.local ->
                         Icon(NzGlyph.CloudOff, size = 11.dp, tint = colors.dim, contentDescription = "Fichier local")
                 }

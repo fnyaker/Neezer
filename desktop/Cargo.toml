@@ -32,6 +32,13 @@ symphonia = { version = "0.6.1", default-features = false, features = [
     "mp3",
     "isomp4",
     "aac",
+    # What a person uploads (`neezer/webui/readable.py`): the server sends the
+    # rest (WMA, WavPack, Monkey's Audio, Musepack, DSD) as Opus.
+    "wav",
+    "aiff",
+    "pcm",
+    "alac",
+    "vorbis",
     "opt-simd",
 ] }
 symphonia-adapter-libopus = "0.3.0"

@@ -253,7 +253,8 @@ archivé sinon.
 - Un fournisseur s'**enregistre** (`registry.register(ProviderClass)`) ; les intégrés le font à la
   création de l'application (`web.py#create_application`), les tiers par le groupe d'entrée
   (`entry_points`) `neezer.providers`, ce qui permet d'ajouter un fournisseur **sans modifier ce
-  dépôt**. Ajouter un fournisseur = un fichier + une ligne ; le gabarit est l'interface décrite au
+  dépôt**. Ajouter un fournisseur = un fichier + une ligne (`tests/toy_source/sifflet.py`, prouvé par
+  `tests/test_toy_source.py`) ; le gabarit est l'interface décrite au
   §1 et les adaptateurs de `neezer/providers/` en sont trois exemples complets.
 - `current_app.providers` (le registre) remplace `current_app.deezer`, qui **reste** et pointe sur le
   fournisseur `deezer` pendant toute la transition (une cinquantaine d'appelants).

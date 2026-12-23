@@ -9,6 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import fr.neezer.mobile.bridge.NzLibrary
+import fr.neezer.mobile.bridge.NzShelf
 import fr.neezer.mobile.designsystem.NzSpacing
 
 /**
@@ -36,10 +38,15 @@ fun RemoteHostNotice(modifier: Modifier = Modifier) {
     LaunchedEffect(model) { model.resumeHostAtStart() }
 
     val status = state.status ?: return
+    // Another device of the account changed the hearts or the playlists: the
+    // core read its copies again, the lists on screen follow.
+    LaunchedEffect(status.elsewhere) {
+        if (status.elsewhere > 0) NzLibrary.changed(NzShelf.Playlists, NzShelf.Favorites, NzShelf.Dislikes)
+    }
     if (status.controllers.isEmpty()) return
     HostChip(
         status = status,
-        onCut = model::cutAllNow,
+        onCut = if (status.controllers.all { it.own }) model::takeBack else model::cutAllNow,
         modifier = modifier.padding(horizontal = NzSpacing.m, vertical = NzSpacing.xxs),
     )
 }

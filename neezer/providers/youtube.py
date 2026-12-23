@@ -30,7 +30,7 @@ from flask import current_app, has_app_context
 
 from .. import archiveroot
 from ..deezer import youtube as yt
-from . import base, quality
+from . import base, quality, ytcatalog
 from .errors import Gone, ProviderAuth, ProviderError, ProviderHeld, ProviderUnavailable
 
 ID = "youtube"
@@ -83,14 +83,20 @@ def _thumb(raw):
 class YoutubeAdapter(base.Provider):
     id = ID
     name = "YouTube"
+    image_hosts = yt.IMAGE_HOSTS
     role = base.FALLBACK
     leads_alone = True
-    capabilities = frozenset({base.SEARCH, base.AUDIO, base.LINKS, base.LIBRARY})
+    anonymous_key = "acc.boot"  # everybody's since before the grants existed
+    capabilities = frozenset(
+        {base.SEARCH, base.AUDIO, base.CATALOG, base.LINKS, base.RELATED, base.LIBRARY}
+    )
     requires_credentials = True  # needs the optional extra to be installed
     features = {
         "search": {"auth": "none"},
         "stream": {"auth": "none"},
+        "browse": {"auth": "none"},
         "links": {"auth": "none"},
+        "related": {"auth": "none"},
         "my_tracks": {"auth": "account"},
         "my_albums": {"auth": "account"},
         "my_artists": {"auth": "account"},
@@ -189,19 +195,87 @@ class YoutubeAdapter(base.Provider):
 
     # -- SEARCH -----------------------------------------------------------------
 
+    wide = True  # every video, not only the songs
+
     def search(self, query, kinds=("track",), limit=20):
+        return self._search(query, kinds, limit)
+
+    def search_wide(self, query, kinds=("track",), limit=20):
+        return self._search(query, kinds, limit, wide=True)
+
+    def _search(self, query, kinds, limit, **how):
         out = {"tracks": [], "albums": [], "artists": [], "playlists": []}
         if "track" not in kinds:
             return out
         try:
             # The answer is kept in the server's cache, so a hit can still be
             # played after a restart.
-            store = getattr(current_app, "cache", None) if has_app_context() else None
-            hits = yt.search(query, limit=limit, store=store)
+            hits = yt.search(query, limit=limit, store=self._store(), **how)
         except yt.YoutubeError as exc:
             raise self._error(exc) from exc
         out["tracks"] = [hit_from_youtube(h) for h in hits]
         return out
+
+    # -- CATALOG, RELATED (``ytcatalog``: only when YouTube leads) -------------------
+
+    def _ask(self, fn, *args):
+        try:
+            return fn(*args)
+        except yt.YoutubeError as exc:
+            raise self._error(exc, args[0]) from exc
+
+    def get_track(self, ref):
+        return hit_from_youtube(self._ask(yt.video_hit, self._check(ref)))
+
+    def get_artist(self, ref):
+        return self._ask(ytcatalog.artist, ref)
+
+    def get_artist_albums(self, ref):
+        return self._ask(ytcatalog.albums, ref)
+
+    def get_album(self, ref):
+        page = self._ask(ytcatalog.album, ref, self._store())
+        tracks = [dict(hit_from_youtube(h), number=n, release_date=page["release_date"])
+                  for n, h in enumerate(page.pop("hits"), 1)]
+        return dict(page, tracks=tracks)
+
+    def get_playlist(self, ref):
+        from .. import linkimport
+
+        try:
+            raw = linkimport.youtube_playlist(ref)
+        except linkimport.LinkError as exc:
+            raise ProviderUnavailable(str(exc), provider=ID) from exc
+        hits = [h for h in (yt.normalize_hit(t) for t in raw.get("tracks") or []) if h]
+        return {"ref": ref, "title": raw.get("title"), "cover_url": _thumb(raw), "tracks": [hit_from_youtube(h) for h in hits]}
+
+    def search_playlists(self, query, limit=20):
+        return self._ask(ytcatalog.playlists, query, limit)
+
+    def playlist_titles(self, ref):
+        return [hit_from_youtube(h) for h in self._ask(ytcatalog.playlist_titles, ref)]
+
+    def similar_artists(self, ref, limit=20):
+        return self._ask(ytcatalog.similar, ref, limit)
+
+    def artist_top(self, ref, limit=5):
+        return [hit_from_youtube(h) for h in self._ask(ytcatalog.top, ref, limit)]
+
+    def artist_releases(self, ref, limit=50):
+        import datetime
+
+        from .. import releases
+        from ..db import now
+        from ..deezer import workload
+
+        since = (now().date() - datetime.timedelta(days=releases.settings()["window"])).isoformat()
+        return self._ask(ytcatalog.releases, ref, since, limit, self._store(), lambda: workload.quiet_wait(1.0))
+
+    def fetch_album_cover(self, ref, url=None):
+        return yt.fetch_thumbnail(url or self.get_album(ref).get("cover_url"))
+
+    def fetch_artist_picture(self, ref):
+        return yt.fetch_thumbnail(self.get_artist(ref)["cover_url"])
 
     # -- LIBRARY ----------------------------------------------------------------
 
@@ -341,13 +415,42 @@ class YoutubeAdapter(base.Provider):
 
     def fetch_cover(self, ref, size=1000):
         ref = self._check(ref)
-        hit = yt.recall(yt.track_uuid(ref))
-        data = yt.fetch_thumbnail((hit or {}).get("thumb"))
+        hit = yt.recall(yt.track_uuid(ref), self._store())
+        data = yt.fetch_thumbnail((hit or {}).get("thumb") or f"https://i.ytimg.com/vi/{ref}/hqdefault.jpg")
         if not data:
             raise ProviderError(f"no cover for {ref}", provider=ID)
         return data
 
-    # -- the archive: its own queue, one video at a time ------------------------
+    def cover_key(self, tid, ref):
+        return f"yt-cover-{ref}"
+
+    # -- a hit is kept by the search itself (``youtube.remember``) ------------------
+
+    @staticmethod
+    def _store():
+        return getattr(current_app, "cache", None) if has_app_context() else None
+
+    def remember_hits(self, app, hits):
+        for hit in hits:  # one that no search showed: a link's own video
+            if yt.recall(yt.track_uuid(hit["ref"])) is None:
+                yt.remember(youtube_from_hit(hit), getattr(app, "cache", None))
+
+    def recall_hit(self, app, tid):
+        hit = yt.recall(tid, getattr(app, "cache", None))
+        return hit_from_youtube(hit) if hit is not None else None
+
+    # -- the first play --------------------------------------------------------------
+
+    def first_play(self, app, track, ref):
+        return yt.start_live(track, self._root(app), yt.recall(track.id, getattr(app, "cache", None)))
+
+    def failed_recently(self, ref):
+        return yt.failed_recently(ref)
+
+    def as_error(self, exc, ref=None):
+        return self._error(exc, ref) if isinstance(exc, yt.YoutubeError) else super().as_error(exc, ref)
+
+    # -- the archive: one video at a time ----------------------------------------
 
     def _root(self, app):
         root = archiveroot.of(app)
@@ -363,6 +466,20 @@ class YoutubeAdapter(base.Provider):
         except yt.YoutubeError as exc:
             raise self._error(exc, ref) from exc
 
+    def adopt(self, app, track, ref, path):
+        with open(path, "rb") as fh:
+            m4a = fh.read(8)[4:] == b"ftyp"  # YouTube had no Opus for this one
+        named = os.path.splitext(path)[0] + (".m4a" if m4a else ".opus")
+        os.replace(path, named)
+        try:
+            hit = yt.recall(track.id, getattr(app, "cache", None))
+            yt.ensure_archived(track, self._root(app), hit, produced=named)
+        except yt.YoutubeError as exc:
+            raise self._error(exc, ref) from exc
+        finally:
+            if os.path.exists(named):
+                os.remove(named)
+
     def queue_archive(self, app, refs, priority):
         root = self._root(app)
         store = getattr(app, "cache", None)
@@ -370,13 +487,10 @@ class YoutubeAdapter(base.Provider):
         for ref in refs:
             track = yt.find_track(ref)
             if track is not None and not os.path.isfile(track.path):
-                if not yt.queue_archive(track, root, yt.recall(track.id, store), priority=priority):
+                if not yt.queue_archive(app, track, root, yt.recall(track.id, store), priority=priority):
                     break
             accepted += 1
         return accepted
-
-    def archive_pending(self, app):
-        return yt.bulk_pending()
 
     # -- LINKS ------------------------------------------------------------------
 

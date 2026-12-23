@@ -167,6 +167,16 @@ fn picked(mut tracks: Vec<Entry>) -> Vec<Entry> {
     tracks
 }
 
+/// Whether a row's `source` names a source of its own, whichever it is: not the
+/// catalogue the ids come from, not a file, not the queue of a shared link or a
+/// podcast. No client lists the sources: the server may have one nobody knew.
+pub fn is_other_source(id: &str) -> bool {
+    !matches!(
+        id,
+        "" | "deezer" | "local" | "upload" | "shared" | "podcast"
+    )
+}
+
 impl Entry {
     /// A row with only its key, for a test or a placeholder.
     pub fn new(id: impl Into<String>) -> Self {
@@ -225,11 +235,11 @@ impl Entry {
         self.source.as_deref() == Some("youtube")
     }
 
-    /// What the source chip says: `youtube`, `local` or `deezer`. A YouTube hit
-    /// arrives with `local: true` (no Deezer id), and it is not an upload.
-    pub fn source_name(&self) -> &'static str {
-        if self.is_youtube() {
-            "youtube"
+    /// What the source chip says: the source's id, `local` or `deezer`. Another
+    /// source's hit arrives with `local: true` (no Deezer id), and is no upload.
+    pub fn source_name(&self) -> &str {
+        if let Some(id) = self.source.as_deref().filter(|id| is_other_source(id)) {
+            id
         } else if self.is_local() {
             "local"
         } else {
@@ -610,7 +620,7 @@ impl PlayerState {
             Command::CycleRepeat { .. } => self.repeat = self.repeat.next(),
             Command::AddToQueue { args } => self.add_to_queue(args.tracks),
             Command::PlayNext { args } => self.play_next(args.tracks),
-            Command::PlayQueue { args } => self.play_queue(args),
+            Command::PlayQueue { args } => explicit = self.play_queue(args),
             Command::ShufflePlay { args } => self.shuffle_play(args),
         }
         self.finish(before, explicit, now_ms)
@@ -989,14 +999,15 @@ impl PlayerState {
         }
     }
 
-    fn play_queue(&mut self, args: QueueArgs) {
+    fn play_queue(&mut self, args: QueueArgs) -> Option<(Entry, f64)> {
         let QueueArgs {
             tracks,
             start,
             context,
+            at: second,
         } = args;
         if tracks.is_empty() {
-            return;
+            return None;
         }
         // The tapped row is resolved in the ORIGINAL list first: dropping an
         // unplayable row above it must not start the wrong track.
@@ -1007,13 +1018,12 @@ impl PlayerState {
             .filter(|(_, entry)| entry.is_playable())
             .take(MAX_QUEUE)
             .collect();
-        let Some(at) = cleaned
-            .iter()
-            .position(|(original, _)| *original == wanted)
-            .or_else(|| (!cleaned.is_empty()).then_some(0))
-        else {
-            return;
-        };
+        let aimed = cleaned.iter().position(|(original, _)| *original == wanted);
+        let at = aimed.or_else(|| (!cleaned.is_empty()).then_some(0))?;
+        // A place in a list is a place in its order.
+        if second.is_some() {
+            self.shuffle = false;
+        }
         let entries: Vec<Arc<Entry>> = cleaned.into_iter().map(|(_, e)| Arc::new(e)).collect();
         self.orig = None;
         if self.shuffle {
@@ -1041,6 +1051,13 @@ impl PlayerState {
         self.version += 1;
         self.seq += 1;
         self.asked_more = None;
+        // The second belongs to that title: one that cannot be played gave its
+        // place to another.
+        let second = second.filter(|_| aimed.is_some())?.max(0.0);
+        let current = self.current_arc()?;
+        let end = f64::from(current.duration) - 0.25;
+        let second = if end > 0.0 { second.min(end) } else { second };
+        Some(((**current).clone(), second))
     }
 
     fn shuffle_play(&mut self, args: ShuffleArgs) {

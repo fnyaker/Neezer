@@ -92,6 +92,8 @@ class TrackActionsModel(
     private val markPosition: (() -> Unit)? = null,
     /** « Marquer comme écouté / non écouté »: the surface's own writer. */
     private val markHeard: ((Boolean) -> Unit)? = null,
+    /** « Retirer de la playlist »: the page's own removal, with its undo. */
+    private val removeFromPlaylist: (() -> Unit)? = null,
     /** Whether the shell installed the genre sheet's door (MB18's component). */
     private val genreDoor: Boolean = false,
     /** The pause between two reads of a server job (a test asks for 0). */
@@ -300,6 +302,7 @@ class TrackActionsModel(
             genreTag = context.genreTag && genreDoor,
             markers = context.markers,
             episodeHeard = context.episodeHeard,
+            removable = context.removable,
             loanOwner = context.loanOwner,
         )
     }
@@ -366,6 +369,10 @@ class TrackActionsModel(
             is MenuAction.AddToLastPlaylist ->
                 addToPlaylist(action.playlistId, action.title)
             is MenuAction.OpenPlaylistPicker -> openPicker()
+            is MenuAction.RemoveFromPlaylist -> {
+                removeFromPlaylist?.invoke()
+                close()
+            }
             is MenuAction.OpenReplace -> openReplace()
             is MenuAction.Share -> share()
             is MenuAction.StartRadio -> {

@@ -270,6 +270,7 @@ fun sampleDevice(
     platform: String = "android",
     current: Boolean = true,
     revoked: String? = null,
+    expired: Boolean = false,
 ): LanDeviceFfi = LanDeviceFfi(
     id = id,
     name = name,
@@ -277,6 +278,7 @@ fun sampleDevice(
     created = "2026-11-01T10:00:00Z",
     lastSeen = "2026-11-18T09:00:00Z",
     revoked = revoked,
+    expired = expired,
     current = current,
 )
 

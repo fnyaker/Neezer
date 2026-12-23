@@ -229,6 +229,23 @@ pub struct PlaylistOrder {
     pub conflict: Option<PlaylistConflict>,
 }
 
+/// « Mélanger l'ordre des titres »: the new order, and what puts the former one
+/// back (`None` after an undo or a conflict).
+#[derive(uniffi::Record, Clone)]
+pub struct PlaylistShuffled {
+    pub order: PlaylistOrder,
+    pub undo: Option<u64>,
+}
+
+/// Where the person left a playlist: a row of its list as it is now, and the
+/// second within it.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistLeft {
+    pub index: u32,
+    pub at_s: u32,
+    pub title: String,
+}
+
 /// The collaborators and what the caller may do (`PlaylistMembersSheet`).
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct PlaylistMembersWrite {
@@ -732,6 +749,21 @@ fn order(core: &Arc<core_type::Core>, answer: core::Order) -> PlaylistOrder {
     }
 }
 
+/// Runs on a Rust thread.
+#[uniffi::export(callback_interface)]
+pub trait ResumedListener: Send + Sync {
+    /// « Reprise à « title » »; `PlayEntity("playlist-top", id)` starts it over.
+    fn on_resumed(&self, id: String, title: String);
+}
+
+struct ResumedSink(Box<dyn ResumedListener>);
+
+impl core::ResumedSink for ResumedSink {
+    fn resumed(&self, id: &str, title: &str) {
+        self.0.on_resumed(id.to_owned(), title.to_owned());
+    }
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl Screens {
     /// The ids « Télécharger la liste » sends for an open playlist: its whole
@@ -823,6 +855,56 @@ impl Screens {
             .playlist_append(&id, &rows)
             .map_err(NzError::from)?;
         Ok(order(self.core(), answer))
+    }
+
+    /// A removal undone: `track` back at the place `at`, NOW, in memory.
+    /// [`Self::playlist_save_append`] sends it.
+    pub fn playlist_put_back(
+        &self,
+        id: String,
+        track: TrackRow,
+        at: u32,
+    ) -> Result<PlaylistOrder, NzError> {
+        let answer = self
+            .core()
+            .playlist_put(&id, &[track.into()], Some(at))
+            .map_err(NzError::from)?;
+        Ok(order(self.core(), answer))
+    }
+
+    /// The stored order shuffled for good, or (`undo`) the former one put back:
+    /// one request whatever the length.
+    pub async fn playlist_shuffle(
+        &self,
+        id: String,
+        undo: Option<u64>,
+    ) -> Result<PlaylistShuffled, NzError> {
+        let answer = self
+            .core()
+            .playlist_shuffle(&id, undo)
+            .await
+            .map_err(NzError::from)?;
+        Ok(PlaylistShuffled {
+            order: order(self.core(), answer.order),
+            undo: answer.undo,
+        })
+    }
+
+    /// Where the open playlist goes on, `None` when it starts from its top —
+    /// **0 requests**.
+    pub fn playlist_left(&self, id: String) -> Option<PlaylistLeft> {
+        self.core().playlist_left(&id).map(|left| PlaylistLeft {
+            index: left.index,
+            at_s: left.at_s,
+            title: left.title,
+        })
+    }
+
+    /// Hears that a playlist played away from its page went on where it was left.
+    /// One listener: the shell's.
+    pub fn subscribe_resumed(&self, listener: Box<dyn ResumedListener>) {
+        self.core()
+            .subscribe_resumed(Arc::new(ResumedSink(listener)));
     }
 
     /// `POST /api/playlist/<id>/tracks` for what [`Self::playlist_append`] added:

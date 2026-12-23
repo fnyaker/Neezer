@@ -984,21 +984,6 @@ class AdminModel(
         }
     }
 
-    /** *Mettre à niveau les fichiers* — safe to re-run. */
-    fun startMigrate() {
-        writes.launch {
-            val answer = withContext(io) { runCatching { service.startMigrate(false) } }
-            answer.fold(
-                onSuccess = { status ->
-                    state = state.copy(migrate = Section(status))
-                    toast("Mise à niveau lancée — elle continue même si tu fermes l'app")
-                    poll(JOB_MIGRATE)
-                },
-                onFailure = { error -> state = state.copy(actionError = AdminCopy.guardMessage(error)) },
-            )
-        }
-    }
-
     // --- the analysis --------------------------------------------------------
 
     fun startAnalysis(force: Boolean, workers: UInt) {
@@ -1027,12 +1012,16 @@ class AdminModel(
 
     /** The nightly window: `HH:MM` on the SERVER's clock. */
     fun saveSchedule(enabled: Boolean, at: String, hours: UInt) {
+        val before = state.plan
+        before.data?.let { plan ->
+            state = state.copy(plan = Section(plan.copy(schedule = plan.schedule.copy(enabled = enabled, at = at, hours = hours))))
+        }
         writes.launch {
             val answer = withContext(io) { runCatching { service.saveSchedule(enabled, at, hours) } }
             answer.fold(
                 onSuccess = { plan -> state = state.copy(plan = Section(plan)) },
                 onFailure = { error ->
-                    state = state.copy(actionError = AdminCopy.guardMessage(error))
+                    state = state.copy(plan = before, actionError = AdminCopy.guardMessage(error))
                     refreshPlan()
                 },
             )
@@ -1063,16 +1052,6 @@ class AdminModel(
     }
 
     // --- the backfills -------------------------------------------------------
-
-    fun startEnrich(force: Boolean) {
-        writes.launch {
-            val answer = withContext(io) { runCatching { service.startEnrich(force) } }
-            answer.fold(
-                onSuccess = { status -> state = state.copy(enrich = Section(status)); poll(JOB_ENRICH) },
-                onFailure = { error -> state = state.copy(actionError = AdminCopy.guardMessage(error)) },
-            )
-        }
-    }
 
     fun startCredits(force: Boolean) {
         writes.launch {
@@ -1148,6 +1127,17 @@ class AdminModel(
     /** ONE transcription setting per decision; a refusal puts the old value back. */
     fun saveTranscribe(field: String, value: String) {
         val before = state.transcribe
+        // The two sliders show what was asked at once, and the old value again if it is refused.
+        before.data?.let { data ->
+            val minutes = value.toUIntOrNull()
+            val shown = when {
+                minutes == null -> data
+                field == "max_minutes" -> data.copy(maxMinutes = minutes)
+                field == "daily_minutes" -> data.copy(dailyMinutes = minutes)
+                else -> data
+            }
+            if (shown != data) state = state.copy(transcribe = Section(shown))
+        }
         writes.launch {
             val answer = withContext(io) { runCatching { service.saveTranscribe(field, value) } }
             answer.fold(

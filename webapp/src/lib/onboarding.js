@@ -217,7 +217,7 @@ export function feedCause(code) {
     case "deezer-unreachable":
       return "Deezer ne répond pas.";
     case "disabled":
-      return "Le catalogue Deezer est désactivé sur ce serveur.";
+      return "Aucun catalogue n'est activé sur ce serveur.";
     case "held":
       return "Le catalogue est en pause après plusieurs échecs.";
     case "absent":

@@ -472,6 +472,8 @@ export const api = {
   // Each person's own accounts and what they bring into the library (lot P2).
   myAccounts: () => req("/me/accounts"),
   linkDeezer: (arl, mode) => req("/me/accounts/deezer", { method: "POST", body: body({ arl, mode }) }),
+  linkSource: (id, secret) =>
+    req("/me/accounts/source/" + encodeURIComponent(id), { method: "POST", body: body({ secret }) }),
   unlinkAccount: (id) => req("/me/accounts/" + encodeURIComponent(id), { method: "DELETE" }),
   setAccountAuto: (id, auto) =>
     req("/me/accounts/" + encodeURIComponent(id), { method: "PUT", body: body({ auto }) }),
@@ -537,10 +539,15 @@ export const api = {
   saveReleasesSettings: (values) =>
     req("/releases/settings", { method: "PUT", body: body(values) }),
   releasesCheck: () => req("/releases/check", { method: "POST" }),
-  // `lead: false`: the caller asks the main source itself (Search.svelte on a
-  // server led by YouTube), so the library's answer does not wait for it.
-  search: (q, { lead = true } = {}) =>
-    req("/search?q=" + encodeURIComponent(q) + (lead ? "" : "&lead=0")),
+  // `lead: false`: the caller asks the main source itself (lib/sourcesearch.js),
+  // so the library's answer does not wait for it. `wait` (ms): how long it may
+  // wait for the source it does carry; past it the library comes alone, with
+  // `pending: true`, and the same search without `wait` is the whole answer.
+  search: (q, { lead = true, wait = null } = {}) =>
+    req("/search?q=" + encodeURIComponent(q) + (lead ? "" : "&lead=0") + (wait == null ? "" : "&wait=" + wait)),
+  // One source's own hits; `wide`: everything it has, not only its songs.
+  sourceSearch: (id, q, { wide = false } = {}) =>
+    req("/search/source/" + encodeURIComponent(id) + "?q=" + encodeURIComponent(q) + (wide ? "&wide=1" : ""), SLOW_GET),
 
   // entities
   artist: (id) => req("/artist/" + id),
@@ -552,6 +559,11 @@ export const api = {
   album: (id, opts) => req("/album/" + id, opts),
   playlist: (id, opts) => req("/playlist/" + id, opts),
   lyrics: (id) => req("/lyrics/" + id),
+  // The account's equalizer presets (lib/presetaccount.js): a read, or the
+  // changes; both answer the whole list.
+  soundPresets: () => req("/sound/presets"),
+  soundPresetsPut: (rows) => req("/sound/presets", { method: "PUT", body: body({ rows }) }),
+
   // ReplayGain for volume normalization; backfilled + cached server-side.
   trackGain: (id) => req("/gain/" + id),
   // A whole run of tracks in one call — see lib/gaincache.js.
@@ -695,9 +707,7 @@ export const api = {
   similarRebuild: (force = false) =>
     req("/similar/rebuild" + (force ? "?force=1" : ""), { method: "POST" }),
   similarStatus: () => req("/similar/rebuild"),
-  // Facts from MusicBrainz for the archived library (admin, worker + poll).
-  enrichBackfill: (force = false) =>
-    req("/enrich/backfill" + (force ? "?force=1" : ""), { method: "POST" }),
+  // Facts from MusicBrainz for the archived library (admin, state only).
   enrichStatus: () => req("/enrich/backfill"),
 
   // radios
@@ -963,6 +973,15 @@ export const api = {
   remoteRevoke: (id) => req("/remote/links/" + encodeURIComponent(id), { method: "DELETE" }),
   remoteRevokeDevice: (device) =>
     req("/remote/links?device=" + encodeURIComponent(device), { method: "DELETE" }),
+  remoteTakeBack: (device) =>
+    req("/remote/links?own=1&device=" + encodeURIComponent(device), { method: "DELETE" }),
+  remoteRename: (device, name) =>
+    req("/remote/devices/" + encodeURIComponent(device), { method: "PATCH", body: body({ name }) }),
+  // « Diffuser »: the screens this account drives (neezer/webui/cast.py).
+  castLinks: () => req("/cast/links"),
+  castCreate: (fields) => req("/cast/links", { method: "POST", body: body(fields) }),
+  castSet: (id, fields) => req("/cast/links/" + id, { method: "PATCH", body: body(fields) }),
+  castCut: (id) => req("/cast/links/" + id, { method: "DELETE" }),
   remoteClaim: (token) => req("/remote/claim", { method: "POST", body: body({ token }) }),
   remoteLeave: () => req("/remote/leave", { method: "POST" }),
 
@@ -1068,10 +1087,11 @@ export const api = {
       method: "PUT",
       body: body({ playlists }),
     }),
-  addToPlaylist: (id, tracks, version = null) =>
+  // `at` gives a title removed by mistake its place back.
+  addToPlaylist: (id, tracks, version = null, at = null) =>
     req("/playlist/" + id + "/tracks", {
       method: "POST",
-      body: body(version == null ? { tracks } : { tracks, version }),
+      body: body({ tracks, ...(version == null ? {} : { version }), ...(at == null ? {} : { at }) }),
     }),
   removeFromPlaylist: (id, tracks, version = null) =>
     req("/playlist/" + id + "/tracks", {
@@ -1082,6 +1102,16 @@ export const api = {
     req("/playlist/" + id + "/tracks", {
       method: "DELETE",
       body: body(version == null ? { indexes } : { indexes, version }),
+    }),
+  // Where this person stopped in it (lib/resume.js). It leaves with the page.
+  playlistResume: (id, mark) =>
+    req("/playlist/" + id + "/resume", { method: "PUT", keepalive: true, body: body(mark) }),
+  // The stored order shuffled for good: { version, order, undo } back, `order[i]`
+  // the old place of the title now at `i`. With `undo`, the exact former order.
+  shufflePlaylist: (id, version, undo = null) =>
+    req("/playlist/" + id + "/shuffle", {
+      method: "POST",
+      body: body(undo == null ? { version } : { version, undo }),
     }),
   reorderPlaylist: (id, tracks, version = null) =>
     req("/playlist/" + id + "/order", {
@@ -1198,9 +1228,7 @@ export const api = {
   // What a cleanup would delete right now. Deletes nothing.
   cleanupPreview: () => req("/archive/cleanup/preview", SLOW_GET),
   runCleanup: () => req("/archive/cleanup", { method: "POST" }),
-  // Admin: bring the files already archived to the current format (job + poll).
-  archiveMigrate: (force = false) =>
-    req("/archive/migrate", { method: "POST", body: body({ force }) }),
+  // Admin: the files brought to the current format by the night (state only).
   archiveMigrateStatus: () => req("/archive/migrate"),
   // Admin: what the archive costs and what's left of the disk.
   storage: () => req("/storage", SLOW_GET),

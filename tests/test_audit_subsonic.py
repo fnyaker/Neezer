@@ -383,8 +383,10 @@ class StarredCostTestCase(_Library):
                 RatingTrack.create(user=self.bob, rated=track, rating=2)
         for endpoint in ("getStarred", "getStarred2"):
             statements, body = self._statements(endpoint)
-            # Measured for 40 tracks: 328 statements before, 211 after.
-            self.assertLess(statements, 6 * self.N, endpoint)
+            # Measured for 40 tracks: 328 statements at first, 211 with the
+            # stars and ratings read together, and a fixed count since the
+            # rest is too (tests/api/test_list_cost.py).
+            self.assertLessEqual(statements, 22, endpoint)
             xml = etree.fromstring(body)
             songs = xml[0].findall(f"{{{NS}}}song")
             self.assertEqual(len(songs), self.N)

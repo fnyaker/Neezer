@@ -17,6 +17,7 @@
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import Hold from "./Hold.svelte";
+  import { keyed } from "../lib/keyed.js";
 
   const PAGE = 30;
   let tracks = null;
@@ -92,7 +93,7 @@
     {#if artists.length}
     <p class="label-mono sub">Artistes</p>
     <ul class="list">
-      {#each artists.slice(0, shownArtists) as a (entityRef(a))}
+      {#each keyed(artists.slice(0, shownArtists), entityRef) as { item: a, rowKey } (rowKey)}
         <!-- svelte-ignore a11y-no-static-element-interactions a11y-no-noninteractive-element-interactions -->
         <li
           tabindex="-1"
@@ -117,7 +118,7 @@
     {#if tracks.length}
     <p class="label-mono sub">Titres</p>
     <ul class="list">
-      {#each tracks.slice(0, shown) as t (trackKey(t))}
+      {#each keyed(tracks.slice(0, shown), trackKey) as { item: t, rowKey } (rowKey)}
         <!-- svelte-ignore a11y-no-static-element-interactions a11y-no-noninteractive-element-interactions -->
         <li
           tabindex="-1"
@@ -125,7 +126,7 @@
           on:contextmenu={(e) => menu(e, trackMenu(t))}
           on:keydown={(e) => menuKey(e, (ev) => menu(ev, trackMenu(t)))}
         >
-          <span class="cov"><Cover src={t.album?.cover} alt={t.title} kind="album" /></span>
+          <span class="cov"><Cover src={t.album?.cover} alt={t.title} kind="track" /></span>
           <span class="txt">
             <span class="t">{t.title}</span>
             <span class="a muted">{artistLine(t)}</span>

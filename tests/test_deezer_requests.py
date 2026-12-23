@@ -89,8 +89,7 @@ class _WireCase(_AppCase):
     def drain(self):
         """Every request an action set off, background ones included."""
         for _ in range(3):
-            self.app.deezer_prefetch._queue.join()
-            self.app.deezer_prefetch._dl_queue.join()
+            self.assertTrue(self.app.deezer_prefetch.queue.wait(300))
             for t in threading.enumerate():
                 if t.name.startswith(WORKERS):
                     t.join(300)

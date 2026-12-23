@@ -29,7 +29,7 @@ import uniffi.nz_ffi.TrackRow
  *   keeps them with « Hors ligne · version mémorisée ».
  * - **The provider's remainder is asked after the page**, once, and only for a
  *   library album (`#load`): its refusal is the page's own sentence
- *   (« Deezer est injoignable : la suite de l'album n'est pas affichée. »), never
+ *   (« … est injoignable : la suite de l'album n'est pas affichée. »), never
  *   a failed album.
  * - **« Lire » plays the rows the page already has** — no request, exactly what
  *   `playQueue(data.tracks, 0, …)` does — and « Mélanger » is the same queue
@@ -53,11 +53,13 @@ class AlbumModel(
         /** The id the page was opened with (the key of its copy). */
         val id: String = "",
         val screen: ScreenState<AlbumView> = ScreenState.Loading,
-        /** What the provider has and the library does not (« Disponible sur Deezer »). */
+        /** What the provider has and the library does not (« Disponible sur … »). */
         val onDeezer: List<TrackRow> = emptyList(),
         val onDeezerBusy: Boolean = false,
         val onDeezerFetched: Boolean = false,
         val deezerDown: Boolean = false,
+        /** The source that has the rest (`Album.svelte#elsewhere`). */
+        val elsewhere: String = FIRST_SOURCE,
         /** The heart, flipped before its request. */
         val favorite: Boolean? = null,
     ) {
@@ -115,9 +117,10 @@ class AlbumModel(
 
     private fun loadOnDeezer(id: String) {
         if (_state.value.onDeezerFetched || deezerJob?.isActive == true) return
-        _state.update { it.copy(onDeezerBusy = true) }
         deezerJob = scope.launch {
             try {
+                val elsewhere = withContext(io) { service.mainSource() } ?: FIRST_SOURCE
+                _state.update { it.copy(onDeezerBusy = true, elsewhere = elsewhere) }
                 val rows = withContext(io) { service.albumOnDeezer(id) }
                 _state.update {
                     it.copy(onDeezer = rows, onDeezerBusy = false, onDeezerFetched = true)

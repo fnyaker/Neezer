@@ -31,11 +31,25 @@ on:
       # (mobile/tools/release-journey.sh → release-signin.sh): a change to it is
       # a change to the smoke.
       - tools/perf_api.py
+      - tools/ci_scope.py
+      - tests/test_client_names.py
+      # The server led by one other source (`nz-core/tests/real_one_source.rs`).
+      - tests/solo_server.py
       # The wire contracts (`nz-core/tests/wire_*.rs`): the requests the web
       # app sends, recorded by `webapp/test/wire/run.mjs`, which the native
       # core must send too, through the same request log.
       - tools/wirelog.py
       - webapp/test/wire/**
+      # What else the two suites read (tools/ci_scope.py sends each to its own):
+      # the server the core's tests start, and what the web app shares.
+      - neezer/**
+      - deezerpy/**
+      - webapp/src/app.css
+      - webapp/src/components/TranscriptPanel.svelte
+      - webapp/test/data/**
+      - android/app/src/main/res/font/**
+      - tests/assets/**
+      - tools/ci-retry.sh
       # What the `rust` job and the bench servers install.
       - .github/actions/**
       - .github/workflows/mobile.yaml
@@ -52,11 +66,25 @@ on:
       # (mobile/tools/release-journey.sh → release-signin.sh): a change to it is
       # a change to the smoke.
       - tools/perf_api.py
+      - tools/ci_scope.py
+      - tests/test_client_names.py
+      # The server led by one other source (`nz-core/tests/real_one_source.rs`).
+      - tests/solo_server.py
       # The wire contracts (`nz-core/tests/wire_*.rs`): the requests the web
       # app sends, recorded by `webapp/test/wire/run.mjs`, which the native
       # core must send too, through the same request log.
       - tools/wirelog.py
       - webapp/test/wire/**
+      # What else the two suites read (tools/ci_scope.py sends each to its own):
+      # the server the core's tests start, and what the web app shares.
+      - neezer/**
+      - deezerpy/**
+      - webapp/src/app.css
+      - webapp/src/components/TranscriptPanel.svelte
+      - webapp/test/data/**
+      - android/app/src/main/res/font/**
+      - tests/assets/**
+      - tools/ci-retry.sh
       # What the `rust` job and the bench servers install.
       - .github/actions/**
       - .github/workflows/mobile.yaml
@@ -84,6 +112,8 @@ concurrency:
 
 env:
   CARGO_BUILD_JOBS: "4"
+  # A registry that answers badly is asked again; a build never is.
+  CARGO_NET_RETRY: "10"
   ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
   NDK_VERSION: 30.0.16248370
   # WHICH ABIs a run builds, space-separated (allowed: arm64-v8a armeabi-v7a
@@ -100,13 +130,43 @@ env:
   # build").
   NZ_ABIS: ${{ github.event_name == 'pull_request' && 'x86_64' || 'arm64-v8a armeabi-v7a x86_64' }}
 
+# `bash` by its name adds `pipefail`: without it a step is green whatever the left
+# side of a `|` did (tests/test_workflows.py). A job's own `defaults` REPLACES this.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   # --- the Rust workspace on the host ---------------------------------------
   # Everything the app decides is proven HERE (docs/agents/mobile.md, "Tests and
   # emulation"): the core's logic, the FFI conversions, the lists, the error
   # sentences. The desktop workflow proves the shared crates.
+  # WHAT THIS CHANGE CAN BREAK (tools/ci_scope.py): on a pull request, the jobs
+  # and modules its files reach; on master, on a tag, at night and by hand,
+  # everything. A file the script does not know runs everything.
+  scope:
+    name: What this change can reach
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.scope.outputs.rust }}
+      app: ${{ steps.scope.outputs.app }}
+      device: ${{ steps.scope.outputs.device }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: python3 tools/ci_scope.py mobile
+      - name: No source named without a reason
+        run: python3 -m unittest tests.test_client_names
+
+  # No crate reads the Kotlin side: a change that stays in `mobile/android` skips it.
   rust:
     name: Rust (fmt, clippy, tests)
+    needs: scope
+    if: needs.scope.outputs.rust == 'true'
     runs-on: ubuntu-latest
     # A limit for a hang, not a budget: 17 min was the usual run, 25 killed a
     # healthy one on 2026-12-22 (ten minutes of it an apt mirror at 112 KB/s).
@@ -123,7 +183,7 @@ jobs:
 
       - name: Set up Rust
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          tools/ci-retry.sh rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 
       - name: Cache the cargo registry and binaries
@@ -188,6 +248,8 @@ jobs:
   # (a cache hit makes it ~1 min: no Rust input changed).
   native:
     name: Native library and bindings (cargo-ndk, UniFFI)
+    needs: scope
+    if: needs.scope.outputs.app != '"none"'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -197,8 +259,8 @@ jobs:
 
       - name: Set up Rust and the Android targets
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          tools/ci-retry.sh rustup toolchain install stable --profile minimal
+          tools/ci-retry.sh rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 
       # THE PRODUCTS OF THE RUST BUILD, CACHED BY THE HASH OF EVERY RUST INPUT.
       #
@@ -277,7 +339,7 @@ jobs:
       - name: Install cargo-ndk (only when the Rust build will run)
         if: steps.native.outputs.cache-hit != 'true'
         run: |
-          cargo ndk --version 2>/dev/null || cargo install cargo-ndk --locked --version 4.1.2
+          cargo ndk --version 2>/dev/null || tools/ci-retry.sh cargo install cargo-ndk --locked --version 4.1.2
           cargo ndk --version
 
       # The one documented native build: host debug library → UniFFI bindings →
@@ -390,7 +452,8 @@ jobs:
     # The name is kept for the checks that already know it; the JVM suite and
     # the lint now run in `jvm` and `lint`, at the same time as this job.
     name: APK (bindings, Gradle, lint, sizes)
-    needs: native
+    needs: [native, scope]
+    if: needs.scope.outputs.app == '"all"'
     runs-on: ubuntu-latest
     # Bounded in time: this job measured max 29.7 min and p90 24.9 min; the worst
     # run of the sample lasted 165 min overall (run 45253172024, two attempts).
@@ -594,7 +657,8 @@ jobs:
         run: |
           set -euo pipefail
           descriptor='Lorg/rustls/platformverifier/CertificateVerifier;'
-          if ! unzip -p "$APK" 'classes*.dex' | strings | grep -qF -- "$descriptor"; then
+          found="$(unzip -p "$APK" 'classes*.dex' | strings | { grep -F -m1 -- "$descriptor"; cat > /dev/null; })"
+          if [ -z "$found" ]; then
             echo "::error::$APK carries no $descriptor: the platform TLS verifier is not in the app"
             exit 1
           fi
@@ -737,6 +801,9 @@ jobs:
       - name: The JVM suite
         run: mobile/tools/ci-gradle.sh testDebugUnitTest -Proborazzi.test.verify=true -PskipRust --continue
 
+      - name: Every test class ran, none skipped itself
+        run: mobile/tools/skipped-tests.py test mobile/android
+
       # A golden that changed ON PURPOSE is re-recorded from the image the run
       # drew. A cloud container has no Android SDK and cannot download artifacts,
       # but it can read this log: each new image is printed in base64 (decode,
@@ -765,7 +832,8 @@ jobs:
 
   lint:
     name: Android lint
-    needs: native
+    needs: [native, scope]
+    if: needs.scope.outputs.app == '"all"'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -812,19 +880,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check for the harness
-        id: harness
-        run: |
-          if [ -f mobile/tools/ci-emulator.sh ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Emulator::skipped: no harness yet (MQ1 writes mobile/tools/ci-emulator.sh)"
-          fi
-
       # The documented recipe: /dev/kvm must be readable by the runner user.
       - name: Enable KVM
-        if: steps.harness.outputs.present == 'true'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -832,19 +889,16 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - uses: actions/setup-java@v4
-        if: steps.harness.outputs.present == 'true'
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Gradle
-        if: steps.harness.outputs.present == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.7"
 
       - uses: actions/download-artifact@v4
-        if: steps.harness.outputs.present == 'true'
         with:
           name: neezer-mobile-apk
           path: mobile/android/app/build/outputs/apk/release
@@ -855,7 +909,6 @@ jobs:
       # tests still build their own debug variants, they just stop rebuilding the
       # Rust tree that was already built (12 min 30 s of run 44368850444).
       - uses: actions/download-artifact@v4
-        if: steps.harness.outputs.present == 'true'
         with:
           name: neezer-mobile-native
           path: mobile/android/bridge
@@ -864,7 +917,6 @@ jobs:
       # library that needs a `.so` the APK does not carry makes the app die at
       # `System.loadLibrary`, and an artifact is a copy — prove the copy.
       - name: The handed-over native library is the one the tests will load
-        if: steps.harness.outputs.present == 'true'
         run: |
           set -euo pipefail
           # ABSOLUTE: `build-android.sh` `cd`s into `mobile/rust` before it reads
@@ -880,7 +932,6 @@ jobs:
           test "$(find mobile/android/bridge/build/generated/uniffi -name '*.kt' | wc -l)" -gt 0
 
       - name: Install the SDK, the image and the AVD
-        if: steps.harness.outputs.present == 'true'
         run: |
           set -euo pipefail
           mobile/tools/sdk-install.sh \
@@ -894,12 +945,10 @@ jobs:
       # APK in to `tools/perf_api.py --serve` and then walks its screens: the
       # real server, its own packages.
       - uses: actions/setup-python@v5
-        if: steps.harness.outputs.present == 'true'
         with:
           python-version: "3.12"
 
       - name: Install the bench server
-        if: steps.harness.outputs.present == 'true'
         run: pip install -e .
 
       # THE JUDGE'S EVIDENCE (lot T9). `NEEZER_EVIDENCE_DIR` makes the release
@@ -909,7 +958,6 @@ jobs:
       # EVEN WHEN THE JOURNEY FAILED (`if: always()`): the crash is the thing
       # worth judging, and an artifact that only exists on a green run hides it.
       - name: Smoke
-        if: steps.harness.outputs.present == 'true'
         env:
           NZ_EMU_PHASE: smoke
           ANDROID_HOME: /usr/local/lib/android/sdk
@@ -917,7 +965,7 @@ jobs:
         run: mobile/tools/ci-emulator.sh
 
       - name: Keep the journey's evidence
-        if: always() && steps.harness.outputs.present == 'true'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mobile-journey-evidence
@@ -937,35 +985,20 @@ jobs:
     name: Emulator instrumented tests (${{ matrix.shard.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs: native
+    needs: [native, scope]
+    if: needs.scope.outputs.device != '[]'
     strategy:
       fail-fast: false
       matrix:
-        shard:
-          - name: lan, app
-            only: ":feature:lan :app"
-            except: ""
-          - name: the other modules
-            only: ""
-            except: ":feature:lan :app"
+        # The modules the change reaches, cut in two by measured seconds.
+        shard: ${{ fromJSON(needs.scope.outputs.device) }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Check for the harness
-        id: harness
-        run: |
-          if [ -f mobile/tools/ci-emulator.sh ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Emulator::skipped: no harness yet (MQ1 writes mobile/tools/ci-emulator.sh)"
-          fi
-
       # The documented recipe: /dev/kvm must be readable by the runner user.
       - name: Enable KVM
-        if: steps.harness.outputs.present == 'true'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -973,19 +1006,16 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - uses: actions/setup-java@v4
-        if: steps.harness.outputs.present == 'true'
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Gradle
-        if: steps.harness.outputs.present == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.7"
 
       - uses: actions/download-artifact@v4
-        if: steps.harness.outputs.present == 'true'
         with:
           name: neezer-mobile-native
           path: mobile/android/bridge
@@ -994,7 +1024,6 @@ jobs:
       # library that needs a `.so` the APK does not carry makes the app die at
       # `System.loadLibrary`, and an artifact is a copy — prove the copy.
       - name: The handed-over native library is the one the tests will load
-        if: steps.harness.outputs.present == 'true'
         run: |
           set -euo pipefail
           # ABSOLUTE: `build-android.sh` `cd`s into `mobile/rust` before it reads
@@ -1010,7 +1039,6 @@ jobs:
           test "$(find mobile/android/bridge/build/generated/uniffi -name '*.kt' | wc -l)" -gt 0
 
       - name: Install the SDK, the image and the AVD
-        if: steps.harness.outputs.present == 'true'
         run: |
           set -euo pipefail
           mobile/tools/sdk-install.sh \
@@ -1024,12 +1052,10 @@ jobs:
       # APK in to `tools/perf_api.py --serve` and then walks its screens: the
       # real server, its own packages.
       - uses: actions/setup-python@v5
-        if: steps.harness.outputs.present == 'true'
         with:
           python-version: "3.12"
 
       - name: Install the bench server
-        if: steps.harness.outputs.present == 'true'
         run: pip install -e .
 
       # THE JUDGE'S EVIDENCE (lot T9). `NEEZER_EVIDENCE_DIR` makes the release
@@ -1039,11 +1065,9 @@ jobs:
       # EVEN WHEN THE JOURNEY FAILED (`if: always()`): the crash is the thing
       # worth judging, and an artifact that only exists on a green run hides it.
       - name: Instrumented tests
-        if: steps.harness.outputs.present == 'true'
         env:
           NZ_EMU_PHASE: instrumented
-          NZ_INSTRUMENTED_ONLY: ${{ matrix.shard.only }}
-          NZ_INSTRUMENTED_EXCEPT: ${{ matrix.shard.except }}
+          NZ_INSTRUMENTED_ONLY: ${{ matrix.shard.modules }}
           ANDROID_HOME: /usr/local/lib/android/sdk
           NEEZER_EVIDENCE_DIR: ${{ github.workspace }}/mobile/tools/judge/evidence
         run: mobile/tools/ci-emulator.sh
@@ -1052,7 +1076,7 @@ jobs:
       # which the Gradle log reduces to « FAILED ») and the guest's logcat
       # recorded during the suites.
       - name: Keep the suites' reports
-        if: failure() && steps.harness.outputs.present == 'true'
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: instrumented-reports-${{ strategy.job-index }}
@@ -1584,7 +1608,7 @@ jobs:
             names=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
             missing=""
             for name in $wanted; do
-              echo "$names" | grep -qx "$name" || missing="$missing $name"
+              grep -qx "$name" <<<"$names" || missing="$missing $name"
             done
             [ -z "$missing" ] && break
             sleep 5
@@ -1602,6 +1626,6 @@ jobs:
           done
           # The WebView app's asset is android.yaml's, not this job's: its
           # absence here proves nothing, but its presence under our names would.
-          if echo "$names" | grep -qx "neezer-native.apk" && echo "$names" | grep -qx "neezer.apk"; then
+          if grep -qx "neezer-native.apk" <<<"$names" && grep -qx "neezer.apk" <<<"$names"; then
             echo "   both apps' assets are on $TAG (neezer.apk is the WebView one)"
           fi

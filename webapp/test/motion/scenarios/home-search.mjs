@@ -10,7 +10,6 @@
 //   - the sections of the home enter when their answer arrives (I6) and nothing
 //     animates per card;
 //   - the hero's discovery panel enters (I10, "suggestion swap");
-//   - "Reprendre" replaces its idle block with the track block (M7);
 //   - the results area enters ONCE per visit and NOT again when a new term
 //     replaces the results behind the same area (I10 + M6 — the clause this
 //     lot exists for);
@@ -295,19 +294,18 @@ export const scenarios = [
       await page.locator(".hero .tune").first().click();
     },
     async settle(page) {
-      await page.waitForSelector(".hero-wrap .tune-panel", { timeout: 20000 });
+      await page.waitForSelector(".hero .steer .style-block .chip", { timeout: 20000 });
       const level = await motionLevel(page);
-      expectEntrance(level, await logged(page, /tune-panel/), "héros: panneau de découverte");
-      // Closed again: the panel goes at once (in: only, no outro holds it).
+      expectEntrance(level, await logged(page, /steer/), "héros: les réglages dans la carte");
+      // Closed again by the same button: the card shrinks around them.
       await page.locator(".hero .tune").first().click();
-      await page.waitForSelector(".hero-wrap .tune-panel", { state: "detached", timeout: 5000 });
+      await page.waitForSelector(".hero .steer", { state: "detached", timeout: 5000 });
       await finish(page);
     },
   },
   {
-    // The home opened with nothing to resume: a title started from it must not
-    // bring « Reprendre » in and narrow the hero under the finger; the next
-    // visit has the card.
+    // The player bar says what plays: starting a title from the home moves
+    // nothing in it, now or at the next visit (no « Reprendre » card).
     name: "accueil: lancer un titre ne déplace pas le hero",
     midway: true,
     async setup(page) {
@@ -315,7 +313,6 @@ export const scenarios = [
       await stubStream(page);
       await navTo(page, "/");
       await page.waitForSelector(".home .releases .rel", { timeout: 20000 });
-      assert.equal(await page.locator(".resume").count(), 0, "reprendre: no card with nothing to resume");
       heroWidth = await page.evaluate(() => document.querySelector(".hero").offsetWidth);
     },
     async act(page) {
@@ -323,12 +320,14 @@ export const scenarios = [
       await page.locator(".home .releases .rel").first().click();
     },
     async settle(page) {
+      const width = () => page.evaluate(() => document.querySelector(".hero").offsetWidth);
       await page.waitForSelector("footer.player .now .t", { timeout: 20000 });
       await page.evaluate(() => window.__motion.frames(3));
-      assert.equal(await page.evaluate(() => document.querySelector(".hero").offsetWidth), heroWidth, "the hero keeps its width");
+      assert.equal(await width(), heroWidth, "the hero keeps its width");
       await navTo(page, "/search");
       await navTo(page, "/");
-      await page.waitForSelector(".resume .body", { timeout: 20000 });
+      await page.waitForSelector(".hero", { timeout: 20000 });
+      assert.equal(await width(), heroWidth, "and at the next visit");
       // The next scenarios must find a quiet player: pause it through the bar's
       // own control (a playing glyph has no triangle).
       await page.evaluate(() => {

@@ -129,6 +129,7 @@ object NzBridge {
         // Every heart's one truth: the core's starred set, and its announces.
         NzLikes.install()
         NzHearts.install(built.screens())
+        NzResumed.install(built.screens())
         NetworkWatcher.start(app, built)
 
         // The cover loader: Rust's files in, the platform decoder out.

@@ -45,7 +45,7 @@ import fr.neezer.mobile.designsystem.Sillon
  *
  * `components/RemoteButton.svelte`, ported: a glyph, and — while somebody drives
  * this player — the count, on the accent. Its label is the one a screen reader
- * reads: « Contrôle à distance », or « Contrôle à distance — 1 appareil
+ * reads: « Appareils », or « Appareils — 1 appareil
  * connecté » (the SPA's own wording).
  *
  * The sheet opens as a `Dialog`, not as an in-layout pane: the button lives in the
@@ -62,6 +62,8 @@ fun RemoteButton(
     modifier: Modifier = Modifier,
     size: Dp = 18.dp,
     model: RemoteModel? = null,
+    /** Control was taken: the full-screen player gives way to the other one's. */
+    onDriving: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -72,12 +74,15 @@ fun RemoteButton(
     }
     LaunchedEffect(owned) { if (model == null) owned.attachStatus() }
     var open by remember { mutableStateOf(false) }
+    var listing by remember { mutableStateOf(false) }
+    val devices = remember(scope) { DevicesModel(NzRemoteService, scope) }
+    DisposableEffect(devices) { onDispose { devices.close() } }
     val state by owned.state.collectAsState()
     val live = state.status?.controllers?.size ?: 0
     val label = if (live > 0) {
-        "Contrôle à distance — $live ${if (live > 1) "appareils connectés" else "appareil connecté"}"
+        "Appareils — $live ${if (live > 1) "appareils connectés" else "appareil connecté"}"
     } else {
-        "Contrôle à distance"
+        "Appareils"
     }
     val colors = Sillon.colors
 
@@ -89,8 +94,8 @@ fun RemoteButton(
                 RoundedCornerShape(NzRadius.pill),
             )
             .clickable(role = Role.Button) {
-                open = true
-                owned.open()
+                devices.open()
+                listing = true
             }
             .padding(4.dp)
             .semantics { contentDescription = label },
@@ -111,6 +116,29 @@ fun RemoteButton(
             )
         }
     }
+
+    val closeList = {
+        listing = false
+        devices.close()
+    }
+    DevicesSheet(
+        visible = listing,
+        model = devices,
+        driving = state.status?.driving,
+        hasQueue = remember(listing) { fr.neezer.mobile.bridge.NzBridge.core?.player()?.snapshot()?.current != null },
+        onDismiss = closeList,
+        onDriving = {
+            closeList()
+            onDriving()
+        },
+        onLend = {
+            closeList()
+            open = true
+            owned.open()
+        },
+        onShare = { text -> context.shareText(text) },
+        onCopy = { text -> context.copyText(text) },
+    )
 
     if (open) {
         Dialog(

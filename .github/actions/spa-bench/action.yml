@@ -25,7 +25,7 @@ runs:
     - name: Install
       shell: bash
       working-directory: webapp
-      run: npm ci --no-audit --no-fund
+      run: ../tools/ci-retry.sh npm ci --no-audit --no-fund
 
     # test/harness.mjs runs `tools/perf_api.py` itself, with the repo's own
     # python3: what that script imports is the server's runtime.
@@ -48,8 +48,8 @@ runs:
     - name: Install Playwright
       shell: bash
       run: |
-        npm install --global playwright
-        npx playwright install --with-deps chromium
+        tools/ci-retry.sh npm install --global playwright
+        tools/ci-retry.sh npx playwright install --with-deps chromium
 
     # The benches TRANSCODE (Opus, seeks) and write their own audio: without
     # ffmpeg the wire run stopped at `spawnSync ffmpeg ENOENT` (run 50833831573).

@@ -82,13 +82,6 @@ class TouchTargetTest {
     }
 
     @Test
-    fun aFaderTakesAThumb() {
-        rule.setContent { NzTheme { NzFader(value = 0.5f, onValueChange = {}, label = "Grave") } }
-        rule.onNodeWithContentDescription("Grave").assertHeightIsAtLeast(target)
-        rule.onNodeWithContentDescription("Grave").assertWidthIsAtLeast(target)
-    }
-
-    @Test
     fun aSliderTakesAThumb() {
         rule.setContent { NzTheme { NzSlider(value = 0.5f, onValueChange = {}, label = "Préchargement") } }
         rule.onNodeWithContentDescription("Préchargement").assertHeightIsAtLeast(target)

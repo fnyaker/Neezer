@@ -260,6 +260,30 @@ class DecideTestCase(_Material):
         staging = os.path.join(self.archive, self.automatch.STAGING_DIR)
         self.assertEqual(os.listdir(staging), [])
 
+    def test_the_other_sources_are_heard_in_turn_once_deezer_has_nothing(self):
+        from neezer.providers.fake import FakeProvider
+
+        def source(sid, files):
+            def fetch(ref, offer, dest):
+                src.calls["fetch"] += 1
+                shutil.copyfile(files[ref], dest)
+
+            catalog = {ref: {"title": "Song", "artists": [{"name": "The Band"}], "duration": 62} for ref in files}
+            src = FakeProvider(id=sid, catalog=catalog)
+            src.fetch = fetch
+            return src
+
+        first = source("first", {"x": self.files["other"]})
+        second = source("second", {"y": self.files["master"]})
+        third = source("third", {"z": self.files["master"]})
+        dz = _FakeDeezer(self.archive, self.previews, self.streams, [])
+        v = self.automatch.decide(dz, self.track, self.archive, others=[first, second, third])
+        self.assertEqual((v.status, v.best.source, v.best.id), ("match", "second", "y"), v.tried)
+        self.assertEqual([s.calls["fetch"] for s in (first, second, third)], [1, 1, 0])
+        self.assertTrue(os.path.isfile(v.best.path), "kept for the archive")
+        self.assertEqual(os.listdir(os.path.join(self.archive, self.automatch.STAGING_DIR)),
+                         [os.path.basename(v.best.path)])
+
     def test_without_a_preview_nothing_is_heard(self):
         dz = _FakeDeezer(self.archive, self.previews, self.streams, [self._hit("501")],
                          dead_preview=False)

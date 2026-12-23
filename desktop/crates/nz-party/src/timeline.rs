@@ -114,20 +114,7 @@ pub(crate) fn track_id(state: &PartyState) -> Option<&str> {
 /// The normalisation gain of one track, exactly as the host's graph computes it
 /// (`engine.js#normGain`): Deezer's loudness, the SPA's transform, the level's
 /// offset, clamped. `1.0` when the host is not normalising.
-pub fn norm_gain(gain: Option<f64>, level: &str) -> f32 {
-    let level = level.trim();
-    let offset = match level {
-        "low" => 2.0,
-        "medium" => 5.0,
-        "high" => 8.0,
-        _ => return 1.0,
-    };
-    let Some(gain) = gain else {
-        return 1.0;
-    };
-    if !gain.is_finite() {
-        return 1.0;
-    }
-    let db = (-(gain + 18.4) + offset).clamp(-24.0, 12.0);
+pub fn norm_gain(gain: Option<f64>, level: nz_audio::Normalization) -> f32 {
+    let db = nz_audio::gain_db(gain.map(|gain| gain as f32), level);
     10f64.powf(db / 20.0) as f32
 }

@@ -6,8 +6,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,7 +38,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -58,15 +55,15 @@ import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSegmented
-import fr.neezer.mobile.designsystem.NzSlider
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzSwitch
+import fr.neezer.mobile.designsystem.NzValueSlider
 import fr.neezer.mobile.designsystem.QualityBadge
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.itemKey
 import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDangerInk
-import fr.neezer.mobile.designsystem.nzSliderStop
 import fr.neezer.mobile.designsystem.NzPrimeWindow
 import fr.neezer.mobile.designsystem.rememberListWindow
 import uniffi.nz_ffi.DownloadEntry
@@ -457,7 +454,15 @@ private fun PlayCacheCard(model: DownloadsModel, state: DownloadsModel.State) {
                 )
             }
             if (prefetch) {
-                AheadSlider(ahead = ahead, onCommit = { model.setPrefetch(true, it) })
+                // Written once, when the hand is done: a drag across the rail used
+                // to be up to ten writes of `cache.prefetchCount`.
+                NzValueSlider(
+                    title = AHEAD_LABEL,
+                    values = List(DownloadsModel.PREFETCH_MAX) { it + 1.0 },
+                    value = ahead.toDouble(),
+                    onPick = { model.setPrefetch(true, it.toInt()) },
+                    text = { "${it.toInt()}" },
+                )
             }
             Box(
                 Modifier
@@ -482,21 +487,13 @@ private fun PlayCacheCard(model: DownloadsModel, state: DownloadsModel.State) {
                     color = colors.dim,
                 )
             }
-            // `.limits` wraps (`flex-wrap`): a scrolled row cut « 4 Go » at the
-            // card's edge at 360 dp (seen on the capture).
-            @OptIn(ExperimentalLayoutApi::class)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-            ) {
-                DownloadsModel.CACHE_CAPS.forEach { (bytes, label) ->
-                    ChoiceChip(
-                        label = label,
-                        selected = cap == bytes,
-                        onClick = { model.setPlayCacheCap(bytes) },
-                    )
-                }
-            }
+            NzValueSlider(
+                title = "Limite du cache",
+                values = DownloadsModel.CACHE_CAPS.map { it.toDouble() },
+                value = cap.toDouble(),
+                onPick = { model.setPlayCacheCap(it.toLong()) },
+                text = { DownloadsModel.bytesLabel(it.toLong()) },
+            )
         }
     }
 }
@@ -521,59 +518,7 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-/**
- * « Titres préchargés d'avance », 1…[DownloadsModel.PREFETCH_MAX], as ONE
- * horizontal slider with its count on the right (reported 2026-12-17: ten
- * numbered buttons, two rows on a phone, read as a keypad for a setting that is
- * a quantity). The count follows the finger locally while it moves; the setting
- * is written ONCE, when the gesture ends and only if it changed — a drag across
- * the rail used to be up to ten writes of `cache.prefetchCount`.
- */
-@Composable
-private fun AheadSlider(ahead: Int, onCommit: (Int) -> Unit) {
-    val colors = Sillon.colors
-    var dragging by remember { mutableStateOf<Int?>(null) }
-    val shown = dragging ?: ahead
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                AHEAD_LABEL,
-                style = Sillon.type.label,
-                color = colors.dim,
-                modifier = Modifier.weight(1f),
-            )
-            // Tabular figures: the count does not wobble as it follows the finger.
-            Text(
-                "$shown",
-                style = Sillon.type.title.copy(fontFeatureSettings = "tnum"),
-                color = colors.ac,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
-        }
-        NzSlider(
-            value = AheadScale.fraction(shown),
-            onValueChange = { fraction -> dragging = AheadScale.count(fraction) },
-            label = AHEAD_LABEL,
-            positions = DownloadsModel.PREFETCH_MAX,
-            onValueChangeFinished = {
-                val picked = dragging
-                dragging = null
-                if (picked != null && picked != ahead) onCommit(picked)
-            },
-            stateText = "$shown",
-        )
-    }
-}
-
 internal const val AHEAD_LABEL = "Titres préchargés d'avance"
-
-/** The prefetch count on [NzSlider]'s 0…1 rail: ten stops, 1 at the left, 10 at the right. */
-internal object AheadScale {
-    fun fraction(count: Int): Float =
-        (count.coerceIn(1, DownloadsModel.PREFETCH_MAX) - 1).toFloat() / (DownloadsModel.PREFETCH_MAX - 1)
-
-    fun count(fraction: Float): Int = 1 + nzSliderStop(fraction, DownloadsModel.PREFETCH_MAX)
-}
 
 /** The row that opens the per-title list, with what is in it (the SPA's `subnav`). */
 @Composable
@@ -731,7 +676,7 @@ private fun DownloadsList(model: DownloadsModel, state: DownloadsModel.State, ha
         // The title's identity, never the index: a « Retirer » then closes its row
         // and the rows below MOVE up (`animateItem`), instead of every row under it
         // being redrawn with its neighbour's title.
-        items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
+        items(window.len, key = { index -> window.itemKey(index) }) { index ->
             val row = window.rowAt(index)
             if (row == null) {
                 SkeletonRow()

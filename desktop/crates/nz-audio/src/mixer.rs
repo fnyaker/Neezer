@@ -9,13 +9,13 @@
 //! On top of it, D6's sound, in the page's order (`dsp.rs`):
 //!
 //! ```text
-//!   current → gain/fade ─┐
-//!   fading  → gain/fade ─┼ · transport → volume → EQ → bass comp → mute → tap → pan → LIMITER
-//!   party ───────────────┘                      (the master chain, on the sum)
+//!   current → level·fade ─┐
+//!   fading  → level·fade ─┼ · transport → EQ → bass comp → mute → tap → pan → LIMITER
+//!   party   → volume ─────┘             (the master chain, on the sum)
 //! ```
 //!
-//! **The limiter is LAST** (the owner's order, 2026-12-13, `dsp.rs`): the
-//! normalisation (per voice) and the volume come first, the tone after them,
+//! **The limiter is LAST** (the owner's order, 2026-12-13, `dsp.rs`): the level
+//! (normalisation × « Gain » × volume, one factor per voice) comes first, the tone after it,
 //! and nothing that can raise the level runs after the limiter any more — the
 //! balance used to (a hard pan sums `L + R` on one side, +6 dB past it).
 //!
@@ -30,11 +30,10 @@
 //! fade: the voices keep running until it reaches 0, and only then does the
 //! mixer stop pulling them ([`Transport`]).
 //!
-//! **The volume is a gain BEFORE the equalizer** (the owner's rule, and the
-//! web's real graph: `element.volume` feeds `srcA`, upstream of `eq[0..9]`): a
+//! **The volume is a gain BEFORE the equalizer** (the owner's rule), and part of
+//! the ONE factor each voice is multiplied by (`Playing::level`), as in the page: a
 //! person who lifts the EQ and lowers the volume takes the signal out of the
-//! limiter instead of hearing it squashed at every level, and the saturation
-//! warning's « Réduire le volume » lowers the reduction it measured. It glides
+//! limiter instead of hearing it squashed at every level. It glides
 //! over [`VOLUME_RAMP_S`] (no zipper noise while a slider is dragged). The
 //! limiter is the last thing that shapes the sound. **Mute** is a hard gate
 //! after the tone and before the tap and the limiter: exact zeros once its
@@ -62,7 +61,7 @@
 //! drains at the top of every buffer.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use nscore::dsp::Chain;
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -342,11 +341,16 @@ pub struct MixerShared {
     /// ended. Written by the callback at an install, a gapless switch or the
     /// start of a fade, so the engine can name the track that is actually heard.
     current_generation: AtomicU64,
-    /// The equalizer card's meter (MB12): the last buffer's pre-limiter peak and
-    /// limiter reduction, f64 bits. Written by the callback only while the card
-    /// asked for it (`set_meter`), read by the engine from any thread.
-    meter_peak: AtomicU64,
-    meter_reduction: AtomicU64,
+    /// The equalizer card's meter (MB12): the highest pre-limiter peak and
+    /// limiter reduction SINCE THE LAST READING, so a reader slower than the
+    /// buffers misses no peak. Written by the callback only while the card asked
+    /// for it (`set_meter`): the peak as linear f32 bits (they order like the
+    /// numbers for positives), the reduction as f32 dB bits.
+    meter_peak: AtomicU32,
+    meter_reduction: AtomicU32,
+    meter_buffers: AtomicU32,
+    /// The last reading, kept for a reader faster than the buffers.
+    meter_last: AtomicU64,
 }
 
 impl MixerShared {
@@ -364,8 +368,10 @@ impl MixerShared {
             paused: AtomicBool::new(true),
             pause_now: AtomicBool::new(false),
             current_generation: AtomicU64::new(0),
-            meter_peak: AtomicU64::new(f64::to_bits(nscore::dsp::METER_FLOOR_DB)),
-            meter_reduction: AtomicU64::new(0.0f64.to_bits()),
+            meter_peak: AtomicU32::new(0),
+            meter_reduction: AtomicU32::new(0),
+            meter_buffers: AtomicU32::new(0),
+            meter_last: AtomicU64::new(0),
         }
     }
 
@@ -441,18 +447,39 @@ impl MixerShared {
     }
 
     /// Publish one buffer's meter reading (MB12). Called by the callback, only
-    /// while the equalizer card asked for it: two stores, no arithmetic.
-    pub(crate) fn note_meter(&self, peak_db: f64, reduction_db: f64) {
-        self.meter_peak.store(peak_db.to_bits(), Ordering::Relaxed);
+    /// while the equalizer card asked for it.
+    pub(crate) fn note_meter(&self, peak: f32, reduction_db: f32) {
+        self.meter_peak
+            .fetch_max(peak.max(0.0).to_bits(), Ordering::Relaxed);
         self.meter_reduction
-            .store(reduction_db.to_bits(), Ordering::Relaxed);
+            .fetch_max(reduction_db.max(0.0).to_bits(), Ordering::Relaxed);
+        self.meter_buffers.fetch_add(1, Ordering::Release);
     }
 
-    /// The latest reading, as [`nscore::dsp::ChainMeter`].
+    /// The card left, or came: nothing measured yet.
+    pub(crate) fn clear_meter(&self) {
+        self.meter_buffers.store(0, Ordering::Release);
+        self.meter_peak.store(0, Ordering::Relaxed);
+        self.meter_reduction.store(0, Ordering::Relaxed);
+        self.meter_last.store(0, Ordering::Relaxed);
+    }
+
+    /// The highest peak and reduction since the last call, or the last reading
+    /// again when no buffer was rendered in between. One reader.
     pub fn meter(&self) -> nscore::dsp::ChainMeter {
+        let bits = if self.meter_buffers.swap(0, Ordering::Acquire) > 0 {
+            let peak = self.meter_peak.swap(0, Ordering::Relaxed);
+            let reduction = self.meter_reduction.swap(0, Ordering::Relaxed);
+            let bits = u64::from(peak) << 32 | u64::from(reduction);
+            self.meter_last.store(bits, Ordering::Relaxed);
+            bits
+        } else {
+            self.meter_last.load(Ordering::Relaxed)
+        };
+        let peak = f64::from(f32::from_bits((bits >> 32) as u32));
         nscore::dsp::ChainMeter {
-            peak_db: f64::from_bits(self.meter_peak.load(Ordering::Relaxed)),
-            reduction_db: f64::from_bits(self.meter_reduction.load(Ordering::Relaxed)),
+            peak_db: (20.0 * peak.log10()).max(nscore::dsp::METER_FLOOR_DB),
+            reduction_db: f64::from(f32::from_bits(bits as u32)),
         }
     }
 }
@@ -508,8 +535,8 @@ struct Playing {
     /// point a crossfade has to fit in front of.
     fade_end_s: Option<f64>,
     loudness: Option<f32>,
-    /// The dB last written to `fx`, `None` before the first time.
-    applied_db: Option<f64>,
+    /// The level last written to `fx`, `None` before the first time.
+    applied: Option<f64>,
 }
 
 /// How far before its known end a drained voice must stop to count as CUT. The
@@ -530,7 +557,7 @@ impl Playing {
             trim_end_s: voice.end_s(),
             fade_end_s: voice.end_s().or(voice.duration_s()),
             loudness: voice.loudness(),
-            applied_db: None,
+            applied: None,
             fx: Chain::new(sample_rate.max(1) as f32, 2),
             voice,
         }
@@ -551,20 +578,22 @@ impl Playing {
             .map(|end| (end - self.position_s(sample_rate)).max(0.0))
     }
 
-    /// The normalisation gain. The level can change mid-track (Réglages →
-    /// Lecture): it is then ramped over 10 ms, never stepped.
-    fn sync_gain(&mut self, level: Normalization) {
-        let db = dsp::gain_db(self.loudness, level);
-        let ramp = match self.applied_db {
-            Some(previous) if (previous - db).abs() < 1e-9 => return,
-            Some(_) => 10.0,
+    /// Everything this voice is multiplied by, as ONE factor: the normalisation,
+    /// the « Gain » bar (or the automatic one, for this title's loudness) and the
+    /// person's volume. A change is ramped, never stepped; `snap` lands on it.
+    fn sync_level(&mut self, settings: &Settings, level: Normalization, volume: f32, snap: bool) {
+        let db = dsp::gain_db(self.loudness, level) + settings.preamp_db(self.loudness);
+        let gain = 10f64.powf(db / 20.0) * f64::from(volume);
+        let ramp = match self.applied {
+            Some(previous) if previous == gain => return,
+            Some(_) if !snap => VOLUME_RAMP_S * 1_000.0,
             // The first gain lands before the first audible sample, with no
             // ramp (`playback.md`: the first track is normalised like the next
             // one).
-            None => 0.0,
+            _ => 0.0,
         };
-        self.fx.set_gain_db(db, ramp);
-        self.applied_db = Some(db);
+        self.fx.set_gain(gain, ramp);
+        self.applied = Some(gain);
     }
 }
 
@@ -577,7 +606,7 @@ pub(crate) struct Mixer {
     tap: Tap,
     master: Master,
     pan: Pan,
-    /// The person's volume, before the EQ.
+    /// The person's volume on the party's sound (a voice has it in its level).
     volume: GainRamp,
     /// The hard mute, after the tone and before the tap and the limiter.
     mute: GainRamp,
@@ -616,6 +645,8 @@ pub(crate) struct Mixer {
     /// reading is published. Off (`Meter(false)`, the default) the chain does
     /// the arithmetic it did before MB12.
     meter_on: bool,
+    /// Frames left to render once a soft pause has reached silence.
+    tail: usize,
 }
 
 impl Mixer {
@@ -674,6 +705,7 @@ impl Mixer {
                 party: PartyVoice::new(party_rx, Arc::clone(&party_gain), party_own),
                 stream_s: 0.0,
                 meter_on: false,
+                tail: 0,
             },
             cmd_tx,
             party_tx,
@@ -744,6 +776,9 @@ impl Mixer {
     fn apply(&mut self, cmd: MixerCmd) {
         match cmd {
             MixerCmd::InstallCurrent(Some(voice)) => {
+                if self.transport.silent() && self.tail == 0 {
+                    self.master.forget();
+                }
                 self.install_current(voice);
             }
             MixerCmd::InstallCurrent(None) => {
@@ -773,7 +808,7 @@ impl Mixer {
                 }
             }
             MixerCmd::SetCurrentLoudness(loudness) => {
-                // Only the field moves: the next buffer's `sync_gain` derives
+                // Only the field moves: the next buffer's `sync_level` derives
                 // the gain from it and ramps over 10 ms, exactly like a level
                 // change (a step here would be a click).
                 if let Some(current) = self.current.as_mut() {
@@ -783,6 +818,7 @@ impl Mixer {
             MixerCmd::Meter(on) => {
                 self.meter_on = on;
                 self.master.set_meter(on);
+                self.shared.clear_meter();
             }
             MixerCmd::TapAttach(slot) => {
                 self.tap.attach(slot);
@@ -809,7 +845,12 @@ impl Mixer {
             old.voice.stop();
         }
         let mut playing = Playing::new(voice, self.sample_rate);
-        playing.sync_gain(self.settings.normalization());
+        playing.sync_level(
+            &self.settings,
+            self.settings.normalization(),
+            self.shared.volume(),
+            true,
+        );
         let skip_in = self.skip_in_ms.take();
         if let Some(ms) = skip_in
             && cutting
@@ -902,7 +943,12 @@ impl Mixer {
         self.skip_in_ms = None;
         current.fx.fade_to(0.0, ms);
         let mut incoming = Playing::new(next, self.sample_rate);
-        incoming.sync_gain(spec.normalization);
+        incoming.sync_level(
+            &self.settings,
+            spec.normalization,
+            self.shared.volume(),
+            true,
+        );
         // From silence, then up the other half of the quarter circle: the two
         // ramps have the same length, so the pair holds the power constant.
         incoming.fx.fade_to(0.0, 0.0);
@@ -935,7 +981,12 @@ impl Mixer {
             return false;
         };
         let mut incoming = Playing::new(next, self.sample_rate);
-        incoming.sync_gain(self.settings.normalization());
+        incoming.sync_level(
+            &self.settings,
+            self.settings.normalization(),
+            self.shared.volume(),
+            true,
+        );
         self.skip_in_ms = None;
         // The web player's skip cut: a short ramp out of the old track and into
         // the new one, long enough to kill the click and short enough to hear
@@ -1107,7 +1158,9 @@ impl Mixer {
 
         // The party first: it is addressed in stream positions, and it is what a
         // guest hears whether or not the local player is paused.
-        self.party.drain(started_at);
+        let held = self.master.latency_frames();
+        self.shared.clock.set_chain_frames(held as u64);
+        self.party.drain(started_at, held as f64 * step);
         self.party.retire(started_at);
         let party_audible = self
             .party
@@ -1117,14 +1170,25 @@ impl Mixer {
         // songs at once is not a feature.
         let taken = self.party.taken_over();
         self.aim_gains();
+        if party_audible {
+            self.volume.apply(out, frames);
+        } else {
+            self.volume.snap();
+        }
         let paused = self.shared.paused();
         self.aim_transport(paused, &spec, party_audible);
         if (paused && self.transport.silent()) || taken {
             if !party_audible {
                 // Nothing audible: a level set now is the one the next sound
                 // starts at, with no fade from the old one.
-                self.volume.snap();
                 self.mute.snap();
+                self.sync_levels(&spec, true);
+                if self.tail > 0 {
+                    // The end of a soft pause's ramp, still held by the two
+                    // look-aheads: cut there, it would click.
+                    self.tail = self.tail.saturating_sub(frames);
+                    self.finish(out, frames);
+                }
                 return;
             }
             self.finish(out, frames);
@@ -1140,6 +1204,11 @@ impl Mixer {
         // The pause/play ramp, on the voices' sum (the same factor on every
         // voice: a per-voice transition gain, upstream of the shared chain).
         self.transport.apply(out, frames);
+        self.tail = if self.transport.silent() {
+            (self.sample_rate as f32 * 2.0 * crate::dynamics::LOOKAHEAD_S) as usize
+        } else {
+            0
+        };
 
         self.finish(out, frames);
 
@@ -1183,28 +1252,40 @@ impl Mixer {
 
     /// The volume and the mute the app last wrote, as the ramps' targets.
     fn aim_gains(&mut self) {
-        self.volume.aim(self.shared.volume());
+        // The party's titles carry their normalisation already; their loudness is
+        // not known here.
+        let preamp = 10f64.powf(self.settings.preamp_db(None) / 20.0) as f32;
+        self.volume.aim(self.shared.volume() * preamp);
         self.mute.aim(if self.shared.muted() { 0.0 } else { 1.0 });
     }
 
-    /// The order after the mix (module doc, the owner's rule): the volume, the
+    fn sync_levels(&mut self, spec: &Snapshot, snap: bool) {
+        let volume = self.shared.volume();
+        for playing in self
+            .current
+            .iter_mut()
+            .chain(self.outgoing.slots.iter_mut().flatten())
+        {
+            playing.sync_level(&self.settings, spec.normalization, volume, snap);
+        }
+    }
+
+    /// The order after the mix (module doc, the owner's rule): the
     /// tone on the SUM (EQ, bass lift, its compressor), the mute, the analysis
     /// tap (the original stereo image), the ears (mono/balance), and the safety
     /// limiter LAST.
     fn finish(&mut self, out: &mut [f32], frames: usize) {
         let buf = &mut out[..frames * 2];
-        self.volume.apply(buf, frames);
         self.master.tone(buf, frames);
         self.mute.apply(buf, frames);
         self.tap.push(buf);
         self.pan.process(buf, frames);
         self.master.limit(buf, frames);
         if self.meter_on {
-            // One buffer's reading, measured at the limiter itself
-            // (`saturation.js`: the peak that reaches it, the reduction it
-            // applied), for the equalizer card that asked for it.
-            let meter = self.master.meter();
-            self.shared.note_meter(meter.peak_db, meter.reduction_db);
+            // One buffer's reading, measured at the limiter itself: the peak
+            // that reaches it, the reduction it applied.
+            let (peak, reduction) = self.master.meter();
+            self.shared.note_meter(peak, reduction);
         }
     }
 
@@ -1235,12 +1316,7 @@ impl Mixer {
         if self.current.is_none() && self.outgoing.is_none() {
             return end - start;
         }
-        if let Some(current) = self.current.as_mut() {
-            current.sync_gain(spec.normalization);
-        }
-        for outgoing in self.outgoing.slots.iter_mut().flatten() {
-            outgoing.sync_gain(spec.normalization);
-        }
+        self.sync_levels(spec, false);
 
         // 2. How far may this span go? The trim end of the current voice bounds
         // it; so do the buffer and the fade scratch (defensive: a callback that
@@ -2008,20 +2084,17 @@ mod tests {
             loudness: Some(0.0),
             ..VoiceMeta::default()
         });
-        a.push(&[0.5, 0.5]);
+        feed(&mut a, 960);
         cmds.push(MixerCmd::InstallCurrent(Some(consumer))).unwrap();
-        let mut out = vec![0.0f32; 2];
+        // Past the limiter's 6 ms of look-ahead.
+        let mut out = vec![0.0f32; 960 * 2];
         mixer.render(&mut out);
-        // The normalisation puts the safety limiter in the path (the web's
-        // `effectsOn`), whose static make-up (+0.285 dB, Web Audio's
-        // `DynamicsCompressorNode`) rides on every level under its threshold.
-        let makeup = nscore::dsp::Compressor::limiter(48_000.0).gain(0.1);
         let expected =
-            (0.5 * 10f64.powf(dsp::gain_db(Some(0.0), Normalization::High) / 20.0) * makeup) as f32;
+            (0.5 * 10f64.powf(dsp::gain_db(Some(0.0), Normalization::High) / 20.0)) as f32;
+        let heard = *out.last().unwrap();
         assert!(
-            (out[0] - expected).abs() < 1e-5,
-            "expected {expected}, got {}",
-            out[0]
+            (heard - expected).abs() < 1e-5,
+            "expected {expected}, got {heard}"
         );
     }
 
@@ -2063,19 +2136,16 @@ mod tests {
         // server answered for the row already playing.
         settings.set_normalization(Normalization::High);
         cmds.push(MixerCmd::SetCurrentLoudness(Some(0.0))).unwrap();
-        // The ramp is 10 ms: collect it, then measure the steady level.
-        let mut ramp = vec![0.0f32; 480 * 2 * 2];
+        // The ramp is 20 ms, and the limiter's look-ahead slides in under it:
+        // collect both, then measure the steady level.
+        let mut ramp = vec![0.0f32; 4_800 * 2];
         feed(&mut a, 4_800);
         mixer.render(&mut ramp);
         let mut out = vec![0.0f32; 2];
         feed(&mut a, 480);
         mixer.render(&mut out);
-        // The normalisation puts the safety limiter in the path (the web's
-        // `effectsOn`), whose static make-up (+0.285 dB, Web Audio's
-        // `DynamicsCompressorNode`) rides on every level under its threshold.
-        let makeup = nscore::dsp::Compressor::limiter(48_000.0).gain(0.1);
         let expected =
-            (0.5 * 10f64.powf(dsp::gain_db(Some(0.0), Normalization::High) / 20.0) * makeup) as f32;
+            (0.5 * 10f64.powf(dsp::gain_db(Some(0.0), Normalization::High) / 20.0)) as f32;
         println!(
             "normalisation learned late: off {:.4}, high {:.4} (expected {expected:.4})",
             flat[0], out[0]
@@ -2261,7 +2331,12 @@ mod tests {
         let mut out = vec![0.0f32; 480 * 2];
         let mut level =
             |shared: &Arc<MixerShared>, mixer: &mut Mixer, a: &mut crate::voice::VoiceProducer| {
-                for _ in 0..30 {
+                for buffer in 0..60 {
+                    if buffer == 30 {
+                        // A reading holds the highest since the one before: the
+                        // glide of the change is not the level under test.
+                        shared.meter();
+                    }
                     tone(a, 480);
                     mixer.render(&mut out);
                 }
@@ -2331,6 +2406,66 @@ mod tests {
         assert!((heard.last().unwrap() - 0.4).abs() < 1e-6);
     }
 
+    /// The « Gain » bar is one more term of the voice's ONE factor, beside the
+    /// normalisation and the volume: before the tone, ramped, and 0 dB is the
+    /// file's own samples. The automatic one leaves the limiter nothing to do.
+    #[test]
+    fn the_gain_bar_is_part_of_the_voices_one_level() {
+        let settings = Settings::new();
+        let (shared, mut mixer, mut cmds, mut a) = playing_mixer(1.0, Arc::clone(&settings));
+        let mut out = vec![0.0f32; 480 * 2];
+        let mut last = |mixer: &mut Mixer, a: &mut crate::voice::VoiceProducer| {
+            let mut heard = Vec::new();
+            for _ in 0..8 {
+                feed(a, 480);
+                mixer.render(&mut out);
+                heard.extend_from_slice(&out);
+            }
+            (*heard.last().unwrap(), largest_step(&heard))
+        };
+        assert_eq!(
+            last(&mut mixer, &mut a).0,
+            0.5,
+            "nothing set: the sample itself"
+        );
+        settings.set_preamp(-6.0, false);
+        shared.set_volume(0.5);
+        let (level, step) = last(&mut mixer, &mut a);
+        let want = 0.5 * 0.5 * 10f32.powf(-0.3);
+        assert!((level - want).abs() < 1e-6, "{level} for {want}");
+        assert!(step < 0.5 / 400.0, "a glide: {step}");
+
+        // +6 dB on ten bands: the limiter works, then the automatic gain.
+        shared.set_volume(1.0);
+        settings.set_preamp(0.0, false);
+        for band in 0..10 {
+            settings.set_eq(band, 6.0);
+        }
+        cmds.push(MixerCmd::Meter(true)).unwrap();
+        let mut phase = 0.0f64;
+        let mut read = |mixer: &mut Mixer, a: &mut crate::voice::VoiceProducer| {
+            for buffer in 0..60 {
+                if buffer == 30 {
+                    shared.meter();
+                }
+                for _ in 0..480 {
+                    let s = (0.99 * (phase * std::f64::consts::TAU).sin()) as f32;
+                    phase = (phase + 1_000.0 / 48_000.0).fract();
+                    a.push(&[s, s]);
+                }
+                mixer.render(&mut out);
+            }
+            shared.meter()
+        };
+        let hot = read(&mut mixer, &mut a);
+        settings.set_preamp(0.0, true);
+        let calm = read(&mut mixer, &mut a);
+        println!("ten bands at +6 dB: {hot:?}, then with the automatic gain {calm:?}");
+        assert!(hot.reduction_db > 3.0, "{hot:?}");
+        // The forecast is a title's, not a pure tone's: what is left is a tenth.
+        assert!(calm.reduction_db < 0.2, "{calm:?}");
+    }
+
     /// Mute is still a hard mute: exact zeros once its short anti-click ramp
     /// is over, whatever the chain does, and the stored volume untouched.
     #[test]
@@ -2352,8 +2487,11 @@ mod tests {
             "the first muted sample jumped from {before} to {}",
             out[0]
         );
-        feed(&mut a, 480);
-        mixer.render(&mut out);
+        // The limiter's look-ahead holds 6 ms of the ramp's end.
+        for _ in 0..2 {
+            feed(&mut a, 480);
+            mixer.render(&mut out);
+        }
         assert!(out.iter().all(|s| *s == 0.0), "muted is exact silence");
         assert_eq!(shared.volume(), 1.0);
     }
@@ -2455,6 +2593,9 @@ mod tests {
         }
     }
 
+    /// The limiter's 6 ms at 48 kHz.
+    const LOOKAHEAD: usize = 288;
+
     fn worst_step(trace: &[f32]) -> (f32, usize) {
         trace
             .windows(2)
@@ -2537,7 +2678,8 @@ mod tests {
             30,
             &mut trace,
         );
-        let (worst, at) = worst_step(&trace);
+        // Past the look-ahead's silence, before the very first sample.
+        let (worst, at) = worst_step(&trace[LOOKAHEAD..]);
         println!(
             "MEASURE transition envelope over {} samples: worst step {worst:.6} at sample {at}",
             trace.len()
@@ -2552,9 +2694,8 @@ mod tests {
         let current = mixer.current.as_ref().expect("E plays");
         assert_eq!(current.fx.fade(), 1.0);
         assert_eq!(mixer.transport.gain(), 1.0);
-        let makeup = nscore::dsp::Compressor::limiter(48_000.0).gain(0.1) as f32;
         let last = *trace.last().unwrap();
-        assert!((last - 0.3 * makeup).abs() < 1e-5, "steady level {last}");
+        assert!((last - 0.3).abs() < 1e-5, "steady level {last}");
     }
 
     /// **« Adoucir » softens a pause and a play** (the owner, 2026-12-13): the
@@ -2624,7 +2765,7 @@ mod tests {
             (11_000..=13_000).contains(&down),
             "a reversal must start from where the gain is: {down} frames"
         );
-        let (worst, at) = worst_step(&trace);
+        let (worst, at) = worst_step(&trace[LOOKAHEAD..]);
         println!("MEASURE soft pause/play envelope: worst step {worst:.6} at sample {at}");
         assert!(
             worst < 0.001,
@@ -2661,9 +2802,9 @@ mod tests {
     /// (the W3C stereo-panner law): 0.9 + 0.9 = 1.8, +5.1 dBFS. With the
     /// balance after the limiter it reached the converter as is.
     ///
-    /// Old code: steady left peak **1.800**. New: **1.0075** (the limiter's
-    /// 20:1 curve and its make-up), and the meter reads the +5.11 dBFS that
-    /// reached it and 5.04 dB of reduction.
+    /// Old code: steady left peak **1.800**. New: **1.030** (+0.26 dBFS, the
+    /// limiter's 20:1 curve), and the meter reads the +5.11 dBFS that reached it
+    /// and 4.85 dB of reduction.
     #[test]
     fn the_limiter_comes_after_the_balance() {
         let settings = Settings::new();
@@ -2676,14 +2817,13 @@ mod tests {
         render_trace(&mut mixer, &mut [(&mut a, 0.9)], 30, &mut trace);
         let tail = &trace[trace.len() - 4_800..];
         let peak = tail.iter().fold(0.0f32, |max, s| max.max(s.abs()));
-        let meter = mixer.master.meter();
+        let meter = mixer.shared.meter();
         println!(
             "MEASURE hard left balance on 0.9/0.9: output peak {peak:.3}, pre-limiter {:.2} dBFS, reduction {:.2} dB",
             meter.peak_db, meter.reduction_db
         );
-        // 20:1 above −0.5 dBFS plus Web Audio's +0.285 dB make-up: +5.1 dBFS
-        // in leaves at +0.06 dBFS (1.0075), the web limiter's own curve.
-        assert!(peak <= 1.02, "the balance went past the limiter: {peak}");
+        // 20:1 above 0 dBFS: +5.1 dBFS in leaves at +0.26 dBFS.
+        assert!(peak <= 1.035, "the balance went past the limiter: {peak}");
         assert!(
             meter.peak_db > 4.5,
             "the meter must read the pan's +5.1 dBFS"

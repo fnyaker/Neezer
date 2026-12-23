@@ -1,7 +1,7 @@
 // The equalizer card's rules without a browser (src/lib/eqpresets.js): the
 // built-in curves, "which preset am I on", what "Mettre à jour" may write,
-// creation/deletion against the real `fxPresets` store, the meter's risk
-// vocabulary, and the one subscription's lifetime.
+// creation/deletion against the real `fxPresets` store, and the one
+// subscription's lifetime.
 //
 // Run with `npm test` (node --test). The meter ENGINE is toyed with in
 // test/audio.test.mjs; what is pinned here is the UI side: the things that were
@@ -14,13 +14,9 @@ import { get } from "svelte/store";
 import {
   BUILTIN_PRESETS,
   EQ_BAND_COUNT,
-  RISK_TONES,
   activePresetId,
   bandsEqual,
   createMeterSession,
-  createRiskHold,
-  dbToGain,
-  eqRisk,
   fmtDb,
   isBuiltinPreset,
   isUserPreset,
@@ -28,15 +24,16 @@ import {
   presetMatches,
   presetNeedsUpdate,
   presetUpdatable,
-  riskTone,
   updatedPreset,
-  volumeCutDb,
 } from "../src/lib/eqpresets.js";
 import {
   bassBoost,
   deleteFxPreset,
   eqBands,
   eqEnabled,
+  applyFxPreset,
+  fxGain,
+  fxGainAuto,
   fxPresets,
   normalization,
   saveFxPreset,
@@ -216,92 +213,52 @@ test("re-saving a name replaces its row, keeping the row's own id", () =>
     assert.equal(found.id, rows[0].id, "the card selects what storage holds, not the returned id");
   }));
 
-test("risk is three tones, and an unknown reading is not a warning", () => {
-  assert.deepEqual(RISK_TONES, ["ok", "warn", "clip"]);
-  assert.equal(riskTone("ok"), "ok");
-  assert.equal(riskTone("warn"), "warn");
-  assert.equal(riskTone("clip"), "clip");
-  assert.equal(riskTone(undefined), "ok");
-  assert.equal(riskTone("boom"), "ok");
-  assert.equal(isBuiltinPreset({ id: "flat" }), true);
-  assert.equal(isUserPreset({ id: "flat" }), false);
+test("a preset carries the « Gain » bar; one saved before it is the same sound at 0 dB", () =>
+  withStores(() => {
+    eqBands.set(CURVE.slice());
+    eqEnabled.set(true);
+    fxGain.set(-3.5);
+    saveFxPreset("Casque");
+    const saved = get(fxPresets).at(-1);
+    assert.equal(saved.gain, -3.5);
+    assert.equal(saved.gainAuto, false);
+    fxGain.set(2);
+    applyFxPreset(saved);
+    assert.equal(get(fxGain), -3.5);
+    const { gain, gainAuto, ...old } = saved;
+    fxGainAuto.set(true);
+    applyFxPreset(old);
+    assert.equal(get(fxGain), 0, "it was shaped at 0 dB");
+    assert.equal(get(fxGainAuto), true, "and knows nothing of the automatic gain");
+    fxGainAuto.set(false);
+    applyFxPreset({ ...saved, gain: "x" });
+    assert.equal(get(fxGain), 0);
+    applyFxPreset({ ...saved, gain: 400 });
+    assert.equal(get(fxGain), 20, "clamped");
+    fxGain.set(0);
+  }));
+
+test("the gain counts in « modifié » and in what « Mettre à jour » writes", () => {
+  const p = { id: "p1", name: "A", eq: true, bands: CURVE.slice(), bass: 0.4, norm: "off" };
+  assert.equal(presetMatches(p, chainOf()), true, "an old preset at 0 dB");
+  assert.equal(presetNeedsUpdate(p, chainOf()), false);
+  assert.equal(presetMatches(p, chainOf({ gain: -2 })), false);
+  assert.equal(presetNeedsUpdate(p, chainOf({ gain: -2 })), true);
+  const next = updatedPreset(p, chainOf({ gain: -2 }));
+  assert.equal(next.gain, -2);
+  assert.equal(presetNeedsUpdate(next, chainOf({ gain: -2 })), false);
+  // While the automatic gain holds it, the bar's own value is not the sound.
+  const auto = { ...p, gain: 1, gainAuto: true };
+  assert.equal(presetMatches(auto, chainOf({ gain: 6, gainAuto: true })), true);
+  assert.equal(presetMatches(auto, chainOf({ gain: 1 })), false);
 });
 
-test("a bypassed, flat or cut-only equalizer never warns, whatever the master", () => {
-  assert.equal(eqRisk("clip", false, CURVE), "ok", "equalizer off");
-  assert.equal(eqRisk("warn", true, ZERO), "ok", "flat curve");
-  assert.equal(eqRisk("clip", true, [-6, -4, 0, 0, 0, 0, 0, 0, -2, -3]), "ok", "cuts only");
-  assert.equal(eqRisk("warn", true, [0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), "warn");
-  assert.equal(eqRisk("clip", true, CURVE), "clip");
-});
-
-test("a warning stays until the next setting, and keeps the highest value it saw", () => {
-  const hold = createRiskHold();
-  assert.equal(hold.current, null);
-  assert.equal(hold.fold("ok", 0), null);
-  assert.deepEqual(hold.fold("warn", 0.8), { tone: "warn", reduction: 0.8, fromChange: false });
-  assert.deepEqual(
-    hold.fold("ok", 0),
-    { tone: "warn", reduction: 0.8, fromChange: false },
-    "a peak that fell does not take it away"
-  );
-  assert.deepEqual(hold.fold("warn", 2.1), { tone: "warn", reduction: 2.1, fromChange: false });
-  assert.deepEqual(
-    hold.fold("warn", 1.2),
-    { tone: "warn", reduction: 2.1, fromChange: false },
-    "the highest value holds"
-  );
-  assert.deepEqual(hold.fold("clip", 4.2), { tone: "clip", reduction: 4.2, fromChange: false });
-  assert.equal(hold.fold("warn", 1).tone, "clip", "a clip does not step back down");
-  hold.reset();
-  assert.equal(hold.current, null);
-  assert.deepEqual(
-    hold.fold("warn", 1.1),
-    { tone: "warn", reduction: 1.1, fromChange: false },
-    "a new episode starts from its own values"
-  );
-});
-
-test("the warning measures what the setting adds, not what the master already does", () => {
-  const hold = createRiskHold();
-  hold.begin({ reduction: 6.4, peak: 7.3 }, 1000, "band:1");
-  assert.deepEqual(hold.net(6.4, 7.3), { reduction: 0, peak: 0, fromChange: true });
-  assert.equal(hold.net(7.3, 8.2).reduction.toFixed(1), "0.9");
-  assert.equal(hold.fold("ok", 0.9, true), null, "under 2 dB the setting is not blamed");
-  hold.begin({ reduction: 7.2, peak: 8.2 }, 2000, "band:1");
-  assert.equal(hold.net(13.2, 14.2).reduction.toFixed(1), "6.0");
-  const shown = hold.fold("clip", 6.0, true);
-  assert.deepEqual(shown, { tone: "clip", reduction: 6, fromChange: true });
-  assert.deepEqual(hold.fold("clip", 4.0, true), shown, "the highest value holds");
-
-  const drag = createRiskHold();
-  drag.begin({ reduction: 6.4, peak: 7.3 }, 0, "band:1");
-  drag.begin({ reduction: 7.3, peak: 8.2 }, 200, "band:1");
-  assert.equal(drag.baseline.reduction, 6.4, "the gesture keeps its reference");
-  drag.begin({ reduction: 7.3, peak: 8.2 }, 1200, "band:1");
-  assert.equal(drag.baseline.reduction, 7.3, "a new gesture measures from where the chain is now");
-  drag.begin({ reduction: 8.2, peak: 9.1 }, 1500, "bass");
-  assert.equal(drag.baseline.reduction, 8.2, "another control is its own episode");
-  drag.begin(null, 1600, "preset");
-  assert.equal(drag.baseline, null, "no reading yet: the raw value is the only one");
-  assert.deepEqual(drag.net(7.2, 8.2), { reduction: 7.2, peak: 8.2, fromChange: false });
-  const noPeak = createRiskHold();
-  noPeak.begin({ reduction: 5 }, 0, "band:1");
-  assert.deepEqual(noPeak.net(5, -6), { reduction: 0, peak: 0, fromChange: true });
-});
-
-test("the warning's numbers read in French, and the cut is a half-decibel step", () => {
+test("the readout's numbers read in French", () => {
   assert.equal(fmtDb(2.44), "2,4 dB");
   assert.equal(fmtDb(-3.5), "\u22123,5 dB");
   assert.equal(fmtDb(-0.04), "0,0 dB", "no -0.0 on a silent meter");
   assert.equal(fmtDb(2.44, { plus: true }), "+2,4 dB");
   assert.equal(fmtDb(3, { unit: false }), "3,0");
-  assert.equal(volumeCutDb(2.24), 2);
-  assert.equal(volumeCutDb(2.26), 2.5);
-  assert.equal(volumeCutDb(0), 0.5, "the button always does something");
-  assert.equal(volumeCutDb(-4), 0.5);
-  assert.ok(Math.abs(dbToGain(6) - 0.501187) < 1e-6, "-6 dB halves the level");
-  assert.equal(dbToGain(0), 1);
 });
 
 test("the meter's subscription starts once, stops on demand, and comes back", () => {
@@ -327,7 +284,7 @@ test("the meter's subscription starts once, stops on demand, and comes back", ()
   assert.equal(session.running, true);
 
   assert.equal(session.stop(), true);
-  assert.equal(unsubscribed, 1, "leaving the card stops the 25 Hz tap");
+  assert.equal(unsubscribed, 1, "leaving the card stops the tap");
   assert.equal(session.running, false);
   assert.equal(session.stop(), false, "stopping twice never unsubscribes twice");
   assert.equal(unsubscribed, 1);

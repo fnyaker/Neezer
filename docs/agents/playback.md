@@ -143,25 +143,60 @@ and a longer head arrives *later* — the playing element keeps the link until i
 (33.3 s here), so the extra seconds delay the moment a tap could use it.
 
 **THE ORDER OF THE CHAIN** (`lib/audio/graph.js`, the person's rule of 2026-12-13, the same contract as
-the native engine): `source → normalization (per source) → transition fade (per source) → Σ → the
-person's volume → 10 EQ bands → bass shelf → its compressor → LIMITER → output → [mono/balance →
-limiter] → look-ahead (a delay) → destination`. Level first, tone after it, the limiter last:
-- **Normalization and volume before anything non-linear.** Both are scalar gains, so between
-  themselves their order changes nothing; the bass compressor's threshold is absolute and must see the
-  level the person chose. The volume is a shared GainNode (`volumeNode`, τ 10 ms so a slider drag
-  never steps), and a routed element plays at `volume = 1`: the element's own volume is applied before
-  the source node by Chromium, but the spec does not say so and iOS ignores it outright
-  ([Apple, *iOS-specific considerations*](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/Using_HTML5_Audio_Video/Device-SpecificConsiderations/Device-SpecificConsiderations.html)).
-  An element nothing routes (the pure path, the direct path, the app's player) keeps carrying the level
-  on its own volume as before; anything that starts an element calls `syncElementVolume(el)` instead of
-  copying another element's volume (a routed one's is 1, not the level). The share sheet's preview
-  joins after `volumeNode`: it mirrors the level on its own element.
-- **The limiter is the last node that can change a level.** Only `output` (unity), the look-ahead
-  delay and the analysis taps follow it. The balance stage can RAISE a sample (the W3C stereo law
-  folds the far channel into the near one: R + L·sin, +6 dB at a hard pan), so its wet path ends on
-  its own limiter (`panLimiter`, the main one's settings), in the path only while the stage is (6 ms
-  of DynamicsCompressor look-ahead in Chromium, there only). The analysers still read `output`:
-  limited, original stereo.
+the native engine): `source → LEVEL (normalization × « Gain » × volume, one gain per source) → transition
+fade (per source) → Σ → [10 EQ bands + bass shelf → its compressor] → output → [mono/balance] →
+[LIMITER] → look-ahead (a delay) → destination`. Brackets: in the path only while it can do something.
+- **One factor, applied once.** Normalization, the « Gain » bar (or the automatic gain) and the volume are
+  scalars: `levelFor()` multiplies them in the linear domain and one GainNode per source carries the
+  product (`mixer.rs#Playing::sync_level` on the phone). It ramps in LINEAR gain: a linear ramp's error is
+  a triangle whose slope is bounded by the step, a dB ramp's steepest point is at the loud end, where it is
+  heard. τ 10 ms when the volume moved (a slider drag never steps, the ear hears the finger), 50 ms
+  otherwise, 20 ms linear on the phone. Honest saving: a multiplication is nearly free; what costs is a
+  filter or a compressor that does nothing, and those leave the path (next point).
+- **A stage that cannot act is not in the path** (`lib/audio/stretch.js`, `tone.rs`). A band at 0 dB, the
+  shelf and compressor at bass 0, the limiter while nothing raises the level (no boost, no positive
+  gain, no bass, no balance): absent. A stage enters behind a closed gate for 20 ms (its filters settle,
+  the look-ahead fills), then crosses in 40 ms with complementary linear gains; it leaves the same way, 1 s after
+  the last band came to 0 so a drag across 0 dB rebuilds nothing. With everything at 0 the samples that
+  come out are the ones that went in (`audiochain.test.mjs`, `nz-audio/tests/vectors.rs`).
+  Measured, old chain against new (web: Chromium's offline render of 120 s, median of five, in units of a bare
+  source → destination; phone: release build, the callback's own CPU clock, two runs on a loaded machine):
+
+  | settings | web, old → new | phone, old → new | sound, old against new (web) |
+  |---|---|---|---|
+  | nothing | 18.9 → 1.5 | 14-19 → 13-17 ns/frame, bit-identical | −90 dB |
+  | normalisation + volume | 16.2 → 1.9 | 60-62 → 18-28 | −90 dB |
+  | 3 bands up | 18.7 → 7.3 | 59-62 → 27-29 | −83 dB |
+  | ten bands, bass, everything | 21.0 → 19.7 | 151-193 → 98-104 | −78 dB |
+
+  The saving is the ten filters and two compressors that did nothing. With everything on there is almost nothing left
+  to save on the web. On the phone the old chain also played 0.28 dB louder: its idle limiter's make-up.
+- **The bass lift is one more filter of the same cascade**, not a second equalizer. It cannot be folded
+  INTO a band: a peaking band is a second-order section centred on its frequency, the lift a shelf that
+  is flat under 60 Hz; the product of the two is of order four and no single section equals it. What is
+  merged is the pass over the samples.
+- **An element nothing routes** (the pure path, the direct path, the app's old player) carries the volume on
+  its own `volume`; a routed one plays at 1 (Chromium applies the element's volume before the source node,
+  the spec does not say so and iOS ignores it outright:
+  [Apple, *iOS-specific considerations*](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/Using_HTML5_Audio_Video/Device-SpecificConsiderations/Device-SpecificConsiderations.html)).
+  Anything that starts an element calls `syncElementVolume(el)` instead of copying another element's volume.
+- **The limiter is the last stage that can change a level**, after the balance, which can RAISE a sample (the
+  W3C stereo law folds the far channel into the near one: +6 dB at a hard pan). One limiter: the balance used
+  to need its own. The meter's tap is what enters it.
+- **The limiter is the identity up to full scale** (`loudness.js#LIMITER`: threshold 0 dB, knee 0, 20:1,
+  2 ms / 60 ms; the same table in `nz-audio/src/dynamics.rs`). It stood at −0.5 dB. A finished master
+  touches 0 dBFS, so with NO effect that changes a level (an animation open is enough to wire the graph)
+  it cut every peak by up to 0.5 dB, and `DynamicsCompressorNode`'s automatic make-up,
+  `(1/curve(1))^0.6`, raised everything else by 0.285 dB. Measured in Chromium on a −8 LUFS master with no
+  gain: residual against the input **−40.2 dB** (worst block −33.2) at −0.5 dB, **−152 dB** (float
+  rounding) at 0 dB. What passes full scale now is what WE raised, or a lossy decode's overshoot (below).
+  +3 dB of drive leaves at +0.99 dBFS for +0.90 before: the device clips that remainder, 26 dB under the
+  sound against 22 dB for no limiter at all.
+- **A decoded Opus/MP3 passes full scale on its own.** Float decodes of masters peaking at 0 dBFS: −5.6 LUFS
+  +2.1…+3.5 dB, −8 LUFS +1.8…+2.7, −12.3 +1.0…+1.6, −17 none. The platforms know it: Spotify asks for −1 dBTP
+  (−2 for loud masters) and caps a positive gain 1 dB under full scale outside « Fort », where a limiter works
+  (−1 dB, 5 ms / 100 ms); of 60 000 tracks measured by Archimago (2025), 44 % pass +0.1 dBTP, worst +5.9.
+  So the limiter moving a little on a loud title with the graph wired is the truth, not over-sensitivity.
 - Sources for the order: foobar2000's guidance to put the limiter at the END of the DSP chain because
   earlier DSPs can push peaks over 0 dBFS ([hydrogenaudio](https://hydrogenaudio.org/index.php/topic,77154.0.html),
   [ReplayGain applied before DSPs](https://hydrogenaudio.org/index.php/topic,113491.0.html)); Media3's
@@ -170,6 +205,20 @@ limiter] → look-ahead (a delay) → destination`. Level first, tone after it, 
 `test/audiochain.test.mjs` walks the built graph (a spec-faithful stand-in, `test/fakeaudio.mjs`) from
 the source to the destination and pins this list node by node, with the balance on too (red on master:
 the volume was no node and the balance's wet path ended on the panner).
+
+**The same sound on the web and on the phone.** The engine used to have its own compressor (another knee, a
+one-pole detector, no look-ahead). `nz-audio/src/dynamics.rs` is now the algorithm all three browser engines
+carry (`dynamics_compressor.cc`: exponential knee, adaptive release every 32 frames, sine warp, 6 ms of
+look-ahead, make-up), and `tone.rs` the same biquads. `webapp/test/vectors/sound.json` holds the parameter
+table and Chromium's own output for a fixed input, written by `test/soundvectors/run.mjs`:
+`nz-audio/tests/vectors.rs` must match it under −50 dB, and `test/norm.test.mjs` reads the same table, so one
+side changed alone fails.
+
+**The normalisation has FIVE notches and a switch** (−16 / −14.5 / −13 / −11.5 / −10 LUFS). The two in-betweens
+are stored and sent as their LOWER neighbour plus a step (`fx.normalize` + `fx.normalizeStep`, the party's
+`norm` + `normStep`, a preset's `norm` + `normStep`): a client that does not know them plays the neighbour,
+1.5 dB away, never « off » (`loudness.js#splitNorm`, `Normalization::split`). A step counts only beside its own
+neighbour, so a level written by an older client wins over a stale step.
 
 **THE TRANSITION GAIN NEVER JUMPS** (`graph.js#fadeElement`, `#setFade`, `#valueAt`,
 `Player.svelte#retireElement`, `#cancelCrossfade`). The person's rule, 2026-12-13: with the crossfade on,
@@ -441,16 +490,15 @@ that cannot seek) the next track's load does it, since its new source goes onto 
 anyway. A failed mid-song hand-over is not retried on the same track (each try is a stream request).
 
 **Mono and left/right balance are for the EARS, never for the analysers** (`lib/audio/pan.js`,
-`graph.js`). The processed chain is `… → limiter → output → [GainNode(channelCount 1, explicit) →
-StereoPannerNode → limiter] → look-ahead → destination` (the stage's own limiter: see *The order of
-the chain* below); the stage is inserted only while `audio.mono` is on or
+`graph.js`). The processed chain is `… → output → [GainNode(channelCount 1, explicit) →
+StereoPannerNode] → limiter, when it can act → look-ahead → destination` (*The order of the chain*); the stage is inserted only while `audio.mono` is on or
 `audio.balance` ≠ 0, and the default graph connects `output` STRAIGHT to the look-ahead (0 extra
 nodes, 0 added latency). `output → analysisBus → analyserLo/Hi / scope / rhythm` is wired BEFORE the
 stage, so the rhythm analyser, the stereo scope and the visualizer keep the ORIGINAL stereo signal —
 a mono fold would erase the two channels the scope exists to draw. Mono is the W3C speaker down-mix
 `0.5·(L+R)`; balance is the W3C stereo-panner law (for a mono source, the equal-power
-`cos/sin((b+1)·π/4)`, centre 1/√2 per side, −3.01 dB, deliberately not made up: the stage is after
-the limiter, and a √2 make-up could clip a hard pan). A live change ramps `pan` (τ 12 ms) and
+`cos/sin((b+1)·π/4)`, centre 1/√2 per side, −3.01 dB, deliberately not made up: a √2
+make-up would lift a hard pan into the limiter). A live change ramps `pan` (τ 12 ms) and
 enters/leaves the stage through a ~48 ms dry/wet fade whose complementary gains sum to 1; the mono
 channel-count change happens while the wet path is silent, so nothing clicks and a throttled timer
 never leaves silence. The settings are `audio.mono` / `audio.balance` in localStorage (pan.js, not
@@ -477,70 +525,65 @@ detector on healthy and broken readings, and the volume envelopes; `test/output/
 whole thing in Chromium.
 
 **The equalizer's meter lives only while its card does** (`lib/audio/saturation.js`,
-`components/AudioEffects.svelte`, `lib/eqpresets.js`). The engine's tap is refcounted and free when nobody
-listens, but the card must also stop paying when it is not on screen: the subscription starts when the card
-intersects (`rootMargin: 160px`) in a visible page and stops when it scrolls away, when the tab is hidden,
-and on unmount. The bars are painted from the snapshot by direct CSS custom-property writes, not Svelte
-state (ten updates per tick would run the component's update pass 250 times a second for ten 6 px lines),
-at 13 Hz with a 90 ms CSS glide while the RISK and the warning still see every 25 Hz reading. Measured in
-headless Chromium at 390x844 with a real multitone through the chain: a write per reading cost 124 ms of
-main thread per second (321 style recalcs in 5 s); half the rate costs 45 ms/s, of which the engine's own
-tap is 32 (offscreen, no subscription: 20 ms/s). Layouts stayed at ~7/s in both, so the bars add paint and
-style, not layout. The number readout is written straight to its spans at 4 Hz with fixed-width slots for
-the same reason. The risk colours are semantic, theme-scoped marks — lemon on Encre, ink on Papier, `--tx`
-on Pochette, amber `#f5b041`/`#8a5200`, red `#ff6b6b`/`#b3261e` — measured against the card at 14.4/5.0/5.2:1
-minimum (encre/papier/pochette), far above the 3:1 a graphical object needs.
-**The warning is about the SETTING, not the recording.** A bypassed, flat or cut-only curve adds no energy,
-so it never warns however loud the master or hard the limiter works (`eqRisk`); only a band above 0 dB can
-make the equalizer the cause. The bars are less trigger-happy than the first version: warn at +2 dBFS
-pre-limiter or 2 dB of limiter reduction, clip at +6/+6 (a finished master at 0 dBFS with 0.38 dB of
-reduction is normal). Once warned, the banner is an EPISODE (`createRiskHold`): it stays until the person
-changes the setting (band, preset, EQ switch, bass, normalization, volume) while its reduction keeps the
-highest value seen, so a peak that falls back 40 ms later no longer makes it flash and vanish.
-`test/eq/run.mjs` drives it on screen with a +16 dB curve over a full-scale 1 kHz square: it warns, is still
-there one second into the silence with the same 19.8 dB, and « Plat » clears it; the same master with a flat
-curve and normalization high never warns, and switching the equalizer off hides it at once.
+`components/AudioEffects.svelte`). The tap is refcounted and free when nobody listens; the subscription
+starts when the card intersects (`rootMargin: 160px`) in a visible page and stops when it scrolls away, when
+the tab is hidden, and on unmount. **It moves at the display's rate, whatever it is**: one reading per
+`requestAnimationFrame` (web) or `withInfiniteAnimationFrameMillis` (native), no timer, no 60 assumed. The
+movement is written in dB per SECOND (`createBallistics`, `FxGauge.kt`, the same numbers): attack at once,
+fall 40 dB/s, a mark held 1 s on the highest value then falling 20 dB in 1.7 s (IEC 60268-18), so 60, 90 and
+144 Hz draw the same curve (test). Bars and marks are CSS custom properties written only when they moved by
+0.2 % of the scale, never Svelte state; the figures change at 4 Hz.
+**The lamp is lit by the limiter's own gain** (`DynamicsCompressorNode.reduction`, ≥ 0.1 dB), held 250 ms,
+up in 90 ms, down in 320 (the motion tokens), no glow in eco. It used to be computed as peak before − peak after over one window while the
+node delays the sound by 6 ms: a transient inside the first window and not yet in the second read as a
+reduction nothing had done. Its state is its accessible name, no live region.
+Presets: built-ins are code and refuse « Mettre à jour »; a user preset carries the ten bands, the bass lift,
+the « Gain » bar and « Gain automatique » (`eqpresets.js`, `presets.rs`); one saved before the gain is 0 dB and
+leaves the automatic switch where it is.
 
-**The banner's number is a measurement with a baseline, never an estimate.** The raw limiter reduction
-includes the master's own level and the normalization: measured on a 60 Hz sine at −0.1 dBFS with
-normalization high and a quiet master's ReplayGain, the pre-limiter peak sits at +7.3 dBFS and the limiter
-already pulls 6.4 dB with a FLAT curve; raising the 62 Hz band by +1 dB takes it to 7.2 dB
-(`test/eq/run.mjs` case 4). Blaming the band for that 7.2 is the "9 dB for +1 dB" report, so each episode
-takes the reduction measured just before the change as its baseline and shows the max of the reduction
-ABOVE it: 0.9 dB for that +1 dB (below the 2 dB bar, so no banner at all), and 6.0 dB for a +9 dB band whose
-raw reduction is 13.2 dB — the button then offers `volumeCutDb(6.0)` = 6.0 dB, not the old peak-derived
-margin (`recommendedMargin`, which answered 8.5 dB on this bench and 9 dB on the reported hotter master for
-the +1 dB case, is gone and the engine no longer publishes it). A slider drag keeps the baseline of the
-gesture's first step (900 ms window), because a reading taken mid-drag already carries the earlier steps;
-with no reading yet, the raw reduction is the only honest value. The readout keeps showing the RAW reduction
-("Limiteur 7,2 dB"): it is the meter, the banner is the attribution. `test/eqpresets.test.mjs` pins the
-baseline, the gesture window and the monotonic max.
+**LA PRÉVISION DE SATURATION** (`lib/audio/forecast.js` = `nz-audio/src/forecast.rs`, held to the same numbers
+by `webapp/test/vectors/forecast.json`). Whether the limiter will work is COMPUTED from the settings: no title is
+played through the chain, nothing is fitted on songs. In ten lines:
+1. `u(f) = |H(f)|`, the product of every filter in the path (bands and shelf): the combined curve, two
+   neighbours at +6 dB are one bump of +8, not +12.
+2. `S(f)`, the share of the energy at `f`: the published average spectrum of recorded music (Pestana et al., AES 135,
+   2013), so +6 dB at 62 Hz costs what the lows hold and +6 dB at 16 kHz next to nothing.
+3. The energy's lift is `ΔE = 10·log ∫S·u²`; the peak can never rise by more than `G∞ = 20·log max u`.
+4. The peak is between the two. Split the curve at a height `t`: what is under `t` is at most the title's own
+   waveform `t` times as high (its peak: `t`), what is over it comes back as a band-limited noise of energy
+   `∫S·(u−t)₊²`.
+5. The highest peak of such a noise over its r.m.s., on a four-minute title, is Rice's: `κ = 10·log(2·ln(2·f₀·T))`,
+   14.2 dB with `f₀` the spectrum's r.m.s. frequency.
+6. In units of the title's own peak: `lift(u) = min over t of [ t + k·‖(u−t)₊‖ ]`, `k = 10^((κ − crest)/20)`,
+   `crest = peak − r.m.s.` of the title, which its measured loudness gives (a master peaks at 0 dBFS).
+7. That minimum is a NORM of `u` (Peetre's K-functional between L∞ and L²), so by construction: flat = 0 dB; raising
+   one band by x dB raises it by x at most; cutting never raises it; it is continuous; `ΔE ≤ lift ≤ G∞`.
+8. Peak at the limiter = 0 dBFS + normalization + gain + volume + `lift`, then the bass compressor's own static curve.
+9. Over 0 dBFS with the ENERGY's lift alone: « Saturation probable ». With `lift` only: « Risque de saturation ».
+10. « Gain automatique » = minus what is over, never more: it moves when a setting or the title does, never
+   during a title by itself.
 
-**A volume change resets the warning's peak-hold after 160 ms**, not immediately: the analyser's 85 ms
-window still holds the pre-change signal, and a hold started inside it kept the old 9.7 dB reduction for the
-whole episode while the live peak had already fallen (seen in the bench). The volume change also starts a
-fresh episode with a new baseline, so lowering the level to 14 % (the +9 dB case above: 13.2 dB raw → 0)
-takes the banner away instead of leaving the old number standing. The player's volume is the graph's
-shared `volume` node, BEFORE the EQ and the limiter (*The order of the chain* below; it used to be the
-element's own volume, which Chromium happens to apply before its `MediaElementAudioSourceNode`), so the
-warning's "Réduire le volume" really does lower the pre-limiter peak. Presets:
-built-ins are code and refuse "Mettre à jour"; a user preset takes the ten bands and the bass lift only (not
-its EQ switch or normalization level), and update/delete ride in a toast with "Annuler" rather than a
-confirmation dialog (`test/eqpresets.test.mjs`).
+The formula was CHECKED afterwards on 14 signals (9 decoded masters, 5 synthetic) × 46 curves, against the true
+peak of the filtered signal: median error −0.13 dB, |error| 0.77 dB median, 5–95 % from −3.3 to +3.0, worst
+under-announcement −7.7 dB (a synthetic brick wall, +12 dB at 16 kHz). With each title's OWN measured spectrum:
+0.72 dB median, so no spectrum is stored on the server. `max(curve)`, what AutoEq (`preamp = −(max + 0.2)`) and
+VLC-style « réduire le préampli d'autant » do, is safe and wrong the other way: +3.9 dB median, +15.9 worst, i.e. a
+gain of −10 for one band moved a little. Equalizer APO's analysis panel shows the same peak of the curve;
+Poweramp and JRiver leave a limiter to it; Wavelet follows AutoEq's preamp.
+With the automatic gain the limiter may still touch the few peaks the forecast missed: it stays, and the
+lamp and the figures stay the measured truth.
+
+**« Gain »** (`fx.gain`, −20…+20 dB by 0.5; 0 = not there). The range is VLC's preamp and Equalizer APO's use;
+foobar2000's ReplayGain preamp and Poweramp's preamp are ±12…±20 too. It is also what replaced the old banner
+(« Risque de saturation, le limiteur réduit de… », its baseline, its 900 ms gesture and its 160 ms hold): the words
+are about the SETTINGS and the title, so they do not blink with the music and nothing comes and goes under
+the faders.
 
 **The ten faders are columns on a wide screen with a mouse, rows on a phone** (`AudioEffects.svelte`;
 `@media (max-width: 720px), (pointer: coarse)` — the owner asked for horizontal EQ sliders on mobile, see
-webapp.md). The track is an 8 px groove inside a 44 px hit area, the 22 px thumb is drawn in CSS and placed on
-the value (not a native thumb whose travel and alignment differ by browser), with a tick at 0 dB, and the
-measured band level is the 30 % tint behind it (its own −60..0 dBFS scale, never read as a gain). A column
-fills the groove from the bottom to the thumb; a row fills from its 0 dB mark to the thumb (`--z`, a signed
-`scaleX`) and runs the level from the left. Measured in headless Chromium: thumb axis and value off by
-0.00 / 0.01 px, fader 44×192 px (desktop) / 213×44 (390 px phone, 163×44 at 340), row fill from zero to
-the thumb within 0.02 px, no horizontal overflow at 1280 or 390.
-The master volume is the same drawing horizontally: a 44 px row, an 8 px track inset by the 11 px knob
-radius, the fill inside it, and the same 0.00 px alignment; the bass, crossfade, trim and balance sliders
-share the 6 px track, the 20 px thumb (24 px on touch for the balance) and the 44 px hit area.
-`test/eq/run.mjs` measures the geometry at both widths.
+webapp.md), both the app's one slider (`Slider.svelte`, webapp.md): a 6 px rail, a 20 px thumb, a 44 px hit
+area, filled from 0 dB, with the measured band level as a 30 % tint in the rail (its own −60..0 dBFS scale,
+never read as a gain). `test/eq/run.mjs` measures the geometry at both widths.
 
 **THE APP CORE IS RUST TOO** (`webapp/appcore`, compiled to `src/lib/appcore/appcore.wasm`, reached
 through `lib/appcore/core.js`). The interface's own logic — not the DOM, the logic — where the

@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.trackactions
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -81,6 +82,8 @@ data class EntityTarget(
      * so the menu keeps only what the page has no button for — the queue verbs.
      */
     val onPage: Boolean = false,
+    /** Among what the person keeps (a card of their library): the menu lets it go. */
+    val kept: Boolean = false,
 )
 
 /** One entry of a card's menu (`trackmenu.js#buildEntityMenu`), in its order. */
@@ -90,10 +93,14 @@ enum class EntityEntry(val label: String, val glyph: NzGlyph) {
     PlayNext("Lire ensuite", NzGlyph.Next),
     /** The whole set at the end of the queue (Spotify's « Add to queue »). */
     AddToQueue("Ajouter à la file", NzGlyph.Queue),
+    /** A Flow that plays this playlist's titles first (`flow.js#flowFrom`). */
+    Flow("Lancer en Flow", NzGlyph.Radio),
     Open("Ouvrir", NzGlyph.Open),
     Download("Télécharger", NzGlyph.Download),
     Favorite("Ajouter aux favoris", NzGlyph.Heart),
+    Unfavorite("Retirer des favoris", NzGlyph.HeartFilled),
     Follow("Suivre", NzGlyph.Heart),
+    Unfollow("Ne plus suivre", NzGlyph.HeartFilled),
     Dislike("Je n'aime pas cet artiste", NzGlyph.ThumbsDown),
     Undislike("Retirer de « Je n'aime pas »", NzGlyph.ThumbsDownFilled),
     /** A catalogue show (`buildPodcastMenu`): subscribe, then its page. */
@@ -108,7 +115,7 @@ enum class EntityEntry(val label: String, val glyph: NzGlyph) {
  * YouTube Music offer on a card), « Ouvrir », « Télécharger » for what has
  * titles to keep, « Ajouter aux favoris » for a catalogue album or playlist, and
  * « Suivre » and « Je n'aime pas cet artiste » for an artist ([disliked]: its way
- * back instead). The playlist's folder entries are the library's own
+ * back instead; [EntityTarget.kept]: the heart's way back). The playlist's folder entries are the library's own
  * menu (its cards carry them); a card elsewhere does not know the library's tree.
  */
 fun entityEntries(
@@ -133,6 +140,9 @@ fun entityEntries(
     if (listed) {
         add(EntityEntry.PlayNext)
         add(EntityEntry.AddToQueue)
+        // A list the library holds (its id is a row's, not a catalogue number):
+        // the server reads its titles. Its own page has it in its « … ».
+        if (target.kind == "playlist" && '-' in target.id && !target.onPage) add(EntityEntry.Flow)
     }
     val artist = target.kind == "artist" && target.id.isNotEmpty()
     val dislike = if (disliked) EntityEntry.Undislike else EntityEntry.Dislike
@@ -142,9 +152,13 @@ fun entityEntries(
     }
     add(EntityEntry.Open)
     if (listed && canDownload) add(EntityEntry.Download)
-    if (listed && !target.deezerId.isNullOrEmpty()) add(EntityEntry.Favorite)
+    if (listed && target.kept) {
+        add(EntityEntry.Unfavorite)
+    } else if (listed && !target.deezerId.isNullOrEmpty()) {
+        add(EntityEntry.Favorite)
+    }
     if (artist) {
-        add(EntityEntry.Follow)
+        add(if (target.kept) EntityEntry.Unfollow else EntityEntry.Follow)
         add(dislike)
     }
 }
@@ -184,7 +198,7 @@ interface EntityActionsPort : LatePlayer<EntityActionsPort> {
 
     suspend fun download(target: EntityTarget)
 
-    suspend fun favorite(target: EntityTarget): HeartOutcome
+    suspend fun favorite(target: EntityTarget, on: Boolean): HeartOutcome
 
     /**
      * `actions.js#subscribeToPodcast`: ONE `POST /api/podcasts {url}` for a
@@ -252,8 +266,8 @@ class NzEntityActionsPort(
         downloads.downloadSet(target.kind, target.id, target.title)
     }
 
-    override suspend fun favorite(target: EntityTarget) =
-        core.screens().heart(target.kind, target.id, true, target.title, target.artist, target.artistId)
+    override suspend fun favorite(target: EntityTarget, on: Boolean) =
+        core.screens().heart(target.kind, target.id, on, target.title, target.artist, target.artistId)
 
     override suspend fun queue(target: EntityTarget, next: Boolean): Int {
         val handle = when (target.kind) {
@@ -326,6 +340,7 @@ class EntityMenuRunner(
                     if (!found && port.stillChosen()) toast("Rien à lire ici")
                 }
             }
+            EntityEntry.Flow -> port.play(FLOW_FROM, target.id)
             EntityEntry.PlayNext, EntityEntry.AddToQueue -> writes.launch {
                 val next = entry == EntityEntry.PlayNext
                 try {
@@ -367,14 +382,23 @@ class EntityMenuRunner(
             }
             EntityEntry.Dislike, EntityEntry.Undislike ->
                 dislike(target.id, target.title, entry == EntityEntry.Dislike)
+            EntityEntry.Unfavorite, EntityEntry.Unfollow -> writes.launch {
+                heartWrite(io, on = false) { port.favorite(target, on = false) }?.let { toast(it.said()) }
+            }
             EntityEntry.Favorite, EntityEntry.Follow -> writes.launch {
-                val heart = heartWrite(io, on = true) { port.favorite(target) } ?: return@launch
+                val heart = heartWrite(io, on = true) { port.favorite(target, on = true) } ?: return@launch
                 val followed = entry == EntityEntry.Follow && heart.state == HeartState.DONE
                 toast(if (followed) "Artiste suivi" else heart.said())
             }
         }
     }
 }
+
+/**
+ * The player's name for a Flow started from a list (`nz-core`'s `player/flow.rs`):
+ * the id is a playlist's, or `favorites`.
+ */
+const val FLOW_FROM = "flow-from"
 
 /** The page a card opens. */
 fun entityLink(target: EntityTarget): AppLink? = when (target.kind) {
@@ -455,7 +479,7 @@ fun EntityMenuSheet(
     NzSheet(
         visible = true,
         onDismiss = onDismiss,
-        backdrop = { CoverImage(url = target.cover, sizeDp = 640.dp, seed = target.id) },
+        backdrop = { CoverImage(url = target.cover, sizeDp = 640.dp, seed = target.id, art = null) },
     ) {
         Column(
             modifier = Modifier
@@ -504,14 +528,22 @@ const val ENTITY_MENU_MARKER = "Actions de la carte"
  * between 32 and 44 dp, drawn in the touch box's bottom-right corner.
  */
 @Composable
-fun EntityPlayButton(kind: String, id: String, title: String, modifier: Modifier = Modifier, sleeve: Dp = 160.dp) {
+fun EntityPlayButton(
+    kind: String,
+    id: String,
+    title: String,
+    modifier: Modifier = Modifier,
+    sleeve: Dp = 160.dp,
+    /** What it plays, when the page already holds the titles. */
+    onPlay: () -> Unit = { EntityActions.play(kind, id) },
+) {
     val colors = Sillon.colors
     val disc = (sleeve * 0.28f).coerceIn(32.dp, 44.dp)
     Box(
         modifier = modifier
             .size(44.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button) { EntityActions.play(kind, id) }
+            .clickable(role = Role.Button, onClick = onPlay)
             .semantics { contentDescription = "Lire $title" },
         contentAlignment = Alignment.BottomEnd,
     ) {

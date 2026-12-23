@@ -23,15 +23,21 @@ test("no cause, an unknown cause or a real verdict leaves recovery as it was", (
 });
 
 test("a YouTube refusal names YouTube, for that title only", async () => {
-  const { youtubeRefusal } = await import("../src/lib/refusal.js");
+  const { sourceRefusal } = await import("../src/lib/refusal.js");
   assert.equal(
-    youtubeRefusal({ available: true, reason: "unknown", cause: "youtube-unreachable", retry_in: 59 }),
+    sourceRefusal({ available: true, reason: "unknown", cause: "youtube-unreachable", retry_in: 59 }),
     "YouTube est injoignable depuis le serveur"
   );
-  assert.equal(youtubeRefusal({ available: true, cause: "youtube-disabled" }), "YouTube est désactivé sur le serveur");
-  assert.equal(youtubeRefusal({ available: true, cause: "youtube-denied" }), "YouTube n'est pas autorisé pour ce compte");
-  assert.equal(youtubeRefusal({ available: true, cause: "deezer-disabled" }), null);
-  assert.equal(youtubeRefusal({ available: true, reason: "unknown" }), null);
-  assert.equal(youtubeRefusal({ available: false, cause: "youtube-unreachable" }), null);
-  assert.equal(youtubeRefusal(null), null);
+  assert.equal(sourceRefusal({ available: true, cause: "youtube-disabled" }), "YouTube est désactivé sur le serveur");
+  assert.equal(sourceRefusal({ available: true, cause: "youtube-denied" }), "YouTube n'est pas autorisé pour ce compte");
+  assert.equal(sourceRefusal({ available: true, cause: "deezer-disabled" }), null);
+  assert.equal(sourceRefusal({ available: true, reason: "unknown" }), null);
+  assert.equal(sourceRefusal({ available: false, cause: "youtube-unreachable" }), null);
+  assert.equal(sourceRefusal(null), null);
+  // Any other source: the server's code is the same for all of them.
+  assert.equal(
+    sourceRefusal({ available: true, cause: "maison-unreachable" }),
+    "La source de ce titre est injoignable depuis le serveur"
+  );
+  assert.equal(sourceRefusal({ available: true, cause: "maison-something" }), null);
 });

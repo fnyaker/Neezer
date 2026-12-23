@@ -29,7 +29,8 @@
   import Cover from "./Cover.svelte";
   import LoadFailed from "./LoadFailed.svelte";
   import { access } from "../lib/access.js";
-  import { sources, mainSource, fallbackSources, chain, iconOf, nameOf, sourceTitle } from "../lib/sources.js";
+  import { sources, mainSource, fallbackSources, chain, iconOf, nameOf, sourceTitle, localFile } from "../lib/sources.js";
+  import { keyed } from "../lib/keyed.js";
 
   let candidates = [];
   let query = "";
@@ -284,7 +285,7 @@
           </p>
         {:else}
           <ul class="list" in:fadeIn>
-            {#each candidates as c (trackKey(c))}
+            {#each keyed(candidates, trackKey) as { item: c, rowKey } (rowKey)}
               <li class="cand" class:playing={previewId === trackKey(c)}>
                 <button
                   class="prev"
@@ -297,7 +298,7 @@
                 </div>
                 <div class="meta">
                   <div class="t">
-                    {#if isFallbackHit(c)}<span class="local" title={sourceTitle(c.source)}><Icon name={iconOf(c.source)} size={12} /></span>{:else if c.local}<span class="local" title="Fichier local"><Icon name="cloudOff" size={12} /></span>{/if}
+                    {#if isFallbackHit(c)}<span class="local" title={sourceTitle(c.source)}><Icon name={iconOf(c.source)} size={12} /></span>{:else if localFile(c)}<span class="local" title="Fichier local"><Icon name="cloudOff" size={12} /></span>{/if}
                     {c.title}
                   </div>
                   <div class="a muted">{artistLine(c)} · {c.album?.title || ""}</div>

@@ -38,6 +38,7 @@
     searchProblem,
     writeStore,
   } from "../lib/onboarding.js";
+  import { keyed } from "../lib/keyed.js";
 
   export let step = "artists";
 
@@ -1129,7 +1130,7 @@
             bind:this={gridEl}
             in:fadeIn
           >
-            {#each visible as artist, i (idOf(artist))}
+            {#each keyed(visible, idOf) as { item: artist, rowKey }, i (rowKey)}
               <OnboardingArtistCard
                 {artist}
                 index={i}

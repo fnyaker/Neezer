@@ -1518,7 +1518,7 @@ fn every_shared_setting_is_published_and_can_be_changed_from_afar() {
         .map(String::as_str)
         .collect();
     assert_eq!(published, MIRRORED.iter().copied().collect());
-    assert_eq!(published.len(), 26);
+    assert_eq!(published.len(), 29);
 
     let bands = json!([1.5, 0, 0, -2.1, 0, 0, 0, 0, 0, 3]);
     let changes = [
@@ -1533,7 +1533,10 @@ fn every_shared_setting_is_published_and_can_be_changed_from_afar() {
         ("fx.eq.enabled", json!(true)),
         ("fx.eq.bands", bands.clone()),
         ("fx.bass", json!(0.35)),
-        ("fx.normalize", json!("high")),
+        ("fx.gain", json!(-4.5)),
+        ("fx.gainAuto", json!(true)),
+        ("fx.normalize", json!("medium")),
+        ("fx.normalizeStep", json!("medium-high")),
         (
             "fx.presets",
             json!([{"id":"u1","name":"Salon","builtin":false,"eq":true,

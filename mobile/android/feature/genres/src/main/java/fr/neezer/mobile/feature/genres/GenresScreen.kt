@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -84,6 +83,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzTopBar
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzItems
 import kotlinx.coroutines.flow.collect
 import uniffi.nz_ffi.GenreCandidate
 import uniffi.nz_ffi.GenreTreeRow
@@ -1279,7 +1279,7 @@ internal fun GenreTagSheetPage(
         // The track menu's sleeve: the list behind ghosted through the chips
         // (« Chanson française 42 % » under the search, on the 360 dp golden).
         backdrop = {
-            fr.neezer.mobile.designsystem.CoverImage(url = sheet.cover, sizeDp = 640.dp, seed = sheet.reference)
+            fr.neezer.mobile.designsystem.CoverImage(url = sheet.cover, sizeDp = 640.dp, seed = sheet.reference, art = null)
         },
     ) {
         Column(
@@ -1409,7 +1409,7 @@ internal fun GenreBulkSheetPage(
         visible = true,
         onDismiss = { model.closeBulk() },
         backdrop = {
-            fr.neezer.mobile.designsystem.CoverImage(url = sheet.cover, sizeDp = 640.dp, seed = sheet.title)
+            fr.neezer.mobile.designsystem.CoverImage(url = sheet.cover, sizeDp = 640.dp, seed = sheet.title, art = null)
         },
     ) {
         androidx.compose.foundation.lazy.LazyColumn(
@@ -1551,7 +1551,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.bulkReview(model: Gen
         }
     }
     val rows = if (state.bulkOnlyDisagree) preview.rows.filter { it.disagree.isNotEmpty() } else preview.rows
-    items(rows, key = { it.reference }) { row ->
+    nzItems(rows, key = { it.reference }) { row ->
         val specs = Sillon.motion.itemSpecs()
         Box(Modifier.animateItem(specs.fadeIn, specs.placement, specs.fadeOut)) {
             BulkRow(row, ticked = row.same || row.reference in state.bulkTicked) { model.toggleBulk(row.reference) }

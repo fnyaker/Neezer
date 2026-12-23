@@ -328,44 +328,19 @@
     rotating = false;
   }
 
+  // Bounded: a device replaced every year leaves its row for ever.
+  const FEW = 6;
+  let everyDevice = false;
+  let everyFriend = false;
+  let showGone = false;
+  $: split = lan.splitDevices(devices);
   $: shared = friends?.shares_to || [];
   $: trustedBy = friends?.trusted_by || [];
   $: disabled = feature ? feature.enabled === false : false;
 </script>
 
-{#if loading}
-  <section class="card">
-    <p class="muted">Chargement des appareils et des amis…</p>
-  </section>
-{:else if failed}
-  <section class="card">
-    <LoadFailed error={failed} notFound="Impossible de lire tes appareils et tes amis" on:retry={load} />
-  </section>
-{:else}
-  {#if disabled}
-    <section class="card note">
-      <span class="note-ico"><Icon name="cloudOff" size={20} /></span>
-      <div>
-        <h2>Échange entre appareils désactivé</h2>
-        <p class="muted sub">
-          {#if isAdmin}Réactivable dans « Serveur ».{:else}Demande à un administrateur.{/if}
-        </p>
-      </div>
-    </section>
-  {/if}
-
-  <section class="card">
-    <div class="head">
-      <h2>Mes appareils</h2>
-      {#if devices.length}<span class="count muted">{devices.length}</span>{/if}
-    </div>
-
-    {#if !devices.length}
-      <p class="empty muted">Aucun appareil inscrit.</p>
-    {:else}
-      <ul class="members">
-        {#each devices as d (d.id)}
-          <li class="member" class:gone={lan.deviceState(d) === "revoked"} class:pending={busy[d.id]}>
+{#snippet deviceRow(d)}
+          <li class="member" class:gone={!!d.revoked} class:pending={busy[d.id]}>
             <span class="glyph"><Icon name={lan.platformIcon(d.platform)} size={18} /></span>
             <div class="who">
               {#if editing === d.id}
@@ -393,6 +368,7 @@
                   {d.name}
                   {#if lan.deviceState(d) === "current"}<span class="tag">cet appareil</span>{/if}
                   {#if lan.deviceState(d) === "revoked"}<span class="tag tag-off">révoqué</span>{/if}
+                  {#if lan.deviceState(d) === "expired"}<span class="tag tag-off">expiré</span>{/if}
                 </span>
                 <span class="meta muted">
                   {#each lan.deviceSegments(d, now) as fact, i}
@@ -407,6 +383,15 @@
             <div class="acts">
               {#if lan.deviceState(d) === "revoked"}
                 <span class="muted small">Ne peut plus échanger</span>
+              {:else if lan.deviceState(d) === "expired" && confirming !== d.id}
+                <button
+                  class="btn btn-sm btn-ghost"
+                  on:click={() => (confirming = d.id)}
+                  disabled={busy[d.id]}
+                  aria-label={"Révoquer " + d.name}
+                >
+                  <Icon name="trash" size={15} /> Révoquer
+                </button>
               {:else if confirming === d.id}
                 <button class="btn btn-sm btn-ghost danger" on:click={() => revoke(d)} disabled={busy[d.id]}>
                   Confirmer la révocation
@@ -440,8 +425,61 @@
               </p>
             {/if}
           </li>
+{/snippet}
+
+{#if loading}
+  <section class="card">
+    <p class="muted">Chargement des appareils et des amis…</p>
+  </section>
+{:else if failed}
+  <section class="card">
+    <LoadFailed error={failed} notFound="Impossible de lire tes appareils et tes amis" on:retry={load} />
+  </section>
+{:else}
+  {#if disabled}
+    <section class="card note">
+      <span class="note-ico"><Icon name="cloudOff" size={20} /></span>
+      <div>
+        <h2>Échange entre appareils désactivé</h2>
+        <p class="muted sub">
+          {#if isAdmin}Réactivable dans « Serveur ».{:else}Demande à un administrateur.{/if}
+        </p>
+      </div>
+    </section>
+  {/if}
+
+  <section class="card">
+    <div class="head">
+      <h2>Mes appareils</h2>
+      {#if split.live.length}<span class="count muted">{split.live.length}</span>{/if}
+    </div>
+
+    {#if !devices.length}
+      <p class="empty muted">Aucun appareil inscrit.</p>
+    {:else}
+      <ul class="members">
+        {#each (everyDevice ? split.live : split.live.slice(0, FEW)) as d (d.id)}
+          {@render deviceRow(d)}
         {/each}
       </ul>
+      {#if split.live.length > FEW && !everyDevice}
+        <button class="btn btn-sm btn-ghost fold" on:click={() => (everyDevice = true)}>
+          Voir les {split.live.length} appareils <Icon name="chevronDown" size={15} />
+        </button>
+      {/if}
+      {#if split.gone.length}
+        <button class="btn btn-sm btn-ghost fold" aria-expanded={showGone} on:click={() => (showGone = !showGone)}>
+          {split.gone.length > 1 ? `${split.gone.length} appareils révoqués ou expirés` : "1 appareil révoqué ou expiré"}
+          <Icon name={showGone ? "chevronUp" : "chevronDown"} size={15} />
+        </button>
+        {#if showGone}
+          <ul class="members past" transition:collapse>
+            {#each split.gone as d (d.id)}
+              {@render deviceRow(d)}
+            {/each}
+          </ul>
+        {/if}
+      {/if}
     {/if}
   </section>
 
@@ -473,7 +511,7 @@
       <p class="empty muted">Aucun ami de confiance.</p>
     {:else}
       <ul class="members">
-        {#each shared as f (f.user_id)}
+        {#each (everyFriend ? shared : shared.slice(0, FEW)) as f (f.user_id)}
           <li class="member friend" class:pending={busy[f.user_id]}>
             <span class="glyph"><Icon name="user" size={18} /></span>
             <div class="who">
@@ -559,6 +597,11 @@
           </li>
         {/each}
       </ul>
+      {#if shared.length > FEW && !everyFriend}
+        <button class="btn btn-sm btn-ghost fold" on:click={() => (everyFriend = true)}>
+          Voir les {shared.length} amis <Icon name="chevronDown" size={15} />
+        </button>
+      {/if}
     {/if}
 
     {#if trustedBy.length}
@@ -654,6 +697,12 @@
 {/if}
 
 <style>
+  .fold {
+    margin-top: 10px;
+  }
+  .past {
+    margin-top: 6px;
+  }
   .sub {
     font-size: 0.85rem;
     line-height: 1.5;

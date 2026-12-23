@@ -7,12 +7,21 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import fr.neezer.mobile.bridge.NzBridge
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AudioFxListener
 import uniffi.nz_ffi.AudioRoute
 import uniffi.nz_ffi.FxMeterFrame
 import uniffi.nz_ffi.FxMeterStats
 import uniffi.nz_ffi.FxPreset
 import uniffi.nz_ffi.FxState
+import uniffi.nz_ffi.FxSynced
 import uniffi.nz_ffi.PlayerApi
 import uniffi.nz_ffi.PlayerCommand
 
@@ -28,6 +37,10 @@ internal interface AudioFxBackend {
     fun setEqEnabled(on: Boolean): FxState
     fun setBand(index: Int, db: Float): FxState
     fun setBass(lift: Float): FxState
+
+    /** The « Gain » bar, dB, ±20 by half decibels. */
+    fun setGain(db: Float): FxState
+    fun setGainAuto(on: Boolean): FxState
     fun setNormalization(level: String): FxState
     fun setMono(mono: Boolean): FxState
     fun setBalance(balance: Float): FxState
@@ -45,21 +58,34 @@ internal interface AudioFxBackend {
     fun deletePreset(id: String): Boolean
     fun applyPreset(id: String): FxState?
 
+    /** « Annuler » after [deletePreset]: the same row, where it was. */
+    fun restorePreset(): FxState
+    fun renamePreset(id: String, name: String): FxState
+    fun favouritePreset(id: String, on: Boolean): FxState
+    fun copyPreset(id: String): FxState
+
+    /** The values a preset can touch, as [was] had them. */
+    fun revert(was: FxState): FxState
+
+    /**
+     * The account's copy: one request now, or [soon], once the changes settle.
+     * [done] is on the main thread; it is not called when the account is out of
+     * reach, where what changed waits on the phone.
+     */
+    fun syncPresets(soon: Boolean, done: (FxSynced) -> Unit)
+
     /** The meter's lifetime: the card's own, never a timer. */
     fun subscribeMeter(onFrame: (FxMeterFrame) -> Unit)
     fun unsubscribeMeter()
-    fun meterStats(): FxMeterStats
 
-    /**
-     * A deliberate change, so the warning's next episode starts from the reading
-     * on screen (`AudioEffects.svelte#resetRiskHold`).
-     */
-    fun noteChange(key: String)
+    /** The display is drawing a frame: one reading for it. */
+    fun requestMeter()
+    fun meterStats(): FxMeterStats
 
     fun retryNow()
     fun forgetGlitch(key: String)
 
-    /** The player's own volume, for the warning's « Réduire le volume ». */
+    /** The player's own volume, for the « Volume » row. */
     fun volume(): Float
     fun isMuted(): Boolean
     fun setVolume(volume: Float)
@@ -78,6 +104,8 @@ internal class PlayerAudioFx(private val player: PlayerApi) : AudioFxBackend {
     override fun setEqEnabled(on: Boolean): FxState = player.fxSetEqEnabled(on)
     override fun setBand(index: Int, db: Float): FxState = player.fxSetBand(index.toUInt(), db)
     override fun setBass(lift: Float): FxState = player.fxSetBass(lift)
+    override fun setGain(db: Float): FxState = player.fxSetGain(db)
+    override fun setGainAuto(on: Boolean): FxState = player.fxSetGainAuto(on)
     override fun setNormalization(level: String): FxState = player.fxSetNormalization(level)
     override fun setMono(mono: Boolean): FxState = player.fxSetMono(mono)
     override fun setBalance(balance: Float): FxState = player.fxSetBalance(balance)
@@ -96,6 +124,32 @@ internal class PlayerAudioFx(private val player: PlayerApi) : AudioFxBackend {
     override fun deletePreset(id: String): Boolean = player.fxDeletePreset(id)
     override fun applyPreset(id: String): FxState? = player.fxApplyPreset(id)
 
+    override fun restorePreset(): FxState = player.fxRestorePreset()
+    override fun renamePreset(id: String, name: String): FxState = player.fxRenamePreset(id, name)
+    override fun favouritePreset(id: String, on: Boolean): FxState = player.fxFavouritePreset(id, on)
+    override fun copyPreset(id: String): FxState = player.fxCopyPreset(id)
+    override fun revert(was: FxState): FxState = player.fxRevert(was)
+
+    override fun syncPresets(soon: Boolean, done: (FxSynced) -> Unit) {
+        sending?.cancel()
+        sending = account.launch {
+            if (soon) delay(SETTLE_MS)
+            if (soon && !player.fxPresetsUnsent()) return@launch
+            // Past the pause the request is not cut by the next change: that one follows.
+            withContext(NonCancellable) {
+                runCatching { player.fxSyncPresets() }.onSuccess(done)
+            }
+        }
+    }
+
+    private companion object {
+        const val SETTLE_MS = 1_200L
+
+        /** Outlives the card: a change made just before leaving it still goes. */
+        val account = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        var sending: Job? = null
+    }
+
     override fun subscribeMeter(onFrame: (FxMeterFrame) -> Unit) {
         // A Kotlin interface, not a `fun interface`: the listener is an object.
         player.fxMeterSubscribe(
@@ -106,8 +160,8 @@ internal class PlayerAudioFx(private val player: PlayerApi) : AudioFxBackend {
     }
 
     override fun unsubscribeMeter() = player.fxMeterUnsubscribe()
+    override fun requestMeter() = player.fxMeterRequest()
     override fun meterStats(): FxMeterStats = player.fxMeterStats()
-    override fun noteChange(key: String) = player.fxMeterNoteChange(key)
     override fun retryNow() = player.fxRetryNow()
     override fun forgetGlitch(key: String) = player.fxForgetGlitch(key)
 

@@ -45,7 +45,7 @@ class OnboardingCopyTest {
     fun every_feed_cause_is_named() {
         assertEquals("Deezer ne répond pas.", OnboardingCopy.feedCause(FeedCause.DEEZER_UNREACHABLE))
         assertEquals(
-            "Le catalogue Deezer est désactivé sur ce serveur.",
+            "Aucun catalogue n'est activé sur ce serveur.",
             OnboardingCopy.feedCause(FeedCause.DISABLED),
         )
         assertEquals(

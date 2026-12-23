@@ -192,6 +192,8 @@ pub struct NodeDevice {
     pub created: Option<String>,
     pub last_seen: Option<String>,
     pub revoked: Option<String>,
+    /// Its key ran out by itself; `revoked` is set too, but nobody decided it.
+    pub expired: bool,
     /// `true` for the device the app is running on.
     pub current: bool,
 }
@@ -1316,6 +1318,7 @@ impl From<nz_model::lan::LanDevice> for NodeDevice {
             created: device.created,
             last_seen: device.last_seen,
             revoked: device.revoked,
+            expired: device.expired,
             current: device.current,
         }
     }

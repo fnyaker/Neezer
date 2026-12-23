@@ -51,7 +51,7 @@ object Journey {
     const val LEAF_TITLES = "Titres"
 
     /** The « … » of the favourites' action line (`LibraryScreen.kt`). */
-    const val FAVORITES_MORE = "Plus d'actions : exporter, archiver"
+    const val FAVORITES_MORE = "Plus d'actions : Flow, exporter, archiver"
 
     const val LEAF_PLAYLISTS = "Playlists"
 

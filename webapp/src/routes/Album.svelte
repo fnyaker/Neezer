@@ -16,6 +16,7 @@
   import Icon from "../components/Icon.svelte";
   import CollectionActions from "../components/CollectionActions.svelte";
   import { fadeIn } from "../lib/motion.js";
+  import { mainSource } from "../lib/sources.js";
 
   export let params = {};
 
@@ -27,6 +28,7 @@
   // Tracks Deezer lists on this album that the library does not hold:
   // null = loading, [] = none (or Deezer unreachable).
   let onDeezer = null;
+  $: elsewhere = $mainSource?.name || "Deezer";
   let deezerDown = false;
 
   $: if (params.id && params.id !== id) {
@@ -164,14 +166,14 @@
 
     <TrackList tracks={data.tracks} numbered showAlbum={false} showCover={false} context={{ kind: "album", id }} />
 
-    {#if data.library && onDeezer === null}
-      <h2 class="section-title more">Disponible sur Deezer</h2>
+    {#if data.library && onDeezer === null && $mainSource}
+      <h2 class="section-title more">Disponible sur {elsewhere}</h2>
       <Skeleton kind="list" count={3} />
     {:else if onDeezer?.length}
-      <h2 class="section-title more">Disponible sur Deezer</h2>
+      <h2 class="section-title more">Disponible sur {elsewhere}</h2>
       <TrackList tracks={onDeezer} showAlbum={false} showCover={false} context={{ kind: "album", id }} />
     {:else if deezerDown}
-      <p class="muted down">Deezer est injoignable : la suite de l'album n'est pas affichée.</p>
+      <p class="muted down">{elsewhere} est injoignable : la suite de l'album n'est pas affichée.</p>
     {/if}
   </div>
 {/if}

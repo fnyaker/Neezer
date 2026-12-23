@@ -46,7 +46,10 @@ pub const MIRRORED: &[&str] = &[
     audiofx::KEY_EQ_ENABLED,
     audiofx::KEY_EQ_BANDS,
     audiofx::KEY_BASS,
+    audiofx::KEY_GAIN,
+    audiofx::KEY_GAIN_AUTO,
     audiofx::KEY_NORMALIZE,
+    audiofx::KEY_NORMALIZE_STEP,
     audiofx::KEY_PRESETS,
     audiofx::KEY_FADE_ENABLED,
     audiofx::KEY_FADE_SECONDS,
@@ -116,7 +119,11 @@ pub fn snapshot(core: &Arc<Core>, player: Option<&Arc<Player>>) -> Value {
         out[audiofx::KEY_EQ_ENABLED] = json!(fx.eq_enabled);
         out[audiofx::KEY_EQ_BANDS] = fx.bands.iter().map(|db| tidy(*db)).collect();
         out[audiofx::KEY_BASS] = json!(tidy(fx.bass));
-        out[audiofx::KEY_NORMALIZE] = json!(fx.normalization);
+        out[audiofx::KEY_GAIN] = json!(tidy(fx.gain_db));
+        out[audiofx::KEY_GAIN_AUTO] = json!(fx.gain_auto);
+        let (level, step) = audiofx::split_norm(&fx.normalization);
+        out[audiofx::KEY_NORMALIZE] = json!(level);
+        out[audiofx::KEY_NORMALIZE_STEP] = json!(step);
         let mut presets = json!(audio.custom_presets());
         for preset in presets.as_array_mut().into_iter().flatten() {
             for db in preset["bands"].as_array_mut().into_iter().flatten() {
@@ -176,6 +183,7 @@ fn sound(core: &Arc<Core>, player: &Arc<Player>, key: &str, value: &Value) -> Op
         return Some(());
     }
     let mut fx = audio.settings();
+    let before = fx.clone();
     let number = || value.as_f64().map(|number| number as f32);
     match key {
         audiofx::KEY_EQ_ENABLED => fx.eq_enabled = value.as_bool()?,
@@ -190,7 +198,18 @@ fn sound(core: &Arc<Core>, player: &Arc<Player>, key: &str, value: &Value) -> Op
                 .collect::<Option<_>>()?;
         }
         audiofx::KEY_BASS => fx.bass = number()?,
-        audiofx::KEY_NORMALIZE => fx.normalization = value.as_str()?.to_owned(),
+        audiofx::KEY_GAIN => fx.gain_db = number()?,
+        audiofx::KEY_GAIN_AUTO => fx.gain_auto = value.as_bool()?,
+        // The two halves of one level arrive as two writes, the step first for
+        // an in-between (`stores.js#normalization`): each is stored, and the
+        // pair is what plays.
+        audiofx::KEY_NORMALIZE | audiofx::KEY_NORMALIZE_STEP => {
+            core.cache().kv().set(key, &value.as_str()?).ok()?;
+            fx.normalization = audio.settings().normalization;
+            if key == audiofx::KEY_NORMALIZE_STEP && fx.normalization == before.normalization {
+                return Some(());
+            }
+        }
         audiofx::KEY_FADE_ENABLED => fx.crossfade_enabled = value.as_bool()?,
         audiofx::KEY_FADE_SECONDS => fx.crossfade_s = number()?,
         audiofx::KEY_FADE_ON_SKIP => fx.crossfade_on_skip = value.as_bool()?,

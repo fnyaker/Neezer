@@ -382,10 +382,43 @@ const grabY = hdr.y + hdr.height / 2;
   );
 }
 
+// 4b. « Inverser le glissement des titres »: the next title lies on the LEFT, so
+//     the finger goes right to bring it in, and the strip goes with the finger.
+{
+  const title = () => page.evaluate(() => document.querySelector(".m .info .t")?.textContent.trim());
+  const around = () =>
+    page.evaluate(() => [...document.querySelectorAll(".m .scroller > *")].map((el) => el.querySelector("img")?.alt || ""));
+  const natural = await around();
+  await page.goto(base + "/app/#/settings/playback");
+  const row = page.locator("label", { hasText: "Inverser le glissement des titres" });
+  await row.waitFor({ state: "attached", timeout: 15000 });
+  await row.locator("input").evaluate((el) => el.click());
+  await openPlayer();
+  await page.waitForTimeout(500);
+  const turned = await around();
+  check(
+    natural.length === 3 && turned.join("|") === [...natural].reverse().join("|"),
+    "inverted, the strip is laid out the other way round",
+    `${natural.join(" | ")} → ${turned.join(" | ")}`
+  );
+  const before = await title();
+  const grab = await scrollerPoint();
+  await ptr.down(grab.x, grab.y);
+  await ptr.move(grab.x + 190, grab.y, 8, 14);
+  await ptr.up();
+  await page.waitForTimeout(1200);
+  check((await title()) === natural[2], "inverted, a swipe to the RIGHT plays the next title", `${before} → ${await title()}`);
+  await row.locator("input").evaluate((el) => el.click());
+  await page.waitForTimeout(300);
+}
+
 // Close the player before the row tests.
 await page.locator('.m button[aria-label="Réduire"]').first().click();
 await page.locator(".m").waitFor({ state: "detached", timeout: 30000 });
-await page.waitForTimeout(400);
+// 4b went through Réglages: back to the playlist the rows are on.
+await page.goto(`${base}/app/#/playlist/${ids.big}`);
+await page.locator(".swipe .row.track").first().waitFor({ timeout: 30000 });
+await page.waitForTimeout(800);
 
 // -- 5: the row swipe -------------------------------------------------------
 // The playlist page's rows. `player.playNext` says "Sera lu ensuite" once per

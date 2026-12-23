@@ -30,7 +30,7 @@ use nz_core::discovery as core;
 
 use crate::core::Screens;
 use crate::errors::NzError;
-use crate::lists::{ListHandle, TrackRow, open_rows};
+use crate::lists::{ListHandle, open_rows};
 
 /// One release card, as Nouveautés and the per-release list draw it.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -89,8 +89,6 @@ pub struct ReleaseShelfData {
     /// Up to four sleeves for the card's mosaic.
     pub mosaic: Vec<String>,
     pub close_names: Vec<String>,
-    /// The six rows the card previews, already in the shelf's order.
-    pub preview: Vec<TrackRow>,
 }
 
 impl From<&core::ReleaseShelfRow> for ReleaseShelfData {
@@ -104,26 +102,8 @@ impl From<&core::ReleaseShelfRow> for ReleaseShelfData {
             duration_s: shelf.duration_s,
             mosaic: shelf.mosaic.clone(),
             close_names: shelf.close_names.clone(),
-            preview: shelf
-                .preview
-                .iter()
-                .enumerate()
-                .map(|(position, card)| TrackRow::from(card.to_row(position as u32)))
-                .collect(),
         }
     }
-}
-
-/// One release of "Toutes les sorties": its card, its label and how many titles
-/// it holds. The titles themselves are [`Screens::release_group_tracks`]'s
-/// handle, so a group of forty never crosses as records.
-#[derive(uniffi::Record, Debug, Clone, PartialEq)]
-pub struct ReleaseGroupData {
-    pub release: ReleaseRowData,
-    pub artist: String,
-    /// "Album · 3 titres · Nouveau".
-    pub label: String,
-    pub track_count: u32,
 }
 
 /// Everything Nouveautés draws, in one answer.
@@ -140,10 +120,10 @@ pub struct ReleasesData {
     /// The sentence under "Toutes les sorties" while the server reads.
     pub pending_label: String,
     pub shelves: Vec<ReleaseShelfData>,
-    pub groups: Vec<ReleaseGroupData>,
-    /// The releases with no title yet, as plain cards.
-    pub others: Vec<ReleaseRowData>,
-    pub release_total: u32,
+    /// "Toutes les sorties", one card per release in the server's order. Its
+    /// titles are [`Screens::release_group_tracks`]'s handle: a release of forty
+    /// never crosses as records.
+    pub cards: Vec<ReleaseRowData>,
     /// How many titles "Tout lire" queues.
     pub track_count: u32,
     /// Nothing to draw at all: "Rien de neuf pour l'instant".
@@ -158,16 +138,7 @@ impl From<core::ReleasesData> for ReleasesData {
         let fresh_label = data.fresh_label();
         let pending_label = data.pending_label();
         let track_count = data.tracks.len() as u32;
-        let groups: Vec<ReleaseGroupData> = data
-            .groups
-            .iter()
-            .map(|group| ReleaseGroupData {
-                release: group.release.clone().into(),
-                artist: group.artist.clone(),
-                label: group.label.clone(),
-                track_count: group.tracks.len() as u32,
-            })
-            .collect();
+        let cards = data.cards().into_iter().map(Into::into).collect();
         ReleasesData {
             count: data.count,
             unseen: data.unseen,
@@ -175,9 +146,7 @@ impl From<core::ReleasesData> for ReleasesData {
             fresh_label,
             pending_label,
             shelves: data.shelves.iter().map(Into::into).collect(),
-            groups,
-            others: data.others.into_iter().map(Into::into).collect(),
-            release_total: data.release_total,
+            cards,
             track_count,
             empty,
         }
@@ -526,6 +495,8 @@ pub struct StyleTileData {
     pub tracks: u32,
     /// Its bar's width in percent of the biggest tile.
     pub bar_pct: u32,
+    /// The sleeve of an album that stands for the genre; `None`: the pattern.
+    pub picture: Option<String>,
 }
 
 /// Explorer's shelf: the ten parent styles, and whose taste they are.
@@ -552,6 +523,7 @@ impl From<core::ExplorerStylesData> for ExplorerStylesData {
                     bar_pct: ((u64::from(tile.tracks) * 100) / u64::from(max)) as u32,
                     name: tile.name,
                     tracks: tile.tracks,
+                    picture: tile.picture,
                 })
                 .collect(),
             source: data.source,
@@ -1038,10 +1010,9 @@ mod tests {
             ..core::ReleaseShelfRow::default()
         };
         let group = core::ReleaseGroup {
-            release,
+            release: release.clone(),
             artist: "Ascenseur".to_owned(),
             tracks: vec![card.clone()],
-            label: "Album · 1 titre · Nouveau".to_owned(),
         };
         let data = core::ReleasesData {
             count: 1,
@@ -1049,6 +1020,7 @@ mod tests {
             pending: 1,
             shelves: vec![shelf],
             groups: vec![group],
+            releases: vec![release],
             release_total: 1,
             tracks: vec![card],
             ..core::ReleasesData::default()
@@ -1059,8 +1031,8 @@ mod tests {
         assert_eq!(crossed.fresh_label, "2 nouvelles sorties");
         assert_eq!(crossed.shelves.len(), 1);
         assert_eq!(crossed.shelves[0].key, "artists");
-        assert_eq!(crossed.groups.len(), 1);
-        assert_eq!(crossed.groups[0].label, "Album · 1 titre · Nouveau");
+        assert_eq!(crossed.cards.len(), 1, "a release is one card");
+        assert_eq!(crossed.cards[0].track_count, 1);
         assert_eq!(crossed.track_count, 1);
         assert!(!crossed.empty);
     }

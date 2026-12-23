@@ -41,6 +41,8 @@
       #boot .b-find { left: 264px; top: 14px; width: min(460px, calc((100vw - 296px) * 0.45)); height: 40px; border: 1px solid var(--b-ln); border-radius: 999px; background: var(--b-s1); }
       #boot .b-side { left: 0; top: 0; bottom: 88px; width: 232px; background: var(--b-bar); border-right: 1px solid var(--b-ln); }
       #boot .b-bar { left: 0; right: 0; bottom: 0; height: 88px; background: var(--b-bar); border-top: 1px solid var(--b-ln); }
+      [data-boot="app"][data-boot-dock] #boot .b-bar { display: none; }
+      [data-boot-dock] #boot .b-side { bottom: 0; }
       [data-boot="app"] #boot svg { left: 22px; top: 20px; margin: 0; }
       @media (max-width: 1024px) { #boot .b-side { width: 200px; } #boot .b-top { left: 200px; } #boot .b-find { left: 232px; width: min(460px, calc((100vw - 264px) * 0.45)); } }
       @media (max-width: 640px) {

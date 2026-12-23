@@ -1,8 +1,9 @@
 <script>
-  // The way into remote control, next to the listen party wherever the player
-  // is. While somebody is driving this player it lights up and counts them —
-  // the same language as the party button, so the two read as siblings.
-  import { openRemoteSheet } from "../lib/stores.js";
+  // The way into « Appareils », next to the listen party wherever the player
+  // is. It lights up while this page drives another device, and while somebody
+  // is driving this player — then it counts them, as the party button does.
+  import { devicesSheet } from "../lib/stores.js";
+  import { driving } from "../lib/remote/driving.js";
   import { remoteHost } from "../lib/remote/hoststate.js";
   import { swap } from "../lib/motion.js";
   import Icon from "./Icon.svelte";
@@ -10,15 +11,17 @@
   export let size = 18;
 
   $: n = $remoteHost.active ? $remoteHost.controllers.length : 0;
-  $: live = n > 0;
-  $: label = live
-    ? `Contrôle à distance — ${n} ${n > 1 ? "appareils connectés" : "appareil connecté"}`
-    : "Contrôle à distance";
+  $: live = n > 0 || !!$driving;
+  $: label = $driving
+    ? `Appareils — ${$driving.name}`
+    : n
+      ? `Appareils — ${n} ${n > 1 ? "appareils connectés" : "appareil connecté"}`
+      : "Appareils";
 </script>
 
-<button class="rb" class:live on:click|stopPropagation={openRemoteSheet} title={label} aria-label={label}>
+<button class="rb" class:live on:click|stopPropagation={() => devicesSheet.set(true)} title={label} aria-label={label}>
   <Icon name="remote" {size} />
-  {#if live}
+  {#if n}
     <span class="n" in:swap>{n}</span>
   {/if}
 </button>

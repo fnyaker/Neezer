@@ -20,6 +20,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from neezer import downloads
 from neezer.config import DefaultConfig
 from neezer.db import StarredTrack, Track, now, release_database
 from neezer.deezer import youtube as yt
@@ -314,7 +315,7 @@ class YoutubeTestCase(unittest.TestCase):
         self.assertTrue(int(rv.headers["Retry-After"]) >= 1)
         # Asked again while it is queued or running: still ONE download.
         self.client.get(f"/api/stream/{tid}", headers=wanted).close()
-        self.assertTrue(yt.wait_bulk(30))
+        self.assertTrue(downloads.of(self.app).wait(30))
         self.assertEqual(self.downloads, ["fa5IWHDbftI"])
         rv = self.client.get(f"/api/stream/{tid}", query_string={"q": "OPUS_320"}, headers=wanted)
         body = rv.get_data()
@@ -336,7 +337,7 @@ class YoutubeTestCase(unittest.TestCase):
             self.client.get(
                 f"/api/stream/{tid}", headers={"X-NS-Background": "1", "X-NS-Download": "1"}
             ).close()
-            self.assertTrue(yt.wait_bulk(30))
+            self.assertTrue(downloads.of(self.app).wait(30))
         self.assertTrue(seen)
 
     def test_a_download_that_youtube_refuses_says_why_and_is_not_asked_in_a_loop(self):
@@ -345,7 +346,7 @@ class YoutubeTestCase(unittest.TestCase):
         tid = self._search()[0]["deezer_id"]
         wanted = {"X-NS-Background": "1", "X-NS-Download": "1"}
         self.client.get(f"/api/stream/{tid}", headers=wanted).close()
-        self.assertTrue(yt.wait_bulk(30))
+        self.assertTrue(downloads.of(self.app).wait(30))
         rv = self.client.get(f"/api/stream/{tid}", headers=wanted)
         self.assertEqual(rv.status_code, 502)
         self.assertEqual(rv.headers["X-NS-Error"], "youtube-unreachable")
@@ -359,7 +360,7 @@ class YoutubeTestCase(unittest.TestCase):
         tid = self._search()[0]["deezer_id"]
         wanted = {"X-NS-Background": "1", "X-NS-Download": "1"}
         self.client.get(f"/api/stream/{tid}", headers=wanted).close()
-        self.assertTrue(yt.wait_bulk(30))
+        self.assertTrue(downloads.of(self.app).wait(30))
         rv = self.client.get(f"/api/stream/{tid}", headers=wanted)
         self.assertEqual(rv.status_code, 410)
 

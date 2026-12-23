@@ -80,6 +80,11 @@ fn a_youtube_title_keeps_what_marks_it_as_youtube() {
         serde_json::to_value(&entry).unwrap(),
         fixture["youtube_track"]
     );
+    // So does the title of a source no client has heard of.
+    let other: Entry =
+        serde_json::from_value(serde_json::json!({"id": "x", "local": true, "source": "sifflet"}))
+            .unwrap();
+    assert_eq!(other.source_name(), "sifflet");
     // An older SPA (or the desktop) that sends none of them: a catalogue row.
     let plain: Entry = serde_json::from_value(fixture["slim_track"].clone()).unwrap();
     assert_eq!((plain.source.as_deref(), plain.is_youtube()), (None, false));

@@ -1,0 +1,92 @@
+{
+  "ouvrir l'app": {
+    "requests": 25,
+    "covers": 24,
+    "kb": 499,
+    "sql": 64,
+    "layouts": 32,
+    "styles": 44,
+    "nodes": 2780,
+    "heapMb": 6.9
+  },
+  "le travail de fond de l'ouverture": {
+    "requests": 26,
+    "covers": 70,
+    "kb": 653,
+    "sql": 228,
+    "layouts": 12,
+    "styles": 14,
+    "nodes": 2996,
+    "heapMb": 7.1
+  },
+  "au repos": {
+    "requests": 0,
+    "covers": 2,
+    "kb": 0,
+    "sql": 0,
+    "layouts": 0,
+    "styles": 0,
+    "nodes": 2996,
+    "heapMb": 7.1
+  },
+  "bibliothèque": {
+    "requests": 2,
+    "covers": 15,
+    "kb": 487,
+    "sql": 3,
+    "layouts": 16,
+    "styles": 56,
+    "nodes": 4706,
+    "heapMb": 9.9
+  },
+  "playlist de 4 000 titres": {
+    "requests": 2,
+    "covers": 17,
+    "kb": 502,
+    "sql": 16,
+    "layouts": 23,
+    "styles": 77,
+    "nodes": 6657,
+    "heapMb": 12.2
+  },
+  "la faire défiler": {
+    "requests": 0,
+    "covers": 298,
+    "kb": 2126,
+    "sql": 0,
+    "layouts": 447,
+    "styles": 1006,
+    "nodes": 8127,
+    "heapMb": 13.9
+  },
+  "album": {
+    "requests": 3,
+    "covers": 1,
+    "kb": 10,
+    "sql": 9,
+    "layouts": 9,
+    "styles": 41,
+    "nodes": 7013,
+    "heapMb": 11.9
+  },
+  "lire un titre": {
+    "requests": 9,
+    "covers": 2,
+    "kb": 489,
+    "sql": 24,
+    "layouts": 26,
+    "styles": 43,
+    "nodes": 7087,
+    "heapMb": 12.3
+  },
+  "écouter, l'app ouverte": {
+    "requests": 6,
+    "covers": 0,
+    "kb": 942,
+    "sql": 12,
+    "layouts": 31,
+    "styles": 39,
+    "nodes": 7087,
+    "heapMb": 12.4
+  }
+}

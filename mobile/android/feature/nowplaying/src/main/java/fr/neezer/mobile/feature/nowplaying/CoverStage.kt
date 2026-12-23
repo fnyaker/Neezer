@@ -17,6 +17,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -24,14 +25,27 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.bridge.NzSwipe
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.Sillon
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 import uniffi.nz_ffi.TrackRow
+
+/** The person's « Inverser le glissement des titres », live. */
+@Composable
+internal fun rememberSwipeInverted(): Boolean {
+    val ctx = LocalContext.current
+    val inverted by remember(ctx) {
+        NzSwipe.inverted(ctx)
+        NzSwipe.changes
+    }.collectAsState()
+    return inverted
+}
 
 /** Under this share of a page, a sleeve is centred (a float's leftovers). */
 private const val CENTRED = 0.01f
@@ -70,6 +84,7 @@ private const val CENTRED = 0.01f
 @Composable
 internal fun CoverStage(state: NowPlayingModel.State, model: NowPlayingModel, share: Float = 0.80f) {
     val colors = Sillon.colors
+    val inverted = rememberSwipeInverted()
     val pages = maxOf(1, state.len)
     val pager = rememberPagerState(initialPage = state.index.coerceIn(0, pages - 1)) { pages }
     val rows = state.queue
@@ -152,7 +167,10 @@ internal fun CoverStage(state: NowPlayingModel.State, model: NowPlayingModel, sh
             // slivers. `beyondViewportPageCount = 1` composes one more never-seen
             // sleeve on each side (measured: +2 decodes per track change).
             beyondViewportPageCount = 0,
-            modifier = Modifier.fillMaxWidth().height(size),
+            // Inverted, the next title LIES on the left: the finger, the snap and
+            // the drawing agree in both settings.
+            reverseLayout = inverted,
+            modifier = Modifier.fillMaxWidth().height(size).sleeveGrip(),
             pageSpacing = 14.dp,
             contentPadding = PaddingValues(horizontal = ((maxWidth - size) / 2).coerceAtLeast(0.dp)),
             key = { page -> pageKey(page) },

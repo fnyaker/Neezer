@@ -134,11 +134,7 @@ pub(super) fn style_rows(answer: &FlowStyles) -> Vec<FlowStyleRow> {
 pub(super) fn track_card(track: &Track) -> TrackCard {
     let row_id = track.id.as_ref().map(|id| id.to_string());
     let deezer = track.deezer_id.to_string();
-    let source = match track.source.as_deref() {
-        Some("youtube") => "youtube",
-        _ if track.local => "upload",
-        _ => "deezer",
-    };
+    let source = crate::lists::source_of(track, "upload");
     TrackCard {
         key: row_id.clone().unwrap_or_else(|| deezer.clone()),
         id: row_id.unwrap_or(deezer),

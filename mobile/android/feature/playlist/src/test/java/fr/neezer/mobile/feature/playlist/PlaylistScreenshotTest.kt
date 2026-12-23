@@ -3,12 +3,16 @@ package fr.neezer.mobile.feature.playlist
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.testkit.ScreenGoldenRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import org.junit.Rule
 import org.junit.Test
@@ -50,6 +54,54 @@ class PlaylistGoldenTest {
         val top = rule.composeRule.onNodeWithText(PlaylistFixtures.track(0).title).fetchSemanticsNode().boundsInRoot.top
         println("MEASURE n21 playlist: premier titre a ${top / 2} dp")
         rule.capture("playlist-liste-20-360dp-f1.0.png")
+    }
+
+    /** « Reprendre », where it goes on, « Depuis le début », in the three themes. */
+    @Test
+    fun aPlaylistLeftOnTheWay() {
+        var kind by mutableStateOf(NzThemeKind.Encre)
+        val state = twentyRows().copy(
+            left = uniffi.nz_ffi.PlaylistLeft(12u, 95u, "Un titre assez long pour manquer de place ici"),
+            offered = true,
+        )
+        rule.setContent {
+            NzTheme(kind = kind, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    PlaylistScreen(state = state, actions = PlaylistActions(add = {}, like = {}), wide = false)
+                }
+            }
+        }
+        for (theme in NzThemeKind.entries) {
+            kind = theme
+            rule.composeRule.waitForIdle()
+            rule.composeRule.onNodeWithText("Reprendre").assertExists()
+            rule.composeRule.onNodeWithText("1:35").assertExists()
+            rule.capture("playlist-reprendre-360dp-${theme.name.lowercase()}.png")
+        }
+    }
+
+    /** The suggestions are rows of the list: heart, « + », the same margins. */
+    @Test
+    fun theSuggestionsAreTitles() {
+        val some = PlaylistFixtures.page(rows = FakeRows(PlaylistFixtures.tracks(3)))
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    PlaylistScreen(
+                        state = PlaylistModel.State(
+                            id = "pl-1",
+                            page = some,
+                            rows = some.rows,
+                            recs = RecsUi.Ready((30..34).map(PlaylistFixtures::track)),
+                        ),
+                        actions = PlaylistActions(add = {}, like = {}),
+                        wide = false,
+                    )
+                }
+            }
+        }
+        rule.composeRule.onNodeWithContentDescription("Ajouter Titre 30 à la playlist").assertExists()
+        rule.capture("playlist-suggestions-360dp.png")
     }
 
     @Test

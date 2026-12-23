@@ -13,6 +13,7 @@
   import Skeleton from "./Skeleton.svelte";
   import TrackList from "./TrackList.svelte";
   import { fadeIn } from "../lib/motion.js";
+  import { keyed } from "../lib/keyed.js";
 
   export let name = "";
 
@@ -72,7 +73,7 @@
           <button class="chip" class:on={!role} role="tab" aria-selected={!role} on:click={() => (role = "")}>
             Tout <span class="n">{tracks.length}</span>
           </button>
-          {#each data.roles as r (r.role)}
+          {#each keyed(data.roles, (r) => r.role) as { item: r, rowKey } (rowKey)}
             <button class="chip" class:on={role === r.role} role="tab" aria-selected={role === r.role} on:click={() => (role = r.role)}>
               {r.label} <span class="n">{r.count}</span>
             </button>

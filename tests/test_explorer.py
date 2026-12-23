@@ -353,6 +353,10 @@ class DiscoveryRoutesTestCase(_Library):
 
     def setUp(self):
         super().setUp()
+        # Deezer leads; ``fake`` has no excerpt (tests/test_stylelists.py).
+        led = mock.patch.object(self.app.providers, "main", lambda: mock.Mock(id="deezer"))
+        led.start()
+        self.addCleanup(led.stop)
         W._inflight.clear()
         W._budget.clear()
         W._jobs.clear()
@@ -455,6 +459,20 @@ class DiscoveryRoutesTestCase(_Library):
         self.assertEqual(r.json["error"], "provider")
         self.assertNotIn((self.STYLE, self.LEVEL), W._inflight)
 
+    def test_a_source_with_nothing_to_look_in_says_so_at_once(self):
+        maison = mock.Mock(id="maison")
+        maison.name = "Maison"
+        self.app.providers.main = lambda: maison
+        with mock.patch.object(W, "_dz_live", lambda: None):
+            with mock.patch.object(W.stylelists, "offered", lambda p: False):
+                r = self.client.post(
+                    "/api/explorer/discover", json={"style": self.STYLE, "level": self.LEVEL}
+                )
+        self.assertEqual(r.json["state"], "ready")
+        self.assertTrue(r.json["unsupported"])
+        self.assertIn("par style", r.json["error"])
+        self.assertNotIn((self.STYLE, self.LEVEL), W._inflight)
+
     def test_with_the_provider_away_what_is_known_is_the_answer(self):
         """Heard before in the style first, then the library's own this person
         never played; bounded reads, however many titles."""
@@ -542,8 +560,11 @@ class DiscoveryRoutesTestCase(_Library):
         self.assertIsNone(W._cache_read(self.STYLE, self.LEVEL))
 
     def test_the_worker_runs_the_real_discovery_end_to_end(self):
+        seen = threading.Event()
+
         class Api:
             def search_playlist(self, q, limit=12):
+                seen.wait(10)  # the worker ends after the test has looked at it
                 return {"data": [{"id": 7, "title": "Core", "nb_tracks": 30,
                                   "picture_big": "https://x/7.jpg"}]}
 
@@ -566,6 +587,7 @@ class DiscoveryRoutesTestCase(_Library):
             )
             thread = W._inflight.get((self.STYLE, self.LEVEL))
             self.assertIsNotNone(thread)
+            seen.set()
             thread.join(20)
             self.assertFalse(thread.is_alive())
             ready = self.client.get(

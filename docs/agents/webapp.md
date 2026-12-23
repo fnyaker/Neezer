@@ -110,7 +110,8 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   (the app's ground below is a separate single pass, and the two are never on screen together; the
   sheet/menu glass below is the only other pass). `lib/backdrop.js` keeps at most two layers: the one
   on screen and the one fading in with the same 600 ms curve. A cover that arrives while a fade runs
-  is QUEUED (the newest wins) and painted once the incoming layer is opaque (`fadeMs` 720) — a third
+  is QUEUED (the newest wins) and painted once the incoming layer is opaque: its `animationend`
+  (`use:entering`), never a delay — a 720 ms timer took the base away at 0.98 when a fade started late. A third
   layer, or dropping the opaque base, is what used to show the dark page through a skip (measured at
   90 % of the colour showing, even on one skip: the play cache emits the same art twice; the `proxyUrl`
   is now the cover's IDENTITY, so the blob does not fade the same picture again). The sleeve's halo
@@ -329,8 +330,11 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   ways at 0/50/100/14 %, hit area 84×44 or 72×44, no overflow, click 14 % → 0.14. The level is not
   mounted at all below 1181 px (no room in the third column; the mute icon and the full-screen
   player keep the sound reachable), so a 641 px bar has no slider — `test/volume/run.mjs` holds it.
-- **Missing art is a record groove, never an empty square** (`lib/sillon.js`): DESIGN §4's repeating
-  radial grain, from eight dark pairs chosen by FNV-1a over `src|alt|fallbackId|kind` (Cover) or the
+- **Missing art is a record groove, never an empty square** (`lib/sillon.js`): a soft tint crossed by
+  the few grooves of a record centred in its top-right corner, every size a SHARE of the tile (a ring every 6 px was a
+  moire at 400 px and noise at 40), under the glyph of what the thing is (title, album, artist, playlist, genre, mix,
+  podcast). Both are there from the first frame UNDER the picture, so neither a cover that arrives nor one that never
+  does is a pop. Native: `CoverImage(art = NzArt.…)`, `art = null` for a blurred ground. Eight dark pairs chosen by FNV-1a over `src|alt|fallbackId|kind` (Cover) or the
   name (Avatar's initials). Deterministic: a placeholder that changes colour on reload reads as a
   loading state.
 - **The page margin is a pair of tokens**, `--page-y` / `--page-x` (32/32, 20/20 ≤ 640 px). Anything
@@ -354,8 +358,8 @@ the logo is a lemon disc with two concentric circles and a centre dot; the tagli
 musicale, gravée à ta façon. » §4 fallbacks are above. §5 layout: **232 px sidebar | content | 340 px
 queue panel** (optional) over a **88 px player**. §6 pages:
 - **Accueil** — full-accent hero « Quelle énergie ce matin ? » with the six energy chips and *Lancer
-  mon Flow*; a *Reprendre* card beside it; then *Par style* chips, a *Nouveautés* cover rail, *Tes
-  artistes* avatars and a dense *Pour toi* list.
+  mon Flow*, and the Flow's settings folded in the same card (below); then a *Nouveautés* cover rail,
+  *Tes artistes* avatars and a dense *Pour toi* list. No « Reprendre » card: the player bar is there.
 - **Explorer** (ex-Rechercher) — source chips (Ma bibliothèque, Deezer, YouTube, Podcasts), recent
   searches and style tiles. Never an empty page.
 - **Bibliothèque** — global counters in the header, pill tabs (Titres, Artistes, Albums, Playlists,
@@ -371,8 +375,8 @@ queue panel** (optional) over a **88 px player**. §6 pages:
   *Modifier*, and ⋯ for the destructive actions (deleting is never a bare icon again).
 - **Nouveautés** — cards grouped by release (132 px cover, Album/Single, track count, *Lire*,
   *Ajouter aux favoris*).
-- **Réglages** — `200 px | contenu`; fixed groups Écoute (Lecture & son, Apparence, Animations),
-  Bibliothèque (Téléchargements, Découverte), Comptes & serveur (Sources, Compte, Serveur,
+- **Réglages** — `200 px | contenu`; fixed groups Écoute (Lecture & son, Apparence, Animations, Mode voiture),
+  Bibliothèque (Téléchargements, Découverte, Genres), Comptes & serveur (Sources, Compte, Serveur,
   Assistance), a *Chercher un réglage* field, cards on `--s1`; the Deezer state is a pill with
   *Tester*. The sections keep their ids (`playback`, `viz`, `downloads`, `discovery`, `sources`,
   `account`, `server`, `help`) because the benches open them by URL.
@@ -385,7 +389,8 @@ play, + playlist and ×. §8 playlist modal: 440 px, 60 % veil, `role="dialog"`,
 mode with checkboxes that apply at once and a toast, a *new playlist* mode and a *save the queue*
 mode; toast = a `--tx` pill 2.4 s above the player, `role="status"`. §9 mobile ≤ 640 px: a 64 px
 bottom tab bar (Accueil, Explorer, Biblio, Réglages), a 64 px floating mini-player above it (a tap
-or a swipe up opens the full screen, left = next, right = the title before, `lib/minigesture.js`;
+or a swipe up opens the full screen, left = next, right = the title before, `lib/minigesture.js`,
+the other way round with « Inverser le glissement des titres », `lib/swipe.js`;
 its artist is plain text; [mobile.md](mobile.md) has the rule), and a
 thumb-centred full screen (≥ 44 px controls). §10 accessibility: real `<button>`/`<a>`, `aria-label`
 on every icon-only control, 44 px touch targets, a visible `--ac-text` focus ring, `aria-pressed` on
@@ -534,20 +539,21 @@ card appears only for `nowYear` or `nowYear - 1` from `/years` (never the device
 `/years` per session, and draws four deterministic Sillon grooves because `/years` carries no
 covers.
 
-**Nouveautés is two shelves, then the per-release list** (`routes/Releases.svelte`,
-`components/ReleaseCard.svelte`, `routes/ReleaseShelf.svelte`). `close_to` splits the payload:
+**Nouveautés is a grid of releases shown at once, under the doors to two shelves** (`routes/Releases.svelte`,
+`components/ReleaseTile.svelte`, `components/ReleaseCard.svelte`, `routes/ReleaseShelf.svelte`). `close_to` splits the payload:
 « Tes artistes » is the person's own (favourites and the artists they listen to), « Découverte »
-the releases Deezer says are close to a favourite. Each card previews SIX titles (40 px sleeve,
-artist, title, duration — never TrackList's album/quality/action columns) and the whole card is ONE
-link to a playlist-like but READ-ONLY page (banner with a cover mosaic, Lire / Mélanger, search and
-sort, headings — no rename, reorder, add or remove). An empty card is not rendered; a lone card
-spans the row and its six titles read in two columns at ≥ 900 px. The `{releases, tracks}` payload
+the releases Deezer says are close to a favourite. Each shelf is ONE compact link (mosaic,
+name, counts: the grid already shows the rest) to a playlist-like but READ-ONLY page (banner with a
+cover mosaic, Lire / Mélanger, search and sort, headings — no rename, reorder, add or remove). An
+empty shelf is not rendered. The `{releases, tracks}` payload
 lives in `Releases.svelte`'s module scope, keyed on the account: a card click paints the shelf from
 memory with **0 API request**, and the shelf's chunk (6.7 kB JS + 4.0 kB CSS) is prefetched
 during idle — measured 157–218 ms from the click to the shelf title under 4x CPU throttle, for a
-payload of 117 kB / 8.2 kB gzip on 8 000 tracks. `/releases/seen` is posted once per fetched feed. "Toutes les sorties"
-is collapsed by default, keeps its state across Back (`rememberScreen`), and opens itself when no
-shelf has a title yet.
+payload of 117 kB / 8.2 kB gzip on 8 000 tracks. `/releases/seen` is posted once per fetched feed. "Toutes les sorties" was
+a list behind an « Afficher » button and was taken for a page that had not loaded: **a screen's own content is
+never behind a button**. A card's « N titres » opens them under its whole row (`grid-auto-flow: dense`, so
+the row keeps no hole); one open at a time, kept across Back with how far the grid had grown (36 cards a step,
+`lib/grow.js`). The kind of a release gives way before « Nouveau » and the date do.
 
 **≤ 640 px is a different SHELL, not a narrower desktop** (`src/mobile.css`, `lib/viewport.js`,
 `components/MobileNav.svelte`, `PlayerBar.svelte`'s mobile block, `App.svelte`). One column sized to
@@ -594,6 +600,10 @@ queue. Two clicks in one burst share one launch, a newer search's radio (or any 
 is in flight) supersedes a late answer instead of having it appended, and no seed is an honest error toast, never a
 silent no-op.
 
+**Each source is asked by itself and drawn as it arrives** (`lib/sourcesearch.js`; the contract is in
+[providers.md](providers.md), *One search path*): a chip, a waiting line and a failure per source, by the name `/me` gives.
+Hits of the source that leads follow the library in the catalogue's place; a fallback's go through `rankSearchResults`.
+
 **The YouTube fallback is ON by default and inside the same list** (`lib/searchrank.js#matchScore`,
 `rankSearchResults`). It is asked once the query settles — 800 ms after the last keystroke, at once on Enter, a
 recent term or a deep link, and never when the account lacks `youtube:search` or the source is off: one request
@@ -620,6 +630,11 @@ open category. A link into a setting names its category (`/settings/sources`, `/
 names are mapped. Benches open the category they test (`#/settings/playback`, `#/settings/downloads`), never bare `#/settings`.
 Each category loads ITS cards' data when it opens (`loaded.<tab>`): a card whose data loads only from another
 category never shows on a deep link (Nouveautés under Découverte waited for Serveur until `20261204`).
+**A setting stands where one looks for it, not where its code was first written.** The genre studio was a card at
+the end of « Animations » and the car mode one of « Apparence »: nobody found them. A feature with a screen of its
+own is a row of the menu that opens it (`SECTIONS[].go`), never a card holding one button; its id is no page.
+**A list that can grow never stretches a category**: a card shows the first rows and « Voir les N… ». Shared links
+have a page (`/settings/links`: filter + `VirtualList`; 400 links = 1 request, 13 rows in the DOM on a phone).
 
 **The admin user dashboard** (`components/AdminUsers.svelte`, `InviteSheet.svelte`,
 `lib/adminusers.js`) is a category **Utilisateurs**, mounted only for a local admin — never for a
@@ -640,39 +655,73 @@ administrative sentences. The account's own row pre-disables destructive actions
 remains the only authority. Layout: 390/641 cards (no sideways overflow), 1280/1440 table, 44 px
 controls.
 
-**The Égaliseur card is a picker, a meter and ten faders** (`components/AudioEffects.svelte`,
-`lib/eqpresets.js`). It is its own card under the volume/bass one. The presets are two groups — Intégrés (5)
-and Mes préréglages — as a horizontal snap rail at ≤640 px (44 px chips, the next one clipped as the scroll
-affordance, no scrollbar) and as a vertical scrolling list in two columns on desktop (the 760 px settings
-pane). Every preset is reachable; the active one is highlighted and **revealed when the card mounts** (on a
-ten-preset rail it would otherwise mount out of view). Clicking applies the whole stored chain (EQ, curve,
-bass, normalization). A selected user preset that has been edited says « modifié » and enables « Mettre à
-jour », which writes the ten bands and the bass lift only; a built-in is code, so it offers « Enregistrer
-comme… » instead. Update and delete are undoable toasts, never a confirmation dialog. The meter's
-subscription is scoped to the card being on screen and the page visible, and the warning's « Réduire le volume
-de X dB » lowers the player volume optimistically with an undo toast (cost, colours and the peak-hold reset:
-playback.md). Measured 390x844: card 350 px wide, no sideways overflow, chips 44 px, all 15 presets in the DOM
-and the rail scrollable; at 1440: 760 px card, bars centred on their frequency labels to 0.01 px.
+**The Égaliseur card is one preset line, a meter, ten faders and the « Gain » bar** (`AudioEffects.svelte`,
+`lib/eqpresets.js`). The line (`.pnow`) shows the curve in force, its name and what it is (« Égaliseur » for a
+built-in, « Égaliseur, basses, gain, normalisation » for one of mine, « Modifié », « Non enregistré »), and opens
+the list in its own sheet (`PresetSheet.svelte`): the card is exactly as tall with 0, 3 or 50 presets
+(`test/presets/run.mjs`). In the sheet: favourites, mine, the built-ins; the last chosen first (`fx.presetsUsed`,
+this device's) or by name, in the order of the moment it OPENED (a tap must not make rows jump); a search from
+eight presets on; rename, duplicate, delete with « Annuler ». **A tap is heard at once and the sheet stays**, so
+presets are compared by ear, and « Revenir » gives back the six values a preset touches. « Mettre à jour » writes
+the bands, the bass, the gain; a built-in is code, « Enregistrer sous » copies it. The meter runs only while the
+card is on screen and the page visible.
+How others show theirs: Poweramp one searchable, filterable list out of the equalizer's face
+([release notes](https://www.apkmirror.com/apk/max-mp/poweramp-equalizer/poweramp-equalizer-build-963-uni-release/)),
+Peace (Equalizer APO) a named list with a filter
+([wiki](https://sourceforge.net/p/peace-equalizer-apo-extension/wiki/How%20to%20use%20Peace)), Wavelet a search over
+headphones, Spotify fixed curves and ONE custom slot, whose loss on choosing another is its forum's oldest complaint
+([ideas](https://community.spotify.com/t5/Live-Ideas/Allow-multiple-custom-Equalizer-presets/idi-p/7372576)).
+
+**The presets belong to the account** (`lib/presetsync.js` pure, `lib/presetaccount.js` the requests,
+`nz-core/src/audiofx/account.rs` on the phone, `neezer/webui/soundpresets.py`). `fx.presets` stays what the card
+reads and writes, offline or not; the sync COMPARES it with the signatures the account last gave
+(`fx.presetsSync`), so a change is seen whoever made it (a remote control, an older build). Rules, held by
+`test/presetsync.test.mjs`, whose every step is a vector the Rust side replays (`test/vectors/presetsync.json`):
+- the last write wins per preset; a change is dated after the row it changes, so a device whose clock is late
+  still wins with what it changed last, and the server never accepts a date in its own future;
+- a deletion is a dated row on the server: the device that still had the preset cannot bring it back;
+- the first meeting dates everything « 1 »: an old preset is added once, never beats a deletion; same name and
+  same sound under another id is the same preset, same name with other values becomes « Nom 2 »;
+- another account on the same device takes with it only what the first one never received;
+- what the account cannot hold (200 at most, no curve) is `refused`: it stays on the device, not sent again
+  until it changes.
+One request to open the card (a read, or the waiting changes, which answer the list too), one 1.2 s after a
+change, none on any other screen; at boot nothing is loaded unless a change waits (`main.js`).
+
 **Nothing that comes and goes may move a fader** (the person asked: « l'avertissement de saturation ne doit
-surtout pas faire bouger les sliders », on every client). The warning lives in a RESERVED slot UNDER the faders
-(72 px, 140 px when the card is ≤ 600 px — a container query on `.meter-block`, the detail clamped to two
-lines) and fades in/out through `lib/motion.js#fade`; the meter's status above them is a fixed two-line box
-(readout as label-over-value cells, or the reason it is off). Before, the banner was inserted above the faders
-and the readout wrapped: the first fader jumped **78 px at 1280 and 165 px at 390** under the finger; now
-**0 px** over 22 samples before/during/after (`test/eq/run.mjs` §6, measured against the card so scroll
+surtout pas faire bouger les sliders », on every client). The forecast's words sit on the « Gain » title's own line UNDER the faders (`.preamp-head`, always there) and fade
+through `lib/motion.js#fade`; the meter's status above them is a fixed two-line box (readout as label-over-value
+cells, or the reason it is off). When the banner was inserted above the faders, the first one jumped **78 px at 1280
+and 165 px at 390** under the finger; now **0 px** (`test/eq/run.mjs` §6, measured against the card so scroll
 anchoring cannot hide it). **On a phone the faders are horizontal rows** — `@media (max-width: 720px),
 (pointer: coarse)`, the same DOM restyled: frequency, a full-width 44 px slider filled from its 0 dB mark
-(`--z`, a signed `scaleX`), the value in dB; columns stay on a wide screen with a mouse. The script reads the
-orientation off the fader's box. A row is `touch-action: pan-y`: a touch waits 8 px for its intent, so a
+(`Slider`'s `origin`), the value in dB; columns (`vertical`, the same media query in the script) stay on a wide
+screen with a mouse. A row is `touch-action: pan-y`: a touch waits 8 px for its intent, so a
 vertical swipe across ten stacked rows scrolls the page and sets nothing, a sideways drag or a tap sets the
 band (§7, CDP touch events; red on the old columns).
 
-**The prefetch depth is a slider** (Réglages › Téléchargements › Cache de lecture, `.ahead`): a native
-`<input type=range>` 1..`PREFETCH_MAX` over a painted track whose ends are the thumb's extreme centres, one
-tick per stop (fill end on the tick to 0.03 px). The drag only moves the number shown (`aheadDraft`);
-`setPrefetchCount` runs at `change` — measured: a 21-step mouse drag writes `cache.prefetchCount` **once**,
-at the release, and each arrow key once — because every write re-arms the player's preloads and is mirrored
-to a remote control. The stored key and its range are unchanged.
+**One slider, `components/Slider.svelte`** (arithmetic in `lib/slider.js`), and `ValueSlider.svelte` for a
+quantity among a few values, which replaces any row of numbered buttons. **The value is never late, the drawing
+is damped**: `input` gives the real value at once (a volume, an equaliser band), the thumb gets there on a
+critically damped spring, solved in closed form so a dropped frame lands on the same curve, one step capped at
+1/30 s so a long task never teleports it. With stops it follows the hand between them and glides to the nearest on
+release; `change` is said once, when the hand is done: write settings there (`prefetchCount` re-arms the
+preloads and is mirrored to a remote control). A native range input stays underneath for the keyboard and the screen
+reader, but the pointer is ours: iOS moves a native thumb only when it is grabbed by it. A touch waits 8 px for its
+intent. `test/slider/run.mjs` holds it: worst frame 19 % of the rail, 8 frames for a glide, none with reduced
+motion. **The position in the title is the same slider** (`SeekBar.svelte`, in the bar, the desktop player and the
+phone's): `live` draws the clock's small steps as they come (no spring, no stops, however short the title). A drag
+only moves the thumb and the two times (`at`); `seekTo` is set ONCE, on release, because each one makes the engine
+chase a stream or crosses a remote's wire: ten
+moves of the hand cost the range inputs it replaced 11 seeks, now 1. A gesture the browser
+takes back (`cancel`, `live` only) seeks nothing. A page's own touch handler must leave `[data-slider]` alone: the
+finger lands on the box, not on the input.
+
+**A slider lines up with what is around it.** Every horizontal rail reaches its box's edges, whatever its `origin`
+(the gain's began 10 px inside its card). Names under notches are columns inset by half the thumb, and a stored value
+that is on no notch is DRAWN on its step's (the default level, 0.35, sat 13 px beside « Voisin », « Aventure » 46 px
+beside its mark): `test/align/run.mjs`. A `<button>` in a line of text is one box: the wrapper's ellipsis cannot cut
+inside it, so it carries its own (`ArtistLine`). A child component does not get its parent's scoped `.ghost`.
 
 **Long grids grow as they scroll** (`lib/grow.js`: `STEP`, `use:nearEnd` on a sentinel after the last tile;
 Library's Artistes, Albums, Playlists). 300 followed artists mounted at once cost 1.2 s of main thread on the
@@ -1154,10 +1203,10 @@ never a skeleton. 12 rows, ~7 kB / 1.7 kB gzip, 12 statements whatever the playl
 **A playlist can be published as a read-only link** (`ExportSheet.svelte` → « Lien public »,
 `routes/SharedPlaylist.svelte`, `/pl/<token>`): the sheet creates/reads/revokes the capability, copies
 the full URL, and says that only archived tracks play. The public page is loaded BEFORE login, with
-no app shell and no global player: its own `<audio>` queue (Opus 128 via `?q=OPUS_128`, never the
-FLAC — except in a browser whose `canPlayType` refuses Ogg Opus, Safari before 18.4, which gets the
-archived file as it is and seeks inside it by byte range, the page's behaviour before Opus; checked in
-`test/sharedplaylist/run.mjs` with `canPlayType` refusing Opus), Lire/Mélanger (Fisher–Yates), next on `ended`, previous, seek with times, mute + volume, the
+no app shell and no global player: its own `<audio>` queue (Opus 128 via `?q=OPUS_128`; the
+archived FLAC on a link measured to carry it, never measured on mobile data or « économie de données »;
+a whole AAC file where Ogg Opus is refused, Safari before 18.4, with seeks inside it; all three checked in
+`test/sharedplaylist/run.mjs`), Lire/Mélanger (Fisher–Yates), next on `ended`, previous, seek with times, mute + volume, the
 loudness level, « Télécharger » per row and for the title playing (a HEAD first: a refusal says its
 cause), the blurred cover + palette tint as the ground, keyboard (space/k, ←/→ 5 s, ↑/↓ volume, m),
 Media Session, a disabled « Non archivé » row and a calm « Ce lien n'est plus valide. ». No edit,
@@ -1169,8 +1218,8 @@ app's own, from `lib/audio/loudness.js` (also `graph.js`'s): `−(gain + 18.4) +
 off/low/medium/high 0/2/5/8 dB, clamped −24..+12, a null gain is never normalised; labels
 Désactivée/Faible/Moyenne/**Élevée** (default), kept in `localStorage` `neezer.public.{norm,volume,
 muted}` and shared with the track page. Measured with a −6.2 dB title in
-`test/sharedplaylist/run.mjs`: GainNode ×0.6166 (−4.2 dB) at Élevée, output −3.92 dB (the limiter's
-own +0.285 dB makeup gain: `0.6 × (0.5 − 0.5/20)`, applied to everything), 0.28 dB at Désactivée,
+`test/sharedplaylist/run.mjs`: GainNode ×0.6166 (−4.2 dB) at Élevée, output −4.2 dB (the limiter adds
+nothing under full scale), 0 dB at Désactivée,
 −6.02 dB at volume 50 %. The short link is a real HTML page (OG title/description, meta refresh into
 `#/shared/playlist/<token>`, noindex, no-referrer). Measured 390/1440: no sideways overflow, 44 px
 targets, every duration on one column (tabular figures, a 44 px spacer on rows with no download),
@@ -1207,10 +1256,11 @@ désabonner »… did nothing there, and on a desktop they were grey system boxe
 (WAI-ARIA APG: the least destructive action). Measured in Chromium 412 and 1400: 0 native dialogs,
 create → playlist opened, delete → `#/library`. `test/controls.test.mjs` forbids the native ones.
 
-**A switched-off proxy is said once.** `deezerhealth.js` pushes « Le proxy Deezer est désactivé » as
-`info`, and a dismissal is remembered per account (`onDismiss`, `scopedKey`) until Deezer has been seen
-working again: the floating strip used to come back on every load, poll and 503, over the
-Bibliothèque's « + » at 412 px.
+**A switched-off proxy is a choice, not a fault.** `deezerhealth.js` says nothing of it (it used to hang over the
+home of a server that wants no Deezer); a source that is not there has no card in the onboarding either.
+
+**A `$:` that changes what an earlier `$:` reads runs once mounted.** In the first pass Svelte does not run the earlier
+one again: Explorer's deep link kept `term` empty and said « Aucun résultat » over the source's answer.
 
 - **A heart's writes go through `lib/writelane.js`.** `toggleFavorite`/`toggleDislike` chain
   per key: a tap overtaken while it waited sends nothing, a superseded refusal neither rolls
@@ -1248,8 +1298,11 @@ Bibliothèque's « + » at 412 px.
   screen's loop checks an `alive` flag set false on destroy: Réglages' job polls stacked one per
   visit (N end toasts).
 - **A keyed `{#each}` never keys on a value that can repeat** (a playlist holding a title twice):
-  Svelte 5 throws `each_key_duplicate` in production and the public page died. Key by position or
-  by the row's own id.
+  Svelte 5 throws `each_key_duplicate` in production and the public page died. Key by the row's own
+  `id` or by position; anything else (a provider's id, a name, an address, `trackKey`, `entityRef`)
+  goes through `lib/keyed.js`, which numbers a repeat and drops nothing. A provider's answer is passed
+  on as it is, and rows without an id all share one key. `test/keyed.test.mjs` reads every block; the
+  `twice` case of `late/run.mjs` opens an artist whose discography repeats a record.
 - **A job's status poll is `lib/jobpoll.js`** (`pollJob`: backoff, `stop()` on destroy, `later()`
   after a start). One failed read keeps the last known job on screen and retries; a 403 stops and
   says « refusé »; a 404 after a restart says the job was lost. Hand-rolled loops re-armed their
@@ -1389,8 +1442,7 @@ start again from the careful default.
   hand-over 90-350 ms.
 - **A class name is unique in its component**: Apparence's little screens took the name of the colour
   button, then of the accent strip, and were drawn as a sliver.
-- **A title started from Home never brings « Reprendre » in**: it would narrow the hero under the
-  finger. The card is decided when the screen opens.
+- **A title started from Home moves nothing in the hero** (`home-search.mjs`).
 - **`overflow: hidden` still scrolls by code**; the full-screen player uses `clip`, its blurred
   sleeve being 1.3 times the screen.
 - **What deletes is `#c92a2f` under white, never the accent** (`Dialog` `danger`): on Encre both were lemon.
@@ -1464,3 +1516,54 @@ start again from the careful default.
   library's lists) or the heart just moved (`entityHeart`) decides, and the library drops the card at once.
 - A phone's sheet stands on the bottom edge, at most 92 dvh: ExportSheet, GenreTagSheet, GenreBulkSheet and
   ReplaceSheet floated, MoveToFolderSheet filled the screen (`test/align/run.mjs`).
+
+## A playlist goes on where it was left (2026-12-22)
+
+- **The bookmark is a title, its place and a second** (`lib/resume.js`, server `playlist_marks.py`, native
+  `nz-core/playlist/resume.rs`: one rule, `whereLeft`). The title may have moved (nearest copy) or left (what took its
+  place); past the last title it is over. Progress costs **no request** (the server reads it from `/listen`); one PUT
+  leaves on a pause of 3 s, another queue or the page closing. A shuffled listening neither reads nor moves it.
+- **The player driven keeps the bookmark**: while `player.isLent()` the store shows another player's queue, and
+  whatever follows the store to WRITE something about this device must stop there.
+- **`resume` stands beside `playlist` in the payload**, never inside it: a page kept by an older app ignores it.
+- **« Annuler » of a list write works from the next page**: it carries the playlist and what it needs, not the screen.
+- **A recommended title is a `TrackList` row** (`radio`, `adds`): never a second kind of row for a title.
+
+## The Flow's settings live in its card (2026-12-22)
+
+- **`HomeHero.svelte` unfolds, it opens nothing under itself**: the discovery slider and `StylePicker` stand in
+  `.steer`, inside the accent card, with `transition:collapse`; the chip that opened them shuts them and says what
+  the Flow aims at (« Voisin · Techno +1 »). It was a second panel that appeared at once and pushed the page.
+  Measured at 390 px: 323 → 409 → 451 → 508 → 533 → 534 px, and open again at the next visit.
+- **What is drawn on the accent keeps its own rules**: `.steer` remaps the variables (`--ac`, `--onac`, `--tx`,
+  `--dim`, `--ln`…) to the card's two colours; no component inside knows where it is.
+- **The buttons' line never wraps**: a style picked made the chip 5 px too wide and pushed the settings 56 px down.
+
+## « Lancer en Flow » (2026-12-22)
+
+- **A playlist's « … », its card's menu and Favoris' `extras`** start a Flow from that list (`flow.js#flowFrom`): the
+  session keeps `from` and every request carries it, a relaunch from the player too; the home's button starts
+  without it. Only a list the library holds (the server reads its titles). No new row anywhere.
+- **A genre tile wears its `picture` through `Cover`** (queue, retry, offline copy), over the old pattern.
+
+## The docked player and big screens (2026-12-22)
+
+- **From 1800 x 640 the full-screen player stands beside the page** (`lib/dock.js`, `ImmersivePlayer.svelte`'s
+  ONE host: `docked` only changes its box). Never mount a second `DesktopNowPlaying`: one host is one queue, one
+  animation loop, one lyrics follower. The bar (`--player-h: 0`) and the Now-Playing column are not mounted with it.
+- **Its width is a step, never a free number**: `one` 460 px (sleeve and transport over the queue), `half` 50 %,
+  `wide` 64 %, and the page keeps at least 900 px, a 1132 px laptop's column. By itself: `one` under 2200 px,
+  `half` from there. The threshold is above every laptop (1728 at most) and above 1920 at 110 % zoom.
+  Dragging moves the edge by transform; the panes take the nearest step as it passes (two layouts a drag at most).
+- **Inside the player, ask the box, not the window**: `@container deck` and `cqw`/`cqh`, never `@media` or
+  `vw`/`vh`. A size container is what a `position: fixed` child is fixed to, so a carried row and the lyric card go to
+  `<body>` (`use:toBody`).
+- **One column runs no animation**: it has no band for the strip, and mounting it hidden kept two loops alive (120
+  frame callbacks and 186 ms of main thread a second at 1920x1080 headless; 0 and 59 without, a bar costs 60). Paused, a docked player
+  runs no frame at any width.
+- `--dock-w` is the room the player takes; anything fixed that belongs to the page subtracts it. `theme-boot.js` repeats the two
+  numbers of `DOCK_MQ` for the first frame (`test/dock.test.mjs`).
+- **A row's actions stay by its title.** On a window of 1800 px and more the title column stops at `--track-title-col`
+  (480 px), the actions follow it, album, quality and duration come after; a list without an album column stops at 1040 px; the page
+  at `--page-max` (1680 px). Title to last action on 3440x1440: about 3 000 px before, under 660 after. A new list follows the same rule.
+- `test/wide/run.mjs` holds it: nine windows (zooms included), one player, the sound never stopped across the threshold.

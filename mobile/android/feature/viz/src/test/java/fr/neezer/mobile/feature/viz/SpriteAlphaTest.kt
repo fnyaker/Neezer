@@ -18,5 +18,7 @@ class SpriteAlphaTest {
     @Test
     fun theScopeIsNotFadedTwice() {
         assertEquals(1f, spriteAlpha("scope", 0.4f), 0f)
+        // Its strip has no phosphor to fade through.
+        assertEquals(0.4f, spriteAlpha("scope", 0.4f, full = false), 0f)
     }
 }

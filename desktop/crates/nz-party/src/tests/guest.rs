@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use nz_api::{Api, Lane};
+use nz_audio::Normalization;
 use nz_model::PartyState;
 
 use crate::guest::{chunk_path, decode_chunk};
@@ -103,12 +104,15 @@ fn a_stream_instant_is_the_server_instant_plus_the_clock_and_the_bridge() {
 
 #[test]
 fn the_normalisation_gain_is_the_pages() {
-    assert!((norm_gain(Some(-8.4), "off") - 1.0).abs() < 1e-6);
+    assert!((norm_gain(Some(-8.4), Normalization::Off) - 1.0).abs() < 1e-6);
     // -(loudness + 18.4) + 5 = −5 dB for a −8.4 LUFS master.
-    assert!((norm_gain(Some(-8.4), "medium") - 10f64.powf(-5.0 / 20.0) as f32).abs() < 1e-6);
-    assert!((norm_gain(None, "high") - 1.0).abs() < 1e-6);
+    assert!(
+        (norm_gain(Some(-8.4), Normalization::Medium) - 10f64.powf(-5.0 / 20.0) as f32).abs()
+            < 1e-6
+    );
+    assert!((norm_gain(None, Normalization::High) - 1.0).abs() < 1e-6);
     // Clamped: a very loud master is attenuated by at most 24 dB.
-    let quiet = norm_gain(Some(40.0), "high");
+    let quiet = norm_gain(Some(40.0), Normalization::High);
     assert!((quiet - 10f64.powf(-24.0 / 20.0) as f32).abs() < 1e-5);
 }
 

@@ -21,13 +21,13 @@ import uuid
 
 from flask import current_app, jsonify, request
 
-from .. import discover, dislikes, energy, genretree, listening, moods, releases
+from .. import catalogues, discover, dislikes, energy, flowseed, genretree, listening, moods, releases
 from ..db import (
     Album, Artist, ArtistRelease, Track, TrackAnalysis, UserTaste, now,
 )
 from ..deezer.analysis import FAMILY_LABEL
 from ..numparse import read_float, read_int
-from . import _json_object
+from . import _json_object, catalogpage
 from . import (
     _image, _tracks_in_order, admin_required, login_required, webapi,
 )
@@ -57,23 +57,36 @@ def _seed_arg():
 
 def _catalog_track(c):
     """A provider's title the library does not hold, shaped like a public-API
-    track (the player streams it by its Deezer id, as a search result)."""
+    track (the player streams it by its id, as a search result)."""
     info = c.info or {}
+    tid = catalogues.shown(c.provider, "track", c.ref)
+    artist = catalogues.shown(c.provider, "artist", c.artist_ref) if c.artist_ref else ""
+    album = catalogues.shown(c.provider, "album", info["album_ref"]) if info.get("album_ref") else ""
     return {
-        "deezer_id": str(c.ref),
+        "deezer_id": tid,
         "title": info.get("title") or "",
         "duration": int(info.get("duration") or 0),
         "explicit": False,
         "gain": None,
-        "artist": {"deezer_id": str(c.artist_ref or ""), "name": info.get("artist") or ""},
-        "artists": [{"deezer_id": str(c.artist_ref or ""), "name": info.get("artist") or "", "role": "Main"}],
+        "artist": {"deezer_id": artist, "name": info.get("artist") or ""},
+        "artists": [{"deezer_id": artist, "name": info.get("artist") or "", "role": "Main"}],
         "display_artist": info.get("artist") or "",
         "album": {
-            "deezer_id": str(info.get("album_ref") or ""),
+            "deezer_id": album,
             "title": info.get("album") or "",
-            "cover": info.get("cover"),
+            # The page shows no image of a third party: the server does.
+            "cover": info.get("cover") if c.provider == catalogues.LEGACY else f"/api/cover/{tid}",
         },
         "why": c.why,
+    }
+
+
+def _hit_of(c):
+    info = c.info or {}
+    return {
+        "ref": str(c.ref), "title": info.get("title"), "duration": info.get("duration"),
+        "artists": [{"ref": c.artist_ref, "name": info.get("artist")}],
+        "album": {"ref": info.get("album_ref"), "name": info.get("album")}, "cover_url": info.get("cover"),
     }
 
 
@@ -89,15 +102,15 @@ def _serialise_tracks(cands):
         shown = {r["deezer_id"]: r for r in _tracks_in_order(local)}
         by_id = {tid: shown.get(key.get(tid)) for tid in local}
     out = []
+    for source in {c.provider for c in cands if c.track is None}:
+        catalogues.remember(source, [_hit_of(c) for c in cands if c.track is None and c.provider == source])
     for c in cands:
         if c.track is not None:
             row = by_id.get(c.track)
             if row is not None:
                 out.append(dict(row, why=c.why))
-        elif c.provider == "deezer":
-            out.append(_catalog_track(c))
         else:
-            continue
+            out.append(_catalog_track(c))
         if c.energy is not None:
             out[-1]["energy"] = round(c.energy, 3)
     return out
@@ -265,6 +278,14 @@ SESSION_HEARD = 40
 SESSION_PRESSES = 20
 
 
+def _source_away():
+    """True when only the files on this server can play: no main source, or one
+    that cannot be reached right now. Instant, no network."""
+    registry = getattr(current_app, "providers", None)
+    lead = registry.main() if registry is not None else None
+    return lead is None or not lead.available()
+
+
 @webapi.route("/flow/next", methods=["POST"])
 @login_required
 def flow_next():
@@ -273,8 +294,10 @@ def flow_next():
     ``d`` the discovery level, ``energy`` the aim (null: any), ``heard``
     [{id, s: seconds played}] oldest first, ``more`` / ``less`` [id] oldest
     first, ``exclude`` [id] what the queue holds, ``n`` 1 or 2 (the second is
-    held in reserve by the player, for a skip before the next choice)."""
-    from . import _ref_list, refs
+    held in reserve by the player, for a skip before the next choice), ``from``
+    the playlist (its id) or ``"favorites"`` the Flow was launched from: its
+    titles first (neezer/flowseed.py)."""
+    from . import _playlist_guard, _ref_list, refs
 
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -288,6 +311,12 @@ def flow_next():
     styles, bad = _styles_arg(data)
     if bad:
         return jsonify({"error": bad}), 400
+    source = str(data.get("from") or "")[:64]
+    playlist = None
+    if source and source != "favorites":
+        playlist, _role, denied = _playlist_guard(source)
+        if denied:
+            return denied
     sid = "".join(ch for ch in str(data.get("sid") or "")[:32] if ch.isalnum()) or None
     try:
         n = read_int(data.get("n") or 1, 1, 2)
@@ -326,8 +355,17 @@ def flow_next():
     exclude |= {f"deezer:{x}" for x in raw[-400:] if isinstance(x, str) and x.isdigit()}
     # the queue's tail, the title playing last: what the next must not repeat
     recent = queued[-6:]
-    picked = discover.flow_next(request.webuser, level, session, n=n, exclude=exclude,
-                                recent=recent, sid=sid, styles=styles)
+    seed = None
+    if source:
+        seed = flowseed.of(request.webuser, "playlist" if playlist else source,
+                           playlist.id if playlist else "", sid or "-")
+    if seed:
+        picked = flowseed.next_titles(
+            request.webuser, level, session, seed, n=n, exclude=exclude, recent=queued, sid=sid,
+            styles=styles, away=_source_away())
+    else:
+        picked = discover.flow_next(request.webuser, level, session, n=n, exclude=exclude,
+                                    recent=recent, sid=sid, styles=styles)
     return jsonify({"tracks": _serialise_tracks(picked), "energy": aim,
                     "energy_step": energy.step_name(aim)})
 
@@ -338,13 +376,13 @@ def _album_cards(entries):
     if local:
         for a in Album.select(Album, Artist).join(Artist).where(Album.id.in_(local)):
             albums[a.id] = a
-    remote = [key[1] for _s, key, _why, _d in entries if key[0] == "deezer"]
     rels = {}
-    if remote:
+    for source in dict.fromkeys(key[0] for _s, key, _why, _d in entries if key[0] != "local"):
+        remote = [key[1] for _s, key, _why, _d in entries if key[0] == source]
         for r in ArtistRelease.select().where(
-            (ArtistRelease.provider == "deezer") & ArtistRelease.ref.in_(remote)
+            (ArtistRelease.provider == source) & ArtistRelease.ref.in_(remote)
         ):
-            rels[r.ref] = r
+            rels[(source, r.ref)] = r
     out, seen = [], set()
     for _s, key, why, _d in entries:
         if key in seen:
@@ -367,7 +405,7 @@ def _album_cards(entries):
                 "subtitle": why,
             })
         else:
-            r = rels.get(key[1])
+            r = rels.get(key)
             if r is None:
                 continue
             out.append(_release_card(r, subtitle=why))
@@ -380,18 +418,35 @@ def _release_cover(r):
     """A release's picture. A row written while the provider named none (an album
     announced but not out) borrows its first title's, which ``/api/cover`` finds and
     keeps: ONE id for the whole release, so one lookup however many titles it has."""
+    if r.provider != catalogues.LEGACY:  # no image of a third party in the page
+        return f"/api/cover/{catalogues.listed(r.provider, 'album', r.ref, r.cover)}"
     if r.cover and "://api.deezer.com/" not in r.cover:  # that one is 120 px
         return r.cover
     first = next(iter(releases.release_tracks(r)), None)
     return f"/api/cover/{first['r']}" if first and str(first["r"]).isdigit() else r.cover or None
 
 
+def _release_hits(r):
+    """The release's titles as the hits they are, for a source whose titles are
+    played, liked and pictured from what was remembered of them."""
+    return [
+        {
+            "ref": str(t["r"]), "title": t.get("t"), "duration": t.get("d"), "explicit": t.get("e"),
+            "artists": [{"ref": a[0], "name": a[1]} for a in t.get("a") or [] if isinstance(a, list) and len(a) == 2]
+            or [{"ref": r.artist_ref, "name": r.artist_name}],
+            "album": {"ref": r.ref, "name": r.title}, "number": n, "release_date": r.released, "cover_url": r.cover,
+        }
+        for n, t in enumerate(releases.release_tracks(r), 1)
+    ]
+
+
 def _release_card(r, subtitle=None, close_to=None, new=False):
+    catalogues.remember(r.provider, _release_hits(r) if r.provider != catalogues.LEGACY else ())
     return {
-        "deezer_id": r.ref,
+        "deezer_id": catalogues.shown(r.provider, "album", r.ref),
         "title": r.title,
         "cover": _release_cover(r),
-        "artist": {"deezer_id": r.artist_ref, "name": r.artist_name},
+        "artist": {"deezer_id": catalogues.shown(r.provider, "artist", r.artist_ref), "name": r.artist_name},
         "year": (r.released or "")[:4] or None,
         "released": r.released,
         "kind": r.kind,
@@ -405,9 +460,12 @@ def _release_card(r, subtitle=None, close_to=None, new=False):
 def _artist_cards(ranked):
     out = []
     for (prov, ref), (_s, name, pic, why, _d, _n) in ranked:
-        if prov == "deezer":
-            out.append({"deezer_id": str(ref), "name": name, "picture": pic, "subtitle": why,
-                        "provider": "deezer"})
+        if prov != "local":
+            if prov != catalogues.LEGACY:
+                source = current_app.providers.get(prov)
+                pic = catalogpage.picture(source, {"ref": ref, "name": name, "cover_url": pic}) if source else None
+            out.append({"deezer_id": catalogues.shown(prov, "artist", ref), "name": name, "picture": pic,
+                        "subtitle": why, "provider": prov})
         else:
             out.append({"id": str(ref), "deezer_id": "", "name": name, "picture": None,
                         "subtitle": why, "provider": "local"})
@@ -571,23 +629,31 @@ def _release_tracks(rows, new_refs, disliked):
     each release's in its own order, as track dicts the player streams by
     their Deezer id. A title the library already holds is served from its row
     (archived, its own gain, its own credits); the rest are catalogue titles."""
-    out = []
+    out, elsewhere = [], set()  # elsewhere: named by the row they have or will have
     for r in rows:
         cover = _release_cover(r)
+        legacy = r.provider == catalogues.LEGACY
+        album_id = catalogues.shown(r.provider, "album", r.ref)
         meta = {
-            "deezer_id": r.ref, "title": r.title, "kind": r.kind, "released": r.released,
+            "deezer_id": album_id, "title": r.title, "kind": r.kind, "released": r.released,
             "nb_tracks": r.nb_tracks, "cover": cover,
         }
         for t in releases.release_tracks(r):
-            artists = [{"deezer_id": a[0], "name": a[1], "role": "Main" if i == 0 else "Featured"}
+            artists = [{"deezer_id": catalogues.shown(r.provider, "artist", a[0]) if a[0] else a[0],
+                        "name": a[1], "role": "Main" if i == 0 else "Featured"}
                        for i, a in enumerate(t.get("a") or []) if isinstance(a, list) and len(a) == 2]
-            main = artists[0] if artists else {"deezer_id": r.artist_ref, "name": r.artist_name}
+            main = artists[0] if artists else {
+                "deezer_id": catalogues.shown(r.provider, "artist", r.artist_ref), "name": r.artist_name}
+            tid = catalogues.shown(r.provider, "track", t["r"])
+            if not legacy:
+                elsewhere.add(tid)
             # A followed artist's record may hold somebody else's title (a split,
             # a remix EP): that title goes, the record stays.
-            if str(t["r"]) in disliked.deezer or disliked.artist_out(main["deezer_id"], main["name"]):
+            gone = tid in disliked.deezer if legacy else disliked.out(uuid.UUID(tid))
+            if gone or disliked.artist_out(main["deezer_id"], main["name"]):
                 continue
             out.append({
-                "deezer_id": str(t["r"]),
+                "deezer_id": tid,
                 "title": str(t.get("t") or ""),
                 "duration": int(t.get("d") or 0),
                 "explicit": bool(t.get("e")),
@@ -595,16 +661,22 @@ def _release_tracks(rows, new_refs, disliked):
                 "artist": {"deezer_id": main["deezer_id"], "name": main["name"]},
                 "artists": artists or [dict(main, role="Main")],
                 "display_artist": ", ".join(a["name"] for a in artists) or main["name"],
-                "album": {"deezer_id": r.ref, "title": r.title, "cover": cover},
+                "album": {"deezer_id": album_id, "title": r.title, "cover": cover},
                 "release": meta,
-                "new": r.ref in new_refs,
+                "new": album_id in new_refs,
             })
             if len(out) >= RELEASE_TRACKS_MAX:
                 break
         if len(out) >= RELEASE_TRACKS_MAX:
             break
-    ids = [t["deezer_id"] for t in out]
+    ids = [t["deezer_id"] for t in out if t["deezer_id"] not in elsewhere]
     held = {}
+    named = [uuid.UUID(tid) for tid in elsewhere]
+    for i in range(0, len(named), 500):
+        held.update({
+            str(tid): tid
+            for (tid,) in Track.select(Track.id).where(Track.id.in_(named[i : i + 500])).tuples()
+        })
     for i in range(0, len(ids), 500):
         held.update({
             str(dz): tid
@@ -621,62 +693,85 @@ def _release_tracks(rows, new_refs, disliked):
     return out
 
 
-def _user_releases(user, limit=RELEASES_MAX, with_rows=False):
-    conf = releases.settings()
-    favs = releases.favourite_refs("deezer", users=[user.id])
-    heard = {r: n for r, n in releases.listened_refs("deezer", users=[user.id]).items() if r not in favs}
-    close = {r: v for r, v in releases.close_refs("deezer", favs, conf["close"]).items()
+def _watched_rows(user, source, conf, since):
+    """What ``source`` released for ``user``: its rows, and how each artist comes
+    in: ``{ref: (tier, the favourite it is close to)}``, 0 followed, 1 listened
+    to, 2 close to a followed one."""
+    favs = releases.favourite_refs(source, users=[user.id])
+    heard = {r: n for r, n in releases.listened_refs(source, users=[user.id]).items() if r not in favs}
+    close = {r: v for r, v in releases.close_refs(source, favs, conf["close"]).items()
              if r not in heard}
     refs = list(favs) + list(heard) + [r for r in close if r not in favs]
     if not refs:
-        return ([], 0, []) if with_rows else ([], 0)
-    since = (now().date() - datetime.timedelta(days=conf["window"])).isoformat()
-    row = UserTaste.get_or_none(UserTaste.user == user)
-    seen = row.releases_seen if row is not None else None
-    close_to = {}
+        return [], {}
+    names = {}
     if close:
-        names = {}
         from ..db import ArtistLink
 
         for a, o in (
             ArtistLink.select(ArtistLink.artist_ref, ArtistLink.other_ref)
-            .where((ArtistLink.provider == "deezer") & ArtistLink.other_ref.in_(list(close))
+            .where((ArtistLink.provider == source) & ArtistLink.other_ref.in_(list(close))
                    & ArtistLink.artist_ref.in_(list(favs)))
             .order_by(ArtistLink.pos)
             .tuples()
         ):
             names.setdefault(o, favs.get(a))
-        close_to = names
-    out, unseen, shown = [], 0, []
     rows = []
     for i in range(0, len(refs), 500):
         rows += list(
             ArtistRelease.select()
-            .where((ArtistRelease.provider == "deezer")
+            .where((ArtistRelease.provider == source)
                    & ArtistRelease.artist_ref.in_(refs[i : i + 500])
                    & (ArtistRelease.released >= since))
         )
+    how = {r: (2, names.get(r)) for r in close}
+    how.update({r: (1, None) for r in heard})
+    how.update({r: (0, None) for r in favs})
+    return rows, how
+
+
+def _record(r):
+    return " ".join((r.artist_name or "").split()).casefold(), releases.title_key(r.title) or r.ref
+
+
+def _user_releases(user, limit=RELEASES_MAX, with_rows=False):
+    conf = releases.settings()
+    since = (now().date() - datetime.timedelta(days=conf["window"])).isoformat()
+    rows, how = [], {}
+    for source in catalogues.sources(user):
+        got, watched = _watched_rows(user, source, conf, since)
+        if rows:  # the same record on a second source is the same news
+            had = {_record(r) for r in rows}
+            got = [r for r in got if _record(r) not in had]
+        rows += got
+        how.update({(source, ref): v for ref, v in watched.items()})
+    if not how:
+        return ([], 0, []) if with_rows else ([], 0)
+    row = UserTaste.get_or_none(UserTaste.user == user)
+    seen = row.releases_seen if row is not None else None
+
+    def of(r):
+        return how.get((r.provider, r.artist_ref), (2, None))
+
     # What the person follows is theirs; the artists they only listened to and
     # the close ones are picked here, so a disliked one is not.
     no = dislikes.load(user)
     if no:
-        rows = [r for r in rows
-                if r.artist_ref in favs or not no.artist_out(r.artist_ref, r.artist_name)]
+        rows = [r for r in rows if of(r)[0] == 0 or not no.artist_out(
+            r.artist_ref if r.provider == catalogues.LEGACY else None, r.artist_name)]
     # Newest first; on the same day, a favourite before an artist listened to,
     # before an artist close to a favourite.
-    tier = {r: 0 for r in favs}
-    tier.update({r: 1 for r in heard if r not in tier})
-    rows.sort(key=lambda r: (r.released or "", -tier.get(r.artist_ref, 2), r.found), reverse=True)
+    rows.sort(key=lambda r: (r.released or "", -of(r)[0], r.found), reverse=True)
+    out, unseen, shown = [], 0, []
     for r in releases.shown_releases(rows)[:limit]:
         shown.append(r)
-        is_close = r.artist_ref not in favs and r.artist_ref not in heard
+        close_to = of(r)[1]
         new = seen is None or r.found > seen
         unseen += 1 if new else 0
         out.append(_release_card(
             r,
-            subtitle=(f"Proche de {close_to.get(r.artist_ref)}" if is_close and close_to.get(r.artist_ref)
-                      else r.artist_name),
-            close_to=close_to.get(r.artist_ref) if is_close else None,
+            subtitle=f"Proche de {close_to}" if close_to else r.artist_name,
+            close_to=close_to,
             new=new,
         ))
     return (out, unseen, shown) if with_rows else (out, unseen)

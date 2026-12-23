@@ -42,8 +42,10 @@
     playlistsError,
     watchEntityHeart,
   } from "../lib/actions.js";
+  import { isOn, sources } from "../lib/sources.js";
   import { listDownloads } from "../lib/offline.js";
   import { setDownloads, setKey, setState } from "../lib/setdownload.js";
+  import { flowFrom } from "../lib/flow.js";
   import { api, failureCause } from "../lib/api.js";
   import { whenClear } from "../lib/netyield.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
@@ -670,7 +672,7 @@
     if (CAN_BROWSE)
       items.push({ label: "Importer une playlist partagée", icon: "link", action: () => push("/import") });
     if (CAN_KEEP) items.push({ label: "Importer des fichiers audio", icon: "upload", action: () => fileInput.click() });
-    if ($isAdmin && CAN_ADMIN)
+    if ($isAdmin && CAN_ADMIN && isOn($sources, "deezer"))
       items.push({ label: "Synchroniser depuis Deezer", icon: "refresh", action: syncDeezer });
     const r = e.currentTarget.getBoundingClientRect();
     openMenu({ preventDefault() {}, stopPropagation() {}, clientX: r.right, clientY: r.bottom + 4 }, items);
@@ -829,6 +831,7 @@
               title: "Télécharger sur l'appareil (hors ligne)",
             }}
         extras={[
+          { label: "Lancer en Flow", icon: "radio", action: () => flowFrom("favorites") },
           {
             label: "Exporter",
             icon: "archive",

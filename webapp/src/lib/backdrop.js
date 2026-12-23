@@ -11,7 +11,10 @@
 // caller resolves the URL through the offline cache, so it also works offline.
 // A cover that arrives while a fade is running is QUEUED (the newest wins) and
 // painted once the incoming layer is opaque: a third layer, or dropping the
-// opaque base, is what used to show the dark page through the fade.
+// opaque base, is what used to show the dark page through the fade. « Opaque » is
+// what the incoming layer SAYS (`entering`, its animation's end), never a delay:
+// a fade that starts late on a busy phone was at 0.98 when a 720 ms timer took
+// the base away.
 //
 // The one rule everything else follows from: `wanted` is the ONLY authority on
 // what belongs on screen. Every load, retry and timeout re-checks it before
@@ -28,16 +31,15 @@ import { logInfo } from "./log.js";
 
 // URLs are long and noisy; the tail is the part that identifies the art.
 const tag = (u) => (u ? String(u).slice(-44) : "(none)");
-const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 export function createBackdrop({
-  fadeMs = 720, // must outlast the layers' CSS fade (see DesktopNowPlaying / MobileNowPlaying)
   timeoutMs = 7000, // an image request can hang forever with no error
   retries = 2,
 } = {}) {
-  // [{ id, src, url, glow, bright }] — `src` is what gets painted (possibly
+  // [{ id, src, url, glow, bright, boost }] — `src` is what gets painted (possibly
   // cache-busted), `url` the logical cover it stands for, `glow` its dominant
-  // colour and `bright` its LEVEL (lib/color.js#levelFactor): both read from
+  // colour, `bright` its LEVEL (lib/color.js#levelFactor) and `boost` the
+  // saturation it lacks (lib/vibrance.js): all read from
   // the image already decoded here, one 24 px draw, never a second request.
   const { subscribe, set } = writable([]);
   let layers = []; // 0, 1 at rest, 2 while fading
@@ -48,7 +50,6 @@ export function createBackdrop({
   let loader = null; // Image() preloading `wanted`
   let retryTimer = null;
   let watchdog = null;
-  let dropTimer = null; // ends the fade and paints what waited for it
   let destroyed = false;
   let fallback = ""; // same-origin proxy for `wanted`, tried when it fails
 
@@ -73,43 +74,44 @@ export function createBackdrop({
     watchdog = null;
   }
 
-  function pushLayer(src, url, glow, bright = 1) {
+  function pushLayer(src, url, glow, bright = 1, boost = 1) {
     if (layers.length >= 2) {
       // The fade owns both slots; a third blurred image is what the contract
       // forbids. Remember the newest cover and paint it once the incoming one
       // is opaque — the base is never dropped, so no dark flash.
-      pending = { src, url, glow, bright };
+      pending = { src, url, glow, bright, boost };
       logInfo("bg", `queued ${tag(url)}`);
       return;
     }
     const id = ++seq;
-    layers = [...layers, { id, src, url, glow, bright, at: now() }];
+    layers = [...layers, { id, src, url, glow, bright, boost }];
     set(layers);
     logInfo("bg", `painted ${tag(url)}`);
-    arm();
   }
 
-  function prune() {
-    dropTimer = null;
-    if (layers.length > 1 && layers[1].at + fadeMs <= now()) {
-      layers = layers.slice(-1);
-      set(layers);
-    }
-    if (layers.length > 1) {
-      arm();
-      return;
-    }
+  // The layer `id` is opaque: what is under it goes, and what waited is painted.
+  function opaque(id) {
+    if (destroyed || layers.length < 2 || layers[1].id !== id) return;
+    layers = layers.slice(-1);
+    set(layers);
     if (!pending) return;
     const next = pending;
     pending = null;
-    pushLayer(next.src, next.url, next.glow, next.bright);
+    pushLayer(next.src, next.url, next.glow, next.bright, next.boost);
   }
 
-  function arm() {
-    clearTimeout(dropTimer);
-    dropTimer = null;
-    if (layers.length < 2) return;
-    dropTimer = setTimeout(prune, Math.max(0, layers[1].at + fadeMs - now()) + 1);
+  /** `use:entering={layer.id}` on each layer: tells when its fade has ENDED. One
+   *  that does not fade (reduced motion) is opaque as soon as it is mounted. */
+  function entering(node, id) {
+    const over = (e) => {
+      if (e.target === node) opaque(id);
+    };
+    node.addEventListener("animationend", over);
+    // After the flush that mounts it: `opaque` writes the store it comes from.
+    queueMicrotask(() => {
+      if (node.isConnected && !node.getAnimations().length) opaque(id);
+    });
+    return { destroy: () => node.removeEventListener("animationend", over) };
   }
 
   /**
@@ -150,7 +152,7 @@ export function createBackdrop({
       if (destroyed || forUrl !== wanted) return;
       if (ok) {
         const sample = sampleOfImage(im);
-        pushLayer(src, forUrl, sample?.color ?? null, sample?.factor ?? 1);
+        pushLayer(src, forUrl, sample?.color ?? null, sample?.factor ?? 1, sample?.boost ?? 1);
         return;
       }
       // The image CDN fails transiently; back off and try again. A blob: is
@@ -195,6 +197,7 @@ export function createBackdrop({
 
   return {
     subscribe,
+    entering,
 
     /**
      * Point the backdrop at `url` (falsy = this track has no art).
@@ -215,6 +218,7 @@ export function createBackdrop({
       wantedKey = key;
       fallback = proxyUrl || "";
       cancelLoad(); // whatever the previous track started is now irrelevant
+      pending = null; // …the cover it left waiting for the fade included
       if (!url) {
         // No art at all. Keep the previous backdrop rather than blanking — but
         // say so, because "the blur did not change" looks identical from the
@@ -234,8 +238,6 @@ export function createBackdrop({
       destroyed = true;
       pending = null;
       cancelLoad();
-      clearTimeout(dropTimer);
-      dropTimer = null;
     },
   };
 }

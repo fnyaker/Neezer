@@ -1,5 +1,7 @@
 package fr.neezer.mobile.feature.playlist
 
+import fr.neezer.mobile.designsystem.NzArt
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -27,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +67,7 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.SwipeRow
+import fr.neezer.mobile.designsystem.itemKey
 import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDragRowHeight
 import fr.neezer.mobile.designsystem.nzDragSlot
@@ -134,7 +138,9 @@ fun PlaylistScreen(
     val enter = Modifier.nzPaneEnter(pane)
     Column(modifier = modifier.fillMaxSize().semantics { contentDescription = PLAYLIST_MARKER }) {
         when (phase) {
-            Phase.Failed -> LoadFailed(
+            Phase.Failed -> if (state.missing) {
+                EmptyState(title = "Playlist introuvable", modifier = enter.padding(NzSpacing.l), glyph = NzGlyph.Search)
+            } else LoadFailed(
                 cause = state.failure ?: "cause inconnue",
                 onRetry = actions.retry,
                 modifier = enter.padding(NzSpacing.l),
@@ -192,12 +198,16 @@ data class PlaylistActions(
     val retry: () -> Unit = {},
     val refresh: () -> Unit = {},
     val play: () -> Unit = {},
+    /** « Depuis le début », beside where « Reprendre » goes on. */
+    val playFromTop: () -> Unit = {},
     val shuffle: () -> Unit = {},
     val toggleEdit: () -> Unit = {},
     val move: (Int, Int) -> Unit = { _, _ -> },
     val remove: (Int) -> Unit = {},
     val openRow: (TrackRow, Int) -> Unit = { _, _ -> },
     val more: (TrackRow, Int) -> Unit = { _, _ -> },
+    /** A suggestion's own menu. */
+    val moreRecommendation: (TrackRow) -> Unit = {},
     /** A row's « + »: the playlist picker at once. */
     val add: ((TrackRow) -> Unit)? = null,
     /** A row's heart: like / unlike in one tap. */
@@ -260,6 +270,7 @@ private fun Band(state: PlaylistModel.State, actions: PlaylistActions) {
                 url = meta?.cover,
                 sizeDp = if (state.editing) 80.dp else 96.dp,
                 seed = state.id,
+                art = NzArt.Playlist,
                 modifier = nzHold(actions.openMore)
                     .semantics { contentDescription = "Pochette de ${state.displayTitle}" },
             )
@@ -422,7 +433,13 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
             } else {
                 NzActionLine(
                     // « Pause » while THIS playlist plays: `PlaylistModel.play`'s context.
-                    play = { NzPlayAllButton(context = ListContext("playlist", state.id), onPlay = actions.play) },
+                    play = {
+                        NzPlayAllButton(
+                            context = ListContext("playlist", state.id),
+                            onPlay = actions.play,
+                            label = if (state.resuming) "Reprendre" else "Lire",
+                        )
+                    },
                     second = NzSecondAct("Mélanger", NzGlyph.Shuffle, actions.shuffle, enabled = state.trackCount > 0),
                     icons = { ActionIcons(state, actions) },
                     more = {
@@ -436,6 +453,7 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
                 )
             }
         }
+        NzAppear(visible = state.offered && !state.editing) { LeftLine(state, actions) }
         // Someone else changed the list: the pill opens its own line and closes it.
         val by = state.changedBy
         var lastBy by remember { mutableStateOf("") }
@@ -447,6 +465,45 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
                 glyph = NzGlyph.Refresh,
                 kind = NzButtonKind.Ghost,
             )
+        }
+    }
+}
+
+/** Where « Reprendre » goes on, and the first title one tap away. */
+@Composable
+private fun LeftLine(state: PlaylistModel.State, actions: PlaylistActions) {
+    val left = state.left.takeUnless { state.here }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+    ) {
+        if (left != null) {
+            Row(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            ) {
+                Text(
+                    text = left.title,
+                    style = Sillon.type.bodySmall,
+                    color = Sillon.colors.dim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (left.atS > 0u) {
+                    Text(nzDuration(left.atS.toInt()), style = Sillon.type.mono, color = Sillon.colors.dim)
+                }
+            }
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(NzRadius.field))
+                .clickable(role = Role.Button, onClick = actions.playFromTop),
+        ) {
+            Text("Depuis le début", style = Sillon.type.label, color = Sillon.colors.acText, maxLines = 1)
         }
     }
 }
@@ -523,6 +580,8 @@ private fun Tracks(
         }
     }
     val colors = Sillon.colors
+    // The order being drawn: the list steps back until the new one is there.
+    val held by animateFloatAsState(if (state.shuffling) 0.4f else 1f, Sillon.motion.fast(), label = "playlist-shuffling")
     val editHeight = nzDragRowHeight()
     val drag = rememberNzRowDrag(
         list = listState,
@@ -618,7 +677,7 @@ private fun Tracks(
                         onClick = { actions.openRow(row, index) },
                         onMore = { actions.more(row, index) },
                         onSwipeQueue = { actions.queueNext(row) },
-                        modifier = motion,
+                        modifier = motion.graphicsLayer { alpha = held },
                         liked = fr.neezer.mobile.bridge.rememberLiked(row.key, state.likedOverride[row.key] ?: row.liked),
                         onLike = actions.like?.let { like -> { like(row) } },
                         onAdd = actions.add?.let { add -> { add(row) } },
@@ -673,6 +732,8 @@ private fun PlaylistRow(
     liked: Boolean = false,
     onLike: (() -> Unit)? = null,
     onAdd: (() -> Unit)? = null,
+    addLabel: String = "Ajouter ${row.title} à une playlist",
+    canAdd: Boolean = true,
     number: Int? = null,
 ) {
     val colors = Sillon.colors
@@ -727,8 +788,9 @@ private fun PlaylistRow(
             if (onAdd != null) {
                 NzIconButton(
                     glyph = NzGlyph.Plus,
-                    contentDescription = "Ajouter ${row.title} à une playlist",
+                    contentDescription = addLabel,
                     onClick = onAdd,
+                    enabled = canAdd,
                     tint = colors.dim,
                 )
             } else {
@@ -829,12 +891,14 @@ private fun Recommendations(
     val colors = Sillon.colors
     val recs = state.recs
     Column(
-        modifier = modifier.fillMaxWidth().padding(NzSpacing.l),
+        modifier = modifier.fillMaxWidth().padding(vertical = NzSpacing.l),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
+        // The rows below bring the list's own margins.
+        val aside = Modifier.padding(horizontal = NzSpacing.l)
+        Box(aside.fillMaxWidth().height(1.dp).background(colors.ln))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = aside.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
@@ -852,6 +916,7 @@ private fun Recommendations(
         }
         when (recs) {
             is RecsUi.Failed -> Row(
+                modifier = aside,
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
             ) {
@@ -870,6 +935,7 @@ private fun Recommendations(
 
             is RecsUi.Loading -> Text(
                 "Recherche de suggestions…",
+                modifier = aside,
                 style = Sillon.type.bodySmall,
                 color = colors.dim,
             )
@@ -877,71 +943,38 @@ private fun Recommendations(
             is RecsUi.Ready -> if (recs.tracks.isEmpty()) {
                 Text(
                     "Pas de suggestion pour l'instant",
+                    modifier = aside,
                     style = Sillon.type.bodySmall,
                     color = colors.dim,
                 )
             } else {
-                recs.tracks.forEach { track ->
-                    RecommendationRow(
-                        track = track,
-                        busy = state.recsBusy || track.key in state.pendingRecs,
-                        onAdd = { actions.addRecommendation(track) },
-                        // It used to be `openRow(track, 0)`: the playlist from its
-                        // FIRST row — a tap on a suggestion played another title.
-                        onOpen = { actions.playRecommendation(track) },
-                    )
+                // Titles like any other: a tap plays, a long press opens the whole
+                // menu, a swipe queues, the heart is there. Their « + » adds to
+                // THIS playlist. No number: the sleeve stands on the heading's margin.
+                Column(Modifier.padding(start = NzSpacing.s)) {
+                    recs.tracks.forEach { track ->
+                        PlaylistRow(
+                            row = track,
+                            onClick = { actions.playRecommendation(track) },
+                            onMore = { actions.moreRecommendation(track) },
+                            onSwipeQueue = { actions.queueNext(track) },
+                            liked = fr.neezer.mobile.bridge.rememberLiked(track.key, state.likedOverride[track.key] ?: track.liked),
+                            onLike = actions.like?.let { like -> { like(track) } },
+                            onAdd = { actions.addRecommendation(track) },
+                            addLabel = "Ajouter ${track.title} à la playlist",
+                            canAdd = !state.recsBusy && track.key !in state.pendingRecs,
+                        )
+                    }
                 }
             }
 
             RecsUi.Idle -> Text(
                 "Recherche de suggestions…",
+                modifier = aside,
                 style = Sillon.type.bodySmall,
                 color = colors.dim,
             )
         }
-    }
-}
-
-@Composable
-private fun RecommendationRow(
-    track: TrackRow,
-    busy: Boolean,
-    onAdd: () -> Unit,
-    onOpen: () -> Unit,
-) {
-    val colors = Sillon.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(NzRadius.field))
-            .clickable(role = Role.Button, onClick = onOpen)
-            .padding(horizontal = NzSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-    ) {
-        CoverImage(url = track.cover, sizeDp = 40.dp, seed = track.id)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
-            Text(
-                track.title,
-                style = Sillon.type.body,
-                color = colors.tx,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            fr.neezer.mobile.designsystem.NzArtistLine(
-                row = track,
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
-        }
-        Text(nzDuration(track.durationS.toInt()), style = Sillon.type.mono, color = colors.dim)
-        NzIconButton(
-            glyph = NzGlyph.Plus,
-            contentDescription = "Ajouter ${track.title} à la playlist",
-            enabled = !busy,
-            onClick = onAdd,
-        )
     }
 }
 
@@ -959,23 +992,6 @@ internal const val PLAYLIST_HEAD_ITEMS = 1
 internal fun visibleRowRange(firstLazy: Int, shownItems: Int): Pair<Int, Int> {
     val from = (firstLazy - PLAYLIST_HEAD_ITEMS).coerceAtLeast(0)
     return from to from + maxOf(shownItems, VISIBLE_ROWS)
-}
-
-/**
- * A row's `LazyColumn` key, stable across a removal.
- *
- * The key used to carry the index (`"row-<i>-<track key>"`), which is a NEW item
- * after every removal: every row below was rebuilt instead of moving, so
- * `animateItem` had nothing to animate. The identity is the track's own key; the
- * rank only disambiguates a playlist that holds the same title twice (a playlist
- * may), counted over the window's LOADED rows — a page that is not loaded draws a
- * skeleton, which has its own key. Same rule as the queue's (`QueueSheet.kt`).
- */
-private fun ListWindow.itemKey(index: Int): String {
-    val row = rowAt(index) ?: return "skeleton:$index"
-    var rank = 0
-    for ((other, value) in rows) if (other < index && value.key == row.key) rank += 1
-    return if (rank == 0) row.key else "${row.key}#$rank"
 }
 
 /**

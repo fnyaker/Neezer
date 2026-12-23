@@ -7,7 +7,7 @@
 Search, play, like, on disk, restart with the source gone, replay, history: on a
 real server process, a real configuration file and a real database, with no
 Deezer account anywhere. YouTube first (what the owner asked for), then the fake
-provider as a third party's would be installed, as far as it can go today.
+provider as a third party's would be installed: the same walk, line for line.
 """
 
 import http.client
@@ -39,6 +39,7 @@ class Reply:
 @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
 class OneSource(unittest.TestCase):
     source = "youtube"
+    least = 10_000  # bytes of a title
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -140,21 +141,19 @@ class OneSource(unittest.TestCase):
         path = found[0][0] if found else None
         return path if path and os.path.isfile(path) else None
 
-
-class YoutubeAlone(OneSource):
     def walk(self, archive):
         self.start()
         place = {s["id"]: s["place"] for s in self.ok("GET", "/api/me").json["user"]["sources"]}
-        self.assertEqual(place.get("youtube"), "main")
+        self.assertEqual(place.get(self.source), "main")
 
-        # Search: the one box, no Deezer to ask.
+        # Search: the one box, no Deezer to ask, and nobody had to be let in.
         found = self.ok("GET", "/api/search?q=daft+punk").json["tracks"]
         self.assertEqual([t["title"] for t in found], ["One More Time", "Aerodynamic", "Voyager"])
-        self.assertEqual({t["source"] for t in found}, {"youtube"})
+        self.assertEqual({t["source"] for t in found}, {self.source})
         first, second, third = (t["deezer_id"] for t in found)
 
         # Play one, like another that nobody played, download a third.
-        self.assertGreater(len(self.ok("GET", f"/api/stream/{first}").body), 10_000)
+        self.assertGreater(len(self.ok("GET", f"/api/stream/{first}").body), self.least)
         self.ok("POST", "/api/listen", {"id": first, "listened": 3})
         self.ok("POST", "/api/favorite", {"id": second})
         self.assertEqual(self.ok("POST", "/api/download", {"ids": [third]}).json["queued"], 1)
@@ -168,19 +167,137 @@ class YoutubeAlone(OneSource):
         self.assertEqual((storage["tracks_total"], storage["tracks_archived"]), (3, 3))
         self.assertEqual(storage["archive_dir"], archive)
 
-        # Restart with YouTube switched off: everything plays from the disk.
-        self.ok("PUT", "/api/youtube/settings", {"enabled": False})
+        # Restart with the source switched off: everything plays from the disk.
+        self.ok("PUT", "/api/sources", {"enabled": {self.source: False}})
         self.stop()
         os.remove(self.ports + ".out")
         self.start()
         for tid in (first, second, third):
-            self.assertGreater(len(self.ok("GET", f"/api/stream/{tid}").body), 10_000)
+            self.assertGreater(len(self.ok("GET", f"/api/stream/{tid}").body), self.least)
         hits = self.ok("GET", "/api/search?q=aerodynamic").json["tracks"]
         self.assertEqual([t["deezer_id"] for t in hits], [second])
         liked = self.ok("GET", "/api/me/favorites").json
         self.assertIn(second, json.dumps(liked))
         self.assertIn(first, json.dumps(self.ok("GET", "/api/history").json))
-        self.assertEqual([u for u in self.asked() if "youtube" in u or "deezer" in u], [])
+        self.assertEqual([u for u in self.asked() if self.source in u or "deezer" in u], [])
+
+    def titles(self, path, key="tracks"):
+        return [t["title"] for t in self.ok("GET", path).json[key]]
+
+    def test_every_screen_that_needs_no_account(self):
+        """A friend's first day on a server that has this source and no other."""
+        self.configure()
+        self.start()
+
+        # Invited, welcomed with the source's own artists.
+        token = self.call("POST", "/api/admin/invites", {}).json["token"]
+        self.cookies = {}
+        r = self.call("POST", "/api/invites/redeem", {
+            "token": token, "username": "elodie", "password": PASSWORD, "password_confirm": PASSWORD})
+        self.assertEqual(r.status, 201, r.body)
+        self.assertEqual(self.ok("GET", "/api/onboarding").json["step"], "artists")
+
+        def feed():
+            page = self.ok("GET", "/api/onboarding/artists").json
+            self.assertIn(page["state"], ("ready", "building"), page)  # never « unavailable »
+            return page if page["items"] else None
+
+        page = self.until(feed, "the onboarding shows nobody")
+        self.assertEqual(page["source"], self.source)
+        artists = {}
+        for name in ("Daft Punk", "Justice", "Air"):
+            hit = self.ok("GET", "/api/onboarding/search?q=" + name.split()[0].lower()).json["items"]
+            self.assertEqual([a["name"] for a in hit], [name])
+            artists[name] = hit[0]["id"]
+        self.ok("POST", "/api/onboarding/like", {"id": artists["Justice"]})
+        near = f"/api/onboarding/related/{artists['Justice']}"
+        self.until(lambda: "Daft Punk" in json.dumps(self.ok("GET", near).json), "nobody is close to them")
+        # A third party's images are not in the page's policy: the server shows them.
+        for a in page["items"][:5]:
+            self.assertTrue(a["picture"].startswith("/api/onboarding/picture/"), a["picture"])
+            self.until(lambda url=a["picture"]: self.call("GET", url).status == 200, "no portrait")
+        self.ok("POST", "/api/onboarding/artists/done", {})
+        self.ok("POST", "/api/onboarding/account/done", {})
+        self.assertIn("Justice", json.dumps(self.ok("GET", "/api/me/artists").json))
+
+        # Played as it is, then at less than it is.
+        found = {t["title"]: t["deezer_id"] for t in self.ok("GET", "/api/search?q=daft+punk").json["tracks"]}
+        one = found["One More Time"]
+        self.assertGreater(len(self.ok("GET", f"/api/stream/{one}").body), self.least)
+        self.until(lambda: self.path_of(one), "not on disk")
+        self.assertEqual(self.ok("GET", f"/api/stream/{one}?q=OPUS_64").body[:4], b"OggS")
+        self.ok("POST", "/api/listen", {"id": one, "listened": 1})
+
+        # A playlist, by hand then from a link of the source.
+        mine = self.ok("POST", "/api/playlists", {"title": "Ma liste", "tracks": [one]}).json["id"]
+        self.ok("POST", f"/api/playlist/{mine}/tracks", {"tracks": [found["Voyager"]]})
+        self.assertEqual(self.titles(f"/api/playlist/{mine}"), ["One More Time", "Voyager"])
+        job = self.ok("POST", "/api/import/playlist", {"url": self.playlist_link}).json["id"]
+        read = f"/api/import/playlist/{job}"
+        self.until(lambda: self.ok("GET", read).json["state"] == "done", "the link is never read")
+        self.ok("POST", read + "/save", {})
+        saved = self.until(lambda: self.ok("GET", read).json.get("playlist_id"), "never saved")
+        self.assertEqual(self.titles(f"/api/playlist/{saved}"), ["One More Time", "Genesis"])
+
+        # Kept offline: queued, waited for as the app does, and taken from the disk.
+        keep = [found["Aerodynamic"], found["Voyager"]]
+        self.ok("POST", "/api/download", {"ids": keep})
+        for tid in keep:
+            self.until(lambda t=tid: self.ok("GET", f"/api/stream/{t}/ready").json["ready"], "never ready")
+            self.assertGreater(len(self.ok("GET", f"/api/stream/{tid}").body), self.least)
+
+        # The releases of who they follow, and what the source's neighbours bring.
+        friend, self.cookies = self.cookies, {}
+        self.ok("POST", "/api/login", {"username": "alice", "password": PASSWORD})
+        self.ok("POST", "/api/releases/check", {})
+        self.until(lambda: not self.ok("GET", "/api/releases/settings").json["running"], "the check never ends")
+        self.assertTrue(self.ok("GET", "/api/explorer").json["enabled"])
+        self.ok("GET", "/api/explorer/styles")
+        # No excerpt to hear a title on: what the playlists named after the style agree on.
+        def dug():
+            dig = self.ok("POST", "/api/explorer/discover", {"style": "House", "level": 3}).json
+            return dig if dig["state"] == "ready" else None
+
+        lists = [p for p in self.until(dug, "the Explorer never ends")["playlists"] if not p.get("known")]
+        self.assertEqual([p["title"] for p in lists], ["House 2026", "Best House music", "House of Gucci (Soundtrack)"])
+        # Both hold it; the one played above is archived, and our own analysis judges it.
+        self.assertIn("Nuit blanche", [t["title"] for t in lists[0]["tracks"]][:2])
+        self.assertNotIn("matched", lists[0])
+        self.assertEqual(self.call("GET", lists[0]["cover"]).status, 200)
+        self.cookies = friend
+        new = self.ok("GET", "/api/releases").json
+        self.assertEqual([r["title"] for r in new["releases"]], ["Hyperdrama"])
+        self.assertEqual([t["title"] for t in new["tracks"]], ["Neverender"])
+        page = self.ok("GET", f"/api/album/{new['releases'][0]['deezer_id']}").json
+        self.assertEqual([t["title"] for t in page["tracks"]], ["Neverender"])
+        self.assertGreater(len(self.ok("GET", f"/api/stream/{page['tracks'][0]['deezer_id']}").body), self.least)
+
+        # The stations: from the library, then, further out, a title of somebody
+        # the source says is close and the library has nothing of.
+        near = [t["title"] for t in self.ok("POST", "/api/flow", {"d": 0}).json["tracks"]]
+        self.assertIn("One More Time", near)
+        far = {t["title"]: t for t in self.ok("POST", "/api/flow", {"d": 1}).json["tracks"]}
+        self.assertIn("La femme d'argent", far)
+        find = far["La femme d'argent"]
+        who = self.ok("GET", f"/api/artist/{find['artist']['deezer_id']}").json["artist"]
+        self.assertEqual((who["name"], who["deezer_id"]), ("Air", artists["Air"]))
+        cards = self.ok("GET", "/api/recommend?d=1").json["artists"]
+        self.assertIn(artists["Air"], [a.get("deezer_id") for a in cards])
+        self.assertGreater(len(self.ok("GET", f"/api/stream/{find['deezer_id']}").body), self.least)
+        self.assertTrue(self.ok("GET", f"/api/radio/track/{one}").json["tracks"])
+
+        # Nobody else was asked for any of it.
+        self.assertEqual([u for u in self.asked() if any(o in u for o in self.others)], [])
+        with open(os.path.join(self.tmp, "log")) as fh:
+            self.assertNotIn("Traceback", fh.read())
+
+
+class YoutubeAlone(OneSource):
+    """What the owner will run once Deezer is gone. ``ytmusicapi`` answers from
+    ``solo_server`` in its own shapes, ``yt-dlp`` gives real Opus."""
+
+    playlist_link = "https://music.youtube.com/playlist?list=PLfrenchtouch00"
+    others = ("deezer", "fake")
 
     def test_the_walk_with_no_archive_folder_configured(self):
         self.configure()
@@ -236,73 +353,16 @@ class YoutubeAlone(OneSource):
 
 
 class FakeAlone(OneSource):
-    """The provider of a third party, alone. What it cannot do yet is asserted
-    too: the day a later lot gives it, the line falls and says so."""
+    """The provider of a third party, alone, installed as its package would be:
+    the same walk, through the interface and nothing else."""
 
     source = "fake"
-
-    def add_row(self, archive, ref, title):
-        """The row a search hit will become with the search lot (nothing turns
-        the hit of an unknown provider into a row yet)."""
-        code = (
-            "import sys, uuid\n"
-            "from neezer.db import *\n"
-            "from neezer.db import init_database\n"
-            "from neezer import sources\n"
-            "from neezer.deezer import ids, library\n"
-            "db, root, ref, title = sys.argv[1:]\n"
-            "init_database('sqlite:///' + db)\n"
-            "open_connection(reuse=True)\n"
-            "folder = library.get_root_folder(root)\n"
-            "artist, _ = Artist.get_or_create(name='Daft Punk')\n"
-            "album, _ = Album.get_or_create(name='Discovery', artist=artist)\n"
-            "t = Track.create(id=ids.entity_uuid('fake', 'track', ref), disc=1, number=1, title=title,\n"
-            "    duration=1, has_art=False, album=album, artist=artist, bitrate=0, path=root + '/fake/' + ref + '.wav',\n"
-            "    created=now(), last_modification=0, root_folder=folder, folder=folder)\n"
-            "sources.attach(t, 'fake', ref)\n"
-        )
-        subprocess.run([sys.executable, "-c", code, self.db, archive, ref, title],
-                       cwd=ROOT, check=True, timeout=60)
+    playlist_link = "https://fake.example/p/mix"
+    others = ("deezer", "youtube")
 
     def test_the_walk(self):
         self.configure()
-        self.start()
-        archive = os.path.join(self.tmp, "archive")
-        place = {s["id"]: s["place"] for s in self.ok("GET", "/api/me").json["user"]["sources"]}
-        self.assertEqual(place.get("fake"), "main")
-        # A third party's provider serves nobody until an admin says who.
-        self.assertEqual(self.ok("GET", "/api/search?q=daft+punk").json["tracks"], [])
-        for feature in ("search", "stream"):
-            self.ok("PUT", "/api/access/grants",
-                    {"provider": "fake", "account": "", "feature": feature, "subjects": ["all"]})
-        found = self.ok("GET", "/api/search?q=daft+punk").json["tracks"]
-        self.assertEqual(len(found), 3)
-        self.assertEqual({t["source"] for t in found}, {"fake"})
-        first, second = found[0]["deezer_id"], found[1]["deezer_id"]
-
-        # Lot 4's: a hit of an unknown provider is not a row yet.
-        self.assertIn(self.call("GET", f"/api/stream/{first}").status, (400, 404))
-        self.add_row(archive, "dafaaaaaaa1", "One More Time")
-        self.add_row(archive, "dafaaaaaaa2", "Aerodynamic")
-
-        # A like and a download bring the file, through the interface alone.
-        self.ok("POST", "/api/favorite", {"id": first})
-        self.assertEqual(self.ok("POST", "/api/download", {"ids": [second]}).json["queued"], 1)
-        for tid in (first, second):
-            path = self.until(lambda t=tid: self.path_of(t), f"{tid} is not on disk")
-            self.assertTrue(path.startswith(archive + os.sep), path)
-        self.ok("GET", f"/api/stream/{first}")
-        self.ok("POST", "/api/listen", {"id": first, "listened": 1})
-        storage = self.ok("GET", "/api/storage").json
-        self.assertEqual((storage["tracks_total"], storage["tracks_archived"]), (2, 2))
-
-        self.stop()
-        self.start()
-        for tid in (first, second):
-            self.ok("GET", f"/api/stream/{tid}")
-        self.assertIn(first, json.dumps(self.ok("GET", "/api/history").json))
-        self.assertIn(first, json.dumps(self.ok("GET", "/api/me/favorites").json))
-        self.assertEqual([u for u in self.asked() if "deezer" in u], [])
+        self.walk(os.path.join(self.tmp, "archive"))
 
 
 del OneSource

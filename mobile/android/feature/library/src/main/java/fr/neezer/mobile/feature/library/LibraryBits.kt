@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.library
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -51,6 +52,7 @@ import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.asRowSource
+import fr.neezer.mobile.designsystem.itemKey
 import fr.neezer.mobile.designsystem.nzIsPlaying
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.feature.trackactions.EntityPlayButton
@@ -257,7 +259,7 @@ internal fun PlaylistCardTile(
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
         Box {
-            CoverImage(url = card.cover, sizeDp = 148.dp, seed = card.id)
+            CoverImage(url = card.cover, sizeDp = 148.dp, seed = card.id, art = NzArt.Playlist)
             EntityPlayButton(
                 kind = "playlist",
                 id = card.id,
@@ -367,7 +369,7 @@ internal fun AlbumTile(
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
         Box {
-            CoverImage(url = card.cover, sizeDp = 148.dp, seed = card.id)
+            CoverImage(url = card.cover, sizeDp = 148.dp, seed = card.id, art = NzArt.Album)
             EntityPlayButton(
                 kind = "album",
                 id = card.id,
@@ -549,7 +551,7 @@ internal fun LazyListScope.trackRows(
     likedOverride: Map<String, Boolean> = emptyMap(),
     numbered: Boolean = false,
 ) {
-    items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
+    items(window.len, key = { index -> window.itemKey(index) }) { index ->
         val row = window.rowAt(index)
         val enter = if (pane == null) Modifier else Modifier.nzPaneEnter(pane)
         if (row == null) {

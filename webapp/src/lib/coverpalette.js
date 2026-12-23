@@ -28,6 +28,7 @@
 //     middles:  [left, center, right],     // the MIDDLE row — its three cells
 //     cells:    [[r,g,b] × 9],             // 3 columns × 3 rows, row-major
 //     light:    true|false,                // the average reads as a light surface
+//     boost:    1…3.6,                     // the saturation a dull sleeve lacks (lib/vibrance.js)
 //   }
 //
 // `zones` is what a horizontal gradient follows (left → right across the art),
@@ -38,6 +39,8 @@
 // Nothing here throws and nothing rejects: `paletteFor` resolves null when the
 // bytes could not be read (offline, a tainted canvas, a hostile image), and the
 // caller keeps whatever it had.
+
+import { litChroma, pictureBoost } from "./vibrance.js";
 
 export const PALETTE_SIZE = 64;
 const CACHE_MAX = 16;
@@ -81,6 +84,7 @@ export function analyse(pixels, width, height) {
   let tg = 0;
   let tb = 0;
   let tn = 0;
+  const chromas = [];
 
   for (let y = 0; y < h; y++) {
     const row = Math.min(2, Math.floor((y * 3) / h));
@@ -104,6 +108,7 @@ export function analyse(pixels, width, height) {
       tg += g;
       tb += b;
       tn++;
+      chromas.push(litChroma([r, g, b]));
       const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
       let bin = hist.get(key);
       if (!bin) {
@@ -165,6 +170,7 @@ export function analyse(pixels, width, height) {
     // A surface flag, not a WCAG pair: the caller chooses the ink. Weighted as
     // the eye weighs, on the sRGB values themselves.
     light: 0.2126 * average[0] + 0.7152 * average[1] + 0.0722 * average[2] > 140,
+    boost: pictureBoost(chromas),
   };
 }
 

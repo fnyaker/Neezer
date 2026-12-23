@@ -60,7 +60,7 @@ import random
 import threading
 import time
 
-from . import dislikes, genretree, listening, mix
+from . import catalogues, dislikes, genretree, listening, mix
 from .db import (
     Album, Artist, ArtistLink, ArtistRelease, ArtistTop, StarredAlbum,
     StarredArtist, StarredTrack, Track, TrackAnalysis, TrackNeighbor, UserTaste,
@@ -199,11 +199,22 @@ class Taste:
         self.starred_artists = set()
         self.starred_albums = set()
         self.artist_names = {}  # artist id -> name
-        self.artist_refs = {}  # artist id -> Deezer id (the provider refs)
+        self.artist_refs = {}  # artist id -> Deezer id; refs() for any source
+        self.catalogues = [catalogues.LEGACY]  # whose releases, neighbours and tops are read
         self.history = listening.History()  # skips, last heard
         self.dislikes = dislikes.Dislikes()
         self.focus = None  # a style-scoped Flow: the stored spellings of its genres
         self.links_memo = {}  # provider -> _links(), read once per profile
+        self.refs_memo = {}
+
+    def refs(self, provider):
+        """``{artist id: ref}`` on that source, of the artists that weigh here."""
+        if provider == catalogues.LEGACY:
+            return self.artist_refs
+        if provider not in self.refs_memo:
+            wanted = {*self.top_artists(400), *self.starred_artists}
+            self.refs_memo[provider] = catalogues.artist_refs(provider, wanted)
+        return self.refs_memo[provider]
 
     def top_artists(self, n):
         return [a for a, _ in sorted(self.artists.items(), key=lambda p: -p[1])[:n]]
@@ -298,7 +309,7 @@ def style_taste(user, styles):
     base = profile(user)
     t = Taste()
     for field in ("played", "starred_tracks", "starred_artists", "starred_albums",
-                  "history", "dislikes"):
+                  "history", "dislikes", "catalogues"):
         setattr(t, field, getattr(base, field))
     keep = set()
     ids = list(base.tracks)
@@ -363,6 +374,7 @@ def _build(user) -> Taste:
     hist = listening.history(user, today) if user is not None else listening.History()
     t.history = hist
     t.dislikes = dislikes.load(user) if user is not None else dislikes.Dislikes()
+    t.catalogues = catalogues.sources(user)
     for tid, a in hist.track.items():
         t.played.add(tid)
         t.tracks[tid] = t.tracks.get(tid, 0.0) + a
@@ -662,7 +674,21 @@ def _offer(pool, cand):
         pool[cand.key] = cand
 
 
-def _links(taste, provider="deezer"):
+def _mute_ref(provider, ref):
+    """What names an artist among the disliked ones: a Deezer id does; another
+    source's ref could be anybody's number there, so its name answers."""
+    return ref if provider == catalogues.LEGACY else None
+
+
+def _key_of(provider, ref):
+    """A catalogue title's key: for a source whose hits are named by the row they
+    will have, that row, so an exclusion or a dislike of it is found."""
+    from .deezer import ids
+
+    return f"{provider}:{ref}" if provider == catalogues.LEGACY else ids.entity_uuid(provider, "track", ref)
+
+
+def _links(taste, provider=catalogues.LEGACY):
     """The provider's close artists to the loved artists, and the close
     artists of THOSE (a second hop, stored by ``releases.py`` for the least
     known of each list): ``(first, second)``, lists of ``(other ref, name,
@@ -678,8 +704,9 @@ def _links(taste, provider="deezer"):
 
 def _read_links(taste, provider):
     refs = {}
+    known = taste.refs(provider)
     for aid in taste.top_artists(60):
-        ref = taste.artist_refs.get(aid)
+        ref = known.get(aid)
         if ref:
             refs[ref] = aid
     if not refs:
@@ -815,12 +842,14 @@ def track_candidates(user, taste, rng, with_catalog=True):
     # The provider's close artists and theirs: their titles in the library,
     # and their most played ones that are not. The less known an artist and
     # the further away, the further its distance — what "Aventure" draws.
-    first, second = _links(taste)
-    if first or second:
+    for source in taste.catalogues:
+        first, second = _links(taste, source)
+        if not (first or second):
+            continue
         by_ref = {}
         for hop, group in ((1, first), (2, second)):
             for o, name, _pic, score, pos, src, fans in group:
-                if disliked.artist_out(o, name):
+                if disliked.artist_out(_mute_ref(source, o), name):
                     continue
                 w = score * taste.artists.get(src, 0.0)
                 dist = link_distance(pos, fans, hop)
@@ -829,15 +858,8 @@ def track_candidates(user, taste, rng, with_catalog=True):
                     src_name = names.get(src, "")
                     why = (f"Proche de {src_name}" if hop == 1 else f"Dans la lignée de {src_name}").strip()
                     by_ref[o] = (dist, max(w, got[1] if got else 0.0), name, src, why)
-        local = {}
         keys = list(by_ref)
-        for i in range(0, len(keys), 500):
-            local.update({
-                str(dz): aid
-                for aid, dz in Artist.select(Artist.id, Artist.deezer_id)
-                .where(Artist.deezer_id.in_(keys[i : i + 500]))
-                .tuples()
-            })
+        local = catalogues.library_artists(source, keys)
         if local:
             back = {aid: ref for ref, aid in local.items()}
             for tid, aid in _sampled(fresh(
@@ -856,12 +878,12 @@ def track_candidates(user, taste, rng, with_catalog=True):
                         ArtistTop.title, ArtistTop.album_ref, ArtistTop.album_title, ArtistTop.cover,
                         ArtistTop.duration, ArtistTop.pos,
                     )
-                    .where((ArtistTop.provider == "deezer") & ArtistTop.artist_ref.in_(remote[i : i + 500]))
+                    .where((ArtistTop.provider == source) & ArtistTop.artist_ref.in_(remote[i : i + 500]))
                     .tuples()
                 ):
                     dist, w, _name, src, why = by_ref[aref]
                     c = Cand(
-                        f"{prov}:{ref}", min(0.97, dist + CATALOGUE_STEP + 0.01 * pos), w, why,
+                        _key_of(prov, ref), min(0.97, dist + CATALOGUE_STEP + 0.01 * pos), w, why,
                         provider=prov, ref=ref, artist=aref, artist_ref=aref,
                         info={"title": title, "artist": aname, "album_ref": alref,
                               "album": altitle, "cover": cover, "duration": dur},
@@ -950,9 +972,9 @@ def apply_dislikes(pool, disliked):
         if c.track is not None:
             f = disliked.factor(c.track)
         else:
-            f = 0.0 if c.provider == "deezer" and (
-                str(c.ref) in disliked.deezer
-                or disliked.artist_out(c.artist_ref, (c.info or {}).get("artist"))
+            gone = str(c.ref) in disliked.deezer if c.provider == catalogues.LEGACY else disliked.out(c.key)
+            f = 0.0 if gone or disliked.artist_out(
+                _mute_ref(c.provider, c.artist_ref), (c.info or {}).get("artist")
             ) else 1.0
         if f <= 0.0:
             pool.pop(key, None)
@@ -1520,13 +1542,14 @@ _memory_lock = threading.Lock()
 
 
 class _Memory:
-    __slots__ = ("origin", "provisional", "origin_energy", "steps", "at")
+    __slots__ = ("origin", "provisional", "origin_energy", "steps", "at", "played")
 
     def __init__(self):
         self.origin = None  # tree nodes (or raw genres) the session started in
         self.provisional = True  # from the first title PICKED, until one is heard
         self.origin_energy = None
         self.steps = 0
+        self.played = set()  # a Flow launched from a list (flowseed): never twice
         self.at = time.monotonic()
 
 
@@ -1745,9 +1768,11 @@ def _energy_aim(session, energies, origin_energy=None):
     return None, en.BAND
 
 
-def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=None, styles=()):
+def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=None, styles=(),
+              local=False):
     """The next ``n`` titles of a Flow session (Cand objects, each with
-    ``energy`` set): the first to queue, the rest held in reserve."""
+    ``energy`` set): the first to queue, the rest held in reserve.
+    ``local``: library titles only."""
     from . import energy as en
 
     rng = rng or random.Random()  # nosec B311 - a draw for variety, not a secret
@@ -1841,7 +1866,8 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
 
     def candidates():
         return {k: c for k, c in pool.items()
-                if k not in exclude and c.track not in exclude and admitted(c)}
+                if k not in exclude and c.track not in exclude and admitted(c)
+                and (c.track is not None or not local)}
 
     cands = candidates()
     if notch and len(unrepeated(cands)) < TOP_UP_UNDER:
@@ -2000,22 +2026,25 @@ def album_candidates(user, taste, level, rng, n=12, pool=None):
         out.append((s * (0.7 + 0.6 * rng.random()), ("local", alid), why, dist))
     # Releases of the provider's close artists (never a favourite's: those are
     # the "Nouveautés" shelf), not in the library.
-    links, _second = _links(taste)
-    if links:
+    for source in taste.catalogues:
+        links, _second = _links(taste, source)
+        if not links:
+            continue
         by_ref = {}
         for o, name, pic, score, pos, src, fans in links:
-            if taste.dislikes.artist_out(o, name):
+            if taste.dislikes.artist_out(_mute_ref(source, o), name):
                 continue
             dist = 0.07 + link_distance(pos, fans)
             if o not in by_ref or dist < by_ref[o][0]:
                 by_ref[o] = (dist, score * taste.artists.get(src, 0.0), taste.artist_names.get(src, ""))
-        fav_refs = {taste.artist_refs.get(a) for a in taste.starred_artists}
+        known = taste.refs(source)
+        fav_refs = {known.get(a) for a in taste.starred_artists}
         for prov, ref, aref, title, cover, released, kind in (
             ArtistRelease.select(
                 ArtistRelease.provider, ArtistRelease.ref, ArtistRelease.artist_ref,
                 ArtistRelease.title, ArtistRelease.cover, ArtistRelease.released, ArtistRelease.kind,
             )
-            .where((ArtistRelease.provider == "deezer") & ArtistRelease.artist_ref.in_(list(by_ref)))
+            .where((ArtistRelease.provider == source) & ArtistRelease.artist_ref.in_(list(by_ref)))
             .tuples()
         ):
             if aref in fav_refs:
@@ -2033,17 +2062,19 @@ def artist_candidates(user, taste, level, rng, n=12, pool=None):
     starred nor plays, and library artists they never played whose titles sit
     at their distance."""
     out = {}
-    played_refs = {taste.artist_refs.get(a) for a in taste.artists}
-    for o, name, pic, score, pos, src, fans in _links(taste)[0]:
-        if o in played_refs or taste.dislikes.artist_out(o, name):
+    played_refs = {(p, r) for p in taste.catalogues for r in taste.refs(p).values()}
+    for source, (o, name, pic, score, pos, src, fans) in (
+        (p, link) for p in taste.catalogues for link in _links(taste, p)[0]
+    ):
+        if (source, o) in played_refs or taste.dislikes.artist_out(_mute_ref(source, o), name):
             continue
         dist = 0.02 + link_distance(pos, fans)
         w = score * taste.artists.get(src, 0.0)
         s = _fit(Cand("", dist, w, ""), level) * (0.35 + 0.65 * w)
-        got = out.get(("deezer", o))
+        got = out.get((source, o))
         srcname = taste.artist_names.get(src, "")
         if got is None:
-            out[("deezer", o)] = [s, name, pic, f"Proche de {srcname}".strip(), dist, 1]
+            out[(source, o)] = [s, name, pic, f"Proche de {srcname}".strip(), dist, 1]
         else:
             got[0] += s * 0.5  # close to several loved artists: a stronger lead
             got[5] += 1
@@ -2069,7 +2100,7 @@ def artist_candidates(user, taste, level, rng, n=12, pool=None):
             if aid not in rows:
                 continue
             name, dz = rows[aid]
-            if dz and (("deezer", str(dz)) in out or str(dz) in played_refs):
+            if dz and ((catalogues.LEGACY, str(dz)) in out or (catalogues.LEGACY, str(dz)) in played_refs):
                 continue
             if aid in taste.dislikes.artists:
                 continue

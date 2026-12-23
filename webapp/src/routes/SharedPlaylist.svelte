@@ -13,6 +13,7 @@
   //     allows it (`download` in the payload).
   // The level, the volume and the mute are remembered on the device and shared
   // with the track page.
+  import Slider from "../components/Slider.svelte";
   import { onDestroy, onMount, tick } from "svelte";
   import { api } from "../lib/api.js";
   import { counted, duration as fmtDuration } from "../lib/format.js";
@@ -21,6 +22,8 @@
   import { fadeIn } from "../lib/motion.js";
   import { paletteFor } from "../lib/coverpalette.js";
   import { levelFactor } from "../lib/color.js";
+  import { vivify } from "../lib/vibrance.js";
+  import { loadFormats } from "../lib/shareformats.js";
   import { NORM_LEVELS } from "../lib/audio/loudness.js";
   import {
     LEVEL_LABELS,
@@ -36,11 +39,17 @@
   // The public stream's Opus rate: the phone-on-a-train compromise the track
   // page uses (a 4-minute FLAC is ~30 MB, its Opus 128 ~4 MB).
   const QUALITY = "OPUS_128";
-  // Safari plays Ogg Opus only from 18.4: an older iPhone gets the archived file
-  // as it is (the page's behaviour before Opus, byte ranges and all) rather than
-  // a stream it cannot decode.
-  const OPUS =
-    typeof Audio === "undefined" || new Audio().canPlayType('audio/ogg; codecs="opus"') !== "";
+  // Safari plays Ogg Opus only from 18.4: an older iPhone is sent AAC, and a link
+  // measured fast enough the archived file (lib/shareformats.js, once it is here).
+  let formats = null;
+  let format = QUALITY; // what the element was last given
+  let refused = {}; // the kinds that failed for the current title
+  let prepared = ""; // the next title already asked for
+  const best = () => {
+    if (!formats) return QUALITY;
+    const f = formats.pick("FLAC", refused);
+    return f === "FLAC" ? f : formats.pick(QUALITY, refused);
+  };
 
   let phase = "loading"; // loading | ready | missing | failed
   let loadError = null;
@@ -76,6 +85,7 @@
   let doneTimer = 0;
   let tint = null; // the cover's dominant colour, once read
   let bright = 1;
+  let boost = 1; // the saturation a dull sleeve lacks (lib/vibrance.js)
   let groundReady = false;
 
   $: queueMap = new Map(queue.map((t, i) => [t, i]));
@@ -104,8 +114,9 @@
     groundFor = url;
     paletteFor(url).then((p) => {
       if (!p || url !== groundFor) return;
-      tint = p.dominant;
+      tint = vivify(p.dominant);
       bright = levelFactor(p.average);
+      boost = p.boost;
     });
   }
 
@@ -126,6 +137,12 @@
 
   onMount(() => {
     load();
+    loadFormats().then((f) => {
+      if (!f || !audio) return;
+      f.init(audio);
+      formats = f;
+      if (f.mayMeasure()) f.measure("/api/shared/probe");
+    });
     window.addEventListener("keydown", onKey);
     document.addEventListener("visibilitychange", onVisible);
     document.addEventListener("click", onDocClick);
@@ -140,10 +157,31 @@
   });
 
   const base = () => `/api/shared/playlist/${encodeURIComponent(token)}`;
-  function streamUrl(mid, at = 0) {
-    if (!OPUS) return `${base()}/stream/${encodeURIComponent(mid)}`;
+  function streamUrl(mid, at = 0, q = format) {
     const start = at > 0.5 ? `&start=${at.toFixed(2)}` : "";
-    return `${base()}/stream/${encodeURIComponent(mid)}?q=${QUALITY}${start}`;
+    return `${base()}/stream/${encodeURIComponent(mid)}?q=${q}${start}`;
+  }
+  /** Whether an AAC or MP3 file is there: "ready", "wait" or "failed". */
+  async function ready(mid, q) {
+    try {
+      return (await (await fetch(`${streamUrl(mid, 0, q)}&ready=1`)).json()).ready;
+    } catch {
+      return "wait";
+    }
+  }
+  /** A whole file is encoded before it is played: asked for until it is there. */
+  async function whole(t, q, at) {
+    for (let n = 0; n < 90; n++) {
+      const r = await ready(t.mid, q);
+      if (!started || current !== t || format !== q) return;
+      if (r === "ready") return give(t, at), startPlayback();
+      if (r === "failed") break;
+      await new Promise((f) => setTimeout(f, 1000));
+      if (!started || current !== t || format !== q) return;
+    }
+    refused = { ...refused, [formats.kind(q)]: 1 };
+    setSrc(t, at);
+    startPlayback();
   }
   const downloadUrl = (mid) => `${base()}/download/${encodeURIComponent(mid)}`;
 
@@ -159,18 +197,34 @@
 
   function setSrc(t, at) {
     started = true;
+    format = best() || QUALITY;
+    if (!formats?.whole(format)) return give(t, at);
+    off = at;
+    audio.removeAttribute("src");
+    whole(t, format, at);
+  }
+  function give(t, at) {
     // The whole file seeks by byte range, so it never starts at a slice.
-    off = OPUS && at > 0.5 ? at : 0;
+    const slice = format.startsWith("OPUS");
+    off = slice && at > 0.5 ? at : 0;
     audio.src = streamUrl(t.mid, off);
     audio.load();
-    if (!OPUS && at > 0.5) {
+    if (!slice && at > 0.5) {
       audio.addEventListener("loadedmetadata", () => (audio.currentTime = at), { once: true });
     }
+  }
+  /** Half a minute before the end, the next title's file is asked for. */
+  function prepareNext() {
+    const t = queue[seq[pos + 1]];
+    if (!t || prepared === t.mid || !(total - posTime < 30) || !formats?.whole(format)) return;
+    prepared = t.mid;
+    ready(t.mid, format);
   }
 
   async function playSeq(p, at = 0) {
     if (!queue.length || p < 0 || p >= seq.length) return;
     pos = p;
+    refused = {};
     hideToast();
     await tick(); // `current` is the new title before its gain is set
     ensureChain();
@@ -183,6 +237,7 @@
   }
 
   function startPlayback() {
+    if (!audio.getAttribute("src")) return; // still being encoded (whole)
     const p = audio.play();
     if (p && p.catch)
       p.catch((e) => {
@@ -307,21 +362,23 @@
 
   function onTime() {
     posTime = nowTime();
+    if (audio.currentTime > 1) formats?.played(format);
+    prepareNext();
     updatePosition(false);
   }
 
   function onSeekInput(e) {
     dragging = true;
-    seekVal = Number(e.target.value);
+    seekVal = e.detail;
   }
 
   function onSeekChange(e) {
     dragging = false;
-    seekTo((Number(e.target.value) / 1000) * total);
+    seekTo((e.detail / 1000) * total);
   }
 
   function onVolume(e) {
-    volume = Number(e.target.value) / 100;
+    volume = e.detail / 100;
     muted = false;
     applyLevel();
   }
@@ -386,6 +443,16 @@
     started = false;
     posTime = at;
     const r = await probe(url);
+    if (r.ok && formats) {
+      // The server gives it and this browser refuses it: the next format.
+      formats.failed(format);
+      refused = { ...refused, [formats.kind(format)]: 1 };
+      if (best()) {
+        setSrc(current, at);
+        busy = true;
+        return startPlayback();
+      }
+    }
     const why = failureText(r.ok ? 200 : r.status, r.retryAfter);
     showToast(why.text, why.retry);
   }
@@ -496,7 +563,7 @@
 
 <div
   class="page"
-  style={`--pl-tint:${tint ? `rgb(${tint[0]} ${tint[1]} ${tint[2]} / 0.55)` : "transparent"};--pl-bright:${bright.toFixed(2)}`}
+  style={`--pl-tint:${tint ? `rgb(${tint[0]} ${tint[1]} ${tint[2]} / 0.55)` : "transparent"};--pl-bright:${bright.toFixed(2)};--pl-boost:${boost.toFixed(2)}`}
 >
   {#if data?.playlist?.cover}
     <div class="ground" class:on={groundReady} aria-hidden="true">
@@ -659,16 +726,15 @@
         </div>
         <div class="prog">
           <span class="t">{fmtDuration(dragging ? (seekVal / 1000) * total : posTime)}</span>
-          <input
-            type="range"
-            min="0"
-            max="1000"
-            step="1"
+          <Slider
+            max={1000}
+            step={1}
             value={seekVal}
-            style={`--p:${seekVal / 10}%`}
+            live
             on:input={onSeekInput}
             on:change={onSeekChange}
-            aria-label="Position"
+            label="Position"
+            text={(v) => fmtDuration((v / 1000) * total)}
           />
           <span class="t">{fmtDuration(total)}</span>
         </div>
@@ -676,18 +742,17 @@
           <button class="ib" on:click={toggleMute} aria-label={muted ? "Rétablir le son" : "Couper le son"}>
             <Icon name={muted || !volume ? "mute" : "volume"} size={19} />
           </button>
-          <input
-            class="vol"
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            value={volPct}
-            style={`--p:${volPct}%`}
-            on:input={onVolume}
-            on:change={onVolumeDone}
-            aria-label="Volume"
-          />
+          <div class="vol">
+            <Slider
+              max={100}
+              step={1}
+              value={volPct}
+              on:input={onVolume}
+              on:change={onVolumeDone}
+              label="Volume"
+              text={(v) => `${v} %`}
+            />
+          </div>
           <div class="lvl">
             <button
               class="chip-btn"
@@ -789,7 +854,7 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-    filter: blur(44px) saturate(1.3) brightness(var(--pl-bright, 1));
+    filter: blur(44px) saturate(calc(1.3 * var(--pl-boost, 1))) brightness(var(--pl-bright, 1));
     transform: scale(1.14);
   }
   .ground::after {
@@ -1224,6 +1289,7 @@
 
   /* -- the player bar --------------------------------------------------- */
   .bar {
+    --slider-h: 32px;
     position: fixed;
     left: 0;
     right: 0;
@@ -1358,10 +1424,6 @@
   }
   .prog .t:last-child {
     text-align: right;
-  }
-  .prog input {
-    flex: 1;
-    min-width: 0;
   }
   .tools {
     display: flex;
@@ -1504,66 +1566,7 @@
     cursor: pointer;
   }
 
-  input[type="range"] {
-    appearance: none;
-    -webkit-appearance: none;
-    height: 30px;
-    margin: 0;
-    background: transparent;
-    cursor: pointer;
-    touch-action: none;
-  }
-  input[type="range"]:focus {
-    outline: 0;
-  }
-  input[type="range"]::-webkit-slider-runnable-track {
-    height: 4px;
-    border-radius: 4px;
-    background: linear-gradient(
-      90deg,
-      var(--ac) var(--p, 0%),
-      color-mix(in srgb, var(--tx) 17%, transparent) var(--p, 0%)
-    );
-  }
-  input[type="range"]::-webkit-slider-thumb {
-    appearance: none;
-    -webkit-appearance: none;
-    width: 14px;
-    height: 14px;
-    margin-top: -5px;
-    border-radius: 50%;
-    background: var(--tx);
-    border: 0;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-    transition: transform var(--dur-fast) var(--ease-standard);
-  }
-  input[type="range"]:active::-webkit-slider-thumb {
-    transform: scale(1.3);
-  }
-  input[type="range"]:focus-visible::-webkit-slider-thumb {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--ac) 40%, transparent);
-  }
-  input[type="range"]::-moz-range-track {
-    height: 4px;
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--tx) 17%, transparent);
-  }
-  input[type="range"]::-moz-range-progress {
-    height: 4px;
-    border-radius: 4px;
-    background: var(--ac);
-  }
-  input[type="range"]::-moz-range-thumb {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--tx);
-    border: 0;
-  }
   @media (pointer: coarse) {
-    input[type="range"] {
-      height: 44px;
-    }
     .rowdl {
       opacity: 1;
     }

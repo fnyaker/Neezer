@@ -12,8 +12,8 @@
   // the class flips at once, the fade only hides the jump.
   import { afterUpdate } from "svelte";
   import { rise, animate, DUR, EASE_CSS, MOVE } from "../lib/motion.js";
-  import { openRemoteSheet, toasts, immersiveOpen } from "../lib/stores.js";
-  import { remoteHost, cutAll } from "../lib/remote/hoststate.js";
+  import { openRemoteSheet, devicesSheet, toasts, immersiveOpen } from "../lib/stores.js";
+  import { remoteHost, cutAll, takeBack } from "../lib/remote/hoststate.js";
   import { LEVEL_INFO } from "../lib/remote/mode.js";
   import Icon from "./Icon.svelte";
 
@@ -39,16 +39,22 @@
     if (named.length) return `${named[0]} et ${people.length - 1} autre${people.length > 2 ? "s" : ""}`;
     return people.length > 1 ? `${people.length} appareils` : "1 appareil";
   })();
-  $: level = people.length === 1 ? LEVEL_INFO[people[0].level]?.short : "";
+  // Only the account's own devices: nothing was lent, nothing is cut — this
+  // player is taken back.
+  $: own = shown && people.every((c) => c.own);
+  $: level = people.length === 1 && !own ? LEVEL_INFO[people[0].level]?.short : "";
 
   async function cut() {
     if (cutting) return;
     cutting = true;
     try {
-      await cutAll();
-      toasts.push("Contrôle à distance coupé");
+      if (own) await takeBack();
+      else {
+        await cutAll();
+        toasts.push("Contrôle à distance coupé");
+      }
     } catch {
-      toasts.push("Impossible de couper — réessaie", "error");
+      toasts.push(own ? "Impossible de reprendre la main — réessaie" : "Impossible de couper — réessaie", "error");
     } finally {
       cutting = false;
     }
@@ -59,7 +65,7 @@
   <!-- Over the full-screen views it moves to the top: at the bottom it would
        sit on the transport, exactly where the thumb is. -->
   <div class="chip" class:top={$immersiveOpen} transition:rise={{ y: MOVE.m }} bind:this={chipEl} role="status">
-    <button class="who" on:click={openRemoteSheet} title="Gérer le contrôle à distance">
+    <button class="who" on:click={() => (own ? devicesSheet.set(true) : openRemoteSheet())} title={own ? "Appareils" : "Gérer le contrôle à distance"}>
       <span class="dot" aria-hidden="true" data-motion="status"></span>
       <Icon name="remote" size={15} />
       <span class="txt">
@@ -67,9 +73,9 @@
         {#if level}<span class="l2">{level}</span>{/if}
       </span>
     </button>
-    <button class="cut" on:click={cut} disabled={cutting} aria-label="Couper le contrôle à distance">
-      <Icon name="close" size={15} />
-      <span>Couper</span>
+    <button class="cut" on:click={cut} disabled={cutting} aria-label={own ? "Reprendre la main" : "Couper le contrôle à distance"}>
+      <Icon name={own ? "check" : "close"} size={15} />
+      <span>{own ? "Reprendre" : "Couper"}</span>
     </button>
   </div>
 {/if}
@@ -77,13 +83,15 @@
 <style>
   .chip {
     position: fixed;
-    left: 50%;
+    left: calc((100% - var(--dock-w)) / 2);
     transform: translateX(-50%);
     /* Above the player bar (and the mobile mini player + nav). */
     bottom: calc(var(--player-h, 88px) + 12px);
     z-index: 260;
     display: flex;
     align-items: stretch;
+    /* The app's own `.chip` is 36 px high: the button stood out of the pill. */
+    height: auto;
     gap: 2px;
     padding: 4px;
     border-radius: 999px;

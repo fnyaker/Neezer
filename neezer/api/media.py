@@ -24,7 +24,7 @@ from flask import current_app
 from PIL import Image
 from zipstream import ZipStream
 
-from .. import archiveroot
+from .. import archiver, archiveroot
 from ..cache import CacheMiss
 from ..db import Track, Album, Artist, Folder, PodcastEpisode, User, now
 from ..covers import EXTENSIONS
@@ -73,16 +73,14 @@ def _deezer_for(feature):
     return provider
 
 
-def _ensure_deezer_archived(res):
-    """Lazily fetch+archive a Deezer-backed track's FLAC on first access.
-
-    No-op (and no Deezer imports) when the proxy is disabled or the track is a
-    regular local file already on disk.
-    """
-    if getattr(res, "youtube_id", None) and not getattr(res, "deezer_id", None):
-        _ensure_youtube_archived(res)
+def _ensure_archived(res):
+    """Fetch and archive a title nobody played yet, from its own source; the
+    pipeline then serves a local file like any other. No-op when it is on disk,
+    or is an upload."""
+    if os.path.isfile(res.path):
         return
-    if not getattr(res, "deezer_id", None) or os.path.isfile(res.path):
+    if not res.deezer_id:
+        _first_play(res, live=False)
         return
     if getattr(current_app, "deezer", None) is None:
         raise ServerError("Deezer proxy is not enabled")
@@ -102,32 +100,36 @@ def _ensure_deezer_archived(res):
         raise ServerError("Could not fetch track from Deezer")
 
 
-def _ensure_youtube_archived(res):
-    """A YouTube fallback row (deezer/youtube.py) a Subsonic client plays: the
-    same one-time fetch the web player's first play does."""
-    if os.path.isfile(res.path):
-        return
-    from ..deezer import youtube as yt
-    from ..webui.youtube import enabled
-
-    archive_dir = archiveroot.of(current_app)
-    if not archive_dir or not enabled():
-        raise ServerError("YouTube fallback is not enabled")
-    if not _may_use("youtube", "stream"):
-        raise ServerError("You may not use YouTube on this server")
+def _first_play(res, live):
+    """A title of any other source: the one first play every client gets
+    (``webui/coldplay.py``). The response to send while it downloads, or None
+    once ``res`` is on disk."""
     from ..deezer import workload
+    from ..providers.errors import ProviderError
+    from ..webui import coldplay
 
     try:
-        # Same rule as the Deezer first play: somebody is waiting on this.
         with workload.foreground():
-            yt.ensure_archived(
-                res, archive_dir, yt.recall(res.id, getattr(current_app, "cache", None))
-            )
-    except yt.YoutubeError as e:
-        logger.warning("YouTube archiving failed for track %s: %s", res.id, e)
-        raise ServerError("Could not fetch track from YouTube")
-    fresh = type(res).get_by_id(res.id)
-    res.path, res.bitrate, res.duration = fresh.path, fresh.bitrate, fresh.duration
+            answer = coldplay.for_subsonic(res, live)
+    except ProviderError as e:
+        logger.warning("The first play of track %s failed: %s", res.id, e)
+        raise ServerError("Could not fetch the track from its source")
+    if answer is None:
+        fresh = Track.get_by_id(res.id)
+        res.path, res.bitrate, res.duration = fresh.path, fresh.bitrate, fresh.duration
+    return answer
+
+
+def _wants_it_as_it_is():
+    """No other format, no lower bitrate, no offset: bytes can go out as they come."""
+    asked, prefs = request.values, request.client
+    return (
+        "timeOffset" not in asked
+        and "size" not in asked
+        and (asked.get("format") or prefs.format or "raw").lower() == "raw"
+        and (asked.get("maxBitRate") or "0") == "0"
+        and not prefs.bitrate
+    )
 
 
 def _ensure_episode_archived(episode):
@@ -150,12 +152,8 @@ def _ensure_episode_archived(episode):
 
 
 def _resolve_stream_entity():
-    """Resolve a stream/download id to an archived Track or PodcastEpisode.
-
-    Tracks are tried first (the common case); a Deezer-backed track or podcast
-    episode is fetched+archived here so the rest of the pipeline serves a local
-    file exactly as for any other media.
-    """
+    """The Track or PodcastEpisode behind a stream/download id, tracks first (the
+    common case). Not fetched yet: see ``_ensure_archived``."""
     uid = get_entity_id(Track, request.values["id"])
     try:
         res = Track[uid]
@@ -163,7 +161,6 @@ def _resolve_stream_entity():
             # Another user's private upload: same answer as a nonexistent id, so
             # the endpoint can't be used to probe what others have uploaded.
             raise NotFound("Track")
-        _ensure_deezer_archived(res)
         return res
     except Track.DoesNotExist:
         pass
@@ -171,28 +168,30 @@ def _resolve_stream_entity():
         episode = PodcastEpisode[uid]
     except PodcastEpisode.DoesNotExist as e:
         raise NotFound("Track") from e
-    _ensure_episode_archived(episode)
     return episode
 
 
+def _on_disk(res):
+    if isinstance(res, Track):
+        _ensure_archived(res)
+    else:
+        _ensure_episode_archived(res)
+
+
 def _prefetch_next(res):
-    """Queue the next not-yet-archived Deezer tracks of the same album."""
-    pf = getattr(current_app, "deezer_prefetch", None)
-    if pf is None or not getattr(res, "deezer_id", None):
-        return
+    """Queue the next titles of the same album not archived yet."""
     count = int(current_app.config["DEEZER"].get("preload_count") or 2)
     siblings = (
         Track.select()
         .where(
             Track.album == res.album,
-            Track.deezer_id.is_null(False),
             (Track.disc > res.disc)
             | ((Track.disc == res.disc) & (Track.number > res.number)),
         )
         .order_by(Track.disc, Track.number)
         .limit(count)
     )
-    pf.enqueue_many(siblings, count)
+    archiver.play_ahead(current_app._get_current_object(), siblings, after=res)
 
 
 def _popen(argv, **kwargs):
@@ -273,6 +272,12 @@ def _cached_transcode(cache, key, mimetype):
 @_count_media_response
 def stream_media():
     res = _resolve_stream_entity()
+    if isinstance(res, Track) and not res.deezer_id and not os.path.isfile(res.path):
+        response = _first_play(res, live=_wants_it_as_it_is())
+        if response is not None:
+            _play_started(res)
+            return response
+    _on_disk(res)
 
     time_offset = 0
     if "timeOffset" in request.values:
@@ -467,23 +472,24 @@ def stream_media():
     else:
         response = send_file(res.path, mimetype=dst_mimetype, conditional=True)
 
-    # Play bookkeeping + album prefetch only apply to real Tracks; podcast
-    # episodes aren't part of the play-history / last_play FK model. A seek is
-    # not a new play and must not count twice.
-    if isinstance(res, Track) and not time_offset and _starts_a_play():
-        Track.update(
-            play_count=Track.play_count + 1,
-            last_play=now(),
-        ).where(Track.id == res.id).execute()
-
-        User.update(
-            last_play=res.id,
-            last_play_date=now(),
-        ).where(User.id == request.user.id).execute()
-
-        _prefetch_next(res)
-
+    # A seek is not a new play and must not count twice.
+    if not time_offset:
+        _play_started(res)
     return response
+
+
+def _play_started(res):
+    """The bookkeeping of a play, and what comes after it in the album. Tracks
+    only: an episode is not part of the play history's model."""
+    if not isinstance(res, Track) or not _starts_a_play():
+        return
+    Track.update(play_count=Track.play_count + 1, last_play=now()).where(
+        Track.id == res.id
+    ).execute()
+    User.update(last_play=res.id, last_play_date=now()).where(
+        User.id == request.user.id
+    ).execute()
+    _prefetch_next(res)
 
 
 def _starts_a_play():
@@ -554,7 +560,7 @@ def download_media():
             rv = Track[uid]
             if not rv.readable_by(request.user):
                 raise NotFound("Track")
-            _ensure_deezer_archived(rv)
+            _ensure_archived(rv)
             return send_file(rv.path, mimetype=rv.mimetype, conditional=True)
         except Track.DoesNotExist:
             try:  # Podcast episode -> single file

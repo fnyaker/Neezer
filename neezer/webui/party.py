@@ -62,9 +62,10 @@ import uuid
 
 from flask import current_app, jsonify, request, send_file
 
+from .. import archiver
 from ..db import PodcastEpisode, Track
 from ..numparse import read_float, read_int
-from . import _json_object
+from . import _json_object, coldplay
 from . import (
     _may_access_track,
     _valid_id,
@@ -126,6 +127,9 @@ MASTER_RETRY = 600
 _EXACT_SEEK = {".flac", ".ogg", ".oga", ".opus", ".m4a", ".mp4", ".aac", ".wav", ".aif", ".aiff"}
 
 _NORM_LEVELS = ("off", "low", "medium", "high")
+# The two in-between levels: sent as the lower neighbour in ``norm`` plus this
+# step, so a guest that does not know them plays the neighbour, never "off".
+_NORM_STEPS = {"low-medium": "low", "medium-high": "medium"}
 _PID_RE = re.compile(r"\A[A-Za-z0-9_-]{16,64}\Z")
 _LID_RE = re.compile(r"\A[A-Za-z0-9_-]{8,32}\Z")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -167,6 +171,7 @@ class Party:
             "xfade": 0.0,
             "next": None,
             "norm": "off",
+            "normStep": "",
         }
         # public id -> descriptor of media guests may fetch. Filled ONLY from
         # what the host published, and resolved/vetted as the host.
@@ -294,7 +299,11 @@ def _resolve_media(mid: str) -> "dict | None":
     if track is not None:
         if not _may_access_track(track):
             return None
-        return {"id": mid, "kind": "track", "deezer_id": None, "pk": key}
+        cold = not (track.path and os.path.isfile(track.path))
+        return {
+            "id": mid, "kind": "track", "deezer_id": None, "pk": key,
+            "source": coldplay.fetchable(request.webuser, track) if cold else None,
+        }
     try:
         PodcastEpisode[key]
     except PodcastEpisode.DoesNotExist:
@@ -352,6 +361,7 @@ def _public_state(party: Party) -> dict:
             dict(nxt, track=_public_track(party.id, nxt["track"])) if nxt else None
         ),
         "norm": st.get("norm") or "off",
+        "normStep": st.get("normStep") or "",
         "chunk": {"len": CHUNK_SECONDS, "ov": CHUNK_OVERLAP},
         # Names only: a listener id is what authorises its own `leave`, so one
         # guest must never learn another's.
@@ -501,6 +511,8 @@ def party_publish(pid):
                 "gap": _num(raw_next.get("gap"), 0, 3, 0.0),
             }
 
+    norm = body.get("norm") if body.get("norm") in _NORM_LEVELS else "off"
+    step = body.get("normStep")
     with _lock:
         party.host_seen = now
         if track is not None:
@@ -517,7 +529,10 @@ def party_publish(pid):
             "next": nxt,
             # The host's loudness normalisation, so every device in the room
             # plays each track at the same relative level the host hears.
-            "norm": body.get("norm") if body.get("norm") in _NORM_LEVELS else "off",
+            "norm": norm,
+            "normStep": (
+                step if isinstance(step, str) and _NORM_STEPS.get(step) == norm else ""
+            ),
         }
         party.version += 1
         return jsonify(_host_view(party))
@@ -666,14 +681,16 @@ def _request_archive(party: Party, desc: dict) -> None:
         return
     if desc["kind"] == "track" and not desc.get("may_fetch", True):
         return
-    pf = getattr(current_app, "deezer_prefetch", None)
-    if pf is None:
-        return
     from ..deezer.workload import Priority
 
+    pf = getattr(current_app, "deezer_prefetch", None)
     desc["queued"] = True
     try:
-        if desc["kind"] == "episode":
+        if desc.get("source"):
+            archiver.queue_refs(current_app._get_current_object(), [desc["source"]], Priority.USER)
+        elif pf is None:
+            desc["queued"] = False
+        elif desc["kind"] == "episode":
             pf.download_episode_ids([str(desc["pk"])], priority=Priority.USER)
         elif desc["deezer_id"]:
             pf.download_ids([desc["deezer_id"]], priority=Priority.USER)

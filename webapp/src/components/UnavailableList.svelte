@@ -24,6 +24,7 @@
   import Icon from "./Icon.svelte";
   import { iconOf, offMain, sourceTitle } from "../lib/sources.js";
   import AutomatchPanel from "./AutomatchPanel.svelte";
+  import { keyed } from "../lib/keyed.js";
 
   /** The unavailable tracks; rows dealt with here are dropped from it. */
   export let tracks = [];
@@ -190,12 +191,12 @@
 
   const KEPT_WHY = {
     archived: "archivé sur le serveur",
-    playable: "de nouveau lisible sur Deezer",
+    playable: "de nouveau lisible à la source",
   };
   // Why the server kept a title it was asked to delete (availability.py#verify_gone).
   const KEPT_CAUSE = {
-    "no provider": "le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu",
-    inconclusive: "Deezer n'a pas pu confirmer qu'ils ont disparu, réessaie plus tard",
+    "no provider": "la source est désactivée, impossible de vérifier qu'ils ont disparu",
+    inconclusive: "la source n'a pas pu confirmer qu'ils ont disparu, réessaie plus tard",
     "unknown track": "titre introuvable sur le serveur",
     error: "erreur du serveur pendant la suppression",
   };
@@ -247,7 +248,7 @@
     const causes = new Map();
     for (const k of kept) {
       if (KEPT_WHY[k.reason]) continue;
-      const cause = KEPT_CAUSE[k.reason] || "Deezer n'a pas pu confirmer qu'ils ont disparu, réessaie plus tard";
+      const cause = KEPT_CAUSE[k.reason] || "la source n'a pas pu confirmer qu'ils ont disparu, réessaie plus tard";
       causes.set(cause, (causes.get(cause) || 0) + 1);
     }
     for (const f of failed) causes.set(f.cause, (causes.get(f.cause) || 0) + 1);
@@ -303,7 +304,7 @@
 {/if}
 
 <ul class="list" class:desktop class:view={!CAN_KEEP}>
-  {#each tracks as t, i (idOf(t))}
+  {#each keyed(tracks, idOf) as { item: t, rowKey }, i (rowKey)}
     {@const id = idOf(t)}
     {@const s = (suggVersion, sugg.get(id))}
     <!-- svelte-ignore a11y-no-static-element-interactions a11y-no-noninteractive-element-interactions -->
@@ -350,7 +351,7 @@
           {:else if s === "loading" || s === undefined}
             <span class="sug ghost-sug" aria-hidden="true"></span>
           {:else if Array.isArray(s) && s.length}
-            {#each s as c (trackKey(c))}
+            {#each keyed(s, trackKey) as { item: c, rowKey } (rowKey)}
               <div class="sug" class:playing={$previewing === trackKey(c)}>
                 <button
                   class="sug-prev"

@@ -83,6 +83,16 @@ export function effectiveMode(mode, beatDetect, eco = false) {
   return mode;
 }
 
+/**
+ * Whether the player draws this mode as a row under its buttons. The bars live
+ * there; the oscilloscope does when « Plein cadre » is off, where it used to
+ * leave the player with nothing at all: an effect the settings offer is always
+ * one the player shows.
+ */
+export function inStrip(mode, fullBleed) {
+  return mode === "bars" || (mode === "scope" && !fullBleed);
+}
+
 export function levelFor(mode) {
   if (mode === "smart") return SMART;
   if (mode === "pulse") return RHYTHM;

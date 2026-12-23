@@ -457,22 +457,19 @@ ENV_HZ = 100  # the onset grid, in samples per second
 _SR = 1000  # the decoded envelope's sample rate
 
 
-def _low_envelope(path):
-    """``(odf, attacks_per_minute)`` for the low band, from one decode.
+#: The ffmpeg output options of the low band.
+LOW_BAND_OUTPUT = (
+    "-map", "0:a:0", "-t", str(MAX_SECONDS), "-af", "lowpass=f=170",
+    "-ac", "1", "-ar", str(_SR), "-f", "u8",
+)
 
-    ffmpeg low-passes and decimates to 1 kHz unsigned 8-bit; the per-frame peak
-    is then a ``max``/``min`` over a ten-byte slice, which is a C loop, and its
-    positive steps are the 100 Hz onset function the tempo is read from. The
-    same bytes also say whether anything in the band ever STRIKES
-    (``_attack_rate``), which the onset function cannot: see there.
-    """
+
+def _low_band(path):
+    """The low band's bytes, from a decode of its own."""
     cmd = [
         # -v error, not -v 0: silencing ffmpeg entirely meant a failure here
         # arrived as a bare CalledProcessError with nothing in it to read.
-        "ffmpeg", "-v", "error", "-i", path,
-        "-map", "0:a:0", "-t", str(MAX_SECONDS),
-        "-af", "lowpass=f=170",
-        "-ac", "1", "-ar", str(_SR), "-f", "u8", "pipe:1",
+        "ffmpeg", "-v", "error", "-i", path, *LOW_BAND_OUTPUT, "pipe:1",
     ]
     proc = subprocess.run(  # nosec B603 - fixed argv, the media path is one element, no shell
         cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -483,9 +480,22 @@ def _low_envelope(path):
         raise RuntimeError(
             f"ffmpeg exited {proc.returncode}: {ffmpeg_tail(err) or 'no output'}"
         )
-    raw = proc.stdout
-    if not raw:
+    if not proc.stdout:
         raise ValueError(f"no audio decoded ({ffmpeg_tail(err) or 'empty output'})")
+    return proc.stdout
+
+
+def _low_envelope(path, raw=None):
+    """``(odf, attacks_per_minute)`` for the low band, from one decode.
+
+    ffmpeg low-passes and decimates to 1 kHz unsigned 8-bit; the per-frame peak
+    is then a ``max``/``min`` over a ten-byte slice, which is a C loop, and its
+    positive steps are the 100 Hz onset function the tempo is read from. The
+    same bytes also say whether anything in the band ever STRIKES
+    (``_attack_rate``), which the onset function cannot: see there.
+    """
+    if raw is None:
+        raw = _low_band(path)
     per = _SR // ENV_HZ
     env = []
     for i in range(0, len(raw) - per + 1, per):
@@ -723,7 +733,7 @@ def _grid_share(odf, period):
 MIN_BEAT_SALIENCE = 1.12
 
 
-def _measure_tempo(path):
+def _measure_tempo(path, decoded=None):
     """(bpm, confidence, grid_share) measured from the file itself.
 
     ``(None, 0.0, 0.0)`` when nothing in the low band strikes often enough to
@@ -732,15 +742,15 @@ def _measure_tempo(path):
     The tempo is the BEAT TRACKER's (beats.py: Mixxx's analyser, ported) when
     numpy is there — exact to the hundredth on a record made to a click, where
     the envelope estimator below read 154 for 150. Without numpy the envelope
-    estimator still answers, as it always did.
+    estimator still answers, as it always did. ``decoded``: ``onedecode``'s.
     """
-    odf, attacks = _low_envelope(path)
+    odf, attacks = _low_envelope(path, decoded.low if decoded else None)
     if attacks < MIN_ATTACKS_PER_MINUTE:
         return None, 0.0, 0.0
     from . import beats
 
     if beats.available():
-        r = beats.analyse(path)
+        r = beats.analyse(path, detected=decoded.detected() if decoded else None)
         if r is None or r["salience"] < MIN_BEAT_SALIENCE:
             return None, 0.0, 0.0
         bpm = r["bpm"]
@@ -1624,9 +1634,12 @@ def analyze_file(path, with_embedding=True):
     if not ffmpeg_available():
         raise RuntimeError("ffmpeg is not installed")
     feats = _spectral(path)
+    from . import embedding as emb, onedecode
+
+    decoded = onedecode.measure(path, samples=with_embedding and emb.available())
     bpm, conf, pulse = None, 0.0, 0.0
     try:
-        measured, mconf, pulse = _measure_tempo(path)
+        measured, mconf, pulse = _measure_tempo(path, decoded)
         if measured:
             bpm, conf = measured, mconf
     except Exception:
@@ -1634,10 +1647,8 @@ def analyze_file(path, with_embedding=True):
     vec = None
     if with_embedding:
         try:
-            from . import embedding as emb
-
             if emb.available():
-                vec, _why = emb.embed_file_verbose(path)
+                vec, _why = emb.embed_file_verbose(path, decoded and decoded.samples)
         except Exception:
             logger.debug("analysis: embedding failed for %s", path, exc_info=True)
     feats.update(
@@ -1698,10 +1709,15 @@ def analyze_track_verbose(track: Track, provider=None, force: bool = False):
 
     # The tempo, then the embedding (when this server can make one: it rides the same
     # decode budget), then the one decision both paths share.
+    from . import embedding as emb, onedecode
+
+    decoded = onedecode.measure(
+        track.path, samples=emb.available() and not emb.has_current(track)
+    )
     measured, conf, pulse = None, 0.0, 0.0
     alternation = None
     try:
-        measured, conf, pulse = _measure_tempo(track.path)
+        measured, conf, pulse = _measure_tempo(track.path, decoded)
         alternation = _take_witness(track.path)
     except Exception as exc:
         # Not fatal: a track with no tempo is still worth a style verdict.
@@ -1710,10 +1726,8 @@ def analyze_track_verbose(track: Track, provider=None, force: bool = False):
         )
     vec = None
     try:
-        from . import embedding as emb
-
         if emb.available():
-            vec = emb.ensure_embedding(track)
+            vec = emb.ensure_embedding(track, decoded and decoded.samples)
     except Exception as exc:
         logger.warning(
             "analysis: embedding failed for %s: %s", track.path, exc, exc_info=True

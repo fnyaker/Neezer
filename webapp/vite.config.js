@@ -76,7 +76,8 @@ function precompress() {
       const names = new Set(Object.values(bundle).map((f) => f.fileName));
       // index.html and what public/ copied are files too.
       // theme-boot.js is the blocking pre-paint script: 6.8 kB plain, on every first load.
-      for (const extra of ["index.html", "sw.js", "theme-boot.js"]) if (existsSync(join(outDir, extra))) names.add(extra);
+      const screen = ["formats.js", "cast.js", "cast.css", "qrcode.js"].map((f) => "screen/" + f);
+      for (const extra of ["index.html", "sw.js", "theme-boot.js", ...screen]) if (existsSync(join(outDir, extra))) names.add(extra);
       for (const name of names) {
         if (!EXT.test(name) || name === "version.json") continue;
         const path = join(outDir, name);

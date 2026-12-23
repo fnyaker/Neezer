@@ -58,7 +58,7 @@ pub use command::{
     ShuffleArgs, TracksArgs, VolumeArgs,
 };
 pub use effect::Effect;
-pub use state::{Entry, EntryAlbum, EntryArtist, PlayerState, Repeat, Snapshot};
+pub use state::{Entry, EntryAlbum, EntryArtist, PlayerState, Repeat, Snapshot, is_other_source};
 
 /// The namespace `ids.NS_TRACK` derives from on the server (a uuid5 of
 /// `"deezer.com/neezer"` and `"track"`), as `trackkey.js` spells it.

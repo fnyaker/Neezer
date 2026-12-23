@@ -3,25 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startServer, checker } from "../harness.mjs";
-
-async function loadPlaywright() {
-  const specs = [
-    process.env.PLAYWRIGHT,
-    "playwright",
-    "playwright-core",
-    "/tmp/opencode/r1/node_modules/playwright-core/index.mjs",
-  ].filter(Boolean);
-  let last;
-  for (const spec of specs) {
-    try {
-      return await import(spec);
-    } catch (e) {
-      last = e;
-    }
-  }
-  throw last;
-}
+import { loadPlaywright, startServer, checker } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -51,9 +33,9 @@ const seed = server.ids && server.ids.onboarding;
 // bench makes one up per run instead of reading one out of the payload.
 const INVITE_PASSWORD = randomUUID();
 if (!seed || !seed.tokens || seed.tokens.length < 2) {
-  console.log("skip: tools/perf_api.py --onboarding did not seed invitation tokens");
+  console.error("FAIL tools/perf_api.py --onboarding did not seed invitation tokens");
   server.stop();
-  process.exit(0);
+  process.exit(1);
 }
 
 const browser = await chromium.launch({
@@ -280,6 +262,18 @@ async function runFlow({ width, height, phone, token, name }) {
   );
   await page.unroute("**/api/onboarding/artists/like");
 
+  // The bench's server has neither Deezer nor YouTube, and a source a server does
+  // not have is not a card: 1 card as it is (desktop), 3 with both (phone).
+  const both = phone;
+  if (both) {
+    await page.route("**/api/onboarding/account/options", async (route) => {
+      const answer = await route.fetch();
+      const options = await answer.json();
+      Object.assign(options.deezer, { available: true, can_link: true, auth_modes: ["arl", "native"], reason: null });
+      Object.assign(options.youtube, { available: true, can_link: true, installed: true, enabled: true, auth_modes: ["headers"], reason: null });
+      await route.fulfill({ response: answer, json: options });
+    });
+  }
   const beforeFinish = {
     done: st.donePost,
     api: st.api.length,
@@ -298,9 +292,9 @@ async function runFlow({ width, height, phone, token, name }) {
   note(`${tag}: account step request(s)`, JSON.stringify(accountCalls));
 
   const cards = await page.locator(".account .cards > .card").count();
-  check(cards === 3, `${tag}: the account step shows 3 optional cards (measured ${cards})`);
+  check(cards === (both ? 3 : 1), `${tag}: the account step shows a card per source the server has (measured ${cards})`);
   const skips = await page.locator(".account .card .ghost.small").count();
-  check(skips === 3, `${tag}: each card can be skipped (measured ${skips})`);
+  check(skips === cards, `${tag}: each card can be skipped (measured ${skips})`);
   const importDoor = await page
     .locator(".account button", { hasText: "Importer une playlist" })
     .count();

@@ -4,6 +4,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -243,11 +244,32 @@ class ListWindow(source: NzRowSource, pageSize: Int = 64) : PageWindow<TrackRow>
         NzListRows.register(this)
     }
 
+    // Counted once per change of the rows in memory, not once per row.
+    private val keys by derivedStateOf {
+        val loaded = rows.entries.sortedBy { it.key }
+        loaded.map { it.key }.zip(nzUniqueKeys(loaded) { it.value.key }).toMap()
+    }
+
+    internal fun keyAt(index: Int): String? = keys[index]
+
     companion object {
         /** Pages kept on each side of the viewport: "dropped beyond 4 pages away". */
         const val KeepPages = 4
     }
 }
+
+/**
+ * A row's `LazyColumn` key: THE key of every windowed list of titles.
+ *
+ * The title's own key, so a row keeps its item when one above it goes (keyed by
+ * its index, every row below was rebuilt and `animateItem` had nothing to move);
+ * then its rank among the same titles, because a list may hold a title twice and
+ * Compose throws on two equal keys (« Key … was already used »: the downloaded
+ * titles crashed on it). The rank is counted over the LOADED rows, so it costs no
+ * request; a page that is not loaded draws a skeleton under a key of its own.
+ * `checkListKeys` (the root build file) refuses a list keyed by the title alone.
+ */
+fun ListWindow.itemKey(index: Int): String = keyAt(index) ?: "skeleton:$index"
 
 /**
  * The window a `LazyColumn` over a `ListHandle` reads.

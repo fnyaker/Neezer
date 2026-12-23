@@ -362,16 +362,15 @@ class SubsonicMatrixTestCase(_EdgesCase):
         self.assertEqual(titles, ["One", "Chloe Only"])
         self.assertEqual(Playlist[self.pl.id].version, 2)
 
-    def test_a_member_listing_costs_one_statement_per_playlist_not_two(self):
-        """61 playlists: 66 statements (1 auth, 1 ClientPrefs, 1 list, 1 grouped
-        count, 61 per-playlist aggregates, 1 INSERT). Before the owner join it
-        was 127: ``Playlist.user`` was fetched once per row."""
+    def test_a_member_listing_costs_no_statement_per_playlist(self):
+        """61 playlists: 5 statements (the account, the client's preferences read
+        and created, the list with its owners, the counts). It was 127, then 66."""
         for i in range(60):
             self._playlist(self.dave, name=f"P{i:02d}")
         with count_statements() as stmts:
             data = self._rest("getPlaylists", "dave", "Dav3")
         self.assertEqual(len(data["playlists"]["playlist"]), 61)
-        self.assertEqual(sum(stmts.values()), 66, dict(stmts))
+        self.assertEqual(sum(stmts.values()), 5, dict(stmts))
 
 
 class PayloadPrivacyTestCase(_EdgesCase):

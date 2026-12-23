@@ -32,6 +32,7 @@ except ImportError:  # pycryptodomex
 
 from ..db import Invite, PodcastChannel, ProviderAccount, Track, User, db, now
 from ..utils import get_secret_key
+from .passmemory import memory
 
 logger = logging.getLogger(__name__)
 
@@ -547,7 +548,10 @@ class UserManager:
             return None
 
     @staticmethod
-    def try_auth(name, password):
+    def try_auth(name, password, repeated=False):
+        """The account ``password`` opens, or None. ``repeated``: a client that
+        sends it with every request, so one just accepted is remembered
+        (``passmemory``); never for a login or a confirmation."""
         user = UserManager._by_name(name)
         if user is None:
             # Verify against a throwaway hash so a missing account costs the
@@ -556,7 +560,17 @@ class UserManager:
             # parameters (~60 ms vs ~1 ms).
             UserManager._burn_verify_time()
             return None
-        if not UserManager._verify_password(user, password):
+
+        def verify():
+            return UserManager._verify_password(user, password)
+
+        # A disabled account always pays argon2: a quick refusal would say that
+        # the password was the right one.
+        if repeated and not user.disabled:
+            accepted = memory.accepts(user.id, user.password or "", password, verify)
+        else:
+            accepted = verify()
+        if not accepted:
             return None
         if user.disabled:
             return None

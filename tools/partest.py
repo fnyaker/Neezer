@@ -41,6 +41,7 @@ import json
 import os
 import re
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -121,6 +122,7 @@ class Worker:
     def __init__(self, coverage):
         self.tests = 0
         self.timings = {}
+        self.skips = {}
         self.code = None
         self.output = ""
         self.seconds = 0.0
@@ -172,7 +174,8 @@ class Worker:
                     if answer is None:
                         lost = True
                         break
-                    self.timings.update(answer)
+                    self.timings.update(answer[0])
+                    self.skips.update(answer[1])
                 try:
                     work.close()
                 except BrokenPipeError:
@@ -186,7 +189,7 @@ class Worker:
 
     @staticmethod
     def _answer(proc, done):
-        """The timings of the unit just sent, or None if the worker died on it."""
+        """``[timings, skips]`` of the unit just sent, or None if the worker died on it."""
         line = b""
         while not line.endswith(b"\n"):
             ready, _, _ = select.select([done], [], [], 0.5)
@@ -198,6 +201,23 @@ class Worker:
             elif proc.poll() is not None:
                 return None
         return json.loads(line)
+
+
+def memory_tmp(shm="/dev/shm"):
+    """A folder in memory for the run's temporary files, or None to keep the disk.
+
+    Every test case makes its own SQLite database and cache, commits, and throws
+    them away: thousands of small writes a disk has no reason to see. Only on a
+    real one (a container's default is 64 MB), and never over a caller's TMPDIR.
+    """
+    if os.environ.get("TMPDIR") or not os.access(shm, os.W_OK):
+        return None
+    try:
+        if shutil.disk_usage(shm).free < 3 << 30:
+            return None
+        return tempfile.mkdtemp(prefix="ns-partest-", dir=shm)
+    except OSError:
+        return None
 
 
 def parse_counts(output):
@@ -238,6 +258,10 @@ def main():
     ap.add_argument("-j", "--jobs", type=int, default=0, help="workers (default: one per core)")
     ap.add_argument("--coverage", action="store_true", help="run under `coverage run -p`")
     ap.add_argument("-q", "--quiet", action="store_true", help="summary and failures only")
+    ap.add_argument(
+        "--allow-skip", action="append", default=[], metavar="REGEX",
+        help="only skips whose reason matches one of these are green (default: any)",
+    )
     args = ap.parse_args()
 
     classes, import_errors = collect(args.targets)
@@ -261,12 +285,20 @@ def main():
     total_tests = sum(len(ids) for ids in classes.values())
     print(f"{total_tests} tests across {jobs} workers\n")
 
+    memory = memory_tmp()
+    if memory:
+        os.environ["TMPDIR"] = memory  # the workers inherit it
     t0 = time.time()
     # One thread per worker, each blocking on its subprocess: the work is in the
     # children, so these threads only wait.
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(Worker(args.coverage).run, queue) for _ in range(jobs)]
-        workers = [fut.result() for fut in futures]
+    try:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = [pool.submit(Worker(args.coverage).run, queue) for _ in range(jobs)]
+            workers = [fut.result() for fut in futures]
+    finally:
+        if memory:
+            del os.environ["TMPDIR"]
+            shutil.rmtree(memory, ignore_errors=True)
     for index, worker in enumerate(workers):
         timings.update(worker.timings)
         if not args.quiet:
@@ -311,7 +343,18 @@ def main():
     print(f"\nRan {ran} tests in {wall:.1f}s (slowest worker {slowest:.1f}s)")
     if skips:
         print(f"skipped {skips}")
-    ok = not bad and not import_errors and not left
+    why = {}
+    for worker in workers:
+        for test, reason in worker.skips.items():
+            why.setdefault(reason, []).append(test)
+    unexpected = []
+    for reason, tests in sorted(why.items()):
+        known = any(re.search(allowed, reason) for allowed in args.allow_skip)
+        unexpected += [] if known or not args.allow_skip else tests
+        print(f"  {len(tests):4d}  {reason}")
+        if args.allow_skip and not known:
+            print("        NOT ALLOWED: " + ", ".join(sorted(tests)))
+    ok = not bad and not import_errors and not left and not unexpected
     print("OK" if ok else f"FAILED (failures={fails}, errors={errs + len(import_errors)})")
     return 0 if ok else 1
 

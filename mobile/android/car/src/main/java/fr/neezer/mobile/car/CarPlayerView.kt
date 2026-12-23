@@ -47,8 +47,8 @@ import kotlin.math.roundToInt
  * size change all drop the pending long press; a tap goes through performClick
  * so TalkBack and the click sound keep working, and every gesture is ALSO an
  * accessibility action (« Titre précédent », « Titre suivant »…), so removing a
- * button never removes the command for a TalkBack user. [CarPrefs.invertSwipe]
- * swaps left/right for all three sizes.
+ * button never removes the command for a TalkBack user. Left is the next
+ * title, as everywhere in the app, unless [CarPrefs.invertSwipe].
  *
  * Everything the view knows comes from [render]; every action leaves through
  * [CarHost]. It owns no playback state, no audio and no network.
@@ -81,8 +81,8 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
         const val SWIPING = 3
         const val DRAGGING = 4
         const val DEFAULT_ULTRA_DESCRIPTION =
-            "Sillon : toucher pour lire, glisser à gauche pour le titre précédent, " +
-                "à droite pour le titre suivant, vers le haut pour développer, " +
+            "Sillon : toucher pour lire, glisser à gauche pour le titre suivant, " +
+                "à droite pour le titre précédent, vers le haut pour développer, " +
                 "appui long pour réduire en barre."
     }
 
@@ -1140,8 +1140,8 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
     private fun updateBarDescription() {
         val action = if (shownPlaying) "mettre en pause" else "lire"
         val inverted = host.prefs.invertSwipe
-        val leftTitle = if (inverted) "le titre suivant" else "le titre précédent"
-        val rightTitle = if (inverted) "le titre précédent" else "le titre suivant"
+        val leftTitle = if (inverted) "le titre précédent" else "le titre suivant"
+        val rightTitle = if (inverted) "le titre suivant" else "le titre précédent"
         barPanel.contentDescription =
             "${shownTitle.orEmpty()}. Barre : toucher pour $action, glisser à gauche pour $leftTitle, " +
                 "à droite pour $rightTitle, vers le haut pour développer, vers le bas pour réduire en point."
@@ -1150,8 +1150,8 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
     private fun updateUltraDescription() {
         val action = if (shownPlaying) "mettre en pause" else "lire"
         val inverted = host.prefs.invertSwipe
-        val leftTitle = if (inverted) "le titre suivant" else "le titre précédent"
-        val rightTitle = if (inverted) "le titre précédent" else "le titre suivant"
+        val leftTitle = if (inverted) "le titre précédent" else "le titre suivant"
+        val rightTitle = if (inverted) "le titre suivant" else "le titre précédent"
         val description =
             "Sillon : toucher pour $action, glisser à gauche pour $leftTitle, " +
                 "à droite pour $rightTitle, vers le haut pour développer, " +

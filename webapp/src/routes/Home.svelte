@@ -25,7 +25,6 @@
   import MoodCard from "../components/MoodCard.svelte";
   import TrackList from "../components/TrackList.svelte";
   import HomeHero from "../components/HomeHero.svelte";
-  import StylePicker from "../components/StylePicker.svelte";
   import RecapHomeCard from "../components/RecapHomeCard.svelte";
   import { discoveryLevel, loadDiscovery, onDiscoverySettled } from "../lib/discovery.js";
   import { advertisedYear } from "../lib/recap.js";
@@ -34,6 +33,7 @@
   // here ENTERS when its answer arrives — one block, never one per card (I6,
   // M11) — and nothing animates on mount of a long list (M4).
   import { fadeIn } from "../lib/motion.js";
+  import { keyed } from "../lib/keyed.js";
 
   const NEW_ROWS = 6;
   const RECO_ROWS = 6;
@@ -268,7 +268,6 @@
 
 <div class="home">
   <HomeHero />
-  <StylePicker />
 
   {#if newShown.length}
     <section class="releases" in:fadeIn>
@@ -288,7 +287,7 @@
         </div>
       </div>
       <div class="rel-grid">
-        {#each newShown as t, i (t.deezer_id || i)}
+        {#each keyed(newShown, (t) => t.deezer_id) as { item: t, rowKey }, i (rowKey)}
           <button
             class="rel"
             on:click={() => playRelease(t)}
@@ -317,7 +316,7 @@
         <a class="see-all" href="#/library/artists">Tout afficher</a>
       </div>
       <div class="artists bleed-x">
-        {#each artists.slice(0, ARTISTS_SHOWN) as a (a.id || a.name)}
+        {#each keyed(artists.slice(0, ARTISTS_SHOWN), (a) => a.id || a.name) as { item: a, rowKey } (rowKey)}
           <a
             class="artist"
             href={"#/artist/" + entityRef(a)}
@@ -361,7 +360,7 @@
         <h2 class="section-title">Écoutés récemment</h2>
       </div>
       <div class="shortcuts">
-        {#each recentAlbums as a (a.ref)}
+        {#each keyed(recentAlbums, (a) => a.ref) as { item: a, rowKey } (rowKey)}
           <button
             class="shortcut"
             on:click={() => push("/album/" + a.ref)}

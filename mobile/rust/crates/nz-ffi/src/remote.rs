@@ -198,6 +198,92 @@ pub struct RemoteStatus {
     #[uniffi(default = 0)]
     pub faults: u64,
     pub version: u64,
+    /// The account's own device this one drives (« Appareils »), by its name.
+    #[uniffi(default = None)]
+    pub driving: Option<String>,
+    /// Moves when another device changed the hearts or the playlists.
+    #[uniffi(default = 0)]
+    pub elsewhere: u64,
+}
+
+/// One player of the account, or a screen of « Diffuser » (`kind` = `cast`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct RemoteDevice {
+    pub device: String,
+    pub name: String,
+    /// `web`, `app`, `desktop`, `cast`.
+    pub kind: String,
+    /// The screen's link id, empty for a device.
+    pub id: String,
+    pub online: bool,
+    pub playing: bool,
+    pub title: String,
+    pub artists: String,
+    pub cover: Option<String>,
+    /// Who drives it already.
+    pub driver: Option<String>,
+}
+
+/// The list « Appareils » shows.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct RemoteDevices {
+    /// This device's own name on the account.
+    pub name: String,
+    pub rows: Vec<RemoteDevice>,
+}
+
+impl From<nz_core::remote::DevicesView> for RemoteDevices {
+    fn from(view: nz_core::remote::DevicesView) -> Self {
+        RemoteDevices {
+            name: view.name,
+            rows: view
+                .rows
+                .into_iter()
+                .map(|row| RemoteDevice {
+                    device: row.device,
+                    name: row.name,
+                    kind: row.kind,
+                    id: row.id,
+                    online: row.online,
+                    playing: row.playing,
+                    title: row.title,
+                    artists: row.artists,
+                    cover: row.cover,
+                    driver: row.driver,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// One screen of « Diffuser ».
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct RemoteScreen {
+    pub id: String,
+    pub device: String,
+    pub name: String,
+    /// The link that makes whatever opens it the player.
+    pub url: String,
+    pub view: String,
+    pub quality: String,
+    pub online: bool,
+    /// It has something to play already.
+    pub loaded: bool,
+}
+
+impl From<nz_core::remote::ScreenView> for RemoteScreen {
+    fn from(view: nz_core::remote::ScreenView) -> Self {
+        RemoteScreen {
+            id: view.id,
+            device: view.device,
+            name: view.name,
+            url: view.url,
+            view: view.view,
+            quality: view.quality,
+            online: view.online,
+            loaded: view.loaded,
+        }
+    }
 }
 
 impl From<StatusView> for RemoteStatus {
@@ -226,6 +312,8 @@ impl From<StatusView> for RemoteStatus {
             fault: status.fault,
             faults: status.faults,
             version: status.version,
+            driving: status.driving,
+            elsewhere: status.elsewhere,
         }
     }
 }
@@ -250,10 +338,17 @@ pub struct RemoteNow {
     /// The version of the queue those rows belong to: the screen re-windows its
     /// handle only when this moves.
     pub queue_version: u64,
+    /// The list it plays, as `PlayerSnapshot` names this phone's own.
+    pub context_kind: Option<String>,
+    pub context_id: Option<String>,
 }
 
 impl From<NowView> for RemoteNow {
     fn from(view: NowView) -> Self {
+        let (context_kind, context_id) = match view.context {
+            Some(context) => (Some(context.kind), context.id),
+            None => (None, None),
+        };
         RemoteNow {
             track: view.track.map(Into::into),
             playing: view.playing,
@@ -268,6 +363,8 @@ impl From<NowView> for RemoteNow {
             status: view.status,
             online: view.online,
             queue_version: view.queue_version,
+            context_kind,
+            context_id,
         }
     }
 }
@@ -455,8 +552,13 @@ impl FfiPlayer {
 struct Feed(Arc<FfiPlayer>);
 
 impl PlayerListener for Feed {
-    // The state is read whole when it is published (`now`), never kept here.
-    fn on_snapshot(&self, _: PlayerSnapshot) {}
+    // The state is read whole when it is published (`now`), never kept here:
+    // this only says that « here » may have something new to tell.
+    fn on_snapshot(&self, _: PlayerSnapshot) {
+        if let Some(service) = service::get() {
+            service.stirred();
+        }
+    }
 
     fn on_queue_changed(&self, version: u64) {
         self.0.queue_version.store(version, Ordering::Release);
@@ -594,6 +696,20 @@ fn player_command(command: core_player::Command) -> PlayerCommand {
                 id: context.id.unwrap_or_default(),
             }),
         },
+        core_player::Command::PlayAt {
+            tracks,
+            start,
+            at_s,
+            context,
+        } => PlayerCommand::PlayAt {
+            tracks: tracks.into_iter().map(track_ref).collect(),
+            start,
+            at_s,
+            context: context.map(|context| PlayContext {
+                kind: context.kind,
+                id: context.id.unwrap_or_default(),
+            }),
+        },
         core_player::Command::ShufflePlay { tracks, context } => PlayerCommand::ShufflePlay {
             tracks: tracks.into_iter().map(track_ref).collect(),
             context: context.map(|context| PlayContext {
@@ -674,6 +790,7 @@ pub async fn remote_attach(core: Arc<NzCore>) -> Result<(), NzError> {
         service.start_loan().await.map_err(NzError::from)?;
     } else {
         service.resume_host().await.map_err(NzError::from)?;
+        service.start_here();
     }
     Ok(())
 }
@@ -804,6 +921,70 @@ impl RemoteApi {
     /// device was never lent — the case that must cost ZERO requests.
     pub async fn resume_host(&self) -> Result<bool, NzError> {
         service()?.resume_host().await.map_err(NzError::from)
+    }
+
+    /// « Appareils »: the other players of the account, asked while the list
+    /// is on screen.
+    pub async fn devices(&self) -> Result<RemoteDevices, NzError> {
+        Ok(service()?.devices().await.map_err(NzError::from)?.into())
+    }
+
+    /// This device's name for the others; empty gives it its own back.
+    pub async fn rename_device(&self, name: String) -> Result<String, NzError> {
+        service()?.rename(&name).await.map_err(NzError::from)
+    }
+
+    /// Takes control of `device`; with `bring`, this phone's queue starts there.
+    pub async fn drive(&self, device: String, name: String, bring: bool) -> Result<(), NzError> {
+        let service = service()?;
+        if bring {
+            service.drive_with_queue(&device, &name).await
+        } else {
+            service.drive(&device, &name).await
+        }
+        .map_err(NzError::from)
+    }
+
+    /// Takes this player back from the account's own device that drives it.
+    pub async fn take_back(&self) -> Result<(), NzError> {
+        service()?.take_back().await.map_err(NzError::from)
+    }
+
+    /// « Diffuser »: the screens this account drives.
+    pub async fn screens(&self) -> Result<Vec<RemoteScreen>, NzError> {
+        let screens = service()?.screens().await.map_err(NzError::from)?;
+        Ok(screens.into_iter().map(Into::into).collect())
+    }
+
+    /// A new screen, or the television that shows `code`.
+    pub async fn screen_create(&self, code: Option<String>) -> Result<RemoteScreen, NzError> {
+        let made = service()?.screen_create(code.as_deref()).await;
+        Ok(made.map_err(NzError::from)?.into())
+    }
+
+    /// `name`, `view` (`title`, `next`, `animation`), `quality`: what is given.
+    pub async fn screen_set(
+        &self,
+        id: String,
+        name: Option<String>,
+        view: Option<String>,
+        quality: Option<String>,
+    ) -> Result<RemoteScreen, NzError> {
+        let set = service()?
+            .screen_set(&id, name.as_deref(), view.as_deref(), quality.as_deref())
+            .await;
+        Ok(set.map_err(NzError::from)?.into())
+    }
+
+    /// The screen stops, its link is dead.
+    pub async fn screen_cut(&self, id: String) -> Result<(), NzError> {
+        service()?.screen_cut(&id).await.map_err(NzError::from)
+    }
+
+    /// This phone's model: its name until the person gives it one.
+    pub fn set_device_label(&self, label: String) -> Result<(), NzError> {
+        service()?.set_label(&label);
+        Ok(())
     }
 
     /// Stops answering (a logout, the person's own switch).

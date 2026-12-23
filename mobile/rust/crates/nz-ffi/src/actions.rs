@@ -106,6 +106,8 @@ pub struct MenuContext {
     /// An episode whose surface shows whether it was heard: « Marquer comme
     /// écouté » or « … non écouté ». `None` offers neither.
     pub episode_heard: Option<bool>,
+    /// The surface is a playlist this person may edit.
+    pub removable: bool,
     /// The owner of the player this phone drives, during a remote-control loan.
     pub loan_owner: Option<String>,
 }
@@ -144,6 +146,7 @@ impl From<MenuContext> for core::MenuContext {
             genre_tag: ctx.genre_tag,
             markers: ctx.markers,
             episode_heard: ctx.episode_heard,
+            removable: ctx.removable,
             loan_owner: ctx.loan_owner,
         }
     }
@@ -187,6 +190,8 @@ pub enum MenuAction {
         title: String,
     },
     OpenPlaylistPicker,
+    /// « Retirer de la playlist »: the surface's own act.
+    RemoveFromPlaylist,
     OpenReplace,
     Download {
         quality: Option<String>,
@@ -230,6 +235,7 @@ impl From<core::MenuAction> for MenuAction {
                 MenuAction::AddToLastPlaylist { playlist_id, title }
             }
             core::MenuAction::OpenPlaylistPicker => MenuAction::OpenPlaylistPicker,
+            core::MenuAction::RemoveFromPlaylist => MenuAction::RemoveFromPlaylist,
             core::MenuAction::OpenReplace => MenuAction::OpenReplace,
             core::MenuAction::Download { quality } => MenuAction::Download { quality },
             core::MenuAction::Undownload => MenuAction::Undownload,
@@ -1000,6 +1006,7 @@ mod tests {
             genre_tag: false,
             markers: false,
             episode_heard: None,
+            removable: false,
             loan_owner: None,
         }
     }
@@ -1123,6 +1130,7 @@ mod tests {
             core::MenuAction::MarkPosition,
             core::MenuAction::MarkHeard { on: true },
             core::MenuAction::TagGenre,
+            core::MenuAction::RemoveFromPlaylist,
         ];
         let crossed: Vec<MenuAction> = verbs.into_iter().map(MenuAction::from).collect();
         assert!(matches!(crossed[0], MenuAction::PlayNext));
@@ -1139,7 +1147,8 @@ mod tests {
             MenuAction::OpenPodcast { id } if id == "c"
         ));
         assert!(matches!(crossed[17], MenuAction::MarkHeard { on: true }));
-        assert_eq!(crossed.len(), 19);
+        assert!(matches!(crossed[19], MenuAction::RemoveFromPlaylist));
+        assert_eq!(crossed.len(), 20);
     }
 
     /// The surface tells the core which builder and which gates: `"queue"` parses

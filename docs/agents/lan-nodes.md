@@ -586,6 +586,17 @@ would never be named when that device is revoked or its account disabled. An acc
 3 × `MAX_DEVICES`): each keeps an entry in the server-wide revocation list until it ends, and one
 account enrolling and revoking in a loop must not fill it.
 
+**An expired key retires its device by itself** (`lan.expire_devices`, once a day from the nightly
+tick): `not_after` passed AND nothing seen for a day → `revoked = not_after`. That equality is the
+whole record (`lan.lapsed`), so no column and no migration; `not_after` is never NULL, so there is no
+« unknown expiry » case. The device in use cannot be taken: it renews long before, and reading the
+roster now stamps `last_seen` (at most hourly; before, only an enrolment did, and « vu il y a 29 j »
+was said of a phone used that morning). `GET /api/lan/devices` answers `expires` and `expired`:
+such a device sits with the revoked ones and may still be revoked for good, web and native.
+A lapsed device that comes back enrols under ITS row (same id and name); one revoked by hand does
+not, and revoking a lapsed one by hand makes it final. The screens fold the retired devices under
+one line and show 6 rows of a list, then « Voir les N ».
+
 Known gap: DELETING an account cascades its `lan_device` and `lan_device_key` rows away, so its
 devices' keys are never named in the revocation list and their credentials stay presentable to
 peers until they expire (30 days by default); friends' rosters do move. Closing it needs a

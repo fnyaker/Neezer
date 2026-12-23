@@ -124,7 +124,7 @@ tap_bounds() {
 await_text() {
     local needle="$1" budget="${2:-10}" started=$SECONDS
     while (( SECONDS - started < budget )); do
-        if dump_ui | grep -qF -- "text=\"$needle\""; then return 0; fi
+        if grep -qF -- "text=\"$needle\"" <<<"$(dump_ui)"; then return 0; fi
     done
     return 1
 }
@@ -194,7 +194,7 @@ while (( SECONDS - started < 25 )); do
     [[ -n "$resumed" ]] && break
     # The probe answered "unreachable": a real misconfiguration of this gate,
     # never a screen to click through.
-    if dump_ui | grep -qF "injoignable"; then
+    if grep -qF "injoignable" <<<"$(dump_ui)"; then
         note "the app says the server at $host_url is unreachable"
         dump_ui | head -c 2000 >&2
         exit 1

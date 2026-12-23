@@ -265,7 +265,7 @@ class AccessSnapshotFailClosedTestCase(unittest.TestCase):
 
     def test_a_failed_first_load_opens_nothing(self):
         self.access.invalidate()
-        with mock.patch.object(self.access, "_booted", set()), \
+        with mock.patch.object(self.access, "_booted", {}), \
                 mock.patch.object(self.access, "_meta_get", return_value="changed"), \
                 mock.patch.object(self.access, "_load", side_effect=RuntimeError("boom")):
             snap = self.access.snapshot()

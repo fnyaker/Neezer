@@ -57,14 +57,9 @@ pub const RG_REFERENCE: f64 = 18.4;
 pub const GAIN_MIN_DB: f64 = -24.0;
 pub const GAIN_MAX_DB: f64 = 12.0;
 
-/// The level's target offset (`loudness.js#NORM_OFFSET`): 0 / 2 / 5 / 8 dB.
+/// The level's target offset (`loudness.js#NORM_OFFSET`).
 pub fn offset_db(level: Normalization) -> f64 {
-    match level {
-        Normalization::Off => 0.0,
-        Normalization::Low => 2.0,
-        Normalization::Medium => 5.0,
-        Normalization::High => 8.0,
-    }
+    level.audio().offset_db()
 }
 
 /// `loudness.js#normalizationDb`, number for number: the static gain (dB) for
@@ -89,8 +84,8 @@ pub fn normalization_gain(gain: Option<f64>, level: Normalization) -> f64 {
 pub fn level_label(level: Normalization) -> &'static str {
     match level {
         Normalization::Off => "Désactivée",
-        Normalization::Low => "Faible",
-        Normalization::Medium => "Moyenne",
+        Normalization::Low | Normalization::LowMedium => "Faible",
+        Normalization::Medium | Normalization::MediumHigh => "Moyenne",
         Normalization::High => "Élevée",
     }
 }

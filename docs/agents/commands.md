@@ -20,6 +20,7 @@ python -m unittest tests.net.suite                   # network tests (hit real s
 
 # Same suite across processes, 3 300 tests in ~8 min on 4 busy cores. Takes the same test ids. What CI runs.
 python tools/partest.py                              # whole suite
+NEEZER_HOSTILE=all python -m unittest tests.test_hostile_input   # every hostile value on every route (~95 s)
 python tools/partest.py -j8 tests.test_webui
 python tools/partest.py --coverage && coverage combine
 NS_REQUIRE_FFMPEG=1 python tools/partest.py          # fail, don't skip, if ffmpeg is missing
@@ -73,7 +74,12 @@ cd webapp && node test/rhythm/run.mjs --trim -60     # ...on a (simulated) short
 cd webapp && node test/party/run.mjs [--fmt flac]    # listen party end to end: real server, host + guest, clicks detected on what
                                                      # each one PLAYS, scored on the shared wall clock (seek, pause, skip)
 cd webapp && node test/remote/run.mjs [--phone] [--shots <dir>]   # remote control end to end: real server, owner + controller
+cd webapp && node test/devices/run.mjs [--shots <dir>]   # « Appareils »: PC and phone of one account, both directions, restart, cut
+cd webapp && node test/devices/sync.mjs                  # what a PC changes (heart, playlist) reaches the phone in front, nothing behind
+cd webapp && node test/cast/run.mjs [--shots <dir>]      # « Diffuser »: a phone drives a 1920x1080 page opened by its link, /tv code, no Opus
                                                      # (make a link in the sheet, claim it, drive, drop the network, cut)
+cd webapp && node test/onesource/run.mjs [fake] [--phone]   # a server led by YouTube alone (or fake.py), every screen: no spinner left, no broken
+                                                     # picture, no word « Deezer », hearts kept, titles heard, offline, « Diffuser » (SHOTS=<dir>)
 cd webapp && node test/render/run.mjs --world piano --genre frenchcore --bpm 200   # render bench: contact sheet in test/render/out/
 cd webapp && node test/render/run.mjs --size 480x270   # the whole catalogue, one sheet per world, for a visual audit
 cd webapp && node test/render/run.mjs --check        # every world, held to the picture contracts (headless Chromium, no GPU needed)
@@ -82,12 +88,14 @@ cd webapp && node test/render/run.mjs --strip        # the players' bar strip, p
                                                      # and the SwiftShader cost (--eco / --light for the other grades)
 cd webapp && node test/layout/run.mjs               # the screens held to one another: first title above the mini player at 360x740, one-line actions,
                                                      # title scale, cards, Retour, contrasts in three themes, layout shift in Réglages (~3 min)
+cd webapp && node test/wide/run.mjs                 # big screens: the docked player at nine windows (1280 to 3840, zooms included), one instance, sound kept
+                                                     # across the threshold, title-to-action distance, Nouveautés as a grid
 cd webapp && node test/ui/run.mjs                    # the lists' main-thread cost in Chromium on a 8000-track library (needs npm run build):
                                                      # open the favourites, type into them, sort, open a 4000-track playlist
 cd webapp && node test/queue/run.mjs [--phone]       # the queue's editing in headless Chromium on a 4000-track queue: drag a row (mouse, or real touch
                                                      # events), drag to the far end with the list scrolling under the finger, the keyboard, clear
                                                      # (`--phone` is what CI runs)
-cd webapp && node test/benches.mjs screens|audio|<bench> [--lanes n]   # what CI runs, one or all, red lines at the end
+cd webapp && node test/benches.mjs screens|audio|server|weekly|<bench> [--lanes n]   # what CI runs, one or all, red lines at the end
 cd webapp && node test/theme/run.mjs                 # the sleeve change is a 600 ms walk, not a cut: accent at 60 Hz, no
                                                      # uncovered ground on one or two skips, reduced-motion;
                                                      # DIST=<dir> serves a build made elsewhere so it never replaces neezer/webui/dist
@@ -135,11 +143,15 @@ cd webapp && node test/output/run.mjs                # the audio path: routed by
                                                      # in one window, DIRECT on a fresh element and a fresh context, retried at a track change, forgotten when clean
 cd webapp && node test/explore/run.mjs [--phone]     # the Explore screen: front page, into a genre, play a chart, back (Deezer's answers put in by the test)
 cd webapp && node test/panel/run.mjs [--desktop]     # what is under the full-screen player: the swipe up (touch events), the desktop tab
-cd webapp && node test/eq/run.mjs                    # the equalizer's saturation warning: a +16 dB curve warns, stays one
-                                                     # second into silence with the same value, « Plat » clears it; a flat
-                                                     # curve with a loud normalized master never warns; EQ off hides it at once;
-                                                     # no fader moves (0 px) as the warning comes and goes, 1280 and 390; phone
+cd webapp && node test/slider/run.mjs                # the one slider: the value at once, the thumb damped, stops, keyboard, reduced motion
+cd webapp && node test/eq/run.mjs                    # the equalizer card: the saturation forecast's words follow the SETTINGS (a
+                                                     # boosted curve, « Plat », the switch), « Gain automatique » leaves the live
+                                                     # limiter at 0, the lamp only when it works, nothing set = no limiter at all;
+                                                     # no fader moves (0 px) as the words come and go, 1280 and 390; phone
                                                      # rows: a vertical swipe scrolls, a sideways drag/tap sets (SHOTS=<dir>)
+cd webapp && node test/presets/run.mjs               # the presets in the account, two devices and the real server: the upgrade doubles
+                                                     # nothing, a deletion stays, offline waits; one request per visit and per change;
+                                                     # the card's height with 0, 3, 50 presets, the sheet at 1280/390/320 (SHOTS=<dir>)
 cd webapp && node test/repeat/run.mjs               # repeat one / all on a 4 s track: an ARCHIVED file served by the real server (byte ranges,
                                                      # tools/perf_api.py --audio) and a live first-play stream, with the trim and the crossfade:
                                                      # every pass reaches its end, none jumps back from the middle, no dead air
@@ -192,6 +204,11 @@ cd webapp && node test/failure/run.mjs               # an API 500/offline says i
                                                      # menus ⋯ work from the keyboard, rows are 44 px on touch / 40 px with a mouse
 cd webapp && node test/menu/run.mjs                  # the contextual menu on every surface: right-click / Shift+F10, items per surface,
                                                      # Escape + focus back, 0 request per open (16 surfaces, 1280×900 and 390×844)
+cd webapp && node test/playlist/run.mjs              # a playlist's own gestures: remove from a title's menu + undo (sorted view too), suggestions
+                                                     # as titles, the order shuffled for good + undo, resumed from another device; desktop and phone
+
+cd webapp && node test/load/run.mjs                  # what each gesture COSTS (requests, KB, SQL, layouts, nodes, heap) against
+                                                     # test/load/budget.json; --record rewrites it. CPU is printed, never a verdict
 cd webapp && node test/recap/run.mjs                 # the recap stories: 2 requests cold / 1 warm / 0 per card, 9 cards maximum,
                                                      # share poster 1080x1350 + real PNG download, 390/360/641/1440 px, auto-advance,
                                                      # all states and privacy; needs a build (DIST=/tmp/... for one outside dist)
@@ -358,7 +375,7 @@ second copy of it.
 - `webapp.yaml` — `test`, `build` (uploads the dist and `measure.wasm`), then from that artifact
   `wire-contracts` (2 shards of `test/wire/run.mjs --jobs 3`) and `benches` (`node test/benches.mjs
   screens --lanes 2`, `node test/benches.mjs audio`: one after the other, they are heard). A bench is
-  added in `test/benches.mjs`, never as a step. Its runner puts the red lines together at the end.
+  added in `test/benches.mjs`, never as a step. `weekly` is its third group (Mondays, or by hand). Its runner puts the red lines together at the end.
 - `desktop.yaml` — the GPUI workspace in **independent jobs** (`fmt`, `clippy`, `test`, `floor`,
   `build`, `audit`, no `needs` between them): the workflow lasts its LONGEST job, never the sum, so
   work that shares nothing with the suite gets its own job rather than a place at the end of

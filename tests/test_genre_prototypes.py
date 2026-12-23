@@ -44,18 +44,23 @@ class PrototypesTestCase(TestBase):
         gen.seed_default_tags()
         self.tags = list(GenreTag.select().order_by(GenreTag.id).limit(GENRES))
         self.tracks = []
-        for i in range(TRACKS):
-            track = library.upsert_track(
-                {"SNG_ID": str(i + 1), "SNG_TITLE": f"T{i}", "ART_ID": "1", "ART_NAME": "A",
-                 "ALB_ID": "1", "ALB_TITLE": "B", "DURATION": "10", "TRACK_NUMBER": str(i + 1)},
-                root, "FLAC",
-            )
-            os.makedirs(os.path.dirname(emb.sidecar_path(track)), exist_ok=True)
-            self.vector(track, i % GENRES)
-            TrackAnalysis.create(track=track, embed_version=emb.EMBED_VERSION)
-            TrackTag.create(track=track, tag=self.tags[i % GENRES])
-            self.tracks.append(track)
-        self.app.app_context().push()
+        # One transaction: 720 commits were most of this file's 68 s.
+        with GenreTag._meta.database.atomic():
+            for i in range(TRACKS):
+                track = library.upsert_track(
+                    {"SNG_ID": str(i + 1), "SNG_TITLE": f"T{i}", "ART_ID": "1", "ART_NAME": "A",
+                     "ALB_ID": "1", "ALB_TITLE": "B", "DURATION": "10", "TRACK_NUMBER": str(i + 1)},
+                    root, "FLAC",
+                )
+                os.makedirs(os.path.dirname(emb.sidecar_path(track)), exist_ok=True)
+                self.vector(track, i % GENRES)
+                TrackAnalysis.create(track=track, embed_version=emb.EMBED_VERSION)
+                TrackTag.create(track=track, tag=self.tags[i % GENRES])
+                self.tracks.append(track)
+        # Popped: left there, it was the « current app » of the worker's next tests.
+        context = self.app.app_context()
+        context.push()
+        self.addCleanup(context.pop)
 
     @staticmethod
     def vector(track, axis):

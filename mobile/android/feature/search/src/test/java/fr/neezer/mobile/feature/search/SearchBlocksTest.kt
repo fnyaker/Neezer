@@ -28,6 +28,7 @@ class SearchBlocksTest {
         tab = tab,
         answer = answer,
         youtube = youtube,
+        sources = SearchFixtures.sources,
         failure = failure,
         stale = stale,
         importOffer = importOffer,
@@ -98,13 +99,13 @@ class SearchBlocksTest {
             state(query = "daft punk", answer = answer, youtube = SearchModel.YoutubeUi.Waiting),
             10,
         )
-        assertTrue(waiting.any { it == SearchBlock.Fallback(FallbackStatus.Waiting) })
+        assertTrue(waiting.any { it == SearchBlock.Fallback(FallbackStatus.Waiting("YouTube")) })
         val nothing = searchBlocks(
             state(query = "daft punk", answer = answer, youtube = SearchModel.YoutubeUi.Added(0)),
             10,
         )
         assertTrue(
-            nothing.any { it == SearchBlock.Fallback(FallbackStatus.NothingMore("daft punk")) },
+            nothing.any { it == SearchBlock.Fallback(FallbackStatus.NothingMore("daft punk", "YouTube")) },
         )
     }
 
@@ -198,12 +199,12 @@ class SearchBlocksTest {
                 query = "daft punk",
                 answer = answer,
                 youtube = SearchModel.YoutubeUi.Added(0),
-                youtubeAvailable = true,
+                sources = SearchFixtures.sources,
             ),
             10,
         )
-        val button = blocks.indexOf(SearchBlock.WideButton(busy = false))
-        val nothing = blocks.indexOf(SearchBlock.Fallback(FallbackStatus.NothingMore("daft punk")))
+        val button = blocks.indexOf(SearchBlock.WideButton(busy = false, name = "YouTube"))
+        val nothing = blocks.indexOf(SearchBlock.Fallback(FallbackStatus.NothingMore("daft punk", "YouTube")))
         val artists = blocks.indexOf(SearchBlock.Section(SearchSection.Artists, more = 1))
         assertTrue(blocks.toString(), nothing in 0 until button)
         assertTrue(blocks.toString(), button < artists)
@@ -213,7 +214,7 @@ class SearchBlocksTest {
                 query = "zzz",
                 answer = emptyAnswer("zzz"),
                 youtube = SearchModel.YoutubeUi.Added(0),
-                youtubeAvailable = true,
+                sources = SearchFixtures.sources,
             ),
             10,
         )
@@ -222,7 +223,7 @@ class SearchBlocksTest {
                 SearchBlock.Header,
                 SearchBlock.Tabs,
                 SearchBlock.Note("Aucun résultat pour « zzz »."),
-                SearchBlock.WideButton(busy = false),
+                SearchBlock.WideButton(busy = false, name = "YouTube"),
             ),
             empty,
         )
@@ -236,7 +237,7 @@ class SearchBlocksTest {
                 query = "justice",
                 answer = SearchFixtures.answer(term = "justice"),
                 youtube = SearchModel.YoutubeUi.Added(5),
-                youtubeAvailable = true,
+                sources = SearchFixtures.sources,
                 wide = SearchModel.WideUi.Done("daft punk", SearchFixtures.rows(2)),
             ),
             10,

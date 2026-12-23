@@ -18,7 +18,7 @@ import org.junit.Test
  */
 class NormalizationEffectTest {
     @Test
-    fun pickingAHighLevelCallsThePlayerOnceAndRedrawsThatSegment() {
+    fun pickingAHighLevelCallsThePlayerOnceAndMovesToThatNotch() {
         val backend = FakeAudioFx()
         val model = AudioFxModel(backend)
         model.start()
@@ -28,19 +28,16 @@ class NormalizationEffectTest {
 
         model.setNormalization("high")
 
-        // The CALL, not the rendered text: the level the person picked, once,
-        // then the episode the warning's hold restarts on.
-        assertEquals(listOf("norm=high", "change=norm"), backend.writes)
-        // The store answered and the card draws it: « Élevée » is the fourth
-        // segment of `FxCopy.NORM_LEVELS`, and the selected index is what the
-        // choice row paints.
+        // The CALL, not the rendered text: the level the person picked, once.
+        assertEquals(listOf("norm=high"), backend.writes)
+        // The store answered and the card draws it: « Élevée » is the last notch.
         val state = model.state!!
         assertEquals("high", state.normalization)
         assertEquals(
-            3,
-            FxCopy.NORM_LEVELS.indexOfFirst { it.second == state.normalization },
+            4,
+            FxCopy.NORM_NOTCHES.indexOfFirst { it.second == state.normalization },
         )
-        assertEquals("Élevée", FxCopy.NORM_LEVELS[3].first)
+        assertEquals("Élevée", FxCopy.NORM_NOTCHES[4].first)
         // A refused write (the core is gone) puts the old level back and says
         // why: the card never claims a setting the engine did not take.
         backend.failure = IllegalStateException("Le moteur audio n'a pas démarré")
@@ -51,19 +48,20 @@ class NormalizationEffectTest {
 
     @Test
     fun everyLevelOfTheCardIsTheChainsOwnWord() {
-        // The four segments are the engine's four levels, in its own spelling:
-        // a typo here would be an "unknown value" and silently mean off.
+        // The five notches are the engine's own, in its spelling (`nz-core`'s
+        // `Normalization::parse`): a typo would be an unknown value, and mean off.
+        // The middle one is « Normale »; « off » is the switch, not a notch.
         assertEquals(
-            listOf("off", "low", "medium", "high"),
-            FxCopy.NORM_LEVELS.map { it.second },
+            listOf("low", "low-medium", "medium", "medium-high", "high"),
+            FxCopy.NORM_NOTCHES.map { it.second },
         )
         val backend = FakeAudioFx()
         val model = AudioFxModel(backend)
         model.start()
-        for ((index, level) in FxCopy.NORM_LEVELS.withIndex()) {
+        for ((index, level) in FxCopy.NORM_NOTCHES.withIndex()) {
             model.setNormalization(level.second)
             assertEquals(level.second, model.state!!.normalization)
-            assertEquals(index, FxCopy.NORM_LEVELS.indexOfFirst { it.second == model.state!!.normalization })
+            assertEquals(index, FxCopy.NORM_NOTCHES.indexOfFirst { it.second == model.state!!.normalization })
             assertNull(model.failure)
         }
     }

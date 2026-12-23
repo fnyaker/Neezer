@@ -68,7 +68,7 @@ internal fun ShowSettingsSheet(
 ) {
     val show = state.show ?: return
     val colors = Sillon.colors
-    NzSheetWindow(visible = visible, onDismiss = onDismiss) {
+    NzSheetWindow(visible = visible, onDismiss = onDismiss, scrolls = true) {
         Column {
             Text("Réglages de l'émission", style = Sillon.type.title, color = colors.tx)
             Text(

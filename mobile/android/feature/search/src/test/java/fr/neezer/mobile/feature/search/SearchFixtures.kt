@@ -7,6 +7,8 @@ import uniffi.nz_ffi.RadioPlan
 import uniffi.nz_ffi.SearchEntity
 import uniffi.nz_ffi.SearchFallback
 import uniffi.nz_ffi.SearchScope
+import uniffi.nz_ffi.SearchSource
+import uniffi.nz_ffi.SourceMark
 import uniffi.nz_ffi.TopResult
 import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.TranscriptHit
@@ -28,6 +30,11 @@ object SearchFixtures {
         override fun window(start: Int, count: Int): List<TrackRow> =
             rows.drop(start).take(count)
     }
+
+    val marks = listOf(SourceMark("youtube", "YT", "Trouvé sur YouTube"))
+
+    /** The one source most servers ask by itself. */
+    val sources = listOf(SearchSource(id = "youtube", name = "YouTube", wide = true))
 
     fun rows(count: Int, youtubeAt: Int? = null): List<TrackRow> = (0 until count).map { number ->
         TrackRow(

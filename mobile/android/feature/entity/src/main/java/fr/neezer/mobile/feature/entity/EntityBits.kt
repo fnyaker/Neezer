@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.entity
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -178,7 +179,7 @@ internal fun AlbumTile(
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
         Box {
-            CoverImage(url = card.cover, sizeDp = size, seed = card.id)
+            CoverImage(url = card.cover, sizeDp = size, seed = card.id, art = NzArt.Album)
             EntityPlayButton(
                 kind = "album",
                 id = card.id,

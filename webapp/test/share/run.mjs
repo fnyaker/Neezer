@@ -40,14 +40,13 @@ const GAIN_DB = -6.2;
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=20", "-af", "volume=-12dB",
   "-ar", "48000", "-ac", "2", WAV]);
 // The file's own RMS, measured (ffmpeg's mono→stereo upmix is −3 dB per
-// channel: never assume it), and the limiter's makeup gain: the Web Audio
-// DynamicsCompressor adds (1/curve(0 dBFS))^0.6 — with threshold −0.5 dB,
-// ratio 20 and no knee, 0.6 × (0.5 − 0.5/20) = +0.285 dB on everything.
+// channel: never assume it). The limiter adds nothing: its automatic make-up,
+// (1/curve(0 dBFS))^0.6, is 1 for a threshold at full scale (it was +0.285 dB
+// on everything at −0.5 dB).
 const fileDb = +/RMS level dB: (-?[\d.]+)\s*$/m.exec(
   spawnSync("ffmpeg", ["-hide_banner", "-i", WAV, "-af", "astats=measure_perchannel=none", "-f", "null", "-"]).stderr.toString()
 )?.[1];
 const TONE_RMS = 10 ** (fileDb / 20);
-const MAKEUP_DB = 0.6 * (0.5 - 0.5 / 20);
 const COVER = resolve(dirname(fileURLToPath(import.meta.url)), "../../../tests/assets/cover.jpg");
 const cleanup = () => rmSync(tmp, { recursive: true, force: true });
 process.on("exit", cleanup);
@@ -278,8 +277,8 @@ try {
     JSON.stringify(gHigh)
   );
   check(
-    atHigh !== null && Math.abs(atHigh - expectHigh - MAKEUP_DB) < 0.3,
-    `and the measured output is ${atHigh?.toFixed(2)} dB (want ${expectHigh.toFixed(1)} + ${MAKEUP_DB.toFixed(3)} makeup ± 0.3)`,
+    atHigh !== null && Math.abs(atHigh - expectHigh) < 0.3,
+    `and the measured output is ${atHigh?.toFixed(2)} dB (want ${expectHigh.toFixed(1)} ± 0.3)`,
     `${atHigh}`
   );
   await guestPage.locator("#norm").click();
@@ -287,7 +286,7 @@ try {
   const atOff = await levelDb();
   const gOff = await nodes();
   check(Math.abs(gOff[0] - 1) < 0.005, "« Désactivée »: the loudness GainNode is ×1", JSON.stringify(gOff));
-  check(Math.abs(atOff - MAKEUP_DB) < 0.3, `and the measured output is ${atOff?.toFixed(2)} dB (want 0 + ${MAKEUP_DB.toFixed(3)} makeup ± 0.3)`, `${atOff}`);
+  check(Math.abs(atOff) < 0.3, `and the measured output is ${atOff?.toFixed(2)} dB (want 0 ± 0.3)`, `${atOff}`);
   await guestPage.locator("#vol").evaluate((el) => {
     el.value = "50";
     el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -399,13 +398,13 @@ try {
   await page.waitForSelector(".sheet[role=dialog]", { state: "detached", timeout: 30000 });
   await page.goto(base + "/app/#/settings/account");
   await page.waitForSelector("h2:has-text('Liens partagés')", { timeout: 20000 });
-  await page.waitForSelector(".links li", { timeout: 20000 });
-  const listed = await page.locator(".links li", { hasText: target.title }).count();
+  await page.waitForSelector(".links .link", { timeout: 20000 });
+  const listed = await page.locator(".links .link", { hasText: target.title }).count();
   check(listed === 1, "Réglages lists the link with its track", `${listed} row`);
-  await page.locator(".links li", { hasText: target.title }).locator(".icon.cut").click();
-  await page.locator(".links li", { hasText: target.title }).locator(".danger", { hasText: "Révoquer" }).click();
+  await page.locator(".links .link", { hasText: target.title }).locator(".icon.cut").click();
+  await page.locator(".links .link", { hasText: target.title }).locator(".danger", { hasText: "Révoquer" }).click();
   await page.waitForFunction(
-    (title) => ![...document.querySelectorAll(".links li")].some((li) => li.textContent.includes(title)),
+    (title) => ![...document.querySelectorAll(".links .link")].some((li) => li.textContent.includes(title)),
     target.title,
     { timeout: 30000 }
   );

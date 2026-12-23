@@ -74,7 +74,7 @@ class AdminUsersGoldenTest {
         // no number while one account is still unloaded (2 of 3).
         c.onNodeWithText("4").assertExists()
         assertEquals(1, c.onAllNodesWithText("INVITATIONS EN ATTENTE").fetchSemanticsNodes().size)
-        assertEquals(1, c.onAllNodesWithText("VOUS").fetchSemanticsNodes().size)
+        assertEquals(1, c.onAllNodesWithText("TOI").fetchSemanticsNodes().size)
         c.onNodeWithText("Invitation créée", substring = true).assertExists()
         val card = c.onNodeWithContentDescription("Ouvrir le compte de Léo").getUnclippedBoundsInRoot()
         val height = (card.bottom - card.top).value

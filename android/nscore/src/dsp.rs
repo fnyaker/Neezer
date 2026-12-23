@@ -391,9 +391,15 @@ impl Chain {
 
     /// The normalization, in dB, reached over `ramp_ms` (negative: the default).
     pub fn set_gain_db(&mut self, db: f64, ramp_ms: f64) {
+        self.set_gain(10f64.powf(db.clamp(-60.0, 24.0) / 20.0), ramp_ms);
+    }
+
+    /// The same, as a linear factor: the desktop engine's one product of
+    /// everything a voice is multiplied by, a volume at 0 included.
+    pub fn set_gain(&mut self, to: f64, ramp_ms: f64) {
         let now = self.gain_now();
         self.gain_from = now;
-        self.gain_to = 10f64.powf(db.clamp(-60.0, 24.0) / 20.0);
+        self.gain_to = to;
         self.gain_len = self.samples(if ramp_ms < 0.0 { GAIN_RAMP_MS } else { ramp_ms });
         self.gain_at = 0;
     }

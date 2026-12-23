@@ -21,17 +21,17 @@ import re
 import sys
 import threading
 import datetime
-import json
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from functools import wraps
+from functools import partial, wraps
 from urllib.parse import urlsplit
 
 from werkzeug.security import safe_join
 
 from flask import (
     Blueprint,
+    Response,
     current_app,
     g,
     has_request_context,
@@ -71,8 +71,10 @@ from ..deezer.provider import TrackUnavailable
 from ..managers.user import UserManager
 from ..numparse import read_float, read_int
 from ..providers.errors import ProviderError
-from ..ratelimit import WindowLimiter, auth_limiter
-from .. import access, archiver, archiveroot, dislikes, playlist_access as placcess, radio, similar, sources
+from ..ratelimit import auth_limiter
+from .. import (
+    access, archiver, archiveroot, dislikes, jsonbody, playlist_access as placcess, radio, similar, sources,
+)
 from . import refs, uploadquota
 from ..utils import like_term
 from .refs import cover_url_for
@@ -609,6 +611,8 @@ DEEZER_FEATURE = {
     "track_credits": "track_info",
     # these archive what they touch
     "stream": "stream",
+    "cast_audio": "stream",
+    "cast_sync": "stream",
     "download": "stream",
     "favorite": "stream",
     "favorite_entity": "stream",
@@ -1092,13 +1096,6 @@ def _youtube_fields(out: dict, video_id, bitrate) -> dict:
     out["youtube_id"] = video_id
     out["bitrate"] = int(bitrate or 0)
     out["album"]["cover"] = "/api/cover/" + out["deezer_id"]
-    # No artist or album page to open: YouTube's names are labels here, and a
-    # link would land on "introuvable". An empty id is what the SPA reads as
-    # "not a link" (ArtistLine, the track menu, the album column).
-    out["artist"]["deezer_id"] = ""
-    out["album"]["deezer_id"] = ""
-    for a in out["artists"]:
-        a["deezer_id"] = ""
     return out
 
 
@@ -1635,12 +1632,13 @@ def _related_artists(ar: Artist, limit: int = 20) -> list:
         .tuples()
     }
     rows = {a.id: a for a in Artist.select().where(Artist.id.in_(list(seen)))}
+    shown = catalogpage.portraits(rows)
     return [
         {
             "id": str(a.id),
             "deezer_id": str(a.deezer_id or ""),
             "name": a.name,
-            "picture": f"/api/cover/{a.id}" if a.deezer_id else None,
+            "picture": f"/api/cover/{a.id}" if a.deezer_id or str(a.id) in shown else None,
         }
         for a in (rows.get(aid) for aid in ids)
         if a is not None
@@ -1675,7 +1673,7 @@ def _db_artist_response(ar: Artist) -> dict:
             "name": ar.name,
             # Deezer's picture is fetched (and kept) by the cover route; an
             # artist with no Deezer id has none.
-            "picture": f"/api/cover/{ar.id}" if ar.deezer_id else None,
+            "picture": f"/api/cover/{ar.id}" if ar.deezer_id or catalogpage.portraits([ar.id]) else None,
             "nb_fan": None,
             "is_favorite": favorite,
             "is_disliked": disliked,
@@ -2025,8 +2023,8 @@ def _resolve_tracks(provider, raw_ids) -> list:
             except Exception:
                 logger.warning("could not materialize Deezer track %s", sid, exc_info=True)
             continue
-        # A YouTube search hit: its row is made from the search's answer.
-        row = youtube.materialize(sid)
+        # A search hit: its row is made from the search's answer.
+        row = archiver.materialize(current_app._get_current_object(), sid)
         if row is not None and _may_access_track(row):
             out.append(row)
     return out
@@ -2092,6 +2090,10 @@ def logout():
         from .remote import _end_remote_session
 
         return jsonify({"ok": True, "restored": _end_remote_session()})
+    if session.get("uid") and session.get("here"):
+        from . import devices
+
+        devices.forget(session["uid"], session["here"])  # no longer a player of it
     session.clear()
     return jsonify({"ok": True})
 
@@ -2305,62 +2307,46 @@ def _podcast_card(p):
     }
 
 
-# One person's searches on the source that leads: each is an outbound call from
-# the server's own address (the same bound as /api/youtube/search).
-_lead_limiter = WindowLimiter(60, 60)
-
-
 def _lead_search(query, limit):
-    """What the source that leads finds for these words, as API tracks, on a
-    server where that is not Deezer. ``[]`` when it is not to be asked (switched
-    off, not this person's, ``lead=0``: the client asks it itself) or did not
-    answer: the library's own hits go out either way."""
+    """What the source that leads finds for these words, as API tracks, for a
+    client that asks no source itself (``lead=0``: it does). ``[]`` when it is
+    not to be asked or did not answer: the library's own hits go out either way."""
+    from . import sourcesearch as one
+
     registry = getattr(current_app, "providers", None)
-    if registry is None or getattr(current_app, "deezer", None) is not None:
-        return []
-    lead = registry.main()
+    lead = registry.main() if registry is not None else None
     if (
         lead is None
         or request.args.get("lead") == "0"
-        or "search" not in lead.capabilities
+        or not one.on_its_own(lead)
         or not access.can(request.webuser, lead.id, "search")
+        or not one.allowed_now(lead.id)[0]
     ):
         return []
-    text = query[: youtube.MAX_QUERY]
-    if not _lead_limiter.allow(str(request.webuser.id))[0]:
-        return []
     try:
-        hits = lead.search(text, ("track",), limit).get("tracks") or []
+        hits = lead.search(query[: one.MAX_QUERY], ("track",), limit).get("tracks") or []
     except ProviderError:
         logger.info("The search on %s failed", lead.id, exc_info=True)
         return []
-    return _hits_as_tracks(lead, hits)
-
-
-def _hits_as_tracks(source, hits):
-    """A source's hits in the API's track shape, under the id their row has or
-    will have; a hit whose row exists answers as that row."""
-    from ..deezer import ids as entity_ids
-
-    keyed = {entity_ids.entity_uuid(source.id, "track", h["ref"]): h for h in hits if h.get("ref")}
-    rows = {
-        t.id: t
-        for t in Track.select(Track, Album, Artist)
-        .join(Album)
-        .switch(Track)
-        .join(Artist)
-        .where(Track.id << list(keyed))
-    } if keyed else {}
-    return [
-        _local_track(rows[tid]) if tid in rows else _hit_track(source, tid, h)
-        for tid, h in keyed.items()
-    ]
+    return one.as_tracks(lead, hits)
 
 
 def _hit_track(source, tid, hit):
-    """No artist or album id: there is no page to open for them yet."""
-    names = [a.get("name") for a in hit.get("artists") or [] if a.get("name")] or ["[unknown]"]
-    artists = [{"deezer_id": "", "name": n, "role": "Main"} for n in names]
+    """With the ids of its artists and album when their pages can be opened: the
+    source leads this server. An empty id is "not a link" to every client."""
+    from .. import catalogues
+
+    # An import reads its hits on a worker: nobody's request, nobody's rights.
+    user = request.webuser if has_request_context() else None
+    leads = source.id in catalogues.sources(user)
+
+    def key(kind, it):
+        return catalogues.listed(source.id, kind, it["ref"], it.get("cover")) if leads and it.get("ref") else ""
+
+    album = hit.get("album") or {}
+    people = [a for a in hit.get("artists") or [] if a.get("name")] or [{"name": "[unknown]"}]
+    names = [a["name"] for a in people]
+    artists = [{"deezer_id": key("artist", a), "name": a["name"], "role": "Main"} for a in people]
     title = hit.get("title") or str(hit["ref"])
     out = {
         "deezer_id": str(tid),
@@ -2372,12 +2358,12 @@ def _hit_track(source, tid, hit):
         "explicit": bool(hit.get("explicit")),
         "unavailable": False,
         "gain": None,
-        "artist": {"deezer_id": "", "name": names[0]},
+        "artist": {"deezer_id": artists[0]["deezer_id"], "name": names[0]},
         "artists": artists,
         "display_artist": ", ".join(names),
         "album": {
-            "deezer_id": "",
-            "title": (hit.get("album") or {}).get("name") or title,
+            "deezer_id": key("album", dict(album, cover=hit.get("cover_url"))),
+            "title": album.get("name") or title,
             "cover": f"/api/cover/{tid}",
         },
     }
@@ -2429,6 +2415,16 @@ def search():
             logger.debug("Local id lookup failed", exc_info=True)
         flag_unavailable(named.get("tracks", []))
         return jsonify({**empty, **named})
+    from . import sourcesearch
+
+    try:
+        # How long this client waits for the source whose page this is before
+        # it takes the library alone (``pending``) and asks again for the rest.
+        # An older one does not say, and waits for all of it.
+        patience = read_int(request.args.get("wait", ""), 0, 5000) / 1000
+    except (TypeError, ValueError):
+        patience = None
+    began = time.monotonic()
     if dzapi is None:
         try:
             artists, albums = _local_search_entities(query, limit)
@@ -2450,15 +2446,18 @@ def search():
         lambda: dzapi.search_playlist(query, limit=limit),
         lambda: dzapi.search_podcast(query, limit=limit),
     )
-    with ThreadPoolExecutor(max_workers=len(calls)) as pool:
-        futures = [pool.submit(_data, fn) for fn in calls]
-        local_tracks = local()
-        # The caller's listening profile (one scan of their log, ~0.1 s on a
-        # 20 000-event year, then cached) is read while Deezer answers.
-        _by_affinity(None)
-        raw_tracks, raw_albums, raw_artists, raw_playlists, raw_podcasts = (
-            f.result() for f in futures
-        )
+    key = (str(request.webuser.id), query, limit)
+    futures = sourcesearch.late.start(key, [partial(_data, fn) for fn in calls])
+    local_tracks = local()
+    # The caller's listening profile (one scan of their log, ~0.1 s on a
+    # 20 000-event year, then cached) is read while Deezer answers.
+    _by_affinity(None)
+    left = None if patience is None else patience - (time.monotonic() - began)
+    if not sourcesearch.late.wait(key, futures, left):
+        return jsonify(_by_affinity({**empty, "tracks": local_tracks, "pending": True}))
+    raw_tracks, raw_albums, raw_artists, raw_playlists, raw_podcasts = (
+        f.result() for f in futures
+    )
     tracks = [_track_api(t) for t in raw_tracks]
     albums = [_album_api(a) for a in raw_albums]
     artists = [_artist_api(a) for a in raw_artists]
@@ -2650,7 +2649,7 @@ def artist(artist_id):
                 }
             )
     if not _valid_id(artist_id):
-        return jsonify({"error": "not found"}), 404
+        return catalogpage.artist(artist_id) or (jsonify({"error": "not found"}), 404)
     return _deezer_missing(exc)
 
 
@@ -2662,7 +2661,7 @@ def artist_on_deezer(artist_id):
     ar = _artist_row(artist_id)
     did = str(ar.deezer_id) if ar is not None and ar.deezer_id else str(artist_id)
     if not _valid_id(did):
-        return jsonify({"albums": []})
+        return (ar is not None and catalogpage.more_albums(ar)) or jsonify({"albums": []})
     if _provider() is None and not _deezer_anonymous():
         # switched off (or not for this person): nothing more to offer, no error
         return jsonify({"albums": []})
@@ -2739,7 +2738,8 @@ def artist_tracks(artist_id):
         if tracks:
             return jsonify({"tracks": tracks})
     if not _valid_id(artist_id):
-        return jsonify({"error": "not found"}), 404
+        tracks = catalogpage.titles(artist_id)
+        return jsonify({"tracks": tracks}) if tracks is not None else (jsonify({"error": "not found"}), 404)
     return _deezer_missing(failure)
 
 
@@ -2775,7 +2775,7 @@ def album(album_id):
                 alb_out["is_favorite"] = _starred("album", deezer_id=album_id)
                 return jsonify({"album": alb_out, "tracks": _tracks(songs, alb_out["cover"])})
     if not _valid_id(album_id):
-        return jsonify({"error": "not found"}), 404
+        return catalogpage.album(album_id) or (jsonify({"error": "not found"}), 404)
     return _deezer_missing(exc)
 
 
@@ -2787,7 +2787,7 @@ def album_on_deezer(album_id):
     did = str(alb.deezer_id) if alb is not None and alb.deezer_id else str(album_id)
     provider = _provider()
     if not _valid_id(did):
-        return jsonify({"tracks": []})
+        return (alb is not None and catalogpage.more_titles(alb)) or jsonify({"tracks": []})
     if provider is None and _deezer_anonymous():
         api = _dz_api()
         if api is None:
@@ -2874,7 +2874,8 @@ def playlist(playlist_id):
             out["members"] = members
         if manage:
             out["private_tracks"] = _playlist_private_tracks(pl)
-        return jsonify({"playlist": out, "tracks": tracks})
+        resume = playlist_marks.payload(playlist_marks.of(user, pl))
+        return jsonify({"playlist": out, "tracks": tracks, "resume": resume})
 
     # No local row. A UUID names something this server should own, so it is a
     # 404 rather than a Deezer page; a numeric id keeps the editorial page.
@@ -2922,7 +2923,7 @@ def discography(artist_id):
         # Keys the Artist page reads: `album` (grid) and `all` (latest shelf).
         return jsonify({"discography": {"album": cards, "all": cards} if cards else {}})
     if not _valid_id(artist_id):
-        return jsonify({"error": "not found"}), 404
+        return catalogpage.discography(artist_id) or (jsonify({"error": "not found"}), 404)
     provider = _provider()
     tabs = {}
     if provider is None and _deezer_anonymous():
@@ -3118,7 +3119,7 @@ def artist_radio(artist_id):
     the artist first."""
     ar = _artist_row(artist_id)
     if ar is None:
-        return jsonify({"tracks": []})
+        return jsonify({"tracks": [] if _valid_id(artist_id) else catalogpage.titles(artist_id) or []})
     seeds, own = radio.artist_seeds(request.webuser, ar.id)
     if not seeds:
         # None of the artist's titles is on disk yet (Deezer rows not archived),
@@ -3487,14 +3488,14 @@ def my_artists():
                 .tuples()
             ):
                 plays[_uuid_text(aid)] = n
-    out = []
+    out, shown = [], catalogpage.portraits(ids)
     for rid, name, dz, date in stars:
         key = _uuid_text(rid)
         out.append({
             "id": key,
             "deezer_id": str(dz or ""),
             "name": name,
-            "picture": f"/api/cover/{key}" if dz else None,
+            "picture": f"/api/cover/{key}" if dz or key in shown else None,
             "tracks": counts.get(key, 0),
             "plays": plays.get(key, 0),
             "starred": date.isoformat() if hasattr(date, "isoformat") else str(date or ""),
@@ -4178,6 +4179,13 @@ _LISTEN_MIN_SECONDS = 20
 
 
 def _record_play(track, listened):
+    """Count a play the request reports, for the account it comes from."""
+    ctx = (_json_object()).get("context") or {}
+    _count_play(request.webuser, track, listened,
+                ctx.get("kind") if isinstance(ctx, dict) else None)
+
+
+def _count_play(user, track, listened, source=None):
     """Count a play locally: ``play_count`` / ``last_play`` on the Track row.
 
     Subsonic's ``scrobble`` was the only thing writing these, so a library
@@ -4191,9 +4199,7 @@ def _record_play(track, listened):
     # what the radios and the Flow learn to steer away from.
     from .. import listening
 
-    ctx = (_json_object()).get("context") or {}
-    listening.record(request.webuser, track, listened,
-                     ctx.get("kind") if isinstance(ctx, dict) else None)
+    listening.record(user, track, listened, source)
     if listened < _LISTEN_MIN_SECONDS:
         return
     try:
@@ -4237,6 +4243,10 @@ def report_listen():
     except (TypeError, ValueError):
         listened = 0
     _record_play(track, listened)
+    try:
+        playlist_marks.advance(request.webuser, track, listened, data)
+    except Exception:  # a bookmark must never break playback
+        logger.debug("Could not move a playlist's bookmark", exc_info=True)
 
     # Playing from an album or a playlist can archive the whole thing — off by
     # default; see rules.on_play_context.
@@ -4409,6 +4419,15 @@ def _stub_entity(kind, deezer_id, data):
     return library.upsert_album(deezer_id, title, artist, None)
 
 
+def _favorite_stub(make):
+    """The new row, or the refusal of someone who makes too many."""
+    limited = _rate_limited(
+        _window_limiter("favorite-stub", FAVORITE_STUBS_PER_HOUR, 3600),
+        f"favorite-stub:{request.webuser.id}",
+    )
+    return limited if limited is not None else make()
+
+
 @webapi.route("/favorite/<kind>", methods=["POST"])
 @login_required
 def favorite_entity(kind):
@@ -4443,6 +4462,10 @@ def favorite_entity(kind):
             row = model.get_or_none(model.id == uuid.UUID(raw))
         except ValueError:
             return jsonify({"error": "invalid deezer_id"}), 400
+        if row is None and on:  # an album or an artist only another source has
+            row = _favorite_stub(lambda: catalogpage.star_row(kind, raw, data))
+            if isinstance(row, (tuple, Response)):
+                return row
         deezer_id = row.deezer_id if row is not None else None
         # Whoever may read a playlist may star it (owner, member, public,
         # admin); to anybody else it does not exist.
@@ -4465,13 +4488,9 @@ def favorite_entity(kind):
         else:
             if not on:
                 return jsonify({"ok": True, "favorite": False})
-            limited = _rate_limited(
-                _window_limiter("favorite-stub", FAVORITE_STUBS_PER_HOUR, 3600),
-                f"favorite-stub:{request.webuser.id}",
-            )
-            if limited is not None:
-                return limited
-            row = _stub_entity(kind, deezer_id, data)
+            row = _favorite_stub(lambda: _stub_entity(kind, deezer_id, data))
+            if isinstance(row, (tuple, Response)):
+                return row
             if row is None:
                 return jsonify({"error": "missing title"}), 400
     title = _name_field(data, "title")
@@ -4527,8 +4546,7 @@ def favorite_entity(kind):
 PLAYLIST_MAX_TITLE = 256
 PLAYLIST_MAX_DESCRIPTION = 256
 #: One request may carry this many track refs / indexes. A reorder carries the
-#: WHOLE visible list (a 4 000-title playlist), so it gets its own, larger cap;
-#: the 256 KiB body cap still bounds the request.
+#: WHOLE visible list (an 8 000-title playlist), so it gets its own, larger caps.
 PLAYLIST_MAX_TRACKS = 2000
 PLAYLIST_MAX_ORDER = 10000
 #: One account's playlists. Creation is open to every account, so a scripted
@@ -4539,6 +4557,8 @@ PLAYLIST_MAX_INDEX = 10000
 #: Body caps (413): a 4 000-ref order of UUIDs is ~160 KiB; a member/metadata
 #: body is a few dozen bytes.
 PLAYLIST_BODY_TRACKS = 256 * 1024
+#: ``PLAYLIST_MAX_ORDER`` row UUIDs as JSON: 8 000 of them are 312 KB.
+PLAYLIST_BODY_ORDER = 512 * 1024
 PLAYLIST_BODY_METADATA = 16 * 1024
 PLAYLIST_MAX_VERSION = 2**31 - 1
 
@@ -4616,7 +4636,7 @@ def _playlist_body(max_bytes, allow_empty=False):
                 return {}, None
             return None, (jsonify({"error": "invalid body"}), 400)
         try:
-            data = json.loads(raw)
+            data = jsonbody.loads(raw)
         except (ValueError, UnicodeDecodeError):
             return None, (jsonify({"error": "invalid body"}), 400)
     else:
@@ -4924,7 +4944,10 @@ def delete_playlist(playlist_id):
 @webapi.route("/playlist/<playlist_id>/tracks", methods=["POST"])
 @login_required
 def add_playlist_tracks(playlist_id):
-    """Append tracks. Owner, editor or admin.
+    """Append tracks, or put them back at ``at``. Owner, editor or admin.
+
+    ``at`` is a position in the list the caller sees (a removal undone gives the
+    title its place back); past its end, or without it, they go last.
 
     Append-only, so it is COMMUTATIVE: two clients that both send no version
     append safely under the row lock; the SPA still sends its version, and a
@@ -4944,6 +4967,9 @@ def add_playlist_tracks(playlist_id):
         return error
     if not refs:
         return jsonify({"error": "no tracks"}), 400
+    at = data.get("at")
+    if at is not None and (isinstance(at, bool) or not isinstance(at, int) or at < 0):
+        return jsonify({"error": "invalid index"}), 400
     provider = _provider()
     tracks = _addable_tracks(provider, refs)
     if not tracks:
@@ -4951,7 +4977,10 @@ def add_playlist_tracks(playlist_id):
     try:
         with db.atomic():
             new_version = placcess.bump_version(pl, expected, request.webuser)
-            pl.add_many(tracks)
+            if at is not None:
+                visible = _visible_playlist_rows(pl, request.webuser)
+                at = visible[at][1] if at < len(visible) else None
+            pl.add_many(tracks, at=at)
             nb_tracks = _visible_playlist_count(pl, request.webuser)
     except placcess.VersionConflict as exc:
         return _playlist_conflict(exc.playlist, "content")
@@ -5042,7 +5071,7 @@ def reorder_playlist(playlist_id):
     pl, _role, error = _playlist_guard(playlist_id, "edit")
     if error:
         return error
-    data, error = _playlist_body(PLAYLIST_BODY_TRACKS)
+    data, error = _playlist_body(PLAYLIST_BODY_ORDER)
     if error:
         return error
     expected, error = _playlist_expected(data, "version")
@@ -5092,7 +5121,7 @@ def _download_pairs(raw):
     rows = dict(zip(named, refs.resolve_tracks(named))) if named else {}
     for x in named:
         if rows[x] is None:
-            rows[x] = refs.resolve_track(x, materialize=True) if youtube.known_hit(x) else None
+            rows[x] = archiver.materialize(current_app._get_current_object(), x)
     owner = archiver.owners([t for t in rows.values() if t is not None])
     pairs = []
     for x in texts:
@@ -5107,16 +5136,11 @@ def _source_refusal(provider_id):
     """Why this person cannot have a title fetched from that source now, as the
     response to send, or None."""
     if provider_id == "deezer":
-        # Its own refusals (disabled, denied, needs an account) are a contract.
+        # The one source with an account per person: whether one of theirs can
+        # serve is part of the answer (its codes are the shape of the others').
         return _need_provider()[1]
     source = archiver.provider(current_app._get_current_object(), provider_id)
-    name = source.name if source is not None else provider_id
-    if not access.can(request.webuser, provider_id, "stream"):
-        return jsonify({"error": f"Tu n'as pas accès à {name} sur ce serveur"}), 403
-    registry = getattr(current_app, "providers", None)
-    if registry is not None and registry.get(provider_id) and not registry.is_enabled(provider_id):
-        return jsonify({"error": f"{name} est désactivé sur ce serveur"}), 503
-    return None
+    return coldplay.refused(source) if source is not None else None
 
 
 @webapi.route("/download", methods=["POST"])
@@ -5851,9 +5875,7 @@ def _seek_is_generated(entity, bitrate):
     if not is_youtube:
         return True
     source_rate = int(getattr(entity, "bitrate", 0) or 0)
-    from . import youtube
-
-    return bool(source_rate and bitrate < source_rate - youtube.TRANSCODE_MARGIN)
+    return bool(source_rate and bitrate < source_rate - coldplay.TRANSCODE_MARGIN)
 
 
 def _sliceable(path, bitrate):
@@ -6097,13 +6119,14 @@ def _holds_less_than(track, bitrate) -> bool:
     already at or under ``bitrate`` kbit/s, within the margin the YouTube
     fallback uses. A Deezer row is a FLAC master and is always encoded to the
     rung asked."""
-    from .youtube import TRANSCODE_MARGIN
+    from .coldplay import TRANSCODE_MARGIN
 
     source = int(track.bitrate or 0)
     return (
         track.deezer_id is None
         and source > 0
         and bitrate >= source - TRANSCODE_MARGIN
+        and readable.as_it_is(track)
     )
 
 
@@ -6371,9 +6394,11 @@ def cover_response(cid, *, vetted=False):
         resp = _album_cover_response(cid, vetted)
         if resp is not None:
             return resp
-    if not _valid_id(cid) and (track is None or track.youtube_id):
-        # A YouTube hit or a YouTube row not fetched yet: the search's art.
-        resp = youtube.cover(track, cid)
+    if not _valid_id(cid) and (track is None or not track.deezer_id):
+        # A search hit, or its row not fetched yet: its source's art.
+        resp = coldplay.cover(track, cid)
+        if resp is None and track is None and not vetted:
+            resp = catalogpage.cover(cid, request.webuser)
         if resp is not None:
             return resp
         if track is not None:
@@ -6441,8 +6466,8 @@ def stream_head(deezer_id):
         except ValueError:
             return jsonify({"error": "invalid id"}), 400
         track = Track.get_or_none(Track.id == key)
-        if track is None and youtube.known_hit(key):
-            # A YouTube search hit not played yet: a title that is simply not
+        if track is None and archiver.hit_source(current_app._get_current_object(), key):
+            # A search hit not played yet: a title that is simply not
             # archived. A 400 here was read as a verdict by the native players.
             track = None
         elif track is None or not _may_access_track(track):
@@ -6523,15 +6548,16 @@ def stream_ready(deezer_id):
             try:
                 entity = PodcastEpisode[key]
             except PodcastEpisode.DoesNotExist:
-                if not youtube.known_hit(key):
+                if not archiver.hit_source(current_app._get_current_object(), key):
                     return jsonify({"error": "invalid id"}), 400
-                # A YouTube search hit not played yet: not archived, and its
+                # A search hit not played yet: not archived, and its
                 # first play is what fetches it. Answered without a row or a
                 # request (a 400 read as a verdict and skipped the title).
                 entity = None
         if entity is not None and not _may_access_track(entity):
             return jsonify({"error": "invalid id"}), 400
 
+    bitrate = readable.rung(entity, bitrate)
     path = getattr(entity, "path", None) if entity else None
     size, writing = _archive_state(path)
     generated = entity is not None and _seek_is_generated(entity, bitrate)
@@ -6634,8 +6660,8 @@ def stream(deezer_id):
         try:
             track = Track[key]
         except Track.DoesNotExist:
-            # A YouTube search hit becomes its row the moment it is played.
-            track = youtube.materialize(key)
+            # A search hit becomes its row the moment it is played.
+            track = archiver.materialize(current_app._get_current_object(), key)
             if track is None:
                 try:
                     episode = PodcastEpisode[key]
@@ -6645,15 +6671,16 @@ def stream(deezer_id):
         if not _may_access_track(track):
             # Someone else's private upload: indistinguishable from an unknown id.
             return jsonify({"error": "invalid id"}), 400
-        if track.youtube_id and not track.deezer_id:
-            # The fallback source: fetched once on this first play, then served
-            # from disk for good — as is, unless the client asked for less.
-            if not os.path.isfile(track.path):
+        if not track.deezer_id and not os.path.isfile(track.path):
+            # Fetched once from its source on this first play, then served from
+            # disk for good.
+            source, ref = coldplay.source_of(track)
+            if source is not None:
                 waited = _Waited()
                 try:
-                    # A plain play is heard while yt-dlp downloads; a `?start=`
-                    # slice needs the whole file, as before.
-                    answer = youtube.stream_cold(track, bitrate, live=start is None)
+                    # A plain play is heard while the title downloads; a `?start=`
+                    # slice needs the whole file.
+                    answer = coldplay.first_play(source, track, ref, bitrate, live=start is None)
                 except BaseException:
                     waited.release()
                     raise
@@ -6666,6 +6693,8 @@ def stream(deezer_id):
                 if answer is not None:
                     return answer
                 track = Track.get_by_id(track.id)
+        if track.youtube_id and not track.deezer_id:
+            # As it is, unless the client asked for less.
             if start is not None:
                 if _ffmpeg_missing():
                     return _no_ffmpeg()
@@ -6774,6 +6803,9 @@ def stream(deezer_id):
                 )
             )
 
+    # The original only to a client that reads it (an uploaded WMA, an AIFF).
+    bitrate = readable.rung(track, bitrate)
+
     if start is not None:
         if _ffmpeg_missing():
             return _no_ffmpeg()
@@ -6826,6 +6858,12 @@ from . import diskmigrate  # noqa: E402,F401  isort:skip
 from . import coverstore  # noqa: E402,F401  isort:skip
 from . import party  # noqa: E402,F401  isort:skip
 from . import remote  # noqa: E402,F401  isort:skip
+from . import devices  # noqa: E402,F401  isort:skip
+from . import formats  # noqa: E402,F401  isort:skip
+from . import cast  # noqa: E402,F401  isort:skip
+from . import coldplay  # noqa: E402,F401  isort:skip
+from . import readable  # noqa: E402  isort:skip
+from . import catalogpage  # noqa: E402,F401  isort:skip
 from . import youtube  # noqa: E402,F401  isort:skip
 from . import services  # noqa: E402,F401  isort:skip
 from . import playlist_import  # noqa: E402,F401  isort:skip
@@ -6840,6 +6878,8 @@ from . import genre_radio  # noqa: E402,F401  isort:skip
 from . import history  # noqa: E402,F401  isort:skip
 from . import recap  # noqa: E402,F401  isort:skip
 from . import moods  # noqa: E402,F401  isort:skip
+from . import soundpresets  # noqa: E402,F401  isort:skip
 from . import playlistrecs  # noqa: E402,F401  isort:skip
 from . import playlist_members  # noqa: E402,F401  isort:skip
+from . import playlist_marks  # noqa: E402,F401  isort:skip
 from . import favimport  # noqa: E402,F401  isort:skip

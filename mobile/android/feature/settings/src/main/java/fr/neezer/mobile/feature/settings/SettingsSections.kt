@@ -21,10 +21,8 @@ import fr.neezer.mobile.designsystem.NzCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +31,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +38,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import fr.neezer.mobile.designsystem.CoverImage
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,14 +53,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.DevicePrompts
+import fr.neezer.mobile.bridge.NzSwipe
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
@@ -72,9 +69,9 @@ import fr.neezer.mobile.designsystem.asRowSource
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
-import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSegmented
+import fr.neezer.mobile.designsystem.NzSlider
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzSwitch
@@ -111,20 +108,30 @@ internal fun PlaybackSection(model: SettingsModel, state: SettingsModel.State) {
     }
     // MB12's own module, its own ten faders and its meter: hosted, never copied.
     AudioFxSections()
+    SwipeDirectionCard()
+}
 
+/** The one option of the swipes that change the title: the player, the card, the car mode. */
+@Composable
+internal fun SwipeDirectionCard() {
+    val ctx = LocalContext.current
+    val inverted by remember(ctx) { NzSwipe.inverted(ctx); NzSwipe.changes }.collectAsState()
+    SettingsCard(title = "Gestes") {
+        NzSwitch(
+            checked = inverted,
+            onCheckedChange = { NzSwipe.setInverted(ctx, it) },
+            label = "Inverser le glissement des titres",
+        )
+    }
 }
 
 /**
- * « Mode voiture », under « Apparence » as `Settings.svelte` places it (it sat
- * at the end of « Lecture & son », eight swipes under the equaliser).
+ * The door to « Mode voiture », a row of the menu. `CarModeService.openSettings`
+ * is the only way in (it hides the panel before it opens the screen), and this is
+ * the moment to ask for notifications, since the mode is set there (M13).
  */
 @Composable
-internal fun CarModeCard() {
-    // Le mode voiture n'avait AUCUNE porte depuis Réglages sur le téléphone : il
-    // fallait la tuile des réglages rapides ou le panneau lui-même (audit §9).
-    // `CarModeService.openSettings` est la seule porte — elle masque le panneau
-    // avant d'ouvrir l'écran — et c'est le moment de demander les notifications,
-    // puisque c'est là que le mode se règle (M13).
+internal fun rememberCarDoor(): () -> Unit {
     val ctx = LocalContext.current
     val notifLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
@@ -132,21 +139,11 @@ internal fun CarModeCard() {
         DevicePrompts.noteNotificationsAnswered(ctx)
         if (!granted) NzToasts.show(DevicePrompts.NOTIFICATIONS_LOST)
     }
-    SettingsCard(
-        title = "Mode voiture",
-    ) {
-        NzButton(
-            // The card already says « Mode voiture »: the full web label was cut at 130 % (360 dp).
-            text = "Ouvrir les réglages",
-            onClick = {
-                if (DevicePrompts.shouldAskNotifications(ctx)) {
-                    notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                }
-                fr.neezer.mobile.car.CarModeService.openSettings(ctx)
-            },
-            glyph = NzGlyph.Monitor,
-            kind = NzButtonKind.Secondary,
-        )
+    return {
+        if (DevicePrompts.shouldAskNotifications(ctx)) {
+            notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        fr.neezer.mobile.car.CarModeService.openSettings(ctx)
     }
 }
 
@@ -173,7 +170,6 @@ internal fun AppearanceSection(model: SettingsModel, state: SettingsModel.State)
             AccentPicker(model, settings)
         }
     }
-    CarModeCard()
 }
 
 /**
@@ -469,8 +465,6 @@ internal fun VizSection(
     model: SettingsModel,
     state: SettingsModel.State,
     onOpen: (() -> Unit)? = null,
-    isAdmin: Boolean = false,
-    onGenres: (() -> Unit)? = null,
 ) {
     val settings = state.settings ?: return
     if (onOpen != null) {
@@ -520,7 +514,7 @@ internal fun VizSection(
                 onSelect = { model.setVizPalette(listOf("cover", "duo", "mono")[it]) },
             )
             Text("Intensité", style = Sillon.type.label, color = Sillon.colors.tx)
-            NzLevelSlider(
+            NzSlider(
                 value = settings.vizIntensity.toFloat(),
                 onValueChange = { model.setVizIntensity(it.toDouble()) },
                 label = "Intensité du visualiseur",
@@ -546,22 +540,6 @@ internal fun VizSection(
                     onSelect = { model.setScopeColour(if (it == 1) "mono" else "duo") },
                 )
             }
-        }
-    }
-    // La porte du studio de genres (`VisualizerSettings.svelte:558-566`'s
-    // `{#if $isAdmin && CAN_ADMIN}`): l'échappatoire d'un vocabulaire figé, et
-    // RIEN pour un membre. La carte n'appelle rien : `GenresEntry` fait ses
-    // propres lectures (MB18).
-    if (isAdmin && onGenres != null) {
-        SettingsCard(
-            title = "Studio de genres",
-        ) {
-            NzButton(
-                text = "Ouvrir",
-                onClick = onGenres,
-                glyph = NzGlyph.Sliders,
-                kind = NzButtonKind.Secondary,
-            )
         }
     }
 }
@@ -595,12 +573,21 @@ internal fun DiscoverySection(model: SettingsModel, state: SettingsModel.State) 
         title = "Niveau de découverte",
     ) {
         Text(step.name, style = Sillon.type.titleSmall, color = colors.tx)
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+        NzSlider(
+            value = state.discoveryLevel.toFloat(),
+            onValueChange = { model.setDiscoveryLevel(it.toDouble()) },
+            label = "Niveau de découverte",
+            stateText = step.name,
+            presets = DISCOVERY_STEPS.map { it.rest.toFloat() },
+            dots = true,
+        )
+        Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.SpaceBetween) {
             DISCOVERY_STEPS.forEach { choice ->
-                NzChip(
-                    text = choice.name,
-                    onClick = { model.setDiscoveryLevel(if (choice.from == 0.0) 0.0 else choice.from + 0.125) },
-                    selected = step.name == choice.name,
+                Text(
+                    choice.name,
+                    style = Sillon.type.labelSmall,
+                    color = if (choice == step) colors.tx else colors.dim,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -948,64 +935,6 @@ internal fun ChoicePills(choices: List<String>, selected: Int, onSelect: (Int) -
         }
     }
 }
-
-/**
- * A horizontal level control (0…1), drawn with Sillon's own tokens: a 6 dp
- * track, a 22 dp thumb and a 48 dp finger box — the SPA's `input[type=range]`
- * measured, not Material's default slider (rule 5: no default-looking widget).
- */
-@Composable
-internal fun NzLevelSlider(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    label: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Sillon.colors
-    val fraction = value.coerceIn(0f, 1f)
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(NzMinTouchTarget)
-            .semantics {
-                contentDescription = label
-                progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(fraction, 0f..1f)
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ ->
-                    val width = size.width.toFloat().coerceAtLeast(1f)
-                    onValueChange((change.position.x / width).coerceIn(0f, 1f))
-                }
-            },
-    ) {
-        val travel = (maxWidth - THUMB).coerceAtLeast(0.dp)
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxWidth()
-                .height(6.dp)
-                .background(colors.s2, RoundedCornerShape(NzRadius.pill)),
-        )
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .width(travel * fraction + THUMB)
-                .height(6.dp)
-                .background(colors.btn, RoundedCornerShape(NzRadius.pill)),
-        )
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = travel * fraction)
-                .size(THUMB)
-                .background(colors.onbtn, CircleShape)
-                .border(1.dp, colors.ln, CircleShape),
-        )
-    }
-}
-
-/** The level slider's thumb, and the dot its track ends in. */
-private val THUMB = 22.dp
 
 /** `DislikedTracks.svelte#PAGE`: the rows shown at once, and each « de plus ». */
 private const val DISLIKES_PAGE = 30

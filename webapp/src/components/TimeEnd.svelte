@@ -4,13 +4,16 @@
   // this device's and every player of the app follows it.
   import { player, timeLeft } from "../lib/stores.js";
   import { timeEnd } from "../lib/format.js";
+
+  /** The second shown, while a hand moves it; null: the player's. */
+  export let at = null;
 </script>
 
 <button
   type="button"
   on:click={() => timeLeft.update((v) => !v)}
   title={$timeLeft ? "Afficher la durée du titre" : "Afficher le temps restant"}
->{timeEnd($player.currentTime, $player.duration, $timeLeft)}</button>
+>{timeEnd(at ?? $player.currentTime, $player.duration, $timeLeft)}</button>
 
 <style>
   button {

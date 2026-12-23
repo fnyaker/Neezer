@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.Avatar
+import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzActionLine
 import fr.neezer.mobile.designsystem.NzButton
@@ -40,6 +41,7 @@ import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.itemKey
 import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzHold
 import fr.neezer.mobile.designsystem.nzPaneEnter
@@ -181,11 +183,15 @@ fun ArtistScreen(
         val failed = state.screen as? ScreenState.Failed
         if (failed != null) {
             Column(enter.fillMaxWidth().padding(NzSpacing.pageX)) {
-                LoadFailed(
-                    cause = failed.cause,
-                    onRetry = actions.retry,
-                    title = "Cette fiche n'a pas pu se charger",
-                )
+                if (failed.missing) {
+                    EmptyState(title = "Artiste introuvable", glyph = NzGlyph.Search)
+                } else {
+                    LoadFailed(
+                        cause = failed.cause,
+                        onRetry = actions.retry,
+                        title = "Cette fiche n'a pas pu se charger",
+                    )
+                }
             }
             return@BoxWithConstraints
         }
@@ -480,13 +486,13 @@ private fun LazyListScope.artistOverview(
     if (data.library) {
         when {
             state.onDeezerBusy && !state.onDeezerFetched -> {
-                item(key = "deezer-title") { SectionTitle("Disponible sur Deezer", pad) }
+                item(key = "deezer-title") { SectionTitle("Disponible sur ${state.elsewhere}", pad) }
                 item(key = "deezer-skeleton") {
                     Skeleton(kind = NzSkeletonKind.Shelf, count = 5, modifier = pad)
                 }
             }
             state.onDeezer.isNotEmpty() -> {
-                item(key = "deezer-title") { SectionTitle("Disponible sur Deezer", pad) }
+                item(key = "deezer-title") { SectionTitle("Disponible sur ${state.elsewhere}", pad) }
                 item(key = "deezer") {
                     AlbumGrid(
                         cards = state.onDeezer,
@@ -500,7 +506,7 @@ private fun LazyListScope.artistOverview(
             }
             state.deezerDown -> item(key = "deezer-down") {
                 MutedNote(
-                    "Deezer est injoignable : le reste du catalogue n'est pas affiché.",
+                    "${state.elsewhere} est injoignable : le reste du catalogue n'est pas affiché.",
                     notePad.padding(vertical = NzSpacing.s),
                 )
             }
@@ -613,7 +619,7 @@ private fun LazyListScope.artistTracks(
     // row below a removal a new item, so `animateItem` has nothing to move
     // (measured in X5). An artist's list holds each title once, so it is unique;
     // a page that has not landed yet draws a skeleton under `pending-<index>`.
-    items(count = count, key = { index -> window?.rowAt(index)?.key ?: "pending-$index" }) { index ->
+    items(count = count, key = { index -> window?.itemKey(index) ?: "skeleton:$index" }) { index ->
         val row = window?.rowAt(index)
         if (row == null) {
             Skeleton(
@@ -682,7 +688,7 @@ private fun LazyListScope.artistCredits(
         }
         return
     }
-    items(count = count, key = { index -> window?.rowAt(index)?.key ?: "pending-$index" }) { index ->
+    items(count = count, key = { index -> window?.itemKey(index) ?: "skeleton:$index" }) { index ->
         val row = window?.rowAt(index)
         if (row == null) {
             Skeleton(

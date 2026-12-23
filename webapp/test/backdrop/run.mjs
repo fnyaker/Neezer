@@ -398,7 +398,9 @@ for (const [label, size, phone] of [
   const isSecond = (u) => secondPaths.has(pathOf(u));
   const skipReqs = requests.slice(beforeSkip).filter((r) => isSecond(r.url));
   const imgSets = await page.evaluate((m) => (window.__img || []).slice(m), imgMark);
-  const ourSets = imgSets.filter((x) => x.ours && isSecond(x.v));
+  // A sleeve the device already holds comes as a `blob:` of its own: it is the
+  // skip's one all the same, nothing else is decoded for the ground here.
+  const ourSets = imgSets.filter((x) => x.ours && (isSecond(x.v) || x.v.startsWith("blob:")));
   // A poll would keep asking after the sleeve is painted: count the covers
   // requested over the second and a half that follows the fade.
   const settledAt = requests.length;
@@ -742,7 +744,6 @@ for (const [name, size, phone] of [
     }
   });
   const ART = "https://e-cdns-images.dzcdn.net/images/cover/aaaa/500x500-000000-80-0-0.jpg";
-  const artUrl = new URL(ART).pathname;
   const track = (id, cover) => ({
     deezer_id: id,
     title: "Titre " + id,
@@ -772,8 +773,20 @@ for (const [name, size, phone] of [
   // The ground paints after an idle moment on the very first track.
   const painted = await page
     .waitForFunction(
-      (u) => [...document.querySelectorAll(".gb-img")].some((e) => e.style.backgroundImage.includes(u.slice(0, 40))),
-      artUrl,
+      // By its PIXEL (every sleeve but two is #3a3a3a here): the page paints the
+      // CDN's address or the copy the device has just kept, whichever is first.
+      async () => {
+        const url = document.querySelector(".gb-img")?.style.backgroundImage.match(/url\("(.+)"\)/)?.[1];
+        if (!url) return false;
+        const im = new Image();
+        im.crossOrigin = "anonymous";
+        im.src = url;
+        await im.decode();
+        const x = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d");
+        x.drawImage(im, 0, 0, 1, 1);
+        return [...x.getImageData(0, 0, 1, 1).data].join() === "58,58,58,255";
+      },
+      null,
       { timeout: 8000 }
     )
     .then(() => true)

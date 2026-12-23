@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.search
 import fr.neezer.mobile.bridge.LatePlayer
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzPlayChoice
+import fr.neezer.mobile.bridge.NzLoan
 import fr.neezer.mobile.bridge.chosenNow
 import fr.neezer.mobile.bridge.send
 import fr.neezer.mobile.designsystem.NzRowSource
@@ -16,6 +17,8 @@ import uniffi.nz_ffi.SearchEntity
 import uniffi.nz_ffi.SearchFallback
 import uniffi.nz_ffi.SearchResults
 import uniffi.nz_ffi.SearchScope
+import uniffi.nz_ffi.SearchSource
+import uniffi.nz_ffi.SourceMark
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.TopResult
 import uniffi.nz_ffi.TrackRef
@@ -60,6 +63,8 @@ data class SearchAnswer(
     val youtubeAnswered: Boolean,
     val youtubeAvailable: Boolean,
     val youtubeFailure: SearchFallback?,
+    /** The library alone: [SearchService.searchWhole] has the rest. */
+    val pending: Boolean = false,
     val radioTotal: Int,
     val radioOffered: Boolean,
 ) {
@@ -93,11 +98,14 @@ interface SearchService {
     /** One request: `GET /api/search`, the transcripts, or the shows. */
     suspend fun search(term: String, scope: SearchScope, fallback: Boolean): SearchAnswer
 
-    /** `GET /api/youtube/search` — the fallback, its rows woven into the list. */
-    suspend fun youtubeHits(term: String): SearchAnswer
+    /** The rest of an answer that came back [SearchAnswer.pending]: one read. */
+    suspend fun searchWhole(term: String, fallback: Boolean): SearchAnswer
+
+    /** One of [sources], by itself, its rows woven into the list. */
+    suspend fun sourceHits(term: String, source: String): SearchAnswer
 
     /**
-     * `GET /api/youtube/search?wide=1` — « Chercher plus largement sur YouTube »:
+     * `?wide=1` — « Chercher plus largement sur YouTube »:
      * ONE request, the videos the list does not already show, best match first.
      * A refusal is [WideYoutubeResults.failure], never an exception.
      */
@@ -119,7 +127,10 @@ interface SearchService {
     fun keepRecentSearches(terms: List<String>) = Unit
 
     /** Whether this account can ask the fallback at all (the chip is offered). */
-    fun youtubeAvailable(): Boolean
+    fun sources(): List<SearchSource>
+
+    /** What marks a row by its `source`: any but the main one (`TrackRow.svelte`). */
+    fun sourceMarks(): List<SourceMark> = emptyList()
 
     /** Whether the shows tab exists for this account (an admin's). */
     fun isAdmin(): Boolean
@@ -164,8 +175,11 @@ class NzSearchService(private val screens: Screens) : SearchService {
     override suspend fun search(term: String, scope: SearchScope, fallback: Boolean): SearchAnswer =
         screens.search(term, scope, fallback).toAnswer()
 
-    override suspend fun youtubeHits(term: String): SearchAnswer =
-        screens.youtubeHits(term).toAnswer()
+    override suspend fun searchWhole(term: String, fallback: Boolean): SearchAnswer =
+        screens.searchWhole(term, fallback).toAnswer()
+
+    override suspend fun sourceHits(term: String, source: String): SearchAnswer =
+        screens.sourceHits(term, source).toAnswer()
 
     override suspend fun youtubeWide(term: String, fallback: Boolean): WideYoutubeResults =
         screens.youtubeWide(term, fallback)
@@ -182,7 +196,9 @@ class NzSearchService(private val screens: Screens) : SearchService {
 
     override fun keepRecentSearches(terms: List<String>) = screens.keepRecentSearches(terms)
 
-    override fun youtubeAvailable(): Boolean = screens.youtubeAvailable()
+    override fun sources(): List<SearchSource> = screens.searchSources()
+
+    override fun sourceMarks(): List<SourceMark> = screens.sourceMarks()
 
     override fun isAdmin(): Boolean = screens.searchIsAdmin()
 
@@ -222,6 +238,7 @@ fun SearchResults.toAnswer(): SearchAnswer = SearchAnswer(
     youtubeAnswered = youtubeAnswered,
     youtubeAvailable = youtubeAvailable,
     youtubeFailure = youtubeFailure,
+    pending = pending,
     radioTotal = radioTotal.toInt(),
     radioOffered = radioOffered,
 )
@@ -297,7 +314,7 @@ class NzSearchPlayer(
 
     override fun playEpisodeAt(hit: TranscriptHit, seconds: Double) {
         val at = seconds.coerceAtLeast(0.0)
-        val playing = runCatching { player.snapshot().current?.id }.getOrNull()
+        val playing = NzLoan.playingKey(runCatching { player.snapshot().current?.id }.getOrNull())
         if (playing != hit.episodeId) {
             // `hitEpisode`: an episode's id is its stream id, and its show is its
             // album — what a show page's own row hands the queue.

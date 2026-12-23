@@ -33,7 +33,7 @@
 //  10. Privacy: nothing named `recap` in localStorage/sessionStorage, no
 //      `/recap` key in the offline API cache (nsupy-apicache).
 //
-// The covers are answered by the bench with a 1x1 PNG: the server has no
+// The covers are answered by the bench with one real sleeve: the server has no
 // artwork for synthetic tracks, and the pitchfork of `Cover.svelte`'s retry
 // chain on a 404 would measure that chain instead of the deck's request
 // pattern. What is counted is what the SCREEN asks for.
@@ -45,7 +45,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startServer, loadPlaywright, checker } from "../harness.mjs";
+import { startServer, loadPlaywright, checker, COVER_JPG } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 
@@ -53,12 +53,6 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DIST = process.env.DIST || join(REPO, "neezer/webui/dist");
 const executablePath =
   process.env.CHROMIUM || (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined);
-
-// A valid 1x1 PNG: the covers the synthetic library does not have.
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=",
-  "base64"
-);
 
 const server = await startServer([
   "--recap",
@@ -121,7 +115,7 @@ async function newContext(opts = {}) {
     // Deezer's CDN is never part of a bench.
     await ctx.route(/dzcdn\.net|api\.deezer\.com|lrclib/, (r) => r.abort());
     await ctx.route("**/api/cover/**", (r) =>
-      r.fulfill({ status: 200, contentType: "image/png", body: PNG })
+      r.fulfill({ status: 200, contentType: "image/jpeg", body: COVER_JPG })
     );
   }
   // Time the real `toBlob` call without touching the component.
@@ -541,7 +535,7 @@ console.log(`\n-- 1440x900: cold #/recap, the nine cards, a year change, the sha
   check(png.size <= 2 * 1024 * 1024, `the exported PNG is <= 2 MB (measured ${png.size} bytes)`);
   check(
     st.recap === recapAtShare && st.covers === coversAtShare,
-    `exporting the PNG asks no /api/recap and no cover (measured ${st.recap - recapAtShare}/${st.covers - coversAtShare})`
+    `exporting the PNG asks no /api/recap and no cover (measured ${st.recap - recapAtShare}/${st.covers - coversAtShare}: ${st.coverUrls.slice(coversAtShare).join(" ")})`
   );
   note("the exported PNG", `${png.size} bytes at ${file}`);
   await page.keyboard.press("Escape");

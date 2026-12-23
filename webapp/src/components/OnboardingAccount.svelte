@@ -67,6 +67,9 @@
   }
 
   $: dz = opts ? opts.deezer || null : null;
+  // A source this server does not have is not a card saying so.
+  $: offersDeezer = !dz || dz.available || !!dz.account;
+  $: offersYoutube = !yt || yt.available || !!yt.account;
   $: yt = opts ? opts.youtube || null : null;
   $: imports = opts && Array.isArray(opts.imports) ? opts.imports : [];
   $: playlistAvailable = imports.some((entry) => entry && entry.available);
@@ -441,7 +444,8 @@
         <Icon name="alert" size={14} /><span>Suivi de l'import interrompu : {failureCause(accountTrouble)}.</span>
       </p>
     {/if}
-    <div class="cards" in:fadeIn>
+    <div class="cards" class:solo={!offersDeezer || !offersYoutube} in:fadeIn>
+      {#if offersDeezer}
       <article class="card" class:done={skipped.includes("deezer")}>
         {#if skipped.includes("deezer")}
           <div class="skipped">
@@ -507,7 +511,9 @@
           </div>
         {/if}
       </article>
+      {/if}
 
+      {#if offersYoutube}
       <article class="card" class:done={skipped.includes("youtube")}>
         {#if skipped.includes("youtube")}
           <div class="skipped">
@@ -572,6 +578,7 @@
           </div>
         {/if}
       </article>
+      {/if}
 
       <article class="card playlist" class:done={skipped.includes("playlist")}>
         {#if skipped.includes("playlist")}
@@ -1018,7 +1025,8 @@
     .cards {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .card.playlist {
+    .card.playlist,
+    .solo .card {
       grid-column: span 2;
     }
     h1 {

@@ -1579,6 +1579,7 @@ mod ui {
                 platform: "desktop".to_owned(),
                 created: None,
                 last_seen: Some("il y a 2 min".to_owned()),
+                expired: false,
                 revoked: None,
                 current: true,
             },
@@ -1588,6 +1589,7 @@ mod ui {
                 platform: "android".to_owned(),
                 created: None,
                 last_seen: Some("hier".to_owned()),
+                expired: false,
                 revoked: None,
                 current: false,
             },
@@ -1799,6 +1801,7 @@ mod ui {
             platform: platform.to_owned(),
             created: None,
             last_seen: seen.map(str::to_owned),
+            expired: false,
             revoked: None,
             current: false,
         };

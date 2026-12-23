@@ -21,6 +21,7 @@ const calls = [];
 const menus = createTrackMenus({
   playEntity: (kind, id) => calls.push(["play", kind, id]),
   queueEntity: (kind, id, next) => calls.push([next ? "next" : "last", kind, id]),
+  flowFrom: (from) => calls.push(["flow", from]),
   downloadEntity: () => {},
 });
 const labels = (items) => items.filter((it) => it && it !== "divider").map((it) => it.label);
@@ -68,4 +69,13 @@ test("a kept album or followed artist can be let go from its card, and the entry
   pick(kept.entity("album", { ...album, starred: "2026-01-01" }, () => {}), "Retirer des favoris").action();
   pick(kept.entity("artist", { ...artist, starred: "2026-01-01" }, () => {}), "Ne plus suivre").action();
   assert.deepEqual(asked.map((x) => x[2]), [false, false]);
+});
+
+test("« Lancer en Flow » is for a playlist of the server, by its own id", () => {
+  calls.length = 0;
+  const id = "0b6f7f0e-1111-4222-8333-444455556666";
+  pick(menus.entity("playlist", { id, title: "Ma liste" }, () => {}), "Lancer en Flow").action();
+  assert.deepEqual(calls, [["flow", id]]);
+  for (const [kind, item] of [["playlist", { id: "501" }], ["album", { id }], ["artist", { id }]])
+    assert.ok(!labels(menus.entity(kind, item, () => {})).includes("Lancer en Flow"), kind);
 });

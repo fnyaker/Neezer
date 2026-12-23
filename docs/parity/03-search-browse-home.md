@@ -121,13 +121,16 @@ Web: `StylePicker.svelte` `setStartStyles` — localStorage only, **0 requests**
 4. Status: **DIFFERENT** — More/Reaim ask 1 title (web 2); web's session energy and the persisted start notch are two values (a `nudge` never changes the start notch), native collapses them (a nudge changes the stored notch used by the next « Lancer le Flow »; no PUT though). Less: both ask 1 and skip.
 5. Proven by: fake `the_flow_feedback_records_the_press_and_asks_one_title`; none real.
 
+### H11b « Lancer en Flow » (playlist, sa carte, Favoris)
+`POST /api/flow/next` as H9 plus `from: <playlist id>|"favorites"`, at the start and at every refill, on both sides. Web `flow.js#flowFrom`; native `PlayEntity{kind:"flow-from"}` (player/flow.rs). Status **SAME**. Proven by: `flow.test.mjs`, `rules.rs::a_flow_from_a_list_names_it_at_every_request`.
+
 ### H12 « Mix d'ambiance » card tap
 1. Web: `Home.svelte:127 playMood` → `api.mood(id)`. 2. `GET /api/moods/<id>` (cached by apicache); newer tap supersedes; empty → toasts by `reason`; autoplay disabled afterwards.
 3. Native: `Core::mood_tracks` (home/mod.rs:706) → `api.mood(id)` → `GET /moods/<id>`; `HomeModel.playMood` (HomeModel.kt:395); finite queue.
 4. **SAME**. 5. Proven by: fake `a_mood_tap_is_one_request_and_a_finite_list`; `live.rs` "mood mix" (decode).
 
-### H13 Local-only home actions (« Tout lire » / sleeve of Nouveautés, « Écoutés récemment », « Reprendre », « Tes artistes » tile, recap card)
-Web `Home.svelte:56-70,108-122` build queues from the already-loaded `/releases` list; recent albums derive from the `recent` store; the recap card reads the `/recap/years` answer. **0 requests** each. Native: `playRelease`/`playAllNew` (HomeModel.kt:348-360), `recent_albums`/`home_resume` (home/recent.rs, mod.rs:789): 0 requests. Release grouping rule (first title of each release, `NEW_ROWS=6`, `ARTISTS_SHOWN=12`, `RECO_ROWS=6`) SAME. Status **SAME**. Proven by: fake only.
+### H13 Local-only home actions (« Tout lire » / sleeve of Nouveautés, « Écoutés récemment », « Tes artistes » tile, recap card)
+Web `Home.svelte:56-70,108-122` build queues from the already-loaded `/releases` list; recent albums derive from the `recent` store; the recap card reads the `/recap/years` answer. **0 requests** each. Native: `playRelease`/`playAllNew` (HomeModel.kt:348-360), `recent_albums` (home/recent.rs): 0 requests. Release grouping rule (first title of each release, `NEW_ROWS=6`, `ARTISTS_SHOWN=12`, `RECO_ROWS=6`) SAME. Status **SAME**. Proven by: fake only.
 
 ### H14 « Pour toi » row tap (title alone, then its radio)
 1. Web: `TrackList radio` → `actions.js:852 playThenRadio` → `playQueue([track],0,{kind:"radio", id:ref, artist})`; `Player.svelte:3912 ensureUpcoming` (queue ≤ 3 left, `MIN_EXTEND_GAP` 5 s) → `POST /api/radio/next {seed:{kind:"track",id,artist?}, recent:[], skipped:[], exclude:[ref]}`.
@@ -163,6 +166,7 @@ Web: `Search.svelte` shows `ExplorerStyles` → `ExplorerStyles.svelte:341 loadS
 2. Native: `SearchModel.armFallback/askFallback` (SearchModel.kt:638-668): armed only **after** the list answer, then `delay(800)` more, then `Core::youtube_hits` (search/mod.rs:456) → `GET /youtube/search?q=` with `ANSWER_TIMEOUT` 12 s. If no kept answer exists for the term the core re-asks `/search` first (mod.rs:462).
 3. Status: **DIFFERENT** — (a) timing: web fires 800 ms after the last key, native 800 ms **after the list lands** (slow link: fallback starts later); (b) deadline 12 s vs 120 s (yt-dlp searches routinely exceed 12 s → native fails where web waits); (c) up to 3 attempts of 12 s on timeout (G2). Gate (`youtube_available`: source `place==fallback` + `youtube:search`, empty access list = allowed) SAME as `access.js`.
 4. Proven by: fake `a_refused_fallback_keeps_the_list_and_says_why`.
+- Status (2026-12-22, one search path): the two sides ask each source at `GET /api/search/source/<id>?q=`, the one that leads then the first fallback, side by side (`Search.svelte#askSource`, `SearchModel.askFallback` → `Core::source_hits`); `GET /search?q=…&wait=800` answers the library alone when its source is slow, and one `GET /search?q=…` completes it. Proven by: `wire_search.rs`, `each_source_is_asked_by_itself_and_keeps_what_the_other_found`, `a_slow_source_leaves_the_library_on_screen_then_completes_it`; `/youtube/search` stays for older apps, and for a server without the new route.
 
 ### S5 YouTube chip toggle (off/on) and « Réessayer » of the fallback
 Web `toggleYoutube` (Search.svelte:~300): off = 0 requests (re-rank without hits); on = `runYoutube(ytErrorHere)` (asks only if not answered / failed). Native `toggleYoutube` (SearchModel.kt:425): off = re-read of kept file, 0 requests; on = no request if answered, else `askFallback(wait=false)`. « Réessayer » = one `GET /youtube/search`. Status **SAME** (modulo S4 timeout). Proven by: fake.

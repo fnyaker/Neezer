@@ -23,6 +23,37 @@
 //     `t`, so a 60 Hz and a 120 Hz display settle identically and a dropped
 //     frame never changes the trajectory.
 
+// -- which way: closing the player, or changing the title ---------------------
+
+/**
+ * How much of a sideways travel a DOWNWARD one must reach to close the player.
+ *
+ * A thumb does not pull straight down: it turns around its own base, so a pull
+ * starts sideways and a dead heat at 45° gave the closing gesture to the cover
+ * strip. Android's own pager settles the same dispute this way: a finger is
+ * sideways only past twice its vertical travel (`ViewPager.java`,
+ * `xDiff * 0.5f > yDiff`, 27° under the horizontal). The native player has the
+ * same number (`SheetAxis.kt`), held by one list of paths,
+ * `test/data/thumb-paths.json`.
+ */
+export const DOWN_LEAN = 0.5;
+
+/**
+ * The full-screen player's axis once the finger has left the slop, `null` while
+ * inside it. Decided ONCE, whoever the finger landed on. Upward keeps the plain
+ * diagonal: a title change toward the thumb's side rises before it goes flat.
+ * @param {number} dx
+ * @param {number} dy positive down
+ * @param {number} slop
+ * @returns {"x" | "y" | null}
+ */
+export function sheetAxis(dx, dy, slop) {
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  if (ax <= slop && ay <= slop) return null;
+  return ay > ax * (dy > 0 ? DOWN_LEAN : 1) ? "y" : "x";
+}
+
 // -- velocity ----------------------------------------------------------------
 
 /** How much of a gesture's tail describes how the finger left (plan §3). */

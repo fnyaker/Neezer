@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,6 +50,7 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzDangerInk
 import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.nzSearchActions
+import fr.neezer.mobile.designsystem.nzItems
 import uniffi.nz_ffi.PlaylistMember
 import uniffi.nz_ffi.PlaylistRole
 
@@ -108,17 +108,21 @@ data class PlaylistSheetActions(
     val queueNext: (() -> Unit)? = null,
     /** « Ajouter à la file » — the whole list at the end of the queue. */
     val queueLast: (() -> Unit)? = null,
+    /** « Lancer en Flow » — a Flow that plays this list's titles first. */
+    val flow: (() -> Unit)? = null,
     /** « Ajouter des titres » and « Modifier », on a list the person may edit. */
     val addTracks: () -> Unit = {},
     val toggleEdit: () -> Unit = {},
     /** « Archiver sur le serveur », on a list they only read (`TrackBrowser#downloadAll`). */
     val archiveAll: () -> Unit = {},
+    /** « Mélanger l'ordre des titres »: the stored order, for good. */
+    val shuffleOrder: () -> Unit = {},
 )
 
 /** The ⋯ menu: the acts a playlist is for, never a bare delete icon. */
 @Composable
 fun PlaylistMoreSheet(state: PlaylistModel.State, actions: PlaylistSheetActions) {
-    NzSheet(visible = state.more, onDismiss = actions.close) {
+    NzSheet(visible = state.more, onDismiss = actions.close, scrolls = true) {
         Text("Playlist", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
         if (state.editable) {
             NzMoreRow("Ajouter des titres", NzGlyph.Plus) {
@@ -145,6 +149,12 @@ fun PlaylistMoreSheet(state: PlaylistModel.State, actions: PlaylistSheetActions)
                 NzMoreRow("Ajouter à la file", NzGlyph.Queue) {
                     actions.close()
                     last()
+                }
+            }
+            actions.flow?.let { flow ->
+                NzMoreRow("Lancer en Flow", NzGlyph.Radio) {
+                    actions.close()
+                    flow()
                 }
             }
         }
@@ -183,6 +193,12 @@ fun PlaylistMoreSheet(state: PlaylistModel.State, actions: PlaylistSheetActions)
                     actions.close()
                     tag()
                 }
+            }
+        }
+        if (state.editable && (state.page?.meta?.nbTracks?.toInt() ?: 0) > 1) {
+            NzMoreRow("Mélanger l'ordre des titres", NzGlyph.Shuffle, enabled = !state.shuffling) {
+                actions.close()
+                actions.shuffleOrder()
             }
         }
         NzMoreRow("Collaborateurs", NzGlyph.Users) {
@@ -258,7 +274,7 @@ fun PlaylistMembersSheet(state: PlaylistModel.State, actions: PlaylistSheetActio
             Text(sheet.error, style = Sillon.type.bodySmall, color = nzDangerInk())
         }
         LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-            items(sheet.members, key = { it.id }) { member ->
+            nzItems(sheet.members, key = { it.id }) { member ->
                 MemberRow(
                     member = member,
                     canManage = sheet.canManage,
@@ -942,7 +958,7 @@ fun AddTracksSheet(
             )
         }
         LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-            items(add.rows, key = { it.key }) { row ->
+            nzItems(add.rows, key = { it.key }) { row ->
                 val already = row.key in add.existing
                 val chosen = row.key in add.added
                 Row(

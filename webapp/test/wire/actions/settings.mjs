@@ -64,7 +64,7 @@ async function openServer(ctx) {
   await category(ctx.page, "Serveur").click();
   await ctx.page.locator("input.quota-input").waitFor();
   // The transcription card is its own chunk, its store read once per page.
-  await ctx.page.getByRole("button", { name: "60 min", exact: true }).waitFor();
+  await ctx.page.getByRole("slider", { name: "Durée maximale d'un épisode" }).waitFor();
 }
 
 /** Réglages → Utilisateurs, its two reads answered. */
@@ -143,6 +143,25 @@ export const actions = [
       await page.getByRole("button", { name: "Importer maintenant" }).click();
       await sent;
       await followed;
+    },
+  },
+  {
+    // [23] Any other source's account, one credential (`linkOther`): the POST,
+    // then `load()`. Only the credential's KEY is in the contract. Deezer stays
+    // the default, so no import starts.
+    name: "accounts-link-source",
+    web: "webapp/src/components/MyAccounts.svelte:252 linkOther → api.linkSource, load",
+    server: [...account, "--seed-linkable-source"],
+    setup: openSources,
+    async run({ page, ids }) {
+      const form = page.locator("article.acc.add").filter({ hasText: ids.linkable.name });
+      const sent = answered(page, "POST", "/api/me/accounts/source/" + ids.linkable.id);
+      const read = answered(page, "GET", "/api/me/accounts");
+      await form.getByRole("button", { name: "Relier" }).click();
+      await form.locator("input").fill(ids.linkable.secret);
+      await form.locator("input").press("Enter");
+      await sent;
+      await read;
     },
   },
   {
@@ -354,14 +373,14 @@ export const actions = [
     },
   },
   {
-    // [58] Réglages → Serveur → Transcription → « 60 min »: ONE PUT
+    // [58] Réglages → Serveur → Transcription → « Durée maximale d'un épisode », one notch: ONE PUT
     // `{max_minutes}`, whose answer IS the card.
     name: "transcribe-save",
     web: "webapp/src/components/TranscribeSettings.svelte:228 save(max_minutes) → api.saveTranscribeSettings",
     setup: openServer,
     async run({ page }) {
       const sent = answered(page, "PUT", "/api/transcribe/settings");
-      await page.getByRole("button", { name: "60 min", exact: true }).click();
+      await page.getByRole("slider", { name: "Durée maximale d'un épisode" }).press("ArrowLeft");
       await sent;
     },
   },

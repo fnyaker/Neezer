@@ -23,6 +23,7 @@ from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
 
 from .deezer import ids
+from .providers.base import ID_RE, REF_MAX
 
 MAX_FEED = 600
 PAGE = 24
@@ -118,6 +119,22 @@ def valid_youtube_ref(value) -> bool:
     return bool(_YT_REF.fullmatch(str(value or "")))
 
 
+#: A card of a row that no source of the server claims.
+LOCAL = "local"
+_REFS = {"deezer": valid_deezer_ref, "youtube": valid_youtube_ref, LOCAL: valid_uuid}
+#: How a source is named in a hint, told by the pool for those installed.
+NAMES = {"deezer": "Deezer", "youtube": "YouTube", LOCAL: "Bibliothèque"}
+
+
+def valid_ref(provider, ref) -> bool:
+    """The refs of a source we know by its shape; any other source's is opaque."""
+    check = _REFS.get(provider)
+    if check is not None:
+        return check(ref)
+    ref = str(ref or "")
+    return bool(ID_RE.match(provider)) and 0 < len(ref) <= REF_MAX and not _CONTROL.search(ref)
+
+
 @dataclass(frozen=True)
 class Card:
     provider: str
@@ -141,11 +158,9 @@ class Card:
 
     @property
     def entity_id(self) -> str:
-        if self.provider == "deezer":
-            return str(ids.artist_uuid(self.ref))
-        if self.provider == "youtube":
-            return str(ids.youtube_artist_uuid(self.ref))
-        return self.ref
+        if self.provider == LOCAL:
+            return self.ref
+        return str(ids.entity_uuid(self.provider, "artist", self.ref))
 
     @property
     def api_id(self) -> str:
@@ -153,10 +168,11 @@ class Card:
 
     @property
     def openable(self) -> bool:
-        return self.provider != "youtube"
+        return self.provider in ("deezer", LOCAL)  # the others have a page once followed
 
     def picture_url(self, small=False):
-        if self.provider == "youtube":
+        # The page may only show Deezer's images straight from its host (CSP).
+        if self.provider == "youtube" or (self.picture and self.provider not in ("deezer", LOCAL)):
             suffix = "?s=60" if small else ""
             return f"/api/onboarding/picture/{self.entity_id}{suffix}"
         return self.picture_small if small else self.picture
@@ -199,13 +215,7 @@ class Card:
         provider = str(data.get("provider") or "")
         ref = str(data.get("ref") or "")
         name = clean_name(data.get("name"))
-        if provider not in ("deezer", "youtube", "local") or not name:
-            return None
-        if provider == "deezer" and not valid_deezer_ref(ref):
-            return None
-        if provider == "youtube" and not valid_youtube_ref(ref):
-            return None
-        if provider == "local" and not valid_uuid(ref):
+        if not name or not valid_ref(provider, ref):
             return None
         return cls(
             provider=provider,
@@ -482,9 +492,7 @@ def _hint(card: Card) -> str:
         return card.genres[0]
     if card.fans:
         return _fan_hint(card.fans)
-    return {"deezer": "Deezer", "youtube": "YouTube", "local": "Bibliothèque"}.get(
-        card.provider, card.provider
-    )
+    return NAMES.get(card.provider, card.provider)
 
 
 def rank_search(local, remote, query) -> list[Card]:

@@ -32,9 +32,12 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import re
 import time
 from urllib.parse import parse_qs, urljoin, urlsplit
+
+logger = logging.getLogger(__name__)
 
 # A playlist longer than this is cut (and says so): matching is one search per
 # line, and nobody listens to the 4 001st track of a link somebody sent them.
@@ -157,6 +160,29 @@ def parse(text) -> dict | None:
             }
         return None
     return None
+
+
+def parse_source(text, providers) -> dict | None:
+    """The same answer for a link of a source this module does not know by its
+    address: each provider reads its own (``Provider.parse_link``), on the text of
+    the link alone."""
+    url = find_url(text)
+    for provider in providers if url else ():
+        try:
+            ref = provider.parse_link(url)
+        except Exception:
+            logger.info("%s could not read a link", provider.id, exc_info=True)
+            continue
+        if ref and ref.get("kind") in ("playlist", "album", "track") and ref.get("ref"):
+            return {"source": provider.id, "kind": ref["kind"], "id": str(ref["ref"])}
+    return None
+
+
+def readable(names=()) -> str:
+    """« Deezer, Spotify, YouTube ou Apple Music », and any other source's name."""
+    known = list(LABELS.values())
+    known = known[:-1] + [n for n in names if n not in known] + known[-1:]
+    return ", ".join(known[:-1]) + " ou " + known[-1]
 
 
 def parse_page(text) -> dict | None:
@@ -336,6 +362,34 @@ def _result(name, cover, tracks, total=None) -> dict:
     }
 
 
+def from_hit(hit: dict, source_id: str, **over) -> dict | None:
+    """One line out of a source's own TrackHit: it is also what that source plays
+    for it (``hit``, ``of``), with nothing to search."""
+    return entry(
+        over.get("title") or hit.get("title"),
+        over.get("artists") or [a.get("name") for a in hit.get("artists") or []],
+        (hit.get("album") or {}).get("name"),
+        hit.get("duration"),
+        hit.get("isrc"),
+        hit=hit,
+        of=source_id,
+    )
+
+
+def read_source(provider, link: dict) -> dict:
+    """A link of any source, through its provider and nothing else."""
+    from .providers.errors import NotFound, ProviderError
+
+    try:
+        found = provider.read_link({"provider": provider.id, "kind": link["kind"], "ref": link["id"]})
+    except NotFound as exc:
+        raise LinkError(f"Playlist introuvable sur {provider.name} (supprimée ou privée ?)") from exc
+    except ProviderError as exc:
+        raise LinkError(f"{provider.name} est injoignable") from exc
+    tracks = [from_hit(h, provider.id) for h in found.get("tracks") or [] if h.get("ref")]
+    return _result(found.get("title"), found.get("cover_url"), tracks, found.get("total"))
+
+
 # Deezer ----------------------------------------------------------------------------
 
 
@@ -511,13 +565,17 @@ def read_youtube(link: dict) -> dict:
     """YouTube Music's own API (``ytmusicapi``), without an account: every song
     of the playlist, each already in the shape a YouTube search hit has — so a
     line nothing else matches can still be played from YouTube itself."""
+    return parse_youtube(youtube_playlist(link["id"]))
+
+
+def youtube_playlist(ref) -> dict:
     from .deezer import youtube as yt
 
     if not yt.installed():
         raise LinkError("La lecture des playlists YouTube n'est pas installée sur ce serveur")
     try:
         yt._check_held()
-        raw = yt._client().get_playlist(link["id"], limit=MAX_TRACKS + 1) or {}
+        raw = yt._client().get_playlist(ref, limit=MAX_TRACKS + 1) or {}
     except yt.YoutubeHeld as exc:
         raise LinkError("YouTube refuse les demandes pour l'instant, réessaie plus tard") from exc
     except Exception as exc:
@@ -527,11 +585,12 @@ def read_youtube(link: dict) -> dict:
             raise LinkError("Playlist introuvable sur YouTube (supprimée ou privée ?)") from exc
         yt._hold_for(exc)
         raise LinkError(f"YouTube n'a pas répondu ({type(exc).__name__})") from exc
-    return parse_youtube(raw)
+    return raw
 
 
 def parse_youtube(raw: dict) -> dict:
     from .deezer import youtube as yt
+    from .providers.youtube import ID, hit_from_youtube
 
     tracks = []
     for t in raw.get("tracks") or []:
@@ -539,7 +598,7 @@ def parse_youtube(raw: dict) -> dict:
         if hit is None or t.get("isAvailable") is False:
             continue
         title, artists = clean_video_title(hit["title"], [a["name"] for a in hit["artists"]])
-        tracks.append(entry(title, artists, hit.get("album"), hit.get("duration"), None, yt=hit))
+        tracks.append(from_hit(hit_from_youtube(hit), ID, title=title, artists=artists))
     thumbs = raw.get("thumbnails") or []
     cover = yt._best_thumb(thumbs) if thumbs else None
     total = raw.get("trackCount") if isinstance(raw.get("trackCount"), int) else None

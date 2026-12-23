@@ -108,4 +108,6 @@ val repoRoot = rootProject.layout.projectDirectory.dir("../..")
 
 tasks.withType<Test>().configureEach {
     systemProperty("nz.repoRoot", repoRoot.asFile.absolutePath)
+    // The web's row table, read by VizSurfaceTest.
+    inputs.dir(repoRoot.dir("webapp/test/data"))
 }

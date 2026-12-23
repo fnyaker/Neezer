@@ -54,20 +54,20 @@ class CarPlayerGesturesTest {
     fun aHorizontalSwipeOnTheCardSkipsAndATapStillPlays() {
         val (root, host) = laidOut()
         val d = root.resources.displayMetrics.density
-        // Across the header (no button there), 60 dp to the right: next.
-        swipe(root, 60f * d, 40f * d, 60f * d + 60f * d, 44f * d)
+        // Across the header (no button there), 60 dp to the left: next.
+        swipe(root, 300f * d, 40f * d, 240f * d, 44f * d)
         assertEquals(1, host.next)
         assertEquals(0, host.previous)
-        // 60 dp to the left: previous.
-        swipe(root, 300f * d, 40f * d, 240f * d, 40f * d)
+        // 60 dp to the right: previous.
+        swipe(root, 60f * d, 40f * d, 120f * d, 40f * d)
         assertEquals(1, host.previous)
         // 30 dp is not a skip.
-        swipe(root, 60f * d, 40f * d, 90f * d, 40f * d)
+        swipe(root, 90f * d, 40f * d, 60f * d, 40f * d)
         assertEquals(1, host.next)
 
         // A swipe that STARTS on the play button still skips…
         val play = center(root, find(root) { it.contentDescription == "Lire" }!!)
-        swipe(root, play.first, play.second, play.first + 70f * d, play.second)
+        swipe(root, play.first, play.second, play.first - 70f * d, play.second)
         assertEquals(2, host.next)
         assertEquals(0, host.toggles)
         // …and a tap on it is still a tap.
@@ -98,7 +98,7 @@ class CarPlayerGesturesTest {
         assertTrue("la barre fait moins de 48 dp : ${bar.height / d}", bar.height >= (48 * d).roundToInt())
 
         val c = center(root, bar)
-        swipe(root, c.first, c.second, c.first + 60f * d, c.second)
+        swipe(root, c.first, c.second, c.first - 60f * d, c.second)
         assertEquals(1, host.next)
         swipe(root, c.first, c.second, c.first, c.second)
         assertEquals(1, host.toggles)

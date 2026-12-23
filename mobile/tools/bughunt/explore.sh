@@ -233,7 +233,7 @@ apk_name="$(basename "$apk")"
 # to us, so the sha256 is the provenance anchor a reader can compare by hand.
 printf 'apk=%s bytes=%s signer=%s sha256=%s\n' "$apk_name" "$bytes" "${signer:-unknown}" "$apk_sha"
 adb_dev install -r -g "$apk" 2>&1 | tail -2
-nz_launcher_component "$serial" | grep -qF 'fr.neezer.mobile/' ||
+grep -qF 'fr.neezer.mobile/' <<<"$(nz_launcher_component "$serial")" ||
     { note "fr.neezer.mobile ne résout pas son lanceur après l'installation de $apk"; exit 1; }
 
 # --- la connexion (la même que T1), et le serveur qui reste ------------------

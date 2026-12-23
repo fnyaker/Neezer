@@ -617,6 +617,86 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         self.assertEqual(self.analysed, [row.id])
         self.assertEqual(self.aborted, 0)
 
+    # -- the same download as any source's first play --------------------------
+
+    def _adapter(self):
+        from neezer.providers.deezer import DeezerAdapter
+
+        self.queued = []
+        pool = types.SimpleNamespace(
+            download_ids=lambda ids, priority: self.queued.append((ids, priority))
+        )
+        app = types.SimpleNamespace(deezer=self.provider, deezer_prefetch=pool)
+        return app, DeezerAdapter(lambda: self.provider)
+
+    def test_the_interface_hears_it_live_and_keeps_the_tagged_flac(self):
+        self.cdn.gate.clear()
+        self.cdn.rest_sent.clear()
+        self._resolve_to(self.cdn.serve("live-if", encrypt_like_deezer(FLAC, self.SID), "gated"))
+        app, source = self._adapter()
+        fetch = source.first_play(app, self.track, self.SID)
+        self.assertEqual(fetch.wait_start(60), "tail")
+        self.assertEqual((fetch.fmt, fetch.abr), ("flac", 1000))
+        self.assertIs(source.first_play(app, self.track, self.SID), fetch, "a second download")
+        body = fetch.tail(fetch.open_tail())
+        first = next(body)
+        self.assertFalse(self.cdn.rest_sent.is_set(), "the listener waited for the whole file")
+        self.cdn.gate.set()
+        self.assertEqual(first + b"".join(body), FLAC)
+        self.assertEqual(mutagen.flac.FLAC(self.track.path)["title"], ["Harder (Live)"])
+        self.assertEqual((self._leftovers(), self.queued), ([], []))
+        # On disk: nothing is asked.
+        self.provider.resolve = mock.Mock(side_effect=AssertionError("Deezer was called"))
+        self.assertEqual(source.first_play(app, self.track, self.SID).wait_start(), "done")
+
+    def test_the_interface_waits_for_the_file_with_nobody_listening(self):
+        self._resolve_to(self.cdn.serve("live-nobody", encrypt_like_deezer(FLAC, self.SID)))
+        app, source = self._adapter()
+        self.assertEqual(source.first_play(app, self.track, self.SID).wait_start(60, tail=False), "done")
+        self.assertTrue(os.path.isfile(self.track.path))
+
+    def test_the_interface_gives_the_rest_to_the_queue_when_the_listener_leaves(self):
+        from neezer.deezer.workload import Priority
+
+        music, more = self._music_flac(), threading.Event()
+        self.addCleanup(more.set)
+
+        def held(url, tid):
+            yield music[:65536]
+            more.wait(60)
+            yield music[65536:131072]
+            yield music[131072:]
+
+        self.provider.iter_decrypted = held
+        self._resolve_to("http://127.0.0.1:1/never-read")
+        app, source = self._adapter()
+        with mock.patch.object(archive, "LIVE_REUSE_SECONDS", 0.0):
+            fetch = source.first_play(app, self.track, self.SID)
+            self.assertEqual(fetch.wait_start(60), "tail")
+            body = fetch.tail(fetch.open_tail())
+            next(body)
+            body.close()
+            more.set()
+            self.assertEqual(fetch.wait_start(60, tail=False), "failed")
+        self.assertEqual(self.queued, [([self.SID], Priority.BULK)])
+        self.assertFalse(os.path.exists(self.track.path))
+        self.assertTrue(wait_until(lambda: not self._leftovers()))
+
+    def test_the_interface_says_gone_only_when_deezer_did(self):
+        from neezer.deezer.provider import TrackUnavailable
+        from neezer.providers.errors import Gone, ProviderError
+
+        app, source = self._adapter()
+        self.provider.resolve = mock.Mock(side_effect=TrackUnavailable("no"))
+        with self.assertRaises(Gone):
+            source.first_play(app, self.track, self.SID)
+        self._resolve_to(self.cdn.serve("live-page", b"<html>" * 4000))
+        fetch = source.first_play(app, self.track, self.SID)
+        self.assertEqual(fetch.wait_start(60), "failed")
+        said = source.as_error(fetch.error, self.SID)
+        self.assertIsInstance(said, ProviderError)
+        self.assertNotIsInstance(said, Gone)
+
     def test_a_fallback_is_decrypted_with_the_key_of_the_track_actually_served(self):
         # Deezer substitutes another version (FALLBACK.SNG_ID) for a track it
         # cannot serve; the stream is encrypted for THAT id.
@@ -834,7 +914,7 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         _mimetype, stream = self._open()
         next(stream)
         live = archive._live_downloads[archive._live_key(self.provider, self.track)]
-        with live._cond:
+        with live.cond:
             live._stopping = True
         try:
             self.assertFalse(live.running)
@@ -858,10 +938,10 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         self.provider.iter_decrypted = stuck
         self._resolve_to("http://127.0.0.1:1/never-read")
         _mimetype, stream = self._open()
-        self.assertTrue(next(stream))
         with mock.patch.object(archive, "LIVE_STALL_SECONDS", 0.2), mock.patch.object(
             archive, "LIVE_REUSE_SECONDS", 0.2
         ):
+            self.assertTrue(next(stream))
             with self.assertRaises(DeezerError):
                 next(stream)
             self.assertFalse(ended.is_set(), "the response hung as long as its source")

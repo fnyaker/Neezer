@@ -205,3 +205,8 @@ class RadioStationTestCase(ApiTestBase):
         )
 
         self.assertEqual(len(child), test_range)
+
+    def test_a_station_without_a_page_is_listed_in_xml(self):
+        RadioStation.create(stream_url="http://example.com/r", name="R")
+        _rv, child = self._make_request("getInternetRadioStations", tag="internetRadioStations")
+        self.assertEqual((child[0].get("name"), child[0].get("homePageUrl")), ("R", None))

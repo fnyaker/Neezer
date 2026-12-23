@@ -9,6 +9,7 @@
   import { grooveBackground, STYLE_FALLBACK } from "../lib/sillon.js";
   import { fadeIn } from "../lib/motion.js";
   import { styleFamilies, loadStyleRows } from "./StylePicker.svelte";
+  import { keyed } from "../lib/keyed.js";
 
   const TILES = 8;
   // DESIGN §6 names the styles Explorer offers. The live list comes from the
@@ -39,7 +40,7 @@
   <section class="genres" in:fadeIn>
     <h2 class="section-title">Parcourir par style</h2>
     <div class="tiles">
-      {#each tiles as g (g.name)}
+      {#each keyed(tiles, (g) => g.name) as { item: g, rowKey } (rowKey)}
         <button
           class="tile"
           style={`--art:${grooveBackground(g.name)}`}

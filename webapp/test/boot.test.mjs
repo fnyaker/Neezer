@@ -28,7 +28,8 @@ test("nothing in it needs a script, and the CSP refuses inline ones", () => {
 
 test("the built page puts the stylesheet after the frame, where the worker still finds it", (t) => {
   const url = new URL("../../neezer/webui/dist/index.html", import.meta.url);
-  if (!existsSync(url)) return t.skip("no build");
+  // `npm run build` comes after `npm test`: CI's build job runs this file again.
+  if (!existsSync(url) && !process.env.NS_REQUIRE_BUILD) return t.skip("no build");
   const built = readFileSync(url, "utf8");
   const at = built.search(/<link rel="stylesheet"[^>]*href="\/app\/assets\/[^"]+\.css"/);
   assert.ok(at > built.indexOf('<div id="boot"') && at < built.indexOf('<div id="app"'), "stylesheet between the frame and the app");

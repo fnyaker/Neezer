@@ -689,6 +689,9 @@ class LibraryModel(
         }
     }
 
+    /** « Lancer en Flow »: the favourites first, by the Flow's settings (`flow.js#flowFrom`). */
+    fun startFlow() = player.atTap().flowFromFavorites()
+
     /** Swipe right on a row: « Lire ensuite » (the queue is the player's). */
     fun queueNext(row: TrackRow) = player.playNext(row)
 
@@ -1807,7 +1810,7 @@ internal fun deletionToasts(deleted: Int, kept: List<uniffi.nz_ffi.KeptTitle>, f
     if (deleted > 0) {
         out += nzCount(deleted, "titre retiré", "titres retirés") + " de la bibliothèque"
     }
-    val why = mapOf("archived" to "archivé sur le serveur", "playable" to "de nouveau lisible sur Deezer")
+    val why = mapOf("archived" to "archivé sur le serveur", "playable" to "de nouveau lisible à la source")
     val playable = kept.filter { it.reason in why }
     if (playable.isNotEmpty()) {
         out += if (playable.size == 1) {
@@ -1825,10 +1828,10 @@ internal fun deletionToasts(deleted: Int, kept: List<uniffi.nz_ffi.KeptTitle>, f
 
 /** `UnavailableList.svelte#KEPT_CAUSE`. */
 private fun keptCause(reason: String): String = when (reason) {
-    "no provider" -> "le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu"
+    "no provider" -> "la source est désactivée, impossible de vérifier qu'ils ont disparu"
     "unknown track" -> "titre introuvable sur le serveur"
     "error" -> "erreur du serveur pendant la suppression"
-    else -> "Deezer n'a pas pu confirmer qu'ils ont disparu, réessaie plus tard"
+    else -> "la source n'a pas pu confirmer qu'ils ont disparu, réessaie plus tard"
 }
 
 /** `lib/replace.js#deletionCause`: why a request of the deletion failed. */

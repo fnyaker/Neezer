@@ -357,12 +357,24 @@ impl From<core_settings::CountView> for CountData {
     }
 }
 
+/// A source whose account one credential links, and what its form says.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct LinkableSourceData {
+    pub id: String,
+    pub name: String,
+    /// The credential's name (« Jeton »).
+    pub label: String,
+    pub help: String,
+}
+
 /// `/api/me/accounts` as *Mes comptes* draws it.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct AccountsData {
     pub accounts: Vec<AccountData>,
     /// The providers this person may still link (`can_link`'s true entries).
     pub can_link: Vec<String>,
+    /// The other sources whose account may be linked with one credential.
+    pub linkable: Vec<LinkableSourceData>,
     /// The account whose favourites sync daily, `None` for "Aucune".
     pub default: Option<String>,
 }
@@ -372,11 +384,21 @@ impl From<core_settings::AccountsView> for AccountsData {
         let core_settings::AccountsView {
             accounts,
             can_link,
+            linkable,
             default,
         } = accounts;
         AccountsData {
             accounts: accounts.into_iter().map(AccountData::from).collect(),
             can_link,
+            linkable: linkable
+                .into_iter()
+                .map(|source| LinkableSourceData {
+                    id: source.id,
+                    name: source.name,
+                    label: source.label,
+                    help: source.help,
+                })
+                .collect(),
             default,
         }
     }
@@ -810,6 +832,17 @@ impl SettingsApi {
         let accounts = self
             .core
             .link_deezer_account(&arl, mode.as_deref())
+            .await
+            .map_err(NzError::from)?;
+        Ok(AccountsData::from(core_settings::accounts_view(&accounts)))
+    }
+
+    /// `POST /api/me/accounts/source/<id>`: links the person's own account at
+    /// any other source. The credential is passed on and forgotten.
+    pub async fn link_source(&self, id: String, secret: String) -> Result<AccountsData, NzError> {
+        let accounts = self
+            .core
+            .link_source_account(&id, &secret)
             .await
             .map_err(NzError::from)?;
         Ok(AccountsData::from(core_settings::accounts_view(&accounts)))

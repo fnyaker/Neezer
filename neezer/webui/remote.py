@@ -66,6 +66,7 @@ from datetime import timedelta
 
 from flask import current_app, jsonify, request, session
 
+from .. import jsonbody
 from ..db import RemoteLink, User, now
 from ..ratelimit import RateLimiter
 from ..numparse import read_float
@@ -82,6 +83,7 @@ MAX_LINKS = 24  # live links per owner
 TTL_MIN = 5 * 60
 TTL_MAX = 90 * 24 * 3600
 CMD_TTL = 8.0  # s: a command the player picks up later than this is dropped
+WAKE_TTL = 20.0  # s: at least this, for a device of the account still being woken
 MAX_CMDS = 64
 HOST_ONLINE = 10.0  # s since the player's last poll before it reads as offline
 CONTROLLER_TTL = 20.0  # s since a controller's last read before it is gone
@@ -99,7 +101,8 @@ _DEVICE_RE = re.compile(r"\A[A-Za-z0-9_-]{8,40}\Z")
 # request path comes through here, so an id is never a way to steer the
 # player's own requests somewhere else ("../../api/…").
 _ENTITY_ID_RE = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
-_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# Half an emoji too (a lone surrogate): no database can store it.
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
 
 _claim_limiter = RateLimiter(max_attempts=20, window=300)
 
@@ -134,6 +137,22 @@ POLICY = {
     "cover": "queue",
     "local_cover": "queue",
     # the owner's own hand: never lent
+    # their other devices: a lent session drives the ONE player of its link
+    "remote_here": NEVER,
+    "remote_devices": NEVER,
+    "remote_device_rename": NEVER,
+    # « Diffuser »: the account's own hand; the screen's routes hold a token of
+    # their own, whatever session opens them.
+    "cast_links": NEVER,
+    "cast_link_create": NEVER,
+    "cast_link_update": NEVER,
+    "cast_link_revoke": NEVER,
+    "cast_pair": "queue",
+    "cast_pair_poll": "queue",
+    "cast_sync": "queue",
+    "cast_cover": "queue",
+    "cast_audio": "queue",
+    "shared_probe": "queue",
     "remote_links": NEVER,
     # the device's own app update: a controller's own login updates its own
     "android_apk": NEVER,
@@ -157,6 +176,7 @@ POLICY = {
     # Each person's own accounts: never lent (a credential, and what it imports).
     "my_accounts": NEVER,
     "my_accounts_link_deezer": NEVER,
+    "my_accounts_link_source": NEVER,
     "my_accounts_unlink": NEVER,
     "my_accounts_options": NEVER,
     "my_accounts_default": NEVER,
@@ -165,8 +185,13 @@ POLICY = {
     "my_accounts_library_set": NEVER,
     "services_export": NEVER,
     "services_export_status": NEVER,
+    # The account's equalizer presets: the player's own device reads and writes
+    # them; a controller sees the player's list (`fx.presets`).
+    "sound_presets": NEVER,
+    "sound_presets_put": NEVER,
     # the player's own reports: the controller plays nothing
     "report_listen": NEVER,
+    "set_playlist_mark": NEVER,  # the driven player writes its own
     "track_construction": NEVER,
     # a party's public pages carry their own capability and ignore the session
     "party_state": "queue",
@@ -199,6 +224,7 @@ POLICY = {
     "search": "read",
     "search_podcasts": "read",
     "youtube_search": "read",
+    "search_one_source": "read",
     "youtube_video": "read",  # a pasted/shared link: the same cost as a search
     "import_playlist_start": "read",
     "import_playlist_status": "read",
@@ -308,6 +334,7 @@ POLICY = {
     "add_playlist_tracks": "full",
     "remove_playlist_tracks": "full",
     "reorder_playlist": "full",
+    "shuffle_playlist": "full",
     "download": "full",
     "upload": "full",
     "delete_local": "full",
@@ -660,6 +687,8 @@ def clean_track(t):
         return None
     out = _clean(t)
     out["deezer_id"] = tid
+    if not isinstance(out.get("duration", 0), (int, float)):
+        out["duration"] = 0  # a screen's player computes with it
     return out
 
 
@@ -731,7 +760,11 @@ class _Channel:
         self.seq = 0
         self.ack = 0
         self.host_seen = 0.0
-        self.controllers = {}  # cid -> {"link", "seen"}
+        # `state` was written from what the device said of itself (devices.py),
+        # before its player published anything here.
+        self.seeded = False
+        self.controllers = {}  # cid -> {"link", "seen", "own"}
+        self.released = set()  # the account's own drivers the player let go
         self.touched = time.monotonic()
 
     def online(self, t):
@@ -754,7 +787,7 @@ def _drop_expired(ch, t):
     A command older than ``CMD_TTL`` is never delivered, yet the deque only
     dropped by count: 64 dead commands stayed for the life of the channel, each
     possibly a whole queue (5.2 MB measured for 4 000 tracks)."""
-    while ch.cmds and t - ch.cmds[0]["at"] >= CMD_TTL:
+    while ch.cmds and t - ch.cmds[0]["at"] >= ch.cmds[0]["ttl"]:
         ch.cmds.popleft()
 
 
@@ -791,7 +824,7 @@ def _read_json_body():
     if len(data) > MAX_BODY:
         return None
     try:
-        return json.loads(data or b"null")
+        return jsonbody.loads(data or b"null")
     except (ValueError, UnicodeDecodeError):
         return None
 
@@ -800,11 +833,81 @@ def _controller_view(ch, t, links):
     by_id = {r.id: r for r in links}
     out = []
     for cid, c in ch.live_controllers(t).items():
+        if c.get("own"):
+            out.append({"link": cid, "level": "admin", "label": c["own"], "own": True})
+            continue
         r = by_id.get(c["link"])
         if r is None:
             continue
         out.append({"link": r.id, "level": r.level, "label": r.label or ""})
     return out
+
+
+# -- the account's own devices ------------------------------------------------------
+
+
+class _Own:
+    """The grant one of the account's own devices drives another with: nothing
+    was lent, so nothing is narrowed. Shaped like a ``RemoteLink`` row."""
+
+    level = "admin"
+    label = ""
+
+    def __init__(self, uid, device, name, me, my_name):
+        self.user_id = uid
+        self.device = device
+        self.device_name = name
+        self.id = f"own:{me}"
+        self.own = my_name
+
+
+def _drivers(ch, t):
+    """Under _lock. The account's own devices driving this player now."""
+    return [c["own"] for c in ch.live_controllers(t).values() if c.get("own")]
+
+
+def driven(uid, device):
+    """Whether one of the account's own devices drives this player."""
+    with _lock:
+        ch = _channels.get((uid, device))
+        return ch is not None and bool(_drivers(ch, time.monotonic()))
+
+
+def driver_name(uid, device, but=None):
+    """Who drives this player (never ``but``, the one that asks), or None."""
+    t = time.monotonic()
+    with _lock:
+        ch = _channels.get((uid, device))
+        if ch is None:
+            return None
+        for cid, c in ch.live_controllers(t).items():
+            if cid != f"own:{but}":
+                return c.get("own") or "un lien"
+    return None
+
+
+def _seed(ch, h, t):
+    """Under _lock. The player is not publishing here (yet): the driver sees
+    what the device last said of itself — its title, at the position it has
+    now — until the player answers with its whole queue."""
+    if h.track is None:
+        ch.queue, ch.qv = [], "here"
+    else:
+        ch.queue = [h.track]
+        ch.qv = "here." + str(h.track["deezer_id"])
+    ch.state = _clean_state(
+        {
+            "index": 0 if h.track else -1,
+            "playing": h.playing,
+            "p": h.position(t),
+            "duration": h.duration,
+            "track": h.track,
+            **h.modes,
+        }
+    )
+    ch.state["qv"] = ch.qv
+    ch.state["t"] = server_ms()
+    ch.seeded = True
 
 
 # -- the owner's hand -----------------------------------------------------------
@@ -935,7 +1038,22 @@ def remote_links_revoke():
     device = request.args.get("device")
     if device:
         q = q.where(RemoteLink.device == device)
-    return jsonify({"revoked": _revoke(list(q))})
+    # `own=1`: only the account's own devices, the links that were lent stay.
+    n = 0 if request.args.get("own") == "1" else _revoke(list(q))
+    # And the account's own devices: whoever holds this player takes it back.
+    uid = str(request.webuser.id)
+    with _lock:
+        for (u, d), ch in _channels.items():
+            if u != uid or (device and d != device):
+                continue
+            for cid, c in list(ch.controllers.items()):
+                if c.get("own"):
+                    del ch.controllers[cid]
+                    ch.released.add(cid)
+                    n += 1
+            if ch.released:
+                ch.cmds = deque((c for c in ch.cmds if c["link"] not in ch.released), maxlen=MAX_CMDS)
+    return jsonify({"revoked": n})
 
 
 # -- the controlled player ---------------------------------------------------------
@@ -948,9 +1066,12 @@ def remote_host_poll(device):
         return jsonify({"error": "invalid device"}), 400
     uid = str(request.webuser.id)
     links = _device_links(uid, device)
-    if not links:
+    if not links and not driven(uid, device):
         with _lock:
-            _channels.pop((uid, device), None)
+            ch = _channels.get((uid, device))
+            # Kept a moment for a driver the player let go: it has to be told.
+            if ch is not None and not ch.released:
+                del _channels[(uid, device)]
         return jsonify({"active": False})
     since = _int(request.args.get("since"), 0, 1e12, 0)
     t = time.monotonic()
@@ -968,7 +1089,7 @@ def remote_host_poll(device):
         cmds = [
             {k: c[k] for k in ("seq", "op", "args", "link")}
             for c in ch.cmds
-            if c["seq"] > since and t - c["at"] < CMD_TTL
+            if c["seq"] > since and t - c["at"] < c["ttl"]
         ]
         return jsonify(
             {
@@ -978,7 +1099,7 @@ def remote_host_poll(device):
                 "seq": ch.seq,
                 "cmds": cmds,
                 "controllers": _controller_view(ch, t, links),
-                "has_state": ch.state is not None,
+                "has_state": ch.state is not None and not ch.seeded,
             }
         )
 
@@ -989,7 +1110,7 @@ def remote_host_publish(device):
     if not _DEVICE_RE.match(device or ""):
         return jsonify({"error": "invalid device"}), 400
     uid = str(request.webuser.id)
-    if not _device_links(uid, device):
+    if not _device_links(uid, device) and not driven(uid, device):
         return jsonify({"active": False})
     body = _read_json_body()
     if not isinstance(body, dict):
@@ -1013,6 +1134,7 @@ def remote_host_publish(device):
     with _lock:
         ch = _channel(uid, device)
         ch.host_seen = t
+        ch.seeded = False
         if isinstance(queue, list):
             ch.queue = queue
             ch.qv = qv
@@ -1079,33 +1201,90 @@ def remote_claim():
 
 @webapi.route("/remote/leave", methods=["POST"])
 def remote_leave():
-    if not session.get("rc"):
-        return jsonify({"ok": True, "restored": None})
-    return jsonify({"ok": True, "restored": _end_remote_session()})
+    if session.get("rc"):
+        return jsonify({"ok": True, "restored": _end_remote_session()})
+    # One of the account's own devices stops driving another.
+    uid = session.get("uid")
+    data = _json_object()
+    if uid and isinstance(data.get("device"), str):
+        from . import cast
+
+        cast.leave(str(uid), data["device"], f"own:{data.get('from')}")
+        with _lock:
+            ch = _channels.get((str(uid), data["device"]))
+            if ch is not None:
+                ch.controllers.pop(f"own:{data.get('from')}", None)
+    return jsonify({"ok": True, "restored": None})
 
 
-def _this_link():
-    return getattr(request, "rc", None)
+def _grant(args):
+    """What this request may drive, or None: the player of the link it was
+    lent, whatever else it names; else, with a normal session, the ``device``
+    of its own account it names, driven ``from`` another."""
+    link = getattr(request, "rc", None)
+    if link is not None:
+        return link
+    device, me = args.get("device"), args.get("from")
+    if not all(isinstance(x, str) and _DEVICE_RE.match(x) for x in (device, me)):
+        return None
+    if device == me:
+        return None
+    from . import cast, devices
+
+    uid = str(request.webuser.id)
+    names = devices.known(uid)
+    if device.startswith(cast.PREFIX):
+        return cast.grant(device, me, names.get(me) or "un autre appareil")
+    if device not in names:
+        return None
+    return _Own(uid, device, names[device], me, names.get(me) or "un autre appareil")
+
+
+def _attend(ch, link, t):
+    """Under _lock. This controller is there. False when the player let it go."""
+    own = getattr(link, "own", None)
+    cid = link.id if own else (session.get("rc_cid") or "anon")
+    if own and cid in ch.released:
+        return False
+    ch.controllers[cid] = {"link": link.id, "seen": t, "own": own}
+    return True
+
+
+def _released():
+    return jsonify({"error": "released"}), 410
 
 
 @webapi.route("/remote/state")
 @login_required
 def remote_state():
-    link = _this_link()
+    link = _grant(request.args)
     if link is None:
         return jsonify({"error": "not a remote session"}), 404
+    from . import cast, devices
+
+    if getattr(link, "screen", False):
+        return jsonify(cast.state(link, request.args.get("sv")))
+    own = getattr(link, "own", None)
+    said = devices.here(link.user_id, link.device) if own else None
     t = time.monotonic()
     with _lock:
         ch = _channel(str(link.user_id), link.device)
-        cid = session.get("rc_cid") or "anon"
-        ch.controllers[cid] = {"link": link.id, "seen": t}
+        if own and request.args.get("attach") == "1":
+            ch.released.discard(link.id)
+        if not _attend(ch, link, t):
+            return _released()
+        if said is not None and not ch.online(t):
+            _seed(ch, said, t)
         out = {
             "remote": {
                 "level": link.level,
                 "label": link.label or "",
                 "device": link.device_name or "",
             },
-            "online": ch.online(t),
+            "online": ch.online(t) or said is not None,
+            # The player has not answered itself yet: what is shown is what it
+            # last said, and a command waits for it.
+            "waking": said is not None and not ch.online(t),
             "state": ch.state,
             "qv": ch.qv,
             "sv": ch.sv,
@@ -1121,9 +1300,13 @@ def remote_state():
 @webapi.route("/remote/queue")
 @login_required
 def remote_queue():
-    link = _this_link()
+    link = _grant(request.args)
     if link is None:
         return jsonify({"error": "not a remote session"}), 404
+    if getattr(link, "screen", False):
+        from . import cast
+
+        return jsonify(cast.queue(link))
     with _lock:
         ch = _channel(str(link.user_id), link.device)
         return jsonify({"qv": ch.qv, "queue": ch.queue})
@@ -1171,6 +1354,8 @@ def _a_tracks(cap):
             out["start"] = _int(a.get("start"), 0, cap, 0)
         if "context" in a:
             out["context"] = _clean_context(a.get("context"))
+        if a.get("at") is not None:  # a playlist gone on with where it was left
+            out["at"] = _num(a.get("at"), 0, 86400, 0)
         return out
 
     return read
@@ -1229,10 +1414,10 @@ def op_level(op, args=None):
 @webapi.route("/remote/cmd", methods=["POST"])
 @login_required
 def remote_cmd():
-    link = _this_link()
+    data = _json_object()
+    link = _grant(data)
     if link is None:
         return jsonify({"error": "not a remote session"}), 404
-    data = _json_object()
     op = data.get("op")
     raw = data.get("args") if isinstance(data.get("args"), dict) else {}
     if not isinstance(op, str) or op not in OPS:
@@ -1241,6 +1426,15 @@ def remote_cmd():
     # other command — a whole queue included — is cleaned before the lock, so
     # one big queue never holds up the other players and controllers.
     args = OPS[op][1](raw, None) if op != "set" else None
+    from . import cast, devices
+
+    if getattr(link, "screen", False):
+        args = raw if op == "set" else args
+        done = cast.command(link, op, args) if args is not None else None
+        return jsonify(done) if done else (jsonify({"error": "invalid arguments"}), 400)
+
+    own = getattr(link, "own", None)
+    said = devices.here(link.user_id, link.device) if own else None
     t = time.monotonic()
     with _lock:
         ch = _channel(str(link.user_id), link.device)
@@ -1250,17 +1444,27 @@ def remote_cmd():
             return jsonify({"error": "invalid arguments"}), 400
         if not allows(link.level, op_level(op, args)):
             return jsonify({"error": "not allowed", "level": link.level}), 403
+        ttl = CMD_TTL
         if not ch.online(t):
-            return jsonify({"error": "player offline"}), 409
-        cid = session.get("rc_cid") or "anon"
-        ch.controllers[cid] = {"link": link.id, "seen": t}
+            # A device of the account that said « here » is on its way.
+            if said is None:
+                return jsonify({"error": "player offline"}), 409
+            ttl = max(WAKE_TTL, said.next + 5)
+        if not _attend(ch, link, t):
+            return _released()
         ch.seq += 1
         _drop_expired(ch, t)
-        ch.cmds.append({"seq": ch.seq, "op": op, "args": args, "link": link.id, "at": t})
+        ch.cmds.append(
+            {"seq": ch.seq, "op": op, "args": args, "link": link.id, "at": t, "ttl": ttl}
+        )
         return jsonify({"seq": ch.seq})
 
 
 def _reset_for_tests():
+    from . import cast, devices
+
+    devices._reset_for_tests()
+    cast._reset_for_tests()
     with _lock:
         _channels.clear()
     with _cache_lock:

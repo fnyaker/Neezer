@@ -1,7 +1,7 @@
 //! The equalizer's presets and the rules around them (`eqpresets.js`).
 //!
 //! A preset captures the WHOLE listening setup — the equalizer's switch, the ten
-//! band gains, the bass lift and the normalization level — because "my setup for
+//! band gains, the bass lift, the gain and the normalization level — because "my setup for
 //! headphones" or "my setup for the car" is a complete state, not a curve. The
 //! five built-ins ship in the code and are never writable; the person's own are
 //! rows in `kv` and are the only kind "Mettre à jour" touches.
@@ -9,7 +9,7 @@
 //! Two rules here are the ones the SPA learned the hard way (their comments in
 //! `eqpresets.js` and `docs/agents/playback.md` are the source):
 //!
-//! - **"Mettre à jour" writes the ten bands and the bass lift, and only the
+//! - **"Mettre à jour" writes the ten bands, the bass lift and the gain, and only the
 //!   fields the preset already carries**: a preset stored by an older build
 //!   without a curve keeps its shape instead of gaining a half-defined one; its
 //!   EQ flag and normalization level describe how it is APPLIED, not the curve
@@ -72,6 +72,9 @@ pub struct Preset {
     /// The name in the chip; the built-ins' is their French label.
     #[serde(default)]
     pub name: String,
+    /// One of the favourites: first in the sheet, on every device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fav: bool,
     /// True for a shipped curve: no stored row, never writable.
     #[serde(default)]
     pub builtin: bool,
@@ -84,9 +87,26 @@ pub struct Preset {
     /// The bass lift, 0..1.
     #[serde(default)]
     pub bass: Option<f32>,
+    /// The « Gain » bar, dB, and « Gain automatique ». Absent from a preset saved
+    /// before them: it was shaped at 0 dB, and says nothing of the automatic one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<f32>,
+    #[serde(default, rename = "gainAuto", skip_serializing_if = "Option::is_none")]
+    pub gain_auto: Option<bool>,
     /// `off` | `low` | `medium` | `high`.
     #[serde(default = "default_norm")]
     pub norm: String,
+    /// The in-between's step beside its neighbour (`audiofx::split_norm`): a
+    /// build that does not read it restores the neighbour.
+    #[serde(default, rename = "normStep", skip_serializing_if = "String::is_empty")]
+    pub norm_step: String,
+}
+
+impl Preset {
+    /// The level this preset restores.
+    pub fn level(&self) -> &'static str {
+        super::join_norm(&self.norm, &self.norm_step)
+    }
 }
 
 fn default_norm() -> String {
@@ -99,6 +119,8 @@ pub struct Chain<'a> {
     pub eq: bool,
     pub bands: &'a [f32],
     pub bass: f32,
+    pub gain: f32,
+    pub gain_auto: bool,
     pub norm: &'a str,
 }
 
@@ -111,11 +133,15 @@ pub fn preset_items(custom: &[Preset]) -> Vec<Preset> {
         .map(|b| Preset {
             id: b.id.to_owned(),
             name: b.name.to_owned(),
+            fav: false,
             builtin: true,
             eq: true,
             bands: Some(b.bands.to_vec()),
             bass: None,
+            gain: None,
+            gain_auto: None,
             norm: default_norm(),
+            norm_step: String::new(),
         })
         .collect();
     items.extend(
@@ -161,13 +187,19 @@ fn same_bass(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.005
 }
 
+/// While the automatic gain holds it, the bar's own value is not the sound.
+fn same_gain(preset: &Preset, chain: Chain<'_>) -> bool {
+    preset.gain_auto.unwrap_or(chain.gain_auto) == chain.gain_auto
+        && (chain.gain_auto || (preset.gain.unwrap_or(0.0) - chain.gain).abs() < 0.005)
+}
+
 /// A saved preset is the current chain when it agrees on everything it restores:
 /// the equalizer's switch, the curve, the bass lift and the normalization level.
 pub fn preset_matches(preset: &Preset, chain: Chain<'_>) -> bool {
-    if preset.eq != chain.eq || preset.norm != chain.norm {
+    if preset.eq != chain.eq || preset.level() != chain.norm {
         return false;
     }
-    if !same_bass(preset.bass.unwrap_or(0.0), chain.bass) {
+    if !same_bass(preset.bass.unwrap_or(0.0), chain.bass) || !same_gain(preset, chain) {
         return false;
     }
     match band_array(preset.bands.as_ref()) {
@@ -208,7 +240,7 @@ pub fn preset_updatable(preset: &Preset) -> bool {
     band_array(preset.bands.as_ref()).is_some() || preset.bass.is_some_and(|b| b.is_finite())
 }
 
-/// Would "Mettre à jour" change the preset? Only the two fields it writes are
+/// Would "Mettre à jour" change the preset? Only the fields it writes are
 /// compared — a preset whose normalization level differs from the live chain is
 /// not "modified" for this button, since pressing it would not change that.
 pub fn preset_needs_update(preset: &Preset, chain: Chain<'_>) -> bool {
@@ -226,7 +258,7 @@ pub fn preset_needs_update(preset: &Preset, chain: Chain<'_>) -> bool {
     {
         return true;
     }
-    false
+    !same_gain(preset, chain)
 }
 
 /// The preset to store for "Mettre à jour", or `None` when it cannot be written.
@@ -251,6 +283,8 @@ pub fn updated_preset(preset: &Preset, chain: Chain<'_>) -> Option<Preset> {
     {
         next.bass = Some(chain.bass.clamp(0.0, 1.0));
     }
+    next.gain = Some(super::clamp_gain(chain.gain));
+    next.gain_auto = Some(chain.gain_auto);
     Some(next)
 }
 
@@ -271,11 +305,15 @@ pub fn save_preset(
     let snapshot = Preset {
         id: id.to_owned(),
         name: clean.clone(),
+        fav: false,
         builtin: false,
         eq: chain.eq,
         bands: Some(chain.bands.to_vec()),
         bass: Some(chain.bass.clamp(0.0, 1.0)),
-        norm: chain.norm.to_owned(),
+        gain: Some(super::clamp_gain(chain.gain)),
+        gain_auto: Some(chain.gain_auto),
+        norm: super::split_norm(chain.norm).0.to_owned(),
+        norm_step: super::split_norm(chain.norm).1.to_owned(),
     };
     match custom
         .iter()
@@ -286,6 +324,7 @@ pub fn save_preset(
             // id keeps selecting it.
             let kept = Preset {
                 id: custom[index].id.clone(),
+                fav: custom[index].fav,
                 ..snapshot.clone()
             };
             custom[index] = kept.clone();
@@ -298,12 +337,42 @@ pub fn save_preset(
     }
 }
 
+/// A name nobody has yet: « Casque », then « Casque 2 » (`eqpresets.js#freeName`).
+pub fn free_name(name: &str, taken: &[Preset]) -> String {
+    let taken: Vec<String> = taken.iter().map(|p| p.name.to_lowercase()).collect();
+    let cut = |text: &str, n: usize| text.chars().take(n).collect::<String>();
+    let base = match cut(name.trim(), 40) {
+        base if base.is_empty() => "Sans nom".to_owned(),
+        base => base,
+    };
+    if !taken.contains(&base.to_lowercase()) {
+        return base;
+    }
+    // The copy of « Casque 2 » is « Casque 3 », not « Casque 2 2 ».
+    let stem = match base.rsplit_once(' ') {
+        Some((stem, n)) if (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) => {
+            stem
+        }
+        _ => &base,
+    };
+    (2..)
+        .map(|n| {
+            let tail = format!(" {n}");
+            format!("{}{tail}", cut(stem, 40 - tail.len()).trim_end())
+        })
+        .find(|next| !taken.contains(&next.to_lowercase()))
+        .unwrap_or(base)
+}
+
 /// Apply a preset's chain (the caller then writes the settings it names).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppliedChain {
     pub eq: bool,
     pub bands: Vec<f32>,
     pub bass: f32,
+    pub gain: f32,
+    /// `None`: the preset does not say, the switch stays where it is.
+    pub gain_auto: Option<bool>,
     pub norm: String,
 }
 
@@ -320,14 +389,13 @@ pub fn apply_preset(preset: &Preset, current_bands: &[f32]) -> AppliedChain {
         .filter(|b| b.is_finite())
         .map(|b| b.clamp(0.0, 1.0))
         .unwrap_or(0.0);
-    let norm = match preset.norm.as_str() {
-        "low" | "medium" | "high" => preset.norm.clone(),
-        _ => "off".to_owned(),
-    };
+    let norm = preset.level().to_owned();
     AppliedChain {
         eq: preset.eq,
         bands,
         bass,
+        gain: super::clamp_gain(preset.gain.unwrap_or(0.0)),
+        gain_auto: preset.gain_auto,
         norm,
     }
 }
@@ -373,19 +441,63 @@ mod tests {
             eq,
             bands,
             bass,
+            gain: 0.0,
+            gain_auto: false,
             norm,
         }
+    }
+
+    #[test]
+    fn a_copy_takes_the_next_free_name() {
+        let named = |name: &str| Preset {
+            name: name.to_owned(),
+            ..preset_items(&[])[0].clone()
+        };
+        let list = [named("Casque"), named("casque 2"), named(&"é".repeat(40))];
+        assert_eq!(free_name("Voiture", &list), "Voiture");
+        assert_eq!(free_name("Casque", &list), "Casque 3");
+        assert_eq!(free_name("Casque 2", &list), "Casque 3");
+        assert_eq!(free_name(&"é".repeat(40), &list).chars().count(), 40);
+        assert_eq!(free_name("  ", &list), "Sans nom");
+    }
+
+    /// A preset carries the « Gain » bar; one saved before it is 0 dB.
+    #[test]
+    fn the_gain_is_part_of_a_preset() {
+        let bands = [0.0; 10];
+        let old = user("p1", "Vieux", bands, 0.0, true);
+        let at = |gain: f32, gain_auto: bool| Chain {
+            gain,
+            gain_auto,
+            ..chain(&bands, 0.0, true, "off")
+        };
+        assert!(preset_matches(&old, at(0.0, false)));
+        assert!(preset_matches(&old, at(3.0, true)), "it says nothing of it");
+        assert!(!preset_matches(&old, at(-2.0, false)));
+        assert!(preset_needs_update(&old, at(-2.0, false)));
+        let next = updated_preset(&old, at(-2.0, false)).unwrap();
+        assert_eq!((next.gain, next.gain_auto), (Some(-2.0), Some(false)));
+        assert!(!preset_needs_update(&next, at(-2.0, false)));
+        assert_eq!(apply_preset(&old, &bands).gain, 0.0);
+        assert_eq!(apply_preset(&old, &bands).gain_auto, None);
+        assert_eq!(apply_preset(&next, &bands).gain, -2.0);
+        // The stored text of an old row keeps its shape.
+        assert!(!presets_json(&[old]).contains("gain"));
     }
 
     fn user(id: &str, name: &str, bands: [f32; 10], bass: f32, eq: bool) -> Preset {
         Preset {
             id: id.to_owned(),
             name: name.to_owned(),
+            fav: false,
             builtin: false,
             eq,
             bands: Some(bands.to_vec()),
             bass: Some(bass),
+            gain: None,
+            gain_auto: None,
             norm: "off".to_owned(),
+            norm_step: String::new(),
         }
     }
 

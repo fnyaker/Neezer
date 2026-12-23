@@ -40,8 +40,9 @@
 //    image, no filter, and puts every surface back on --s1/--s2 (alpha 1);
 //  - `prefers-reduced-transparency: reduce` does the same for the surfaces;
 //  - nothing overflows sideways;
-//  - the cost: contextual menu, sheet, and a scroll of the card grid, in ms of
-//    main thread under 4× CPU, median over the rounds.
+//  - the cost of the contextual menu and of a sheet, in counts (`OPENINGS`): one
+//    blurring surface and its area, the layouts and style passes of an opening,
+//    nothing kept after the close. The times are printed, never judged.
 //
 // Measured on this bench (median, 4× CPU throttle, 1280×900 / 390×900):
 //   before: 8/8 surfaces opaque (alpha 1), 8 backdrop-filter scrims reachable
@@ -50,14 +51,14 @@
 //           1 blurred image layer; see the numbers printed per case. (The
 //           ladder has since gone to 0.64 / 0.78 / 0.93 — see app.css.)
 import { resolve } from "node:path";
-import { loadPlaywright, startServer, login, checker, deezerHost, pathOn } from "../harness.mjs";
+import { loadPlaywright, startServer, login, checker, deezerHost, dzcdn, pathOn, still } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const { base, ids, stop } = await startServer();
 const { check, state } = checker();
 const SHOTS = process.env.SHOTS;
 const THROTTLE = +(process.env.THROTTLE || 4);
-const N = +(process.env.N || 5);
+const ROUNDS = +(process.env.N || 3);
 
 // THEMES / VIEWPORTS narrow a debugging run (the full sweep is the default).
 const THEMES = (process.env.THEMES || "encre,papier,pochette").split(",");
@@ -111,48 +112,79 @@ const med = (xs) => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length ? s[s.length >> 1] : NaN;
 };
-/** The median of `a / b` over neighbouring samples. */
-const ratio = (a, b) => med(a.map((v, i) => v / b[i]));
 /**
- * No verdict here is a number of milliseconds: 84.7 ms failed a bound of 80 on
- * a CI runner for a blur that costs 4 ms on an idle machine. Each open is
- * divided by a control taken in the same turn, so a slow machine slows both:
- * - the blur, by the same open without it (measured 0.8 to 1.3, at a load of 1
- *   to 16 on four cores): twice is a blur that costs as much as the open;
- * - the open, by a plain panel of 400 lines laid out and painted (`REF`).
- *
- * A reading over the bound is taken again, twice at most, and the verdict is on
- * ALL the samples: a cost that is really there stays, however many are taken.
+ * What an overlay COSTS, in counts: no verdict here is a duration. A blur's
+ * price is the surface it samples, so the surface is what is held: how many
+ * boxes carry a `backdrop-filter` while it is open, their area on the screen,
+ * the layouts and style passes of the opening, and that nothing of it stays
+ * after the close. The bounds were ratios of times until 2026-12-23: « ×2.16
+ * for 2 » failed on a CI runner whose picture is painted by the CPU, for a
+ * change that did not touch the web (91 ms with the blur, 54 without).
  */
-const BLUR_MAX = 2;
-const OPEN_MAX = 4;
-async function samples(measure) {
-  const all = { on: [], off: [], ref: [] };
-  for (let batch = 0; batch < 3; batch++) {
-    const got = await measure();
-    for (const key of Object.keys(all)) all[key].push(...got[key]);
-    if (ratio(all.on, all.off) < BLUR_MAX && ratio(all.on, all.ref) < OPEN_MAX) break;
+const OPENINGS = {
+  // `share`: of the viewport, blurred (measured 4.7, 26.7, 36.3 and 92.0 %).
+  // `layouts`, `styles`: of the cheapest of the rounds, because what the page
+  // does beside it only ever adds (measured 1 layout and 9 to 23 style passes,
+  // most of them the arrival's own frames).
+  desk: { menu: { share: 0.1, layouts: 3, styles: 30 }, sheet: { share: 0.35, layouts: 3, styles: 30 } },
+  phone: { menu: { share: 0.5, layouts: 3, styles: 30 }, sheet: { share: 0.95, layouts: 3, styles: 30 } },
+};
+/** Every box that blurs what is behind it (a notice stays up, it is not the
+ *  overlay's), with its area inside the viewport. */
+const blurs = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll("*")]
+      .filter((el) => (getComputedStyle(el).backdropFilter || "none") !== "none" && !el.matches(".notices > .notice"))
+      .map((el) => {
+        const b = el.getBoundingClientRect();
+        const w = Math.max(0, Math.min(innerWidth, b.right) - Math.max(0, b.left));
+        const h = Math.max(0, Math.min(innerHeight, b.bottom) - Math.max(0, b.top));
+        return { is: String(el.className) || el.tagName, px: Math.round(w * h) };
+      })
+  );
+/** Opens and closes an overlay ROUNDS times; the counts of each. */
+async function opening(page, cdp, sel, open) {
+  const layers = { now: [] };
+  cdp.on("LayerTree.layerTreeDidChange", (e) => e.layers && (layers.now = e.layers));
+  await cdp.send("LayerTree.enable");
+  await cdp.send("Performance.enable");
+  const count = async () => {
+    const { metrics } = await cdp.send("Performance.getMetrics");
+    const of = (name) => metrics.find((m) => m.name === name).value;
+    return { layouts: of("LayoutCount"), styles: of("RecalcStyleCount") };
+  };
+  const shut = async () => {
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(sel, { state: "detached", timeout: 60000 });
+    await page.mouse.move(0, 0);
+    await still(page);
+  };
+  await open(); // the first one fetches its code and warms the caches
+  await page.waitForSelector(sel, WAIT);
+  await still(page);
+  await shut();
+  const rounds = [];
+  for (let i = 0; i < ROUNDS; i++) {
+    const before = { ...(await count()), blurs: (await blurs(page)).length, layers: layers.now.length };
+    const t0 = performance.now();
+    await open();
+    await page.waitForSelector(sel, WAIT);
+    const ms = performance.now() - t0;
+    await still(page);
+    const after = await count();
+    const on = await blurs(page);
+    await shut();
+    rounds.push({
+      ms,
+      layouts: after.layouts - before.layouts,
+      styles: after.styles - before.styles,
+      on,
+      kept: { blurs: (await blurs(page)).length - before.blurs, layers: layers.now.length - before.layers },
+    });
   }
-  return all;
+  await cdp.send("LayerTree.disable");
+  return rounds;
 }
-/** The control of an open: the same two frames, for a fixed amount of layout. */
-const REF = `window.__ref = async () => {
-  const t0 = performance.now();
-  const panel = document.createElement("div");
-  panel.style.cssText = "position:fixed;inset:40px;overflow:hidden;z-index:9999;background:#234";
-  for (let i = 0; i < 400; i++) {
-    const line = document.createElement("div");
-    line.textContent = "ligne " + i;
-    line.style.cssText = "padding:3px 8px;border-bottom:1px solid #456";
-    panel.append(line);
-  }
-  document.body.append(panel);
-  panel.getBoundingClientRect();
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-  const took = performance.now() - t0;
-  panel.remove();
-  return took;
-};`;
 const p95 = (xs) => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * 0.95))] : NaN;
@@ -530,7 +562,7 @@ async function boot(page, theme, { eco = false } = {}) {
       .waitForFunction(() => document.documentElement.dataset.eco === "1", null, { timeout: 30000 })
       .catch(() => console.log("note : data-eco non posé après 15 s"));
   }
-  await page.waitForTimeout(350);
+  await still(page);
   await page.evaluate(() => {
     const m = document.querySelector("main");
     if (m) m.scrollTop = 0;
@@ -636,13 +668,13 @@ for (const [label, size, phone] of [
     await boot(page, theme);
     await page.goto(base + "/app/#/library");
     await page.waitForSelector(".row.track", WAIT);
-    await page.waitForTimeout(250);
+    await still(page);
     await page.locator(".row.track button.play").first().click({ force: true });
-    await page.waitForTimeout(900);
+    await page.waitForSelector("footer.player .now .t", WAIT);
     await page.goto(base + "/app/#/library/albums");
     await page.waitForSelector(".card", WAIT);
     await clear(page);
-    await page.waitForTimeout(450);
+    await still(page);
     await take("sidebar");
     await take("mobiletab");
     await take("topbar");
@@ -663,7 +695,7 @@ for (const [label, size, phone] of [
     await page.waitForSelector('.menu[role="menu"]', WAIT);
     // Past the tier's tint arrival (160 ms): the bench measures the material at
     // rest, and __stable() has already waited for the box to stop moving.
-    await page.waitForTimeout(260);
+    await still(page);
     await take("menu");
     lightCheck(tag, "menu", await light(page, '.menu[role="menu"]'));
     await shoot(page, `glass-${label}-${theme}-menu`);
@@ -674,30 +706,30 @@ for (const [label, size, phone] of [
     const menuValues = new Set(menuAudit.allowed.map((v) => v.split(" → ")[1]));
     check(menuValues.size <= 1, `${tag} · menu : une seule valeur de flou`, `${menuValues.size} — ${[...menuValues].join(" | ")}`);
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(120);
+    await still(page);
 
     // The quality menu hangs off the player bar's badge (desktop only: on a
     // phone it is in the full-screen player, which is not this bench).
     if (!phone) {
       await page.locator(".qm .trigger").first().click();
       await page.waitForSelector(".qm .menu", WAIT);
-      await page.waitForTimeout(140);
+      await still(page);
       await take("quality");
       await shoot(page, `glass-${label}-${theme}-quality`);
       await page.keyboard.press("Escape");
-      await page.waitForTimeout(120);
+      await still(page);
     }
 
     // ── the player bar, then two sheets ─────────────────────────────────────
     await page.goto(base + "/app/#/library");
     await page.waitForSelector(".row.track", WAIT);
-    await page.waitForTimeout(350);
+    await still(page);
     await take("player");
     await shoot(page, `glass-${label}-${theme}-player`);
 
     await page.locator('.row.track button.add[aria-label="Ajouter à une playlist"]').first().click();
     await page.waitForSelector('.sheet[role="dialog"]', WAIT);
-    await page.waitForTimeout(300);
+    await still(page);
     await take("sheet");
     lightCheck(tag, "feuille", await light(page, '.sheet[role="dialog"]'));
     const sheetAudit = await audit(page);
@@ -708,21 +740,24 @@ for (const [label, size, phone] of [
     check(sheetValues.size <= 1, `${tag} · feuille : une seule valeur de flou`, `${sheetValues.size} — ${[...sheetValues].join(" | ")}`);
     await shoot(page, `glass-${label}-${theme}-sheet`);
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(160);
+    await still(page);
 
     // A sheet whose scrim used to blur its own backdrop (CreditsSheet, 2 px):
     // the audit below must find nothing at all.
     let scrim = null;
     try {
-      await page.locator('.row.track button.more[aria-label="Plus d\'options"]').first().click();
+      // A phone's row has no « … »: held by a finger (30 s a theme waiting for
+      // that button, and this sheet never measured there, until 2026-12-23).
+      if (phone) await page.locator(".row.track").first().dispatchEvent("contextmenu", { clientX: 100, clientY: 300 });
+      else await page.locator('.row.track button.more[aria-label="Plus d\'options"]').first().click();
       await page.waitForSelector('.menu[role="menu"]', WAIT);
       await page.locator('.menu[role="menu"] .item', { hasText: "Voir les crédits" }).first().click();
       await page.waitForSelector('.sheet[role="dialog"]', { timeout: 30000 });
-      await page.waitForTimeout(400);
+      await still(page);
       scrim = await audit(page);
       await shoot(page, `glass-${label}-${theme}-credits`);
       await page.keyboard.press("Escape");
-      await page.waitForTimeout(150);
+      await still(page);
     } catch {
       console.log(`note ${tag} · feuille « crédits » non ouverte (le banc continue)`);
     }
@@ -735,49 +770,49 @@ for (const [label, size, phone] of [
       // action ("Enregistrer en playlist") too.
       await page.goto(base + "/app/#/playlist/" + ids.big);
       await page.waitForSelector("button.btn-primary", WAIT);
-      await page.locator("button.btn-primary", { hasText: "Lire" }).first().click();
-      await page.waitForTimeout(500);
+      await page.locator("button.btn-primary", { hasText: /Lire|Reprendre/ }).first().click();
+      await still(page);
       await page.locator("footer.player .now").first().click();
       await page.waitForSelector(".m .footer .fb.file", WAIT);
-      await page.waitForTimeout(500);
+      await still(page);
       await take("mobilefb");
       lightCheck(tag, "porte du pouce", await light(page, ".footer .fb.file"));
       await shoot(page, `glass-${label}-${theme}-playerfull`);
       await page.locator(".m .footer .fb.file").click();
       await page.waitForSelector(".m .sheet .ql", WAIT);
-      await page.waitForTimeout(320);
+      await still(page);
       await take("playerqueue");
       await shoot(page, `glass-${label}-${theme}-playerqueue`);
       await page.locator('.m .sheet button[aria-label="Fermer la file d\'attente"]').click();
-      await page.waitForTimeout(220);
+      await still(page);
       const peek = page.locator(".m .peek");
       if (await peek.count()) {
         await peek.first().click();
         await page.waitForSelector(".m .under", WAIT);
-        await page.waitForTimeout(800);
+        await still(page);
         await take("playerabout");
         await shoot(page, `glass-${label}-${theme}-playerabout`);
         await page.locator('.m .under-t button[aria-label="Fermer"]').first().click();
-        await page.waitForTimeout(280);
+        await still(page);
       }
       await page.locator('.m button[aria-label="Réduire"]').first().click();
-      await page.waitForTimeout(300);
+      await still(page);
     } else {
       // The desktop player's narrow side card (tier 1 over the blurred sleeve).
       await page.locator('button[aria-label="Plein écran"]').first().click();
       await page.waitForSelector(".side", WAIT);
-      await page.waitForTimeout(500);
+      await still(page);
       // The facts grid lives under the À propos tab: open it as a person does.
       const aboutTab = page.locator(".side .tabs button", { hasText: "À propos" });
       if (await aboutTab.count()) {
         await aboutTab.first().click();
-        await page.waitForTimeout(350);
+        await still(page);
       }
       await take("deskside");
       lightCheck(tag, "panneau latéral", await light(page, ".side"));
       await shoot(page, `glass-${label}-${theme}-deskside`);
       await page.keyboard.press("Escape");
-      await page.waitForTimeout(300);
+      await still(page);
     }
 
     // The ladder's audit, in the state where the most is open: a closed menu
@@ -844,7 +879,7 @@ for (const [label, size, phone] of [
     await boot(page, theme, { eco: true });
     await page.goto(base + "/app/#/library/albums");
     await page.waitForSelector(".card", WAIT);
-    await page.waitForTimeout(350);
+    await still(page);
     lightCheck(tag, "carte", await light(page, ".card"), { eco: true });
     const ecoBlur = await audit(page);
     check(ecoBlur.eco === "1", `${tag} · éco pose data-eco="1"`, `${ecoBlur.eco}`);
@@ -874,7 +909,7 @@ for (const [label, size, phone] of [
     if (emulated) {
       await boot(page, theme);
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "reduce" }] });
-      await page.waitForTimeout(150);
+      await still(page);
       const a = await page.evaluate(() => {
         const c = window.__parse(getComputedStyle(document.querySelector(".topbar")).backgroundColor);
         return c ? c[3] : null;
@@ -889,10 +924,19 @@ for (const [label, size, phone] of [
   }
 
   // ── the cost, once per viewport (the CSS is the same in all three themes) ──
+  // Every cover comes, once (a refused one is asked again for minutes), and none
+  // is laid out while the openings are counted: each arrival is a layout that no
+  // opening made (up to 18 for a menu, 11 for the sheet, instead of 1).
+  const picture = {
+    status: 200,
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="9" height="9" fill="#467"/></svg>',
+  };
+  for (const where of [dzcdn, pathOn("/api/cover/")]) await ctx.route(where, (r) => r.fulfill(picture));
   await boot(page, "encre");
   await page.goto(base + "/app/#/library/albums");
   await page.waitForSelector(".card", WAIT);
-  await page.waitForTimeout(450);
+  await still(page);
   const cdp = await ctx.newCDPSession(page);
   await cdp.send("Emulation.setCPUThrottlingRate", { rate: THROTTLE });
   await page.evaluate(() => {
@@ -904,54 +948,14 @@ for (const [label, size, phone] of [
     }
   });
 
-  await page.evaluate(REF);
-  const menuPairs = await samples(
-    () =>
-      page.evaluate(async (rounds) => {
-        const until = async (cond, cap = 900) => {
-          const t0 = performance.now();
-          while (performance.now() - t0 < cap) {
-            if (cond()) return true;
-            await new Promise((r) => requestAnimationFrame(() => r()));
-          }
-          return false;
-        };
-        const settle = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-        const close = async () => {
-          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-          const btn = [...document.querySelectorAll(".sheet [aria-label]")].find((b) => /fermer|masquer/i.test(b.getAttribute("aria-label")));
-          if (btn) btn.click();
-          await settle();
-          await settle();
-        };
-        // A/B in the same session: the same open, once with the tier's blur and
-        // once with `backdrop-filter: none` forced. Software rendering (SwiftShader)
-        // and a busy machine make absolute times noisy; the PAIR is what says what
-        // the material itself costs. Which of the two goes first alternates: a
-        // drift of the machine then weighs on both alike.
-        const style = document.createElement("style");
-        document.head.appendChild(style);
-        const blurOn = (on) => (style.textContent = on ? "" : ".menu,.sheet,.dialog{backdrop-filter:none !important}");
-        const times = { on: [], off: [], ref: [] };
-        for (let i = 0; i < rounds; i++) {
-          for (const on of i % 2 ? [false, true] : [true, false]) {
-            blurOn(on);
-            await close();
-            const card = document.querySelector(".card");
-            const r = card.getBoundingClientRect();
-            const t0 = performance.now();
-            card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.top + 24 }));
-            await until(() => !!document.querySelector('.menu[role="menu"]'));
-            await settle();
-            (on ? times.on : times.off).push(performance.now() - t0);
-          }
-          await close();
-          times.ref.push(await window.__ref());
-        }
-        style.remove();
-        await close();
-        return times;
-      }, N),
+  const noCover = () => page.addStyleTag({ content: ".cover img { display: none !important; }" });
+  await noCover();
+  const menus = await opening(page, cdp, '.menu[role="menu"]', () =>
+    page.evaluate(() => {
+      const card = document.querySelector(".card");
+      const b = card.getBoundingClientRect();
+      card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: b.left + 24, clientY: b.top + 24 }));
+    })
   );
   const cost = await page.evaluate(async () => {
     const settle = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
@@ -990,64 +994,31 @@ for (const [label, size, phone] of [
   // The sheet lives on the track list, not on the card grid.
   await page.goto(base + "/app/#/library");
   await page.waitForSelector(".row.track", WAIT);
-  await page.waitForTimeout(400);
-  const sheetTimes = () => page.evaluate(async (rounds) => {
-    const until = async (cond, cap = 900) => {
-      const t0 = performance.now();
-      while (performance.now() - t0 < cap) {
-        if (cond()) return true;
-        await new Promise((r) => requestAnimationFrame(() => r()));
-      }
-      return false;
-    };
-    const settle = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-    const times = { on: [], off: [], ref: [] };
-    const style = document.createElement("style");
-    style.id = "__blur2";
-    document.head.appendChild(style);
-    const blurOn = (on) => (style.textContent = on ? "" : ".menu,.sheet,.dialog{backdrop-filter:none !important}");
-    for (let i = 0; i < rounds; i++) {
-      for (const on of i % 2 ? [false, true] : [true, false]) {
-        blurOn(on);
-        const add = document.querySelector(".row.track button.add");
-        const t0 = performance.now();
-        add.click();
-        await until(() => !!document.querySelector('.sheet[role="dialog"]'));
-        await settle();
-        (on ? times.on : times.off).push(performance.now() - t0);
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        const btn = [...document.querySelectorAll(".sheet [aria-label]")].find((b) => /fermer|masquer/i.test(b.getAttribute("aria-label")));
-        if (btn) btn.click();
-        await settle();
-        await settle();
-      }
-      times.ref.push(await window.__ref());
-    }
-    style.remove();
-    return times;
-  }, N);
-  await page.evaluate(REF);
-  const sheetPairs = await samples(sheetTimes);
+  await still(page);
+  await noCover();
+  const sheets = await opening(page, cdp, '.sheet[role="dialog"]', () => page.evaluate(() => document.querySelector(".row.track button.add").click()));
   await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
 
   costs[label] = { cost, long: cost.long.reduce((a, b) => a + b, 0) };
-  const menu = med(menuPairs.on);
-  const menuOff = med(menuPairs.off);
-  const sheet = med(sheetPairs.on);
-  const sheetOff = med(sheetPairs.off);
+  // Printed, never judged.
   console.log(
-    `${label.padEnd(5)} ${THROTTLE}× CPU : menu ${menu.toFixed(1)} ms (sans flou ${menuOff.toFixed(1)})` +
-      ` · feuille ${sheet.toFixed(1)} ms (sans flou ${sheetOff.toFixed(1)})` +
+    `${label.padEnd(5)} ${THROTTLE}× CPU : menu ${med(menus.map((r) => r.ms)).toFixed(1)} ms` +
+      ` · feuille ${med(sheets.map((r) => r.ms)).toFixed(1)} ms` +
       ` · image ${med(cost.frames.glass).toFixed(1)} ms (p95 ${p95(cost.frames.glass).toFixed(1)}) en verre,` +
       ` ${med(cost.frames.eco).toFixed(1)} ms (p95 ${p95(cost.frames.eco).toFixed(1)}) en éco · longtasks ${costs[label].long.toFixed(0)} ms`
   );
-  for (const [what, t] of [["du menu", menuPairs], ["de la feuille", sheetPairs]]) {
-    const blur = ratio(t.on, t.off);
-    const open = ratio(t.on, t.ref);
-    const n = `${t.on.length} paires`;
-    check(blur < BLUR_MAX, `${label} · le flou ${what} coûte moins que son ouverture`, `×${blur.toFixed(2)} sur ${n}`);
-    check(open < OPEN_MAX, `${label} · l'ouverture ${what} tient dans ${OPEN_MAX} panneaux témoins`,
-      `×${open.toFixed(2)} (témoin ${med(t.ref).toFixed(1)} ms) sur ${n}`);
+  for (const [what, rounds] of [["menu", menus], ["sheet", sheets]]) {
+    const max = OPENINGS[label][what];
+    const name = what === "menu" ? "le menu" : "la feuille";
+    const area = size.width * size.height;
+    const seen = rounds.map((r) => r.on.map((b) => `${b.is} ${b.px} px²`).join(" + "));
+    check(rounds.every((r) => r.on.length === 1), `${label} · ${name} ouvert : une seule surface floute`, seen[0]);
+    check(rounds.every((r) => r.on.reduce((n, b) => n + b.px, 0) <= area * max.share), `${label} · ${name} : la surface floutée tient dans ${max.share * 100} % de l'écran`,
+      `${((100 * Math.max(...rounds.map((r) => r.on.reduce((n, b) => n + b.px, 0)))) / area).toFixed(1)} %`);
+    check(Math.min(...rounds.map((r) => r.layouts)) <= max.layouts && Math.min(...rounds.map((r) => r.styles)) <= max.styles, `${label} · ${name} s'ouvre en ${max.layouts} mises en page et ${max.styles} passes de style au plus`,
+      rounds.map((r) => `${r.layouts}/${r.styles}`).join(" "));
+    check(rounds.every((r) => r.kept.blurs === 0 && r.kept.layers <= 0), `${label} · ${name} : rien ne reste une fois fermé`,
+      rounds.map((r) => `${r.kept.blurs} flou, ${r.kept.layers} calque`).join(" · "));
   }
   await ctx.close();
 }

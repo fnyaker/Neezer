@@ -216,11 +216,10 @@ void main() {
   vec2 uv = vUv;
   vec4 s = texture(uScene, uv);
   if (uPost2.y > 1.5) {
-    // THE FLAT ROW (the player's strip): the world wrote the theme's accent in
-    // DISPLAY sRGB and this pass must not grade it. AgX would walk the accent
-    // away from the theme, the grain would break "one solid colour", the
-    // impact lift would pulse it, and the bloom would put a halo where the
-    // person asked for none. The alpha is the row's own coverage, so the page's
+    // THE FLAT ROW (the player's strip): the world wrote each bead's colour in
+    // DISPLAY sRGB and this pass must not grade it. AgX would walk it away
+    // from the sleeve, the grain would break a flat bead, the impact lift would
+    // pulse it, and the bloom would put a halo where the person asked for none. The alpha is the row's own coverage, so the page's
     // backdrop is exactly what shows everywhere outside the capsules.
     vec3 flatC = clamp(s.rgb * uHead, 0.0, 1.0);
     fragColor = vec4(flatC * s.a, s.a);

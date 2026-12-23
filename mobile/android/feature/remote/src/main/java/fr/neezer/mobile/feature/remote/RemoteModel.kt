@@ -361,6 +361,19 @@ class RemoteModel(
         }
     }
 
+    /** Take this player back from the account's own device that drives it. */
+    fun takeBack() {
+        writes.launch {
+            try {
+                withContext(io) { (service as DevicesService).takeBack() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Impossible de reprendre la main : ${NzErrors.text(e)}") { takeBack() }
+            }
+        }
+    }
+
     /** The text « Partager » and « Copier » hand out. */
     fun inviteText(row: RemoteLinkRow): String =
         "Tu peux piloter ma musique (${row.levelLabel.lowercase()}) : ${row.url}"
@@ -378,11 +391,16 @@ class RemoteModel(
         val trimmed = token.trim()
         if (trimmed.isEmpty()) {
             scope.launch {
-                val grant = withContext(io) {
+                val status = withContext(io) {
                     runCatching { service.ready() }
-                    runCatching { service.status() }.getOrNull()?.grant?.toFi()
+                    runCatching { service.status() }.getOrNull()
                 }
-                if (grant != null) {
+                val grant = status?.grant?.toFi()
+                if (status?.driving != null) {
+                    // One of the account's own devices, driven already (« Appareils »).
+                    _state.update { it.copy(claim = ClaimPhase.Connected, grant = grant, status = status.toFi()) }
+                    withContext(io) { subscribe() }
+                } else if (grant != null) {
                     _state.update { it.copy(claim = ClaimPhase.Connected, grant = grant) }
                     startLoan()
                 } else {
@@ -614,7 +632,7 @@ class RemoteModel(
                         leaving = false,
                     )
                 }
-                toast(
+                if (_state.value.status?.driving == null) toast(
                     if (restored.isNullOrEmpty()) "Contrôle terminé" else "De retour sur le compte de $restored",
                     null,
                 )

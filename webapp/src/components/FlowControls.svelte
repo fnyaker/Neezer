@@ -98,7 +98,7 @@
     try {
       // Keep the panel open until the answer: a Flow that finds nothing says so
       // in a toast, and closing first would hide where the settings went.
-      const ok = await startFlow();
+      const ok = await startFlow(undefined, $flowSession?.from);
       if (ok !== false) closePanel();
     } catch {
       toasts.push("Le Flow ne répond pas, réessaie", "error");

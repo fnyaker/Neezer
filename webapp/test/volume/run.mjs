@@ -3,8 +3,8 @@
 //
 //   DIST=<dir> node test/volume/run.mjs   (npx vite build --outDir <dir> first)
 //
-// The bar's level is a fader now: an 8 px track, a 22 px thumb whose centre
-// rides the track's own ends, a 44 px hit box, and the value under it. The four
+// The bar's level is the app's one slider: a 6 px rail, a 20 px thumb whose centre
+// travels between half a thumb from each end, a 44 px hit box, and the value under it. The four
 // things a slider gets wrong: the thumb is not centred on its track (vertically
 // or at the ends), the hit area is a 4 px line, a click does not land where it
 // looks, and the value cannot be read. Measured at 1920/1440/1280/1181 (the
@@ -27,21 +27,24 @@ const browser = await chromium.launch({
 const read = () =>
   (() => {
     const wrap = document.querySelector(".vol-wrap");
-    const track = document.querySelector(".vol-track");
-    const thumb = document.querySelector(".vol-thumb");
-    const input = document.querySelector("input.vol");
+    const track = document.querySelector(".vol-wrap .rail");
+    const thumb = document.querySelector(".vol-wrap .thumb");
+    const input = document.querySelector(".vol-wrap input");
     const val = document.querySelector(".vol-val");
     const bar = document.querySelector("footer.player").getBoundingClientRect();
     const r = (e) => e.getBoundingClientRect();
     const t = track ? r(track) : null;
     const h = thumb ? r(thumb) : null;
-    const i = input ? r(input) : null;
+    // What a hand reaches: the slider's box, its input being the keyboard's.
+    const i = input ? r(input.closest("[data-slider]")) : null;
     const w = wrap ? r(wrap) : null;
     return {
       display: wrap ? getComputedStyle(wrap).display : "none",
-      p: wrap ? +getComputedStyle(wrap).getPropertyValue("--p") : null,
+      // Where the thumb is drawn, 0..1 of its own run.
+      p: h ? (h.x - t.x) / (t.width - h.width) : null,
       wrap: w && { x: w.x, y: w.y, w: w.width, h: w.height },
-      track: t && { x: t.x, y: t.y, w: t.width, h: t.height, cx: t.x + t.width / 2, cy: t.y + t.height / 2 },
+      // The thumb's run on the rail.
+      track: t && { x: t.x + h.width / 2, y: t.y, w: t.width - h.width, h: t.height, cy: t.y + t.height / 2 },
       thumb: h && { x: h.x, y: h.y, w: h.width, h: h.height, cx: h.x + h.width / 2, cy: h.y + h.height / 2 },
       input: i && { x: i.x, y: i.y, w: i.width, h: i.height },
       value: input?.value,
@@ -70,7 +73,7 @@ async function open(ctx) {
 
 const setVolume = async (page, v) =>
   page.evaluate((v) => {
-    const i = document.querySelector("input.vol");
+    const i = document.querySelector(".vol-wrap input");
     i.value = String(v);
     i.dispatchEvent(new Event("input", { bubbles: true }));
   }, v);
@@ -89,7 +92,11 @@ for (const [w, h] of [
     await setVolume(page, v);
     await page
       .waitForFunction(
-        (v) => Math.abs(+getComputedStyle(document.querySelector(".vol-wrap")).getPropertyValue("--p") - v) < 0.001,
+        (v) => {
+          const t = document.querySelector(".vol-wrap .rail").getBoundingClientRect();
+          const h = document.querySelector(".vol-wrap .thumb").getBoundingClientRect();
+          return Math.abs((h.x - t.x) / (t.width - h.width) - v) < 0.0005;
+        },
         v,
         { timeout: 2000 }
       )
@@ -113,10 +120,10 @@ for (const [w, h] of [
     `${tag} : zone cliquable ${zero.m.input?.w}×${zero.m.input?.h} (≥ 44)`,
     ""
   );
-  check(zero.m.track && Math.abs(zero.m.track.h - 8) < 0.5, `${tag} : piste de 8 px`, `${zero.m.track?.h}`);
+  check(zero.m.track && Math.abs(zero.m.track.h - 6) < 0.5, `${tag} : piste de 6 px`, `${zero.m.track?.h}`);
   check(
-    zero.m.thumb && Math.abs(zero.m.thumb.w - 22) < 0.5 && Math.abs(zero.m.thumb.h - 22) < 0.5,
-    `${tag} : pouce de 22 px`,
+    zero.m.thumb && Math.abs(zero.m.thumb.w - 20) < 0.5 && Math.abs(zero.m.thumb.h - 20) < 0.5,
+    `${tag} : pouce de 20 px`,
     `${zero.m.thumb?.w}×${zero.m.thumb?.h}`
   );
   check(
@@ -135,8 +142,8 @@ for (const [w, h] of [
     `${zero.m.p} → ${full.m.p}`
   );
   const fill = await page.evaluate(() => {
-    const f = document.querySelector(".vol-fill").getBoundingClientRect();
-    const t = document.querySelector(".vol-track").getBoundingClientRect();
+    const f = document.querySelector(".vol-wrap .fill").getBoundingClientRect();
+    const t = document.querySelector(".vol-wrap .run").getBoundingClientRect();
     return f.width / t.width;
   });
   check(Math.abs(fill - 0.14) < 0.02, `${tag} : le remplissage est dans la piste (14 %)`, `${(fill * 100).toFixed(1)} %`);
@@ -163,7 +170,7 @@ for (const [w, h] of [
     fourteen.m.track.y + fourteen.m.track.h / 2
   );
   await page
-    .waitForFunction(() => document.querySelector("input.vol").value === "0.14", null, { timeout: 1500 })
+    .waitForFunction(() => document.querySelector(".vol-wrap input").value === "0.14", null, { timeout: 1500 })
     .catch(() => {});
   const clicked = await page.evaluate(read);
   check(
@@ -176,12 +183,12 @@ for (const [w, h] of [
     clicked.track.y + clicked.track.h / 2
   );
   await page
-    .waitForFunction(() => document.querySelector("input.vol").value === "0.5", null, { timeout: 1500 })
+    .waitForFunction(() => document.querySelector(".vol-wrap input").value === "0.5", null, { timeout: 1500 })
     .catch(() => {});
   const middle = await page.evaluate(read);
   check(middle.value === "0.5", `${tag} : un clic au milieu règle 50 %`, middle.value);
 
-  await page.evaluate(() => document.querySelector("input.vol").focus());
+  await page.evaluate(() => document.querySelector(".vol-wrap input").focus());
   await page.keyboard.press("ArrowLeft");
   await page.waitForTimeout(60);
   const keyed = await page.evaluate(read);
@@ -203,13 +210,13 @@ for (const [w, h] of [
   // Muting is still the icon's job, and the fader follows it.
   await page.locator(".vol-ic").click();
   await page
-    .waitForFunction(() => document.querySelector("input.vol").value === "0", null, { timeout: 1500 })
+    .waitForFunction(() => document.querySelector(".vol-wrap input").value === "0", null, { timeout: 1500 })
     .catch(() => {});
   const muted = await page.evaluate(read);
   check(muted.value === "0" && muted.caption === "0 %", `${tag} : muet met le niveau à 0`, `${muted.value} / ${muted.caption}`);
   await page.locator(".vol-ic").click();
   await page
-    .waitForFunction(() => document.querySelector("input.vol").value !== "0", null, { timeout: 1500 })
+    .waitForFunction(() => document.querySelector(".vol-wrap input").value !== "0", null, { timeout: 1500 })
     .catch(() => {});
   const back = await page.evaluate(read);
   check(back.value === "0.49" || back.value === "0.5", `${tag} : rétablir rend son niveau`, back.value);

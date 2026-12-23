@@ -315,6 +315,37 @@ class BackfillTest(_Case):
         self._run(again)
         self.assertEqual(again.list_calls, [])
 
+    def test_a_complete_library_costs_a_few_queries_a_page(self):
+        """One statement a track to learn that nothing is missing: 8 000 after
+        every boot of the bench. Counted: a page's, whatever it holds."""
+        from unittest import mock
+
+        from neezer.db import db
+
+        with self.app.app_context():
+            root = library.get_root_folder(self.archive)
+            with db.atomic():
+                for sid in range(3000, 3060):
+                    t = library.upsert_track(_raw(sid), root, "FLAC")
+                    trackcredits.store(t.id, {"composer": ["C"]}, "deezer")
+            left = library.upsert_track(_raw(3100), root, "FLAC")
+        seen = []
+        real = db.execute_sql
+
+        def counted(_self, sql, *a, **k):
+            if "track_credit" in sql and sql.startswith("SELECT"):
+                seen.append(sql)
+            return real(sql, *a, **k)
+
+        provider = FakeProvider()
+        with mock.patch.object(type(db.obj), "execute_sql", counted):
+            snap, counts = self._run(provider)
+        self.assertEqual(snap["done"], 61)
+        self.assertEqual(sum(counts.values()), 1)  # only the one that lacked them
+        self.assertEqual([len(c) for c in provider.list_calls], [1])
+        self.assertLessEqual(len(seen), 3, len(seen))
+        self.assertIsNotNone(left)
+
     def test_the_disk_answers_first(self):
         t = self._archive(1200, {"SNG_CONTRIBUTORS": {"author": ["Bob"]}})
         with self.app.app_context():

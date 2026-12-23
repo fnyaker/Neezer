@@ -261,25 +261,6 @@ private fun QueueCount(text: String) = Text(
 /** The played rows kept in sight above the playing one. */
 private const val ROWS_ABOVE_PLAYING = 2
 
-/**
- * A row's `LazyColumn` key, stable across a removal.
- *
- * The key this list used to carry was `"<index>:<track key>"`, which is a NEW
- * item after every removal: the rows below shift by one, so each of them was
- * torn down and rebuilt instead of moving, and `animateItem` had nothing to
- * animate — the 4 000-row case the owner asked for moved in 0 frames. The
- * identity is the track's own key; the rank only disambiguates a queue that
- * holds the same title twice (the SPA's `VirtualList` does the same), and it is
- * counted over the window's LOADED rows, so it costs no request and no whole
- * list: a page that is not loaded draws a skeleton, which has its own key.
- */
-private fun ListWindow.itemKey(index: Int): String {
-    val row = rowAt(index) ?: return "skeleton:$index"
-    var rank = 0
-    for ((other, value) in rows) if (other < index && value.key == row.key) rank += 1
-    return if (rank == 0) row.key else "${row.key}#$rank"
-}
-
 /** One queue row: the sleeve, the names, and — for an upcoming one — its controls. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable

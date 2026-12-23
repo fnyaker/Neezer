@@ -252,11 +252,7 @@ fn row(track: &Track, position: u32) -> Row {
         .map(|id| id.to_string())
         .filter(|id| !id.is_empty());
     let album_id = track.album.deezer_id.to_string();
-    let source = match track.source.as_deref() {
-        Some("youtube") => "youtube",
-        _ if track.local => "upload",
-        _ => "deezer",
-    };
+    let source = crate::lists::source_of(track, "upload");
     Row {
         artist_refs: crate::lists::artist_refs(track),
         key: row_id.clone().unwrap_or_else(|| deezer.clone()),

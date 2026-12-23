@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.search
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -95,6 +96,7 @@ import uniffi.nz_ffi.ImportOffer
 import uniffi.nz_ffi.SearchEntity
 import uniffi.nz_ffi.SearchFallback
 import uniffi.nz_ffi.SearchScope
+import uniffi.nz_ffi.SourceMark
 import uniffi.nz_ffi.TopResult
 import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.TranscriptHit
@@ -197,13 +199,13 @@ sealed interface SearchBlock {
     data class Fallback(val status: FallbackStatus) : SearchBlock
 
     /** « Chercher plus largement sur YouTube » (busy while the wide search runs). */
-    data class WideButton(val busy: Boolean) : SearchBlock
+    data class WideButton(val busy: Boolean, val name: String) : SearchBlock
 
     /** One video of the wide search, by index in its answer (« Vidéos YouTube »). */
     data class WideTrack(val index: Int) : SearchBlock
 
     /** The wide search was refused: its cause and « Réessayer ». */
-    data class WideFailed(val failure: SearchFallback) : SearchBlock
+    data class WideFailed(val failure: SearchFallback, val name: String) : SearchBlock
 
     /** One spoken passage. */
     data class Passage(val index: Int) : SearchBlock
@@ -222,9 +224,9 @@ sealed interface SearchBlock {
 
 /** Where the fallback stands, as its one line says it. */
 sealed interface FallbackStatus {
-    data object Waiting : FallbackStatus
-    data class NothingMore(val term: String) : FallbackStatus
-    data class Failed(val failure: SearchFallback) : FallbackStatus
+    data class Waiting(val name: String) : FallbackStatus
+    data class NothingMore(val term: String, val name: String) : FallbackStatus
+    data class Failed(val failure: SearchFallback, val name: String) : FallbackStatus
 }
 
 /**
@@ -356,11 +358,11 @@ fun entitiesOf(answer: SearchAnswer, section: SearchSection): List<SearchEntity>
 private fun fallbackLine(state: SearchModel.State, answer: SearchAnswer): SearchBlock? =
     when (val youtube = state.youtube) {
         SearchModel.YoutubeUi.Idle -> null
-        SearchModel.YoutubeUi.Waiting -> SearchBlock.Fallback(FallbackStatus.Waiting)
-        is SearchModel.YoutubeUi.Failed -> SearchBlock.Fallback(FallbackStatus.Failed(youtube.failure))
+        SearchModel.YoutubeUi.Waiting -> SearchBlock.Fallback(FallbackStatus.Waiting(state.sourcesName))
+        is SearchModel.YoutubeUi.Failed -> SearchBlock.Fallback(FallbackStatus.Failed(youtube.failure, youtube.name))
         is SearchModel.YoutubeUi.Added ->
             if (youtube.rows == 0 && answer.trackCount > 0) {
-                SearchBlock.Fallback(FallbackStatus.NothingMore(state.term))
+                SearchBlock.Fallback(FallbackStatus.NothingMore(state.term, state.sourcesName))
             } else {
                 null
             }
@@ -373,13 +375,13 @@ private fun fallbackLine(state: SearchModel.State, answer: SearchAnswer): Search
  */
 internal fun wideBlocks(state: SearchModel.State): List<SearchBlock> =
     when (val wide = state.wideHere) {
-        null -> if (state.offersWide) listOf(SearchBlock.WideButton(busy = false)) else emptyList()
-        is SearchModel.WideUi.Loading -> listOf(SearchBlock.WideButton(busy = true))
+        null -> if (state.offersWide) listOf(SearchBlock.WideButton(busy = false, name = state.wideName.orEmpty())) else emptyList()
+        is SearchModel.WideUi.Loading -> listOf(SearchBlock.WideButton(busy = true, name = state.wideName.orEmpty()))
         is SearchModel.WideUi.Done ->
             if (wide.rows.isEmpty()) {
                 listOf(
                     SearchBlock.Section(SearchSection.Videos, more = 0),
-                    SearchBlock.Note("Aucune autre vidéo sur YouTube pour « ${wide.term} »."),
+                    SearchBlock.Note("Aucune autre vidéo sur ${state.wideName} pour « ${wide.term} »."),
                 )
             } else {
                 listOf(SearchBlock.Section(SearchSection.Videos, more = 0)) +
@@ -387,7 +389,7 @@ internal fun wideBlocks(state: SearchModel.State): List<SearchBlock> =
             }
         is SearchModel.WideUi.Failed -> listOf(
             SearchBlock.Section(SearchSection.Videos, more = 0),
-            SearchBlock.WideFailed(wide.failure),
+            SearchBlock.WideFailed(wide.failure, state.wideName.orEmpty()),
         )
         SearchModel.WideUi.Idle -> emptyList()
     }
@@ -567,11 +569,11 @@ private fun Block(
         // What the wide search adds arrives after the first paint: each piece
         // fades and rises in as it joins the list, never pops (the motion
         // settings decide how much, `NzAppearOnMount`).
-        is SearchBlock.WideButton -> NzAppearOnMount { WideButton(block.busy, actions) }
+        is SearchBlock.WideButton -> NzAppearOnMount { WideButton(block, actions) }
         is SearchBlock.WideTrack -> (state.wideHere as? SearchModel.WideUi.Done)
             ?.rows?.getOrNull(block.index)
             ?.let { row -> NzAppearOnMount { TrackBlock(row, state, actions) } }
-        is SearchBlock.WideFailed -> NzAppearOnMount { WideFailedLine(block.failure, actions) }
+        is SearchBlock.WideFailed -> NzAppearOnMount { WideFailedLine(block, actions) }
         is SearchBlock.Passage -> answer?.transcripts?.getOrNull(block.index)
             ?.let { PassageRow(it, actions) }
         SearchBlock.Stale -> StaleNote()
@@ -622,10 +624,10 @@ private fun Header(state: SearchModel.State, actions: SearchActions) {
             )
             if (state.scope == SearchScope.LIBRARY && state.youtubeAvailable) {
                 NzChip(
-                    text = "YouTube",
+                    text = state.sourcesName,
                     onClick = { actions.toggleYoutube() },
                     selected = state.youtubeOn,
-                    glyph = NzGlyph.Youtube,
+                    glyph = NzGlyph.Youtube.takeIf { state.sources.all { it.id == "youtube" } },
                 )
             }
             if (state.podcastsAvailable && state.podcastMode) {
@@ -942,6 +944,7 @@ private fun TrackBlock(row: TrackRow?, state: SearchModel.State, actions: Search
     }
     SearchTrackRow(
         row = row,
+        mark = state.marks[row.source],
         onClick = { actions.playTrack(row) },
         onMore = { actions.more(row) },
         onAdd = { actions.addTo(row) },
@@ -953,11 +956,17 @@ private fun TrackBlock(row: TrackRow?, state: SearchModel.State, actions: Search
  *
  * Not `TrackRowView`: that row is a FIXED 56 dp, and at the 200 % font scale its
  * two lines overlap (seen in this lot's own screenshot). This one grows, keeps
- * the 44 dp sleeve and the 56 dp minimum, and says `YT` on a fallback row — the
- * badge `webapp.md` asks for ("Every YouTube row says YT and its Opus rate").
+ * the 44 dp sleeve and the 56 dp minimum, and marks a row of any source but the
+ * main one: `YT`, or an icon that says « Source : … » (`Core::source_marks`).
  */
 @Composable
-private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Unit, onAdd: () -> Unit) {
+private fun SearchTrackRow(
+    row: TrackRow,
+    mark: SourceMark?,
+    onClick: () -> Unit,
+    onMore: () -> Unit,
+    onAdd: () -> Unit,
+) {
     val colors = Sillon.colors
     Row(
         modifier = Modifier
@@ -981,7 +990,7 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
         NzRowSleeve(row = row, playing = playing)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             NzRowTitle(row = row, playing = playing)
-            // The fallback's mark rides the ARTIST line, where a narrow row hides
+            // The source's mark rides the ARTIST line, where a narrow row hides
             // the quality cell (`webapp.md`: `.qinline`) — a trailing cell squeezed
             // the title to « Titr… » at 200 % (this lot's own screenshot).
             Row(
@@ -994,8 +1003,20 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
                     color = colors.dim,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (row.source == "youtube") {
-                    Text("YT", style = Sillon.type.mono, color = colors.dim)
+                when {
+                    mark == null -> Unit
+                    mark.label.isNotEmpty() -> Text(
+                        text = mark.label,
+                        style = Sillon.type.mono,
+                        color = colors.dim,
+                        modifier = Modifier.semantics { contentDescription = mark.words },
+                    )
+                    else -> Icon(
+                        glyph = if (row.source == "upload" || row.source == "local") NzGlyph.CloudOff else NzGlyph.Music,
+                        size = 13.dp,
+                        tint = colors.dim,
+                        contentDescription = mark.words,
+                    )
                 }
             }
         }
@@ -1022,7 +1043,7 @@ private fun TopCard(top: TopResult, actions: SearchActions, busy: Boolean = fals
             if (round) {
                 Avatar(name = row.title, sizeDp = 64.dp, url = row.cover)
             } else {
-                CoverImage(url = row.cover, sizeDp = 64.dp, seed = row.id)
+                CoverImage(url = row.cover, sizeDp = 64.dp, seed = row.id, art = artOf(row.kind))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
                 Text(
@@ -1113,7 +1134,7 @@ private fun EntityCard(
             if (row.kind == EntityKind.ARTIST) {
                 Avatar(name = row.title, sizeDp = imageDp, url = row.cover)
             } else {
-                CoverImage(url = row.cover, sizeDp = imageDp, seed = row.id)
+                CoverImage(url = row.cover, sizeDp = imageDp, seed = row.id, art = artOf(row.kind))
             }
             // `Card.svelte .play`: a finger has no hover, so it is simply there.
             if (!show) {
@@ -1153,13 +1174,13 @@ private fun EntityCard(
 private fun FallbackLine(status: FallbackStatus, actions: SearchActions) {
     val colors = Sillon.colors
     when (status) {
-        FallbackStatus.Waiting -> Row(
+        is FallbackStatus.Waiting -> Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            Icon(glyph = NzGlyph.Youtube, size = 14.dp, tint = colors.dim)
+            Icon(glyph = NzGlyph.Search, size = 14.dp, tint = colors.dim)
             Text(
-                text = "Recherche sur YouTube…",
+                text = "Recherche sur ${status.name}…",
                 style = Sillon.type.bodySmall,
                 color = colors.dim,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -1169,9 +1190,9 @@ private fun FallbackLine(status: FallbackStatus, actions: SearchActions) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            Icon(glyph = NzGlyph.Youtube, size = 14.dp, tint = colors.dim)
+            Icon(glyph = NzGlyph.Search, size = 14.dp, tint = colors.dim)
             Text(
-                text = "Rien de plus sur YouTube pour « ${status.term} ».",
+                text = "Rien de plus sur ${status.name} pour « ${status.term} ».",
                 style = Sillon.type.bodySmall,
                 color = colors.dim,
             )
@@ -1181,7 +1202,7 @@ private fun FallbackLine(status: FallbackStatus, actions: SearchActions) {
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
             Text(
-                text = sentenceOf(status.failure),
+                text = sentenceOf(status.failure, status.name),
                 style = Sillon.type.bodySmall,
                 color = colors.dim,
                 modifier = Modifier
@@ -1207,13 +1228,13 @@ private fun FallbackLine(status: FallbackStatus, actions: SearchActions) {
  * « Recherche sur YouTube… » status).
  */
 @Composable
-private fun WideButton(busy: Boolean, actions: SearchActions) {
+private fun WideButton(block: SearchBlock.WideButton, actions: SearchActions) {
     NzButton(
-        text = if (busy) "Recherche sur YouTube…" else "Chercher plus largement sur YouTube",
+        text = if (block.busy) "Recherche sur ${block.name}…" else "Chercher plus largement sur ${block.name}",
         onClick = { actions.searchWide() },
         kind = NzButtonKind.Secondary,
         glyph = NzGlyph.Search,
-        enabled = !busy,
+        enabled = !block.busy,
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = NzSpacing.xs)
@@ -1227,16 +1248,17 @@ private fun WideButton(busy: Boolean, actions: SearchActions) {
  * and « Réessayer ».
  */
 @Composable
-private fun WideFailedLine(failure: SearchFallback, actions: SearchActions) {
+private fun WideFailedLine(block: SearchBlock.WideFailed, actions: SearchActions) {
+    val failure = block.failure
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
         Text(
             text = if (failure == SearchFallback.FAILED) {
-                "La recherche élargie sur YouTube a échoué."
+                "La recherche élargie sur ${block.name} a échoué."
             } else {
-                sentenceOf(failure)
+                sentenceOf(failure, block.name)
             },
             style = Sillon.type.bodySmall,
             color = Sillon.colors.dim,
@@ -1256,11 +1278,11 @@ private fun WideFailedLine(failure: SearchFallback, actions: SearchActions) {
 }
 
 /** The SPA's three sentences for a refused fallback, plus the offline one. */
-private fun sentenceOf(failure: SearchFallback): String = when (failure) {
-    SearchFallback.DENIED -> "Tu n'as pas accès à YouTube sur ce serveur."
-    SearchFallback.UNAVAILABLE -> "YouTube ne répond pas pour le moment."
-    SearchFallback.OFFLINE -> "Hors ligne : YouTube n'a pas été interrogé."
-    SearchFallback.FAILED -> "La recherche sur YouTube a échoué."
+private fun sentenceOf(failure: SearchFallback, name: String): String = when (failure) {
+    SearchFallback.DENIED -> "Tu n'as pas accès à $name sur ce serveur."
+    SearchFallback.UNAVAILABLE -> "$name ne répond pas pour le moment."
+    SearchFallback.OFFLINE -> "Hors ligne : $name n'a pas été interrogé."
+    SearchFallback.FAILED -> "La recherche sur $name a échoué."
 }
 
 @Composable
@@ -1276,7 +1298,7 @@ private fun PassageRow(hit: TranscriptHit, actions: SearchActions) {
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
         Box(Modifier.size(36.dp).clip(RoundedCornerShape(NzRadius.chip))) {
-            CoverImage(url = hit.cover, sizeDp = 36.dp, seed = hit.episodeId)
+            CoverImage(url = hit.cover, sizeDp = 36.dp, seed = hit.episodeId, art = NzArt.Podcast)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
             Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
@@ -1336,4 +1358,12 @@ internal fun kindName(kind: EntityKind): String = when (kind) {
     EntityKind.ALBUM -> "album"
     EntityKind.PLAYLIST -> "playlist"
     EntityKind.SHOW -> "show"
+}
+
+/** The placeholder's glyph, by what the hit is. */
+private fun artOf(kind: EntityKind): NzArt = when (kind) {
+    EntityKind.ARTIST -> NzArt.Artist
+    EntityKind.ALBUM -> NzArt.Album
+    EntityKind.PLAYLIST -> NzArt.Playlist
+    EntityKind.SHOW -> NzArt.Podcast
 }

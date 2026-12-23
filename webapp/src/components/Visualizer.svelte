@@ -138,9 +138,9 @@
   // from; a change of theme is pushed into the live scene, not a rebuild.
   let light = false;
   let themeObserver = null;
-  // The theme's readable accent (--ac-text) — the strip's one solid colour,
+  // The theme's readable accent (--ac-text) — the strip's colour for a title with no sleeve,
   // and the same colour the app uses for accent text: the lemon on Encre, the
-  // ink on Papier, --tx on Pochette, or a custom accent's ink variant written
+  // ink on Papier, --ac on Pochette, or a custom accent's ink variant written
   // inline on <html>. Resolved through the browser's OWN colour parser (a 1x1
   // canvas), because the token can be a var(), a color-mix() or a modern colour
   // space, and the GL path needs sRGB bytes. Read at mount and when <html>
@@ -150,7 +150,10 @@
   function readAccent() {
     if (typeof document === "undefined") return "";
     const cs = getComputedStyle(document.documentElement);
-    const css = (cs.getPropertyValue("--ac-text") || "").trim() || (cs.getPropertyValue("--tx") || "").trim();
+    // On Pochette --ac-text is the page's near-white ink: the title's own accent
+    // is --ac there, the one its play button wears.
+    const own = document.documentElement.dataset.theme === "pochette" ? "--ac" : "--ac-text";
+    const css = (cs.getPropertyValue(own) || "").trim() || (cs.getPropertyValue("--tx") || "").trim();
     if (!css) return "";
     try {
       if (!accentCtx) {

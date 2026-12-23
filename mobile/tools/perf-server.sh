@@ -104,7 +104,7 @@ running_ports() {
         [[ -f "$f" ]] || continue
         pid="$(tr -dc '0-9' <"$f")"
         [[ -n "$pid" ]] || continue
-        if [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' <"/proc/$pid/cmdline" | grep -q "perf_api.py"; then
+        if [[ -r "/proc/$pid/cmdline" ]] && grep -qaF perf_api.py "/proc/$pid/cmdline"; then
             printf '%s\n' "$(port_of_file "$f")"
         fi
     done

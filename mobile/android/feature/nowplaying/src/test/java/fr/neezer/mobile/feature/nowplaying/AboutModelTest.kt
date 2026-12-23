@@ -229,7 +229,7 @@ class AboutModelTest {
         val empty = model(FakeService(failSimilar = true), this)
         empty.load("9001", "9001")
         advanceUntilIdle()
-        assertEquals("Deezer ne répond pas pour le moment.", empty.state.value.similarCause)
+        assertEquals("Titres similaires indisponibles pour le moment.", empty.state.value.similarCause)
     }
 
     /** A failure is not remembered: reopening keeps it (one tap = one attempt), « Réessayer » asks again. */

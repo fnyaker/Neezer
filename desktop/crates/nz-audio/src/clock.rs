@@ -24,6 +24,8 @@ pub struct Clock {
     base_bits: AtomicU64,
     frames: AtomicU64,
     latency_frames: AtomicU64,
+    /// What the chain's own look-aheads hold back (`dsp.rs`).
+    chain_frames: AtomicU64,
     /// The generation of the voice the three above are about (0: none yet). It
     /// outlives that voice: a stop or a failure leaves the clock where it was.
     voice: AtomicU64,
@@ -61,6 +63,7 @@ impl Clock {
             base_bits: AtomicU64::new(0.0f64.to_bits()),
             frames: AtomicU64::new(0),
             latency_frames: AtomicU64::new(0),
+            chain_frames: AtomicU64::new(0),
             voice: AtomicU64::new(0),
             void: AtomicU64::new(NONE),
             asked_bits: AtomicU64::new(0.0f64.to_bits()),
@@ -188,11 +191,20 @@ impl Clock {
         self.latency_frames.store(frames, Ordering::Release);
     }
 
+    /// The chain holds `frames` back: a stage with a look-ahead entered or left.
+    /// What is heard moved by as much, so a host's line starts again.
+    pub(crate) fn set_chain_frames(&self, frames: u64) {
+        if self.chain_frames.swap(frames, Ordering::AcqRel) != frames {
+            self.map_generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     pub fn latency_frames(&self) -> u64 {
         self.latency_frames.load(Ordering::Acquire)
     }
 
-    /// Seconds of the current track that have left the mixer; where the row
+    /// Seconds of the current track that have been HEARD (what the device and the
+    /// chain still hold is taken off); where the row
     /// asked will start, while its voice has not.
     pub fn position(&self) -> f64 {
         if self.void.load(Ordering::Acquire) == self.voice.load(Ordering::Acquire) {
@@ -201,7 +213,8 @@ impl Clock {
         let base = f64::from_bits(self.base_bits.load(Ordering::Acquire));
         let frames = self.frames.load(Ordering::Acquire);
         let mixed = base + frames as f64 / f64::from(self.sample_rate);
-        let latency = self.latency_frames() as f64 / f64::from(self.sample_rate);
+        let held = self.latency_frames() + self.chain_frames.load(Ordering::Acquire);
+        let latency = held as f64 / f64::from(self.sample_rate);
         (mixed - latency).max(0.0)
     }
 

@@ -27,6 +27,7 @@ from uuid import uuid4
 from ..cache import CacheMiss
 from ..db import Album, Track, PodcastChannel, PodcastEpisode
 from ..db import db as _database
+from ..livefile import LiveFile
 from . import episodefiles, ids, library
 from .metadata import meta_from_gw, tag_file
 from .provider import EXT_FOR_FORMAT, NOMINAL_BITRATE, DeezerError
@@ -545,7 +546,7 @@ def _read_file(path):
         yield from iter(lambda: fh.read(_LIVE_CHUNK), b"")
 
 
-class _LiveArchive:
+class _LiveArchive(LiveFile):
     """One track's live download, independent of who is reading it.
 
     ``open_live_stream`` used to write the fetched bytes to disk and yield them
@@ -564,26 +565,30 @@ class _LiveArchive:
     track joins it instead of downloading it again; after that it stops at its
     next chunk and hands what is left to ``on_abort`` (the background queue, at
     BULK: the person already moved on).
+
+    That stop, the tags and the row are what it adds to a ``livefile.LiveFile``,
+    which is how any other caller hears it (``DeezerAdapter.first_play``).
     """
 
+    Cut = DeezerError
+
     def __init__(self, provider, track, url, fmt, info, used_id, on_abort):
+        super().__init__()
         self.provider = provider
         self.track = track
         self.url = url
-        self.fmt = fmt
+        self.quality = fmt
+        self.abr = NOMINAL_BITRATE.get(fmt, 0)
         self.info = info
         self.used_id = used_id
         self.on_abort = on_abort
         self.dest = Path(track.path)
         self.mimetype = _mime_for_path(self.dest)
-        self.tmp = self.dest.with_name(f"{self.dest.name}.{uuid4().hex}.part")
+        self.fmt = self.dest.suffix.lstrip(".").lower()
+        self.tmp = self.part = self.dest.with_name(f"{self.dest.name}.{uuid4().hex}.part")
         self.published = False
         self._key = _live_key(provider, track)
-        self._cond = threading.Condition()
-        self._written = 0
-        self._downloaded = False
-        self._done = False
-        self._error = None
+        self.tailable = True
         self._started = False
         self._stopping = False
         self._thread = None
@@ -595,30 +600,53 @@ class _LiveArchive:
 
     @property
     def running(self) -> bool:
-        with self._cond:
-            return self._started and not self._done and not self._stopping
+        with self.cond:
+            return self._started and not self.done and not self._stopping
 
     @property
     def stopping(self) -> bool:
-        with self._cond:
+        with self.cond:
             return self._stopping
 
     @property
     def finished(self) -> bool:
-        with self._cond:
-            return self._done
+        with self.cond:
+            return self.done
 
     def wait_done(self) -> None:
         """Until this download ends, published or not. It always does: it stops
         ``LIVE_REUSE_SECONDS`` after its last listener left, and a source that
         goes silent runs into the read timeout."""
-        with self._cond:
-            while self._started and not self._done:
-                self._cond.wait(1.0)
+        with self.cond:
+            while self._started and not self.done:
+                self.cond.wait(1.0)
 
     def listen(self):
         """A response body: what this track sounds like, from its first byte."""
         return self._read()
+
+    # -- as any LiveFile ----------------------------------------------------------
+
+    def wait_start(self, timeout=None, tail=True) -> str:
+        if not self.dest.is_file():
+            self._start()
+        elif not self.running:
+            return "done"
+        state = super().wait_start(timeout, tail)
+        if state == "done" and not self.dest.is_file():
+            with self.cond:
+                self.error = self.error or DeezerError(
+                    f"the live stream of {self.track.deezer_id} ended"
+                )
+            return "failed"
+        return state
+
+    def open_tail(self):
+        """A reader that is counted: the last one leaving is what stops the rest."""
+        return self.listen()
+
+    def tail(self, fh, stall=None):  # noqa: ARG002 - its own patience, below
+        yield from fh
 
     def _read(self):
         self._enter()
@@ -632,22 +660,22 @@ class _LiveArchive:
             # listener that joins it now must be told so. Tailing the partial
             # and ending normally made a short stream look like a whole track.
             self._raise_if_cut()
-            with self._cond:
-                downloading = not self._downloaded and not self._done
+            with self.cond:
+                downloading = self.total is None and not self.done
             if not downloading:
                 self._wait_published(LIVE_PUBLISH_WAIT)
                 if self.dest.is_file():
                     yield from _read_file(self.dest)
                     return
-                with self._cond:
-                    done = self._done
-                    error = self._error
+                with self.cond:
+                    done = self.done
+                    error = self.error
                 if done:
                     raise error or DeezerError(
                         f"the live stream of {self.track.deezer_id} ended"
                     )
             try:
-                fh = open(self.tmp, "rb")
+                fh = open(self.tmp, "rb", buffering=0)  # noqa: SIM115 - the tail closes it
             except FileNotFoundError:
                 if self.dest.is_file():
                     yield from _read_file(self.dest)
@@ -656,61 +684,43 @@ class _LiveArchive:
                     f"the live stream of {self.track.deezer_id} is gone"
                 ) from None
             try:
-                seen = 0
-                idle_since = time.monotonic()
-                while True:
-                    data = fh.read1(_LIVE_CHUNK)
-                    if data:
-                        seen += len(data)
-                        idle_since = time.monotonic()
-                        yield data
-                        continue
-                    with self._cond:
-                        done = self._done
-                        written = self._written
-                    if done and written <= seen:
-                        break
-                    if time.monotonic() - idle_since > LIVE_STALL_SECONDS:
-                        raise DeezerError(
-                            f"the live stream of {self.track.deezer_id} stalled"
-                        )
-                    with self._cond:
-                        if not self._done:
-                            self._cond.wait(0.5)
-                if self._error is not None:
-                    raise self._error
-                self._raise_if_cut()
-            finally:
-                fh.close()
+                yield from super().tail(fh, LIVE_STALL_SECONDS)
+            except DeezerError as cut:
+                raise (self.error or cut) from None
+            # Heard to the end, tagged and in its place: the next play, asked
+            # when this one ends, is served from the disk.
+            with self.cond:
+                while not self.done:
+                    self.cond.wait(0.5)
         finally:
             self._leave()
 
     def _raise_if_cut(self):
         """Refuse to pass a stopped download off as the whole track."""
-        with self._cond:
-            cut = self._stopping and not self._downloaded
+        with self.cond:
+            cut = self._stopping and self.total is None
         if cut and not self.dest.is_file():
             raise DeezerError(
                 f"the live stream of {self.track.deezer_id} was stopped"
             )
 
     def _enter(self):
-        with self._cond:
+        with self.cond:
             self._readers += 1
             self._abandoned_at = None
 
     def _leave(self):
-        with self._cond:
+        with self.cond:
             self._readers -= 1
             idle = self._readers <= 0
-            done = self._done
+            done = self.done
             if idle and not done:
                 self._abandoned_at = time.monotonic()
         if idle and done:
             self._unlink_tmp()
 
     def _start(self):
-        with self._cond:
+        with self.cond:
             if self._started:
                 return
             # Created BEFORE the download is marked started, under the lock: a
@@ -739,7 +749,7 @@ class _LiveArchive:
         # after the decision sees ``_stopping`` (and is refused), one that
         # entered before it cancels the decision. Split in two, a reload could
         # slip in between and tail a download that was about to stop.
-        with self._cond:
+        with self.cond:
             abandoned = self._abandoned_at
             if self._readers > 0 or abandoned is None:
                 return False
@@ -751,12 +761,12 @@ class _LiveArchive:
     def _wait_published(self, timeout: float) -> None:
         """Wait (bounded) for a download that is finished to be published."""
         deadline = time.monotonic() + timeout
-        with self._cond:
-            while not (self.published or self._done):
+        with self.cond:
+            while not (self.published or self.done):
                 left = deadline - time.monotonic()
                 if left <= 0:
                     return
-                self._cond.wait(min(left, 0.25))
+                self.cond.wait(min(left, 0.25))
 
     def _decay(self):
         if self._decayed:
@@ -784,9 +794,11 @@ class _LiveArchive:
                     for chunk in stream:
                         fh.write(chunk)
                         fh.flush()
-                        with self._cond:
-                            self._written += len(chunk)
-                            self._cond.notify_all()
+                        with self.cond:
+                            self.downloaded += len(chunk)
+                            if self.first_byte_at is None:
+                                self.first_byte_at = time.monotonic()
+                            self.cond.notify_all()
                         if self._stop_wanted():
                             stopped = True
                             self._decay()
@@ -794,14 +806,15 @@ class _LiveArchive:
             finally:
                 if closer is not None:
                     closer()
-            with self._cond:
-                self._downloaded = not stopped
-                self._cond.notify_all()
+            with self.cond:
+                if not stopped:
+                    self.total = self.downloaded
+                self.cond.notify_all()
             if not stopped:
                 self._publish()
         except Exception as exc:
-            with self._cond:
-                self._error = exc
+            with self.cond:
+                self.error = exc
             logger.warning("Live download of %s failed: %s", self.track.deezer_id, exc)
         finally:
             if not self.published and not self.dest.is_file():
@@ -810,10 +823,10 @@ class _LiveArchive:
             # before ``_abort`` (a queue write), a last listener leaving in
             # between saw "not done" and this thread saw "not idle", and the
             # ``.part`` stayed on disk for good.
-            with self._cond:
-                self._done = True
+            with self.cond:
+                self.done = True
                 idle = self._readers <= 0
-                self._cond.notify_all()
+                self.cond.notify_all()
             _live_release(self._key, self)
             try:
                 _database.close()
@@ -841,10 +854,10 @@ class _LiveArchive:
                 shutil.copyfile(self.tmp, stage)
                 cover = _tag_archive(self.provider, stage, self.info, self.dest.suffix)
                 os.replace(stage, self.dest)
-                with self._cond:
+                with self.cond:
                     self.published = True
-                    self._cond.notify_all()
-                _finalize_archive(self.provider, self.track, self.fmt, self.info, cover)
+                    self.cond.notify_all()
+                _finalize_archive(self.provider, self.track, self.quality, self.info, cover)
         except Exception:
             logger.warning(
                 "Live archive finalize failed for %s",
@@ -855,7 +868,7 @@ class _LiveArchive:
             _safe_unlink(stage)
 
     def _unlink_tmp(self):
-        with self._cond:
+        with self.cond:
             if self._tmp_unlinked:
                 return
             self._tmp_unlinked = True
@@ -880,21 +893,26 @@ def open_live_stream(provider, track: Track, on_abort=None):
     the same track reuses it, and only then stops at its next chunk and calls
     ``on_abort`` (the background queue takes the rest, at BULK).
     """
+    live = live_archive(provider, track, on_abort)
+    if live is None:
+        return _mime_for_path(track.path), _read_file(track.path)
+    return live.mimetype, live.listen()
+
+
+def live_archive(provider, track: Track, on_abort=None):
+    """The live download of ``track``: the running one, or one resolved now that
+    starts with its first listener. None when the file is already there."""
     key = _live_key(provider, track)
     existing = _live_lookup(key)
     if existing is not None:
-        return existing.mimetype, existing.listen()
-
+        return existing
     if os.path.isfile(track.path):
-        return _mime_for_path(track.path), _read_file(track.path)
-
+        return None
     url, fmt, info, used_id = _resolve_or_flag(provider, track)
     track.path = _fixed_ext_path(track, fmt)
-    live = _LiveArchive(provider, track, url, fmt, info, used_id, on_abort)
-    winner = _live_register(key, live)
-    if winner is not live:
-        return winner.mimetype, winner.listen()
-    return live.mimetype, live.listen()
+    return _live_register(
+        key, _LiveArchive(provider, track, url, fmt, info, used_id, on_abort)
+    )
 
 
 def _safe_unlink(path) -> None:

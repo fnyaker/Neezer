@@ -10,8 +10,9 @@
   // whole claim is that it understands what it is listening to; showing the
   // tempo it locked, the style it settled on and what it made of the kick is
   // how that claim becomes checkable instead of a promise.
+  import Slider from "./Slider.svelte";
   import { onDestroy, onMount } from "svelte";
-  import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
+  import { REMOTE, CAN_KEEP, CAN_BROWSE } from "../lib/remote/mode.js";
   import {
     vizMode,
     vizQuality,
@@ -37,9 +38,7 @@
     current,
     playing,
     toasts,
-    isAdmin,
   } from "../lib/stores.js";
-  import { push } from "svelte-spa-router";
   import { MODES, effectiveMode, needsWave } from "../lib/viz/modes.js";
   import { PALETTES } from "../lib/viz/palette.js";
   import { TIERS } from "../lib/viz/quality.js";
@@ -340,15 +339,13 @@
       <span class="block-title">Intensité</span>
     </div>
     <div class="slider-row">
-      <input
-        type="range"
-        min="0"
-        max="1"
-        step="0.05"
+      <Slider
+        max={1}
+        step={0.05}
         value={$vizIntensity}
-        on:input={(e) => vizIntensity.set(+e.target.value)}
-        style={`--p:${$vizIntensity * 100}%`}
-        aria-label="Intensité"
+        on:input={(e) => vizIntensity.set(e.detail)}
+        label="Intensité"
+        text={(v) => `${Math.round(v * 100)} %`}
       />
       <span class="val">{Math.round($vizIntensity * 100)}%</span>
     </div>
@@ -408,16 +405,14 @@
     </div>
     {#if !autoLead}
       <div class="slider-row mt">
-        <input
-          type="range"
-          min="0"
+        <Slider
           max={LOOKAHEAD_MAX}
-          step="10"
+          step={10}
           value={$vizLookahead}
           disabled={!$vizBeatDetect}
-          on:input={(e) => vizLookahead.set(+e.target.value)}
-          style={`--p:${($vizLookahead / LOOKAHEAD_MAX) * 100}%`}
-          aria-label="Compensation de latence"
+          on:input={(e) => vizLookahead.set(e.detail)}
+          label="Compensation de latence"
+          text={(v) => (v ? `${v} ms` : "aucune")}
         />
         <span class="val">{$vizLookahead ? `${$vizLookahead} ms` : "aucune"}</span>
       </div>
@@ -495,19 +490,6 @@
       <span class="bar"></span>
     </div>
   </div>
-
-  {#if $isAdmin && CAN_ADMIN}
-    <!-- The escape hatch from a fixed vocabulary. The classifier above knows the
-         genres it was written with; the studio is where you teach it yours. -->
-    <div class="studio">
-      <div>
-        <strong>Studio de genres</strong>
-      </div>
-      <button class="studio-btn" on:click={() => push("/genres")}>
-        <Icon name="sliders" size={16} /> Ouvrir
-      </button>
-    </div>
-  {/if}
 </section>
 
 <section class="card">
@@ -604,10 +586,6 @@
 {/if}
 
 <style>
-  .sub {
-    font-size: 0.85rem;
-    margin: 4px 0 14px;
-  }
   .muted {
     color: var(--text-dim);
   }
@@ -822,40 +800,6 @@
     color: var(--text-dim);
     font-variant-numeric: tabular-nums;
   }
-  .studio {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-    margin-top: 14px;
-    padding: 14px 16px;
-    border: 1px solid var(--ln);
-    border-radius: 14px;
-  }
-  .studio p {
-    margin: 4px 0 0;
-    font-size: 0.82rem;
-    line-height: 1.5;
-    max-width: 52ch;
-  }
-  .studio-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    background: var(--s2);
-    border: 1px solid var(--ln);
-    border-radius: 11px;
-    color: var(--tx);
-    font: inherit;
-    font-weight: 600;
-    padding: 9px 15px;
-    cursor: pointer;
-    flex: none;
-  }
-  .studio-btn:hover {
-    background: var(--s1);
-  }
 
   .readout {
     display: grid;
@@ -926,10 +870,6 @@
     flex-wrap: wrap;
     gap: 10px;
     align-items: center;
-  }
-  .sub.tight {
-    margin-top: 12px;
-    margin-bottom: 0;
   }
   .ghost {
     display: inline-flex;

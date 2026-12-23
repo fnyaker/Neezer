@@ -96,8 +96,8 @@ test("public playlist: rows are keyed by position (a title can be there twice)",
   assert.match(SHARED, /\{#each visibleTracks as t, i \(i\)\}/);
 });
 
-test("settings: the archive and migration pollers stop with the page", async () => {
-  for (const name of ["pollJob", "pollMigrate"]) {
+test("settings: the archive poller stops with the page", async () => {
+  for (const name of ["pollJob"]) {
     const body = fn(SETTINGS, name);
     assert.ok(body, name);
     // Run the REAL loop against a server that never finishes, then leave.

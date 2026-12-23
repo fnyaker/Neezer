@@ -69,6 +69,20 @@ pub struct ArtistRef {
     pub name: String,
 }
 
+pub use nz_player::is_other_source;
+
+/// The `source` of a track's row: the id of the source it comes from, `own` for
+/// a file of the library, `deezer` for the catalogue.
+pub fn source_of<'a>(track: &'a nz_model::Track, own: &'a str) -> &'a str {
+    match track.source.as_deref() {
+        Some(id) if is_other_source(id) => id,
+        Some("deezer") => "deezer",
+        Some("local" | "upload") => own,
+        _ if track.local => own,
+        _ => "deezer",
+    }
+}
+
 /// `format.js#credits`: the track's `artists[]`, main credits first, else its
 /// one `artist`; a credit without a page (a YouTube label) is left out.
 pub fn artist_refs(track: &nz_model::Track) -> Vec<ArtistRef> {

@@ -20,6 +20,8 @@ fn audio() -> AudioSettings {
         eq_db: vec![0.0; BANDS],
         eq_preset: None,
         bass_db: 0.0,
+        gain_db: 0.0,
+        gain_auto: false,
         mono: false,
         balance: 0.0,
         speed: 1.25,
@@ -67,6 +69,8 @@ fn the_settings_reach_the_chain_unchanged() {
 
     settings.eq_enabled = true;
     settings.bass = 0.5;
+    settings.gain_db = -3.5;
+    settings.gain_auto = true;
     settings.normalization = "high".to_owned();
     settings.mono = true;
     settings.balance = -0.4;
@@ -76,6 +80,8 @@ fn the_settings_reach_the_chain_unchanged() {
     let mapped = settings.to_audio(&audio());
     assert_eq!(mapped.eq_db, vec![9.0; 10]);
     assert_eq!(mapped.bass_db, 6.0, "bass 0.5 is the graph's +6 dB");
+    assert_eq!((mapped.gain_db, mapped.gain_auto), (-3.5, true));
+    assert!(mapped.wants_loudness(), "a forecast is for one title");
     assert_eq!(mapped.normalization, Normalization::High);
     assert!(mapped.mono);
     assert_eq!(mapped.balance, -0.4);
@@ -99,6 +105,7 @@ fn a_hostile_setting_is_clamped() {
     let hostile = FxSettings {
         bands: vec![f32::NAN, 99.0, -99.0, 1.0],
         bass: f32::INFINITY,
+        gain_db: f32::NAN,
         balance: 9.0,
         crossfade_s: -3.0,
         crossfade_skip_s: f32::NAN,
@@ -109,6 +116,9 @@ fn a_hostile_setting_is_clamped() {
     .clamped();
     assert_eq!(hostile.bands, vec![0.0; 10], "a short curve is a flat one");
     assert_eq!(hostile.bass, 0.0);
+    assert_eq!(hostile.gain_db, 0.0);
+    assert_eq!(clamp_gain(90.0), 20.0);
+    assert_eq!(clamp_gain(-3.3), -3.5);
     assert_eq!(hostile.balance, 1.0);
     assert_eq!(hostile.crossfade_s, 0.0);
     assert_eq!(hostile.crossfade_skip_s, 0.0);
@@ -194,7 +204,7 @@ mod audio {
     /// first buffer whose samples differ from the un-EQ'd reference — the number
     /// the acceptance is held to.
     #[test]
-    fn a_fader_change_lands_in_the_next_buffer() {
+    fn a_fader_change_is_heard_within_the_look_ahead_and_a_buffer() {
         let dir = std::env::temp_dir().join(format!("mb12-fx-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = nz_audio::EngineConfig {
@@ -259,34 +269,43 @@ mod audio {
         // The person raises the 440 Hz band: the player applies it at once.
         engine.set_eq(4, 12.0); // 500 Hz, the band over the fixture's tone
         println!("engine eq(4) = {}", engine.eq(4));
-        // The very next buffer that carries sound (the decoder's ring is the
-        // only reason one would not).
-        let mut differing = None;
-        for _ in 0..200 {
+        // The next buffers that carry sound (the decoder's ring is the only
+        // reason one would not). The compressors look 6 ms ahead each (288
+        // frames, as the browser's), so what the ear gets is that much behind
+        // the fader: at most two buffers of 10 ms.
+        const LOOK_AHEAD: usize = 2 * 288;
+        let mut heard: Vec<f32> = Vec::new();
+        for _ in 0..400 {
+            if heard.len() >= 8 * 2 * FRAMES {
+                break;
+            }
             block.fill(0.0);
             sink.render(&mut block);
-            if !block.iter().any(|s| s.abs() > 0.01) {
+            if block.iter().any(|s| s.abs() > 0.01) {
+                heard.extend_from_slice(&block);
+            } else {
                 std::thread::yield_now();
-                continue;
             }
-            differing = block
-                .iter()
-                .zip(reference.iter())
-                .position(|(a, b)| (a - b).abs() > 1e-4);
-            break;
         }
+        // Against the tone's own shape: past the change it leaves the crest the
+        // reference holds.
+        let crest = reference.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let differing = heard
+            .iter()
+            .position(|v| v.abs() > crest * 1.02)
+            .map(|at| at / 2);
         println!(
-            "fader change: first differing sample in the FIRST buffer after the change: {:?}",
+            "fader change: first frame above the old crest: {:?}",
             differing
         );
         assert!(
-            differing.is_some(),
-            "the change must be audible in the next buffer, not later"
+            differing.is_some_and(|frame| frame < LOOK_AHEAD + FRAMES),
+            "audible within the look-ahead and one buffer, not later: {differing:?}"
         );
         // And it really is the band's gain: the tone comes out louder, not
         // merely different.
-        let before = reference.iter().fold(0f32, |m, v| m.max(v.abs()));
-        let after = block.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let before = crest;
+        let after = heard.iter().fold(0f32, |m, v| m.max(v.abs()));
         assert!(after > before * 1.5, "before {before} after {after}");
     }
 }
@@ -307,6 +326,37 @@ impl MeterSink for Counter {
     }
 }
 
+/// The display's rate is the meter's: a screen that draws no frame gets no
+/// reading, and one that asks twice before the first is taken gets one.
+#[test]
+fn a_reading_is_taken_when_a_frame_is_drawn_and_never_otherwise() {
+    let (_feed, subscription) = nz_audio::tap_channel(8_192);
+    let frames = Arc::new(AtomicU64::new(0));
+    let sink = Arc::new(Counter {
+        frames: Arc::clone(&frames),
+        last: Arc::new(std::sync::Mutex::new(None)),
+    });
+    let chain: meter::ChainReading = Arc::new(|| (-8.5, 0.0));
+    let forecast: meter::ForecastReading = Arc::new(|| ("possible", -2.5));
+    let mut session = MeterSession::start(subscription, chain, forecast, sink);
+    let reaches = |session: &MeterSession, n: u64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while session.ticks() < n && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        session.ticks()
+    };
+    assert_eq!(reaches(&session, 1), 1, "the card's first reading");
+    let quiet = std::time::Instant::now();
+    while quiet.elapsed() < std::time::Duration::from_millis(200) {
+        std::thread::yield_now();
+    }
+    assert_eq!(session.ticks(), 1, "no frame, no reading");
+    session.request();
+    assert_eq!(reaches(&session, 2), 2);
+    session.stop_and_join();
+}
+
 /// Feed the meter exactly what a mixer produces in one tick — 40 ms, 1 920
 /// frames — and wait for that reading on the session's own tick counter, never
 /// on the clock. The block is exactly one tick long and a WHOLE number of cycles
@@ -318,6 +368,7 @@ fn feed_one_tick(feed: &mut nz_audio::TapFeed, session: &MeterSession, block: &[
     // the tap's ring, and a spliced tone reads as a broadband spectrum that is
     // the test's own doing, not the meter's.
     feed.push(block);
+    session.request();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while session.ticks() == before && std::time::Instant::now() < deadline {
         std::thread::yield_now();
@@ -343,7 +394,7 @@ fn tick_of(hz: f64, amp: f64) -> Vec<f32> {
 ///
 /// Measured: a 1 kHz tone in the tap's frames puts its energy on band 5, the
 /// chain's numbers arrive unchanged, and after the stop **0 new ticks** over
-/// 200 ms (five would-be readings).
+/// 200 ms.
 #[test]
 fn the_meter_reads_while_subscribed_and_stops_completely() {
     let (mut feed, subscription) = nz_audio::tap_channel(8_192);
@@ -357,8 +408,8 @@ fn the_meter_reads_while_subscribed_and_stops_completely() {
     let block = tick_of(1_000.0, 0.25);
 
     let chain: meter::ChainReading = Arc::new(|| (-8.5, 1.25));
-    let curve: meter::Curve = Arc::new(|| (false, vec![0.0; 10]));
-    let mut session = MeterSession::start(subscription, chain, curve, sink);
+    let forecast: meter::ForecastReading = Arc::new(|| ("possible", -2.5));
+    let mut session = MeterSession::start(subscription, chain, forecast, sink);
 
     // A few readings, fed exactly as the mixer would (40 ms at a time): the
     // 85 ms window fills by the third one.
@@ -375,6 +426,7 @@ fn the_meter_reads_while_subscribed_and_stops_completely() {
     assert_eq!(frame.reduction_db, 1.3, "the chain's number, rounded once");
     assert_eq!(frame.peak_db, -8.5);
     assert_eq!(frame.headroom_db, 8.5);
+    assert_eq!((frame.risk, frame.gain_db), ("possible", -2.5));
     assert!(
         frame.bands[5] > 0.5,
         "1 kHz must light its own band: {:?}",
@@ -400,72 +452,6 @@ fn the_meter_reads_while_subscribed_and_stops_completely() {
         "0 analysis ticks after the card leaves"
     );
     assert_eq!(frames.load(Ordering::Relaxed), frames_at_stop);
-}
-
-/// **The warning is about the SETTING, not the recording** (`playback.md`): the
-/// hottest master with the equalizer off opens nothing; the same reading with a
-/// band above 0 dB opens the banner; and a change starts a fresh episode from
-/// the level on screen, so lowering the band takes the banner away.
-#[test]
-fn the_warning_follows_the_setting_not_the_recording() {
-    let (mut feed, subscription) = nz_audio::tap_channel(8_192);
-    let frames = Arc::new(AtomicU64::new(0));
-    let last = Arc::new(std::sync::Mutex::new(None));
-    let sink = Arc::new(Counter {
-        frames: Arc::clone(&frames),
-        last: Arc::clone(&last),
-    });
-    // The chain says: +7.3 dBFS pre-limiter and 6.4 dB of reduction — the bench's
-    // hot master (`playback.md`).
-    let chain: meter::ChainReading = Arc::new(|| (7.3, 6.4));
-    // A person's curve: the switch off, and one band lifted behind it.
-    let enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let curve: meter::Curve = {
-        let enabled = Arc::clone(&enabled);
-        Arc::new(move || {
-            let mut bands = vec![0.0f32; 10];
-            bands[1] = 6.0;
-            (enabled.load(Ordering::Relaxed), bands)
-        })
-    };
-    let block = tick_of(1_000.0, 0.1);
-    let mut session = MeterSession::start(subscription, chain, curve, sink);
-    feed_one_tick(&mut feed, &session, &block);
-    feed_one_tick(&mut feed, &session, &block);
-
-    // The equalizer is off: a loud master is the recording's level, and the card
-    // says nothing about it.
-    assert_eq!(
-        last.lock().unwrap().clone().unwrap().warning,
-        None,
-        "a bypassed equalizer never warns, however hard the limiter works"
-    );
-
-    // Switched on with a band above 0 dB: the same reading is now the setting's
-    // doing, and the banner appears with the measurement (no baseline yet, so
-    // the raw reduction is the only honest number).
-    enabled.store(true, Ordering::Relaxed);
-    feed_one_tick(&mut feed, &session, &block);
-    let frame = last.lock().unwrap().clone().expect("a frame");
-    let warning = frame.warning.expect("the equalizer is now the cause");
-    assert_eq!(warning.tone, Tone::Clip, "+7,3 dBFS pre-limiter is a clip");
-    assert_eq!(warning.reduction_db, 6.4, "the measured reduction");
-    assert_eq!(warning.cut_db, 6.5, "half a decibel, from the measurement");
-    assert!(!warning.from_change, "nothing was measured when it started");
-
-    // A deliberate change starts a new episode from the level on screen: with the
-    // same chain nothing was ADDED, so no banner — the person's own action is the
-    // baseline, and the 160 ms hold lets the analyser's window turn over.
-    session.note_change("band:1");
-    for _ in 0..8 {
-        feed_one_tick(&mut feed, &session, &block);
-    }
-    assert_eq!(
-        last.lock().unwrap().clone().unwrap().warning,
-        None,
-        "a change starts over: the old banner is gone"
-    );
-    session.stop_and_join();
 }
 
 /// **The chain stops measuring once the card leaves.** `start_meter` switches

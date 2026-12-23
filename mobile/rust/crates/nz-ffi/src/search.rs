@@ -13,7 +13,8 @@
 //!   the answer a warm visit paints before a socket opens.
 //! - **`search`** is ONE request (`GET /api/search`, or the transcripts, or the
 //!   shows for the admin), on the `User` lane, counted under the `search` tag.
-//! - **`youtube_hits`** is the fallback's own beat: ONE request, its rows woven
+//! - **`search_whole`** has the rest of an answer that came back `pending`.
+//! - **`source_hits`** is one source's own beat: ONE request, its rows woven
 //!   into the SAME list (the ranking runs in Rust), and a failure is a STATE in
 //!   the record — never an error — so the catalogue's list stays on screen.
 //! - **The track list crosses as a `ListHandle`**, never whole: a search answer is
@@ -189,6 +190,9 @@ pub struct SearchResults {
     /// new query.
     pub term: String,
     pub scope: SearchScope,
+    /// The library alone: the source that leads is slow, `search_whole` has the
+    /// rest.
+    pub pending: bool,
     pub top: Option<TopResult>,
     /// The list the screen draws, the fallback's hits woven in: the "Tout" tab
     /// shows the first [`super::search::TOP_TRACKS`] rows, "Titres" the whole
@@ -220,6 +224,26 @@ pub struct SearchResults {
     pub radio_offered: bool,
     /// Anything to draw at all (`Search.svelte#hasResults`).
     pub has_results: bool,
+}
+
+/// A source whose hits are asked for by themselves (`source_hits`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SearchSource {
+    pub id: String,
+    /// What the screen calls it.
+    pub name: String,
+    /// It can search wider (« Chercher plus largement »).
+    pub wide: bool,
+}
+
+/// The mark a row of `source` carries (`TrackRow.svelte`'s badges).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SourceMark {
+    pub source: String,
+    /// « YT »; empty: the source's icon.
+    pub label: String,
+    /// What it means, in words.
+    pub words: String,
 }
 
 /// « Chercher plus largement sur YouTube »: the videos the strict list did not
@@ -287,6 +311,7 @@ fn results(core: &Arc<core_type::Core>, data: core::SearchData) -> SearchResults
     SearchResults {
         term: data.term,
         scope: data.scope.into(),
+        pending: data.pending,
         top: data.top.map(|top| TopResult {
             kind: top.kind.into(),
             row: top.row.into(),
@@ -375,19 +400,39 @@ impl Screens {
         Ok(results(self.core(), data))
     }
 
-    /// The fallback, once per settled query: its rows are woven into the SAME
-    /// list, and a refusal is `youtube_failure`, never an error — the catalogue's
-    /// list stays on screen.
-    pub async fn youtube_hits(&self, term: String) -> Result<SearchResults, NzError> {
+    /// The same library search, all of it, after a `pending` answer: the server
+    /// joins what it is already waiting for.
+    pub async fn search_whole(
+        &self,
+        term: String,
+        fallback: bool,
+    ) -> Result<SearchResults, NzError> {
         let data = self
             .core()
-            .youtube_hits(&term)
+            .search_whole(&term, fallback)
             .await
             .map_err(NzError::from)?;
         Ok(results(self.core(), data))
     }
 
-    /// « Chercher plus largement sur YouTube » (`GET /api/youtube/search?wide=1`):
+    /// One of [`Screens::search_sources`], once per settled query: its rows are
+    /// woven into the SAME list, and a refusal is `youtube_failure`, never an
+    /// error — the list stays on screen. One call per source, side by side: a
+    /// slow one holds nothing another found.
+    pub async fn source_hits(
+        &self,
+        term: String,
+        source: String,
+    ) -> Result<SearchResults, NzError> {
+        let data = self
+            .core()
+            .source_hits(&term, &source)
+            .await
+            .map_err(NzError::from)?;
+        Ok(results(self.core(), data))
+    }
+
+    /// « Chercher plus largement sur YouTube » (`?wide=1`):
     /// ONE request on the `User` lane. `fallback` is the screen's chip (the
     /// woven videos are only « on screen » while it is on).
     pub async fn youtube_wide(&self, term: String, fallback: bool) -> WideYoutubeResults {
@@ -460,10 +505,43 @@ impl Screens {
         self.core().clear_recent_searches();
     }
 
-    /// Whether the account can ask the fallback at all: the chip is offered only
-    /// then (a server without it shows no chip and sends no request).
-    pub fn youtube_available(&self) -> bool {
-        self.core().youtube_available()
+    /// The sources this account's search asks by themselves: the chip is offered
+    /// only when there is one (a server without shows no chip and sends no
+    /// request).
+    pub fn search_sources(&self) -> Vec<SearchSource> {
+        self.core()
+            .search_sources()
+            .into_iter()
+            .map(|source| SearchSource {
+                id: source.id,
+                name: source.name,
+                wide: source.wide,
+            })
+            .collect()
+    }
+
+    /// What marks a row by its `source`: any but the main one, as on the web.
+    pub fn source_marks(&self) -> Vec<SourceMark> {
+        self.core()
+            .source_marks()
+            .into_iter()
+            .map(|mark| SourceMark {
+                source: mark.source,
+                label: mark.label,
+                words: mark.words,
+            })
+            .collect()
+    }
+
+    /// What the source that leads this server is called: « Disponible sur … ».
+    /// `null` when nothing leads, or an older server does not say.
+    pub fn main_source_name(&self) -> Option<String> {
+        self.core().main_source_name()
+    }
+
+    /// Whether the server uses this source (its own buttons are drawn only then).
+    pub fn source_is_on(&self, id: String) -> bool {
+        self.core().source_is_on(&id)
     }
 
     /// Whether this account is the server's admin: the podcasts scope's

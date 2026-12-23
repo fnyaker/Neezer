@@ -21,6 +21,7 @@
 <script>
   import { trackKey, trackRef } from "../lib/trackkey.js";
   import { onDestroy } from "svelte";
+  import { derived } from "svelte/store";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
   import { push } from "svelte-spa-router";
   import { api } from "../lib/api.js";
@@ -38,6 +39,7 @@
     openMoveToFolder,
     dislikedArtists,
     wanted,
+    resumePlaylists,
   } from "../lib/stores.js";
   import {
     toggleEntityFavorite,
@@ -55,12 +57,15 @@
     resyncOnce,
     probeDecision,
   } from "../lib/actions.js";
-  import { counted, duration as fmtDuration, artistLine, isLocalId, span } from "../lib/format.js";
+  import { flowFrom } from "../lib/flow.js";
+  import { counted, duration as fmtDuration, isLocalId, span } from "../lib/format.js";
   import { carAvailable, carPin } from "../lib/car.js";
   import { SORTS, createProjector } from "../lib/tracklist.js";
   import { readSort, saveSort } from "../lib/listsort.js";
+  import { heardFromServer, giveMark, marksMoved, resumePoint, takeMark } from "../lib/resume.js";
   import { reconcilePayload } from "../lib/reconcile.js";
   import { createLedger, refusalPlan } from "../lib/playlistledger.js";
+  import { elsewhere } from "../lib/remote/here.js";
   import { setDownloads, setKey, setState } from "../lib/setdownload.js";
   import { grooveTint, initialsOf } from "../lib/sillon.js";
   import FactLine from "../components/FactLine.svelte";
@@ -76,6 +81,7 @@
   import CollectionActions from "../components/CollectionActions.svelte";
   import ListTools from "../components/ListTools.svelte";
   import { fadeIn } from "../lib/motion.js";
+  import { keyed } from "../lib/keyed.js";
 
   export let params = {};
 
@@ -201,6 +207,7 @@
     if (!r?.playlist) return;
     data = reconcilePayload(data, r);
     ledger.reset(data.tracks);
+    heardFromServer(id, r.resume);
     fav = entityHeart("playlist", id, r.playlist.is_favorite, { asked });
     stale = null;
   }
@@ -398,8 +405,10 @@
     }
     if (!(await probe(PROBE_EVERY - 1000))) scheduleProbe();
   }
-  async function probe(minAge) {
-    if (gone || !collaborative || probing || id == null) return false;
+  // Another device of this account changed a playlist: this one, perhaps.
+  $: if ($elsewhere) probe(0, true);
+  async function probe(minAge, alone = false) {
+    if (gone || !(collaborative || alone) || probing || id == null || !data?.playlist) return false;
     if (Date.now() - lastProbeAt < minAge) return false;
     probing = true;
     const plId = id;
@@ -476,6 +485,8 @@
     recsFor = null;
     recsState = "idle";
     recPending = new Set();
+    offered = false;
+    shuffling = false;
     try {
       // Cached copy first, fresh one right after — a big playlist you've opened
       // before is on screen immediately instead of after a full round-trip. The
@@ -488,6 +499,7 @@
         if (mine !== loadSeq) return;
         data = reconcilePayload(data, r);
         ledger.reset(data?.tracks);
+        heardFromServer(plId, r.resume);
         fav = entityHeart("playlist", plId, r.playlist?.is_favorite, { asked, stale: isStale });
         loading = false;
         // The first edit waits for the fresh copy, never the cached one.
@@ -564,6 +576,12 @@
     recsInflight.set(key, p);
   }
 
+  $: recAdds = (track) => ({
+    label: "Ajouter à la playlist",
+    action: () => addRecommendation(track),
+    disabled: recBusy || recPending.has(trackKey(track)),
+  });
+
   // Optimistic, like onAdded itself: the row leaves the suggestions at once
   // (the playlist below already shows the track) and comes back at its place
   // if the save failed, which onAdded reports and resyncs.
@@ -632,8 +650,24 @@
     }
   }
 
+  // -- where it was left (lib/resume.js) --------------------------------------
+  const playingId = derived(player, (s) =>
+    s.index >= 0 && s.context?.kind === "playlist" ? String(s.context.id) : null
+  );
+  $: here = $playingId === String(id);
+  $: left = ($marksMoved, $resumePlaylists, !here && data?.playlist ? resumePoint(id, data.tracks) : null);
+  // Its line stays for the visit once it was offered: « Depuis le début » is
+  // one tap away after a resume too, and the list under it never jumps.
+  let offered = false;
+  $: if (left) offered = true;
+
   function playAll() {
-    if (data?.tracks?.length) player.playQueue(data.tracks, 0, { kind: "playlist", id });
+    if (!data?.tracks?.length) return;
+    if (left) player.playQueue(data.tracks, left.index, { kind: "playlist", id }, false, left.at);
+    else player.playQueue(data.tracks, 0, { kind: "playlist", id });
+  }
+  function playFromTop() {
+    if (data?.tracks?.length) player.playQueue(data.tracks, 0, { kind: "playlist", id }, false, 0);
   }
   $: dl = setState($setDownloads[setKey("playlist", id)], data?.tracks, $downloads);
   function downloadAll() {
@@ -770,6 +804,102 @@
     // Leaving edit mode is the moment the person is done choosing an order:
     // if a co-editor moved the list meanwhile, load it now.
     if (!editing && stale) pullFresh().catch(() => {});
+  }
+
+  // The list on screen may be sorted or searched: its row names the title, the
+  // stored list says where it is.
+  const rowMenu = (track, at) => ({ remove: () => removeRow(track, at) });
+  function removeRow(track, at) {
+    const index = manualView && data?.tracks?.[at] === track ? at : (data?.tracks || []).indexOf(track);
+    if (index < 0 || !editable) return;
+    const plId = id;
+    const pl = data.playlist;
+    const next = data.tracks[index + 1] || null;
+    removeAt(index);
+    toasts.push(`« ${track.title} » retiré de la playlist`, "info", 6000, {
+      label: "Annuler",
+      run: () => putBack(plId, pl, track, next, index),
+    });
+  }
+
+  // Back before the title it stood before, wherever that one is now.
+  function putBack(plId, pl, track, next, index) {
+    let at = index;
+    if (onScreen(plId) && data?.tracks) {
+      if (data.tracks.includes(track)) return; // the removal had been refused
+      const found = next ? data.tracks.indexOf(next) : data.tracks.length;
+      at = found < 0 ? Math.min(index, data.tracks.length) : found;
+      data.tracks = [...data.tracks.slice(0, at), track, ...data.tracks.slice(at)];
+      data = data;
+      queueOrder();
+    }
+    forgetRecommendations(plId);
+    enqueue(async () => {
+      try {
+        const r = await api.addToPlaylist(plId, [trackRef(track)], pl.version ?? null, at);
+        if (plId === id) {
+          ledger.added([track], at);
+          adoptVersion(r);
+        }
+        invalidatePlaylists();
+        return true;
+      } catch (e) {
+        return failed(e, plId, `Impossible de remettre « ${track.title} »`);
+      }
+    });
+  }
+
+  // « Mélanger l'ordre des titres »: the stored order, for good and for
+  // everybody on the playlist. The server draws it and answers how the rows
+  // moved; what is playing keeps its own queue. The list is shown in that
+  // order: a sorted one would hide what was just done. « Annuler » works from
+  // the next page too.
+  let shuffling = false;
+  function shuffleOrder(undo = null) {
+    if (!undo && (!editable || !data?.playlist || shuffling)) return;
+    const plId = undo?.plId ?? id;
+    const pl = undo?.pl ?? data.playlist;
+    const seen = onScreen(plId);
+    if (seen) {
+      if (!manualView) {
+        plSort = "default";
+        plDir = 1;
+        plQuery = "";
+        sortChosen();
+      }
+      queueOrder();
+      shuffling = true;
+    }
+    enqueue(async () => {
+      try {
+        const r = await api.shufflePlaylist(plId, seen || !undo ? versionOf(plId, pl) : undo.version, undo?.seed ?? null);
+        if (plId === id && data?.tracks) {
+          const rows = data.tracks;
+          if (r.order.length !== rows.length) await pullFresh();
+          else {
+            data.tracks = r.order.map((old) => rows[old]);
+            ledger.reordered(data.tracks);
+            adoptVersion(r);
+          }
+        }
+        // A new order is heard from its first title; the former one from where
+        // it was left.
+        if (undo) giveMark(plId, undo.mark);
+        else {
+          const mark = takeMark(plId);
+          toasts.push("Ordre des titres mélangé", "info", 6000, {
+            label: "Annuler",
+            run: () => shuffleOrder({ plId, pl, seed: r.undo, version: r.version, mark }),
+          });
+        }
+        invalidatePlaylists();
+        return true;
+      } catch (e) {
+        return failed(e, plId, "Échec du mélange");
+      }
+    }).finally(() => {
+      if (plId === id) shuffling = false;
+    });
   }
 
   function removeAt(index) {
@@ -956,7 +1086,7 @@
   // The dependencies are NAMED: Svelte tracks the identifiers of the statement,
   // not what `playlistMenu()` reads — the folder entry arrives with
   // `$playlists`, after the payload on a deep link.
-  $: menuItems = (myEntry, canManage, role, $isAdmin, data?.playlist ? playlistMenu() : []);
+  $: menuItems = (myEntry, canManage, editable, ready, role, $isAdmin, data?.playlist ? playlistMenu() : []);
   function playlistMenu() {
     const items = [];
     // The whole list into the queue, what plays untouched — first in the ⋯,
@@ -967,6 +1097,9 @@
         { label: "Lire ensuite", icon: "next", action: () => player.playNext(data.tracks) },
         { label: "Ajouter à la file", icon: "queue", action: () => player.addToQueue(data.tracks) }
       );
+    // A playlist of the server: its own rows are what the Flow starts from.
+    if (data.tracks?.length && isLocalId(String(data.playlist.id)))
+      items.push({ label: "Lancer en Flow", icon: "radio", action: () => flowFrom(String(data.playlist.id)) });
     if (CAN_KEEP)
       items.push({
         label: "Exporter",
@@ -1002,6 +1135,8 @@
         icon: "tag",
         action: () => openGenreBulk({ kind: "playlist", title: data.playlist.title, cover: data.playlist.cover, tracks: data.tracks }),
       });
+    if (editable && ready && data.tracks.length > 1)
+      items.push({ label: "Mélanger l'ordre des titres", icon: "shuffle", action: () => shuffleOrder() });
     // Membership: every member may see who is on it; only the owner/admin gets
     // controls (the sheet hides them, and the server checks again).
     if (data.playlist.members)
@@ -1050,7 +1185,7 @@
               aria-label={`Voir les collaborateurs (${memberCount})`}
             >
               <span class="faces" aria-hidden="true">
-                {#each stack as m (m.id || m.name)}
+                {#each keyed(stack, (m) => m.id || m.name) as { item: m, rowKey } (rowKey)}
                   <span class="face" style={`background-image:${grooveTint(m.name)}`}>{initialsOf(m.name)}</span>
                 {/each}
                 {#if extraFaces}<span class="face more mono">+{extraFaces}</span>{/if}
@@ -1072,7 +1207,7 @@
     <div class="acts">
       <CollectionActions
         bind:this={actions}
-        play={{ context: { kind: "playlist", id }, action: playAll }}
+        play={{ context: { kind: "playlist", id }, action: playAll, label: left || (offered && here) ? "Reprendre" : "Lire" }}
         second={{ label: "Mélanger", icon: "shuffle", action: shufflePlay }}
         download={REMOTE ? null : { state: dl, action: downloadAll, menu: setDownloadMenu(dl, setKey("playlist", id), data?.tracks), name: "Télécharger la playlist", title: "Télécharger sur l'appareil (hors ligne)" }}
         heart={!editable && CAN_KEEP ? { on: fav, action: toggleFav, name: "Favori" } : null}
@@ -1085,6 +1220,14 @@
         items={menuItems}
         moreName="Plus d'actions : exporter, collaborateurs, renommer, supprimer"
       />
+      {#if offered}
+        <div class="left" in:fadeIn>
+          <span class="where" class:off={!left}>
+            {#if left}<span class="wt">{data.tracks[left.index].title}</span>{#if left.at}<span class="mono">{fmtDuration(left.at)}</span>{/if}{/if}
+          </span>
+          <button class="top" on:click={playFromTop}>Depuis le début</button>
+        </div>
+      {/if}
       {#if stale}
         <button class="btn btn-ghost stale" on:click={refreshStale} in:fadeIn>
           <Icon name="refresh" size={16} />
@@ -1129,7 +1272,9 @@
         <p class="muted empty-hint">Aucun titre ne correspond à « {plQuery} ».</p>
       {:else}
         <!-- View mode: the virtualized list — smooth scrolling on huge playlists. -->
-        <TrackList tracks={sortedTracks} context={{ kind: "playlist", id }} numbered={true} headers />
+        <div class="list" class:shuffling>
+          <TrackList tracks={sortedTracks} context={{ kind: "playlist", id }} numbered={true} headers menuOptions={rowMenu} />
+        </div>
       {/if}
     {:else}
       <TrackBrowser tracks={data.tracks} context={{ kind: "playlist", id }} remember={"pl:" + id} />
@@ -1158,28 +1303,11 @@
             </button>
           </div>
         {:else if shownRecs.length}
-          <ul class="rec-list" in:fadeIn>
-            {#each shownRecs as t (trackKey(t))}
-              <li class="rec">
-                <span class="rec-cover">
-                  <Cover src={t.album?.cover} alt={t.title} size={40} kind="track" fallbackId={trackRef(t)} />
-                </span>
-                <span class="rec-meta">
-                  <span class="rec-title">{t.title}</span>
-                  <span class="rec-artist">{artistLine(t)}</span>
-                </span>
-                <span class="rec-dur mono">{fmtDuration(t.duration)}</span>
-                <button
-                  class="rec-add"
-                  on:click={() => addRecommendation(t)}
-                  disabled={recBusy || recPending.has(trackKey(t))}
-                  aria-label={`Ajouter ${t.title} à la playlist`}
-                  title="Ajouter à la playlist">
-                  <Icon name="plus" size={18} />
-                </button>
-              </li>
-            {/each}
-          </ul>
+          <!-- Titles like any other: a tap plays, whole menu, heart, swipe.
+               Their « + » adds to THIS playlist. -->
+          <div in:fadeIn>
+            <TrackList tracks={shownRecs} radio adds={recAdds} />
+          </div>
         {:else if recsState === "loading"}
           <p class="rec-state">Recherche de suggestions…</p>
         {:else if recsState === "ready"}
@@ -1406,6 +1534,52 @@
   .acts > :global(.actions) {
     max-width: 100%;
   }
+  /* Where the playlist was left, under the button that goes back there. */
+  .left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    min-width: 0;
+    margin: -4px 0 -8px;
+    font-size: 14px;
+    color: var(--dim);
+  }
+  .where {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    transition: opacity var(--dur-fast) var(--ease-standard);
+  }
+  .where.off {
+    display: none;
+  }
+  .wt {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .where .mono {
+    flex: none;
+    font-size: 12px;
+  }
+  .top {
+    flex: none;
+    padding: 0;
+    min-height: 44px;
+    font-weight: 600;
+    color: var(--ac-text);
+  }
+  .top:hover {
+    text-decoration: underline;
+  }
+  .list {
+    transition: opacity var(--dur-base) var(--ease-standard);
+  }
+  .list.shuffling {
+    opacity: 0.4;
+  }
   .toolbar {
     margin: 6px 0 12px;
   }
@@ -1413,8 +1587,7 @@
     margin-top: 18px;
   }
   /* The bottom of a playlist: a section heading with a quiet "Tout ajouter",
-     then compact rows built like AddTracksSheet's (cover 40, two lines, the
-     add button a full 44 px target). It sits AFTER the list, so it never
+     then the same rows as the list above. It sits AFTER the list, so it never
      delays it and never moves it while loading. */
   .recs {
     margin: 30px 0 10px;
@@ -1427,73 +1600,6 @@
     justify-content: space-between;
     gap: 12px;
     margin-bottom: 6px;
-  }
-  .rec-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .rec {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-height: 56px;
-    padding: 6px 8px;
-    border-radius: 10px;
-  }
-  .rec:hover {
-    background: var(--s2);
-  }
-  .rec-cover {
-    flex: none;
-    width: 40px;
-    height: 40px;
-  }
-  .rec-meta {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .rec-title {
-    font-size: 15px;
-    font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .rec-artist {
-    font-size: 13px;
-    color: var(--dim);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .rec-dur {
-    flex: none;
-    font-size: 12px;
-    color: var(--dim);
-  }
-  .rec-add {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    color: var(--dim);
-  }
-  .rec-add:hover:not(:disabled) {
-    color: var(--tx);
-    background: var(--s2);
-  }
-  .rec-add:disabled {
-    opacity: 0.45;
-    cursor: default;
   }
   .rec-state {
     display: flex;

@@ -107,7 +107,7 @@ test("l'image derrière le verre est normalisée, pas multipliée par une consta
   // test/imagelevel.test.mjs on the numbers.
   const ground = files.find((f) => f.rel === "components/GlobalBackdrop.svelte");
   assert.ok(ground, "GlobalBackdrop.svelte introuvable");
-  assert.match(ground.text, /levelFactor\(palette\.average\)/, "le fond de page ne normalise pas la pochette");
+  assert.match(ground.text, /bright: levelFactor\(p\.average\)/, "le fond de page ne normalise pas la pochette");
   assert.match(ground.text, /--gb-bright:/, "le fond de page ne porte pas son niveau");
   assert.match(ground.text, /brightness\(var\(--gb-bright/, "le fond de page n'applique pas son niveau");
   for (const rel of ["components/DesktopNowPlaying.svelte", "components/MobileNowPlaying.svelte"]) {

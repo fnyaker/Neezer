@@ -434,7 +434,7 @@ same endpoints (`webapp/src/lib/api.js` lists them all; the server's routes are 
 | Area | SPA reference | Endpoints |
 |---|---|---|
 | Login, session, invite, onboarding (artists, account link/import) | `routes/Login`, `Invite`, `Onboarding`, `components/Onboarding*` | `/login`, `/logout`, `/me`, `/invites/*`, `/onboarding/*` |
-| Home (hero, resume, mood cards, releases, recap card, flow) | `routes/Home`, `HomeHero`, `ResumeCard`, `MoodCard`, `RecapHomeCard`, `FlowPicker`, `FlowControls`, `FlowUpNext` | `/flow*`, `/recommend`, `/moods*`, `/releases`, `/discover/prefs`, `/podcast/progress` |
+| Home (hero, mood cards, releases, recap card, flow) | `routes/Home`, `HomeHero`, `MoodCard`, `RecapHomeCard`, `FlowPicker`, `FlowControls`, `FlowUpNext` | `/flow*`, `/recommend`, `/moods*`, `/releases`, `/discover/prefs`, `/podcast/progress` |
 | Search (tracks, albums, artists, playlists, podcasts, transcripts, YouTube fallback, top result) | `routes/Search`, `TopResult`, `TranscriptHits`, `lib/searchrank.js` | `/search`, `/search/podcasts`, `/transcripts/search`, `/youtube/search` |
 | Artist, album, credits, person credits | `routes/Artist`, `Album`, `Credits`, `TrackCredits`, `CreditsSheet` | `/artist/*`, `/album/*`, `/track/<id>/credits`, `/credits/person` |
 | Library: playlists + folders, favourites, artists, albums, uploads, dislikes, unavailable | `routes/Library`, `LibraryNav`, `FolderSheet`, `MoveToFolderSheet`, `DislikedTracks`, `UnavailableList` | `/me/*`, `/playlist-folders*`, `/unavailable`, `/replace*`, `/tracks/delete` |
@@ -1250,6 +1250,14 @@ Waves that can run in parallel (disjoint files):
   - Ogg Opus: a 1.000 s file decodes to exactly **48 000 frames** (pre-skip and final granule
     honoured; ignoring the pre-skip is +312 frames = 6.5 ms). 44.1 → 48 kHz FLAC: **1.000000 s**,
     first sample 0.488459 (the resampler's delay dropped, not left as leading silence).
+  - **What a person uploads** (`every_uploaded_format_plays_and_seeks`, real files): WAV 8/16/24/float, AIFF, AIFC,
+    ALAC, Vorbis, AAC, MP3 (+419 200 bytes in the release `libnz_ffi.so`, x86_64). A seek decodes 0.1 s before its
+    target and drops it (`LEAD_IN_S`): the error on the first 10 ms was 0.63 for AAC and 0.94 for Vorbis,
+    now 0.0004 and 0.007.
+  - **AAC of an MP4 is gapless** (`nz-audio/src/gapless.rs`): symphonia parses the edit list and drops it, so the
+    encoder's delay (1 024 samples from ffmpeg, 2 112 from iTunes) was played. `iTunSMPB`, else `edts/elst`, is read from
+    the bytes the probe already read (0 request more), the head and the padding are cut: two 1 s files give 96 000 frames
+    exactly, in step (worst 0.0018). A bare `.aac` says nothing of it and keeps its 21 ms. What the engine reads beyond a browser is said in `nz_api::READS`.
   - soak: **0 underruns in 600 s** with a thread allocating in a loop on the same cores, 10 ms
     buffers (CI runs 20 s; `NZ_SOAK_SECS` sets it).
   - engine memory: **+0.4 to +2.9 MB** RSS over 5 s of playback across runs (two rings = 384 KB,
@@ -1416,10 +1424,8 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
     window** (1.715 for a 1.0 source); at speech level (0.1) the peak is 0.1715 — a podcast sits 10
     to 20 dB below full scale and the master limiter is behind this stage for a hot file. Do not
     "fix" the onset by dropping the latency: it would cut the first 120 ms of the episode.
-  - **`nscore`'s chain carries a static makeup gain** (`Compressor`: `−0.6 × curve(0)` = **+0.285 dB**
-    at the limiter's settings, as Web Audio's `DynamicsCompressorNode` does). An EQ measured straight
-    through it reads +6.285 dB for a +6 dB band; measure the LIFT against the same chain with a
-    transparent band (0.001 dB), which cancels it.
+  - **The chain adds nothing under full scale** (the limiter's threshold is 0 dBFS, `playback.md`): an EQ
+    measured through it reads its own +6 dB. The look-ahead delays the sound by 6 ms while the limiter is in.
   - **The D5 clock over-counted a gapless handover by the frames before the switch** (it advanced the
     whole buffer after `start_at` had reset it). The mixer now advances per span, so after a 4-frame
     buffer with a 2-frame handover the new track reads **2 frames**, not 4 — one D5 assertion changed

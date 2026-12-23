@@ -15,15 +15,15 @@ class SettingsCategoriesTest {
         val admin = categoriesFor(isAdmin = true).flatMap { (_, items) -> items.map { it.label } }
         assertEquals(
             listOf(
-                "Lecture & son", "Apparence", "Animations",
-                "Téléchargements", "Découverte",
+                "Lecture & son", "Apparence", "Animations", "Mode voiture",
+                "Téléchargements", "Découverte", "Genres",
                 "Sources", "Appareils et amis", "Compte", "Utilisateurs", "Serveur", "Assistance",
             ),
             admin,
         )
         val person = categoriesFor(isAdmin = false).flatMap { (_, items) -> items.map { it.id } }
         assertEquals(
-            listOf("playback", "appearance", "viz", "downloads", "discovery", "sources", "lan", "account", "help"),
+            listOf("playback", "appearance", "viz", "car", "downloads", "discovery", "sources", "lan", "account", "help"),
             person,
         )
     }

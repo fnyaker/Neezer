@@ -64,6 +64,8 @@ pub struct ListLife {
     disk: Mutex<()>,
     /// Rung when a timer or a request ends ([`Core::playlists_settled`]).
     settled: Notify,
+    /// [`Core::set_warm_pace`]: a test's delays for ONE warm, `None` in the app.
+    pace: Mutex<Option<(Duration, Duration)>>,
 }
 
 #[derive(Default)]
@@ -159,6 +161,16 @@ impl ListLife {
         };
         drop(state);
         self.settled.notify_waiters();
+    }
+
+    /// How long the warm waits before its first read, and between two of them.
+    fn warm_pace(&self) -> (Duration, Duration) {
+        let asked = self
+            .pace
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        asked.unwrap_or((WARM_START_DELAY, WARM_GAP))
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -551,6 +563,15 @@ impl Core {
         runtime.spawn(launch.job);
     }
 
+    /// The NEXT warm's two delays, for a test that needs that warm over before
+    /// what it measures; the ones after it keep [`WARM_START_DELAY`] and
+    /// [`WARM_GAP`], which are the person's. The app never calls this.
+    #[doc(hidden)]
+    pub fn set_warm_pace(&self, start: Duration, gap: Duration) {
+        let life = self.playlist_list();
+        *life.pace.lock().unwrap_or_else(|err| err.into_inner()) = Some((start, gap));
+    }
+
     /// Waits until no refresh of the list is armed or in flight (the warm
     /// aside): for a test or a measure that counts what ONE action cost.
     pub async fn playlists_settled(&self) {
@@ -609,7 +630,8 @@ async fn warm(life: Arc<ListLife>, ctx: Ctx, generation: u64, ids: Vec<String>) 
         }
     }
     let _done = Done(Arc::clone(&life), generation);
-    tokio::time::sleep(WARM_START_DELAY).await;
+    let (start, pause) = life.warm_pace();
+    tokio::time::sleep(start).await;
     let api = ctx.api.with_tag(TAG_WARM);
     let paths = std::iter::once(FAVORITES_PATH.to_owned())
         .chain(ids.iter().map(|id| format!("/playlist/{}", encode(id))));
@@ -629,9 +651,9 @@ async fn warm(life: Arc<ListLife>, ctx: Ctx, generation: u64, ids: Vec<String>) 
             Err(error) => {
                 // One unreachable playlist must not stop the rest.
                 tracing::debug!(%error, path, "a warm read failed");
-                WARM_GAP
+                pause
             }
-            Ok(()) => WARM_GAP,
+            Ok(()) => pause,
         };
         tokio::time::sleep(gap).await;
     }
@@ -816,5 +838,18 @@ mod tests {
         assert!(lock(&core.playlist_list().state).memo.is_none());
         core.playlist_list_now().await.expect("read again");
         assert_eq!(server.count(), 2);
+    }
+
+    /// What a person's device waits (the SPA's numbers): a test goes faster for
+    /// the one warm it asked for, and for no other.
+    #[test]
+    fn the_warm_waits_ten_seconds_then_a_second_and_a_half_between_two_pages() {
+        let life = ListLife::default();
+        let normal = (Duration::from_secs(10), Duration::from_millis(1500));
+        assert_eq!(life.warm_pace(), normal);
+        let quick = (Duration::ZERO, Duration::from_millis(1));
+        *life.pace.lock().expect("the pace") = Some(quick);
+        assert_eq!(life.warm_pace(), quick);
+        assert_eq!(life.warm_pace(), normal);
     }
 }

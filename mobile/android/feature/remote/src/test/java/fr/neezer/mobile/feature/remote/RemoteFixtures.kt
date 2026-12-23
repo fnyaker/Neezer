@@ -4,6 +4,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.RemoteCommand
 import uniffi.nz_ffi.RemoteController
+import uniffi.nz_ffi.RemoteDevice
+import uniffi.nz_ffi.RemoteDevices
 import uniffi.nz_ffi.RemoteDuration
 import uniffi.nz_ffi.RemoteGrant
 import uniffi.nz_ffi.RemoteLevel
@@ -12,6 +14,7 @@ import uniffi.nz_ffi.RemoteListener
 import uniffi.nz_ffi.RemoteLocalSettings
 import uniffi.nz_ffi.RemoteNow
 import uniffi.nz_ffi.RemotePhase
+import uniffi.nz_ffi.RemoteScreen
 import uniffi.nz_ffi.RemoteStatus
 import uniffi.nz_ffi.TrackRow
 
@@ -28,7 +31,7 @@ class FakeRemoteService(
     var failCreate: String? = null,
     var failClaim: Exception? = null,
     var failSend: String? = null,
-) : RemoteService {
+) : RemoteService, DevicesService {
     val calls = mutableListOf<String>()
     var hosting = false
     var started = 0
@@ -150,6 +153,70 @@ class FakeRemoteService(
         now = now.copy(playing = command is RemoteCommand.Pause && false || command is RemoteCommand.Play)
     }
 
+    // -- « Appareils » and « Diffuser » -------------------------------------------
+
+    var devices = RemoteDevices("Pixel 9", emptyList())
+    var screens: MutableList<RemoteScreen> = mutableListOf()
+    var failDevices: Exception? = null
+
+    override suspend fun devices(): RemoteDevices {
+        record("devices")
+        failDevices?.let { throw it }
+        return devices
+    }
+
+    override suspend fun rename(name: String): String {
+        record("rename:$name")
+        devices = devices.copy(name = name)
+        return name
+    }
+
+    override suspend fun drive(device: String, name: String, bring: Boolean) {
+        record("drive:$device:$bring")
+        failDevices?.let { throw it }
+        push(status.copy(driving = name))
+    }
+
+    override suspend fun comeBack() {
+        record("comeBack")
+        push(status.copy(driving = null))
+    }
+
+    override suspend fun takeBack() {
+        record("takeBack")
+    }
+
+    override suspend fun screens(): List<RemoteScreen> {
+        record("screens")
+        return screens.toList()
+    }
+
+    override suspend fun screenCreate(code: String?): RemoteScreen {
+        record("screenCreate:${code ?: ""}")
+        failDevices?.let { throw it }
+        val made = screen(id = "screen-${screens.size + 1}", online = code != null)
+        screens += made
+        return made
+    }
+
+    override suspend fun screenSet(id: String, name: String?, view: String?, quality: String?): RemoteScreen {
+        record("screenSet:$id:${name ?: ""}:${view ?: ""}:${quality ?: ""}")
+        failDevices?.let { throw it }
+        val held = screens.first { it.id == id }
+        val now = held.copy(
+            name = name ?: held.name,
+            view = view ?: held.view,
+            quality = quality ?: held.quality,
+        )
+        screens.replaceAll { if (it.id == id) now else it }
+        return now
+    }
+
+    override suspend fun screenCut(id: String) {
+        record("screenCut:$id")
+        screens.removeAll { it.id == id }
+    }
+
     override suspend fun startHost() {
         record("startHost")
         hosting = true
@@ -211,6 +278,37 @@ class FakeRemoteService(
     }
 
     companion object {
+        fun device(
+            name: String,
+            kind: String = "web",
+            playing: Boolean = false,
+            title: String = "",
+            artists: String = "",
+            driver: String? = null,
+        ) = RemoteDevice(
+            device = "device-$name",
+            name = name,
+            kind = kind,
+            id = if (kind == "cast") "screen-$name" else "",
+            online = true,
+            playing = playing,
+            title = title,
+            artists = artists,
+            cover = null,
+            driver = driver,
+        )
+
+        fun screen(id: String = "screen-1", online: Boolean = false, loaded: Boolean = false) = RemoteScreen(
+            id = id,
+            device = "cast-$id",
+            name = "Écran 1",
+            url = "https://neezer.test/cast/jeton-de-banc",
+            view = "title",
+            quality = "FLAC",
+            online = online,
+            loaded = loaded,
+        )
+
         fun link(
             id: String = "link-1",
             level: String = "queue",
@@ -260,6 +358,8 @@ class FakeRemoteService(
             fault = fault,
             faults = faults.toULong(),
             version = 1uL,
+            driving = null,
+            elsewhere = 0uL,
         )
 
         fun grant(level: String = "full", owner: String = "owner") = RemoteGrant(
@@ -315,6 +415,8 @@ class FakeRemoteService(
             status = if (playing) "playing" else "paused",
             online = true,
             queueVersion = queueVersion.toULong(),
+            contextKind = null,
+            contextId = null,
         )
     }
 }

@@ -51,7 +51,9 @@ for (const [w, h] of SIZES) {
         continue;
       }
       const hit = document.elementFromPoint(cx, cy);
-      if (!hit || !(el === hit || el.contains(hit))) {
+      // A slider's input is the keyboard's: a hand lands on its box.
+      const own = el.closest("[data-slider]") || el;
+      if (!hit || !own.contains(hit)) {
         out.push(`${name}: covered by ${hit ? hit.tagName.toLowerCase() + "." + [...hit.classList].join(".") : "nothing"}`);
       }
     }

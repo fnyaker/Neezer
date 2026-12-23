@@ -1,4 +1,5 @@
 <script>
+  import ValueSlider from "../components/ValueSlider.svelte";
   import { confirmDialog } from "../lib/dialog.js";
   import { filterField } from "../lib/fieldkeys.js";
   import { trackRef } from "../lib/trackkey.js";
@@ -36,10 +37,11 @@
   import Icon from "../components/Icon.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import HardReload from "../components/HardReload.svelte";
-  import EnrichBackfill from "../components/EnrichBackfill.svelte";
+  import NightJobs from "../components/NightJobs.svelte";
   import CreditsBackfill from "../components/CreditsBackfill.svelte";
   import Cover from "../components/Cover.svelte";
   import VirtualList from "../components/VirtualList.svelte";
+  import SwipeDirection from "../components/SwipeDirection.svelte";
   import AudioEffects from "../components/AudioEffects.svelte";
   import VisualizerSettings from "../components/VisualizerSettings.svelte";
   import AppearanceSettings from "../components/AppearanceSettings.svelte";
@@ -62,31 +64,13 @@
     { id: "OPUS_128", label: "Opus 128", hint: "Standard, léger" },
     { id: "OPUS_64", label: "Opus 64", hint: "Données réduites" },
   ];
-  // How many upcoming tracks to keep buffered ahead: a 1..PREFETCH_MAX slider
-  // with a tick per stop. The drag only moves the number on screen; the store
-  // (which re-arms the player's preloads and is mirrored to a remote control)
-  // is written once, at `change` — the release, or each arrow key.
-  const AHEAD_TICKS = Array.from({ length: PREFETCH_MAX }, (_, i) => i + 1);
-  let aheadDraft = null;
-  $: aheadShown = aheadDraft ?? $prefetchCount;
-  $: aheadPct = PREFETCH_MAX > 1 ? (aheadShown - 1) / (PREFETCH_MAX - 1) : 0;
+  // How many upcoming tracks to keep buffered ahead. The store re-arms the
+  // player's preloads and is mirrored to a remote control: it is written once,
+  // when the hand is done.
+  const AHEAD = Array.from({ length: PREFETCH_MAX }, (_, i) => i + 1);
   const titresLabel = (n) => counted(n, "titre");
-  function aheadInput(e) {
-    aheadDraft = Math.round(+e.currentTarget.value) || 1;
-  }
-  function aheadCommit(e) {
-    const v = Math.round(+e.currentTarget.value) || 1;
-    aheadDraft = null;
-    if (v !== $prefetchCount) setPrefetchCount(v);
-  }
   // Size caps for the playback cache (the prefetch buffer, not downloads).
-  const CACHE_LIMITS = [
-    { v: 256 * 1024 ** 2, label: "256 Mo" },
-    { v: 512 * 1024 ** 2, label: "512 Mo" },
-    { v: 1 * 1024 ** 3, label: "1 Go" },
-    { v: 2 * 1024 ** 3, label: "2 Go" },
-    { v: 4 * 1024 ** 3, label: "4 Go" },
-  ];
+  const CACHE_LIMITS = [256, 512, 1024, 2048, 4096].map((mb) => mb * 1024 ** 2);
 
   export let params = {};
 
@@ -112,6 +96,9 @@
     const probe = await lanFeature();
     lanHere = !!probe?.supported;
   });
+  // The car mode lives in the installed APK, never in this page: a browser (and
+  // an older APK without the bridge method) sees no card at all.
+  const canCar = !REMOTE && carAvailable();
   $: SECTIONS = [
     ...(CAN_KEEP ? [{ id: "playback", label: "Lecture & son", icon: "speaker" }] : []),
     // The theme is THIS device's preference (`ui.theme`, lib/theme.js), so it
@@ -119,8 +106,13 @@
     // and the accounts below, it would speak about the wrong machine.
     ...(REMOTE ? [] : [{ id: "appearance", label: "Apparence", icon: "moon" }]),
     { id: "viz", label: "Animations", icon: "sparkles" },
+    // Big controls, what is pinned, what starts by itself: a way of listening.
+    ...(canCar ? [{ id: "car", label: "Mode voiture", icon: "car", go: openCar }] : []),
     ...(REMOTE ? [] : [{ id: "downloads", label: "Téléchargements", icon: "download" }]),
     { id: "discovery", label: "Découverte", icon: "compass" },
+    // Two doors onto a screen of their own (`go`), listed where one looks for
+    // them: neither is an animation nor a look.
+    ...($user?.admin && CAN_ADMIN ? [{ id: "genres", label: "Genres", icon: "sliders", go: () => push("/genres") }] : []),
     ...(REMOTE ? [] : [{ id: "sources", label: "Sources", icon: "link" }]),
     ...(REMOTE || !lanHere
       ? []
@@ -140,8 +132,8 @@
     { id: "accounts", label: "Comptes & serveur" },
   ];
   const IN_GROUP = {
-    listen: ["playback", "appearance", "viz"],
-    library: ["downloads", "discovery"],
+    listen: ["playback", "appearance", "viz", "car"],
+    library: ["downloads", "discovery", "genres"],
     accounts: ["sources", "lan", "account", "users", "server", "help"],
   };
 
@@ -168,7 +160,21 @@
   const OLD = { fx: "playback", quality: "downloads", theme: "appearance", apparence: "appearance" };
   // Back from Spotify's consent page (?svc=…): the services live in "Compte".
   $: wanted = /[?&]svc=/.test(window.location.hash) && !REMOTE ? "account" : OLD[params?.section] || params?.section || null;
-  $: section = SECTIONS.find((x) => x.id === wanted) ? wanted : null;
+  $: section = SECTIONS.find((x) => x.id === wanted && !x.go) ? wanted : null;
+  // « Liens partagés » has its own page (hundreds of links), with its own address:
+  // back returns to « Compte ». The list read by one is the other's.
+  $: linksPage = !REMOTE && params?.section === "links";
+  let shareLinks = null;
+  let fromAccount = false;
+  function openLinks() {
+    fromAccount = true;
+    push("/settings/links");
+  }
+  function closeLinks() {
+    if (fromAccount) history.back();
+    else replace("/settings/account");
+    fromAccount = false;
+  }
   $: current = SECTIONS.find((x) => x.id === section) || null;
   // The desktop opens on the first category; a phone opens on the list.
   let wide = typeof matchMedia === "function" && matchMedia("(min-width: 900px)").matches;
@@ -181,6 +187,8 @@
   });
   $: tab = section || (wide ? SECTIONS[0]?.id : null);
   function open(id) {
+    const door = SECTIONS.find((x) => x.id === id)?.go;
+    if (door) return door();
     sub = null;
     if (id === section) return;
     // A phone goes INTO a category (back returns to the list); a desktop
@@ -253,9 +261,6 @@
   // there is nothing to paste there. Constant for the life of the page: the
   // bridge is injected before any of it runs.
   const canLinkDeezer = nativeDeezerLoginAvailable();
-  // The car mode lives in the installed APK, never in this page: a browser (and
-  // an older APK without the bridge method) sees no card at all.
-  const canCar = !REMOTE && carAvailable();
   function openCar() {
     if (!openCarSettings()) toasts.push("Réglages du mode voiture indisponibles", "error");
   }
@@ -319,12 +324,6 @@
     try {
       job = await api.archiveStatus();
       if (job?.running) pollJob();
-    } catch (e) {
-      serverError = serverError || e;
-    }
-    try {
-      mig = await api.archiveMigrateStatus();
-      if (mig?.running) pollMigrate();
     } catch (e) {
       serverError = serverError || e;
     }
@@ -539,46 +538,6 @@
     }
   }
 
-  // -- migrating the files already on disk (admin) ---------------------------
-  // The archive's format changed (no Deezer loudness in the tags, a facts block
-  // in the sidecar). The server rewrites the old files in the background, once.
-  let mig = null;
-  let migPolling = false;
-
-  async function startMigrate() {
-    try {
-      mig = await api.archiveMigrate();
-      toasts.push("Mise à niveau lancée — elle continue même si tu fermes l'app");
-      pollMigrate();
-    } catch (e) {
-      toasts.push(e?.message || "Impossible de lancer la mise à niveau", "error");
-    }
-  }
-
-  async function pollMigrate() {
-    if (migPolling) return;
-    migPolling = true;
-    try {
-      for (;;) {
-        const now = await api.archiveMigrateStatus();
-        if (!alive) return;
-        mig = now;
-        if (!mig.running) break;
-        await new Promise((r) => setTimeout(r, 2000));
-        if (!alive) return;
-      }
-      toasts.push(
-        mig.failed
-          ? `Mise à niveau terminée : ${counted(mig.done, "fichier")}, ${counted(mig.failed, "échec")}`
-          : `Mise à niveau terminée : ${counted(mig.done, "fichier vérifié", "fichiers vérifiés")}`
-      );
-    } catch {
-      /* the job keeps running server-side regardless */
-    } finally {
-      migPolling = false;
-    }
-  }
-
   // -- archive rules (admin) -------------------------------------------------
   // Which events archive, how much of a favourited artist to take, and the
   // cleanup policy. Saved one field at a time (each control is its own
@@ -789,7 +748,15 @@
   </div>
 {/snippet}
 
-{#if sub === "downloads"}
+{#if linksPage}
+  <div class="head sub-head">
+    <button class="back" on:click={closeLinks} aria-label="Retour au compte">
+      <Icon name="chevronLeft" size={22} />
+    </button>
+    <h1>Liens partagés</h1>
+  </div>
+  <SharedLinks bind:links={shareLinks} full />
+{:else if sub === "downloads"}
   <div class="head sub-head">
     <button class="back" on:click={() => (sub = null)} aria-label="Retour aux réglages">
       <Icon name="chevronLeft" size={22} />
@@ -882,19 +849,11 @@
 <div class="pane-body" in:fadeIn={wide ? {} : { duration: 0 }}>
 {#if tab === "playback"}
   <AudioEffects />
+  {#if !REMOTE}<SwipeDirection />{/if}
 {/if}
 
 {#if tab === "appearance"}
   <AppearanceSettings />
-  {#if canCar}
-    <section class="card">
-      <h2>Mode voiture</h2>
-      <button class="save car-open" on:click={openCar}>
-        <Icon name="settings" size={16} />
-        Ouvrir les réglages du mode voiture
-      </button>
-    </section>
-  {/if}
 {/if}
 
 {#if tab === "viz"}
@@ -957,30 +916,13 @@
 
   {#if $prefetchEnabled}
     <div class="ahead">
-      <span class="tg-title">Titres préchargés d'avance</span>
-      <div class="ahead-row">
-        <div class="ahead-slider" style={`--p:${aheadPct.toFixed(4)}`}>
-          <span class="ahead-track" aria-hidden="true">
-            <span class="ahead-fill"></span>
-            <span class="ahead-ticks">
-              {#each AHEAD_TICKS as n}<i class:on={n <= aheadShown} style={`left:${(100 * (n - 1)) / (PREFETCH_MAX - 1)}%`}></i>{/each}
-            </span>
-          </span>
-          <input
-            type="range"
-            min="1"
-            max={PREFETCH_MAX}
-            step="1"
-            value={aheadShown}
-            on:input={aheadInput}
-            on:change={aheadCommit}
-            on:blur={(e) => aheadDraft !== null && aheadCommit(e)}
-            aria-label="Nombre de titres préchargés"
-            aria-valuetext={titresLabel(aheadShown)}
-          />
-        </div>
-        <span class="ahead-val" aria-hidden="true">{aheadShown}</span>
-      </div>
+      <ValueSlider
+        title="Titres préchargés d'avance"
+        values={AHEAD}
+        value={$prefetchCount}
+        text={titresLabel}
+        on:pick={(e) => setPrefetchCount(e.detail)}
+      />
     </div>
   {/if}
 
@@ -993,9 +935,13 @@
   </div>
 
   <div class="limits">
-    {#each CACHE_LIMITS as l}
-      <button class="lim" class:sel={$playCacheLimit === l.v} aria-pressed={$playCacheLimit === l.v} on:click={() => setCacheLimit(l.v)}>{l.label}</button>
-    {/each}
+    <ValueSlider
+      title="Limite du cache"
+      values={CACHE_LIMITS}
+      value={$playCacheLimit}
+      text={fmtBytes}
+      on:pick={(e) => setCacheLimit(e.detail)}
+    />
   </div>
 </section>
 
@@ -1036,7 +982,7 @@
   </div>
 </section>
 <ServicesSettings />
-<SharedLinks />
+<SharedLinks bind:links={shareLinks} on:all={openLinks} />
 {/if}
 {/if}
 
@@ -1055,9 +1001,10 @@
   <LoadFailed error={serverError} inline on:retry={retryServer} />
 {/if}
 {#if $user?.admin && CAN_ADMIN}
+<NightJobs />
 <section class="card">
   <h2>Archive du serveur</h2>
-  <Hold name="s.archive" ready={!!serverError || (!!job && !!mig)}>
+  <Hold name="s.archive" ready={!!serverError || !!job}>
 
   {#if job?.running}
     <div class="gauge">
@@ -1087,34 +1034,7 @@
       </p>
     {/if}
   {/if}
-
-  <h3>Mise à niveau des fichiers</h3>
-  {#if mig?.running}
-    <div class="gauge">
-      <div class="bar"><span class="indeterminate" data-motion="status"></span></div>
-      <div class="gauge-txt">
-        <span>Mise à niveau en cours… {counted(mig.done, "fichier")}</span>
-        <span class="muted">
-          {counted(mig.counts?.tags || 0, "étiquette")} · {counted(mig.counts?.bpm || 0, "tempo appris", "tempos appris")}
-        </span>
-      </div>
-    </div>
-  {:else}
-    <div class="arch-btns">
-      <button class="ghost" on:click={startMigrate}>
-        <Icon name="refresh" size={16} /> Mettre à niveau les fichiers
-      </button>
-    </div>
-    {#if mig && (mig.done || mig.failed)}
-      <p class="muted hint">
-        Dernier passage&nbsp;: {counted(mig.done, "fichier")}{mig.failed ? `, ${counted(mig.failed, "échec")}` : ""}.
-      </p>
-    {/if}
-  {/if}
   </Hold>
-
-  <h3>Faits complétés par MusicBrainz</h3>
-  <EnrichBackfill />
 
   <h3>Crédits des titres</h3>
   <CreditsBackfill />
@@ -1940,11 +1860,6 @@
     opacity: 0.6;
     cursor: default;
   }
-  .car-open {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-  }
   .sub {
     font-size: 0.85rem;
     margin: 4px 0 14px;
@@ -1989,11 +1904,6 @@
     font-weight: 600;
     font-size: 0.9rem;
     font-variant-numeric: tabular-nums;
-  }
-  .note {
-    color: var(--text-dim);
-    font-style: normal;
-    font-size: 0.82rem;
   }
   .warn {
     display: flex;
@@ -2096,6 +2006,10 @@
     word-break: break-all;
   }
 
+  .limits {
+    margin-top: 14px;
+  }
+
   /* -- prefetch depth --------------------------------------------------- */
   /* Its own band between two rules: the cache gauge below is a bar too, and
      must not read as the slider's track. */
@@ -2105,119 +2019,6 @@
     border-top: 1px solid var(--bg-hover);
     border-bottom: 1px solid var(--bg-hover);
   }
-  .ahead-row {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    margin-top: 4px;
-  }
-  .ahead-val {
-    flex: none;
-    min-width: 2ch;
-    text-align: right;
-    font-size: 1.4rem;
-    font-weight: 800;
-    line-height: 1;
-    color: var(--btn);
-    font-variant-numeric: tabular-nums;
-  }
-  /* A native range (keyboard, screen readers, a touch that scrolls the page
-     vertically) over a painted track: the track runs between the thumb's two
-     extreme centres, so the fill and the ten ticks land under the thumb. */
-  .ahead-slider {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-    height: 44px;
-  }
-  .ahead-track {
-    position: absolute;
-    left: 11px;
-    right: 11px;
-    top: 50%;
-    height: 8px;
-    border-radius: 4px;
-    background: var(--bg);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx) 14%, transparent);
-    transform: translateY(-50%);
-    pointer-events: none;
-  }
-  .ahead-fill {
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 100%;
-    border-radius: 4px;
-    background: var(--accent);
-    transform: scaleX(var(--p, 0));
-    transform-origin: 0 50%;
-  }
-  .ahead-ticks {
-    position: absolute;
-    inset: 0;
-  }
-  .ahead-ticks i {
-    position: absolute;
-    top: 50%;
-    width: 4px;
-    height: 4px;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--tx) 32%, transparent);
-    transform: translate(-50%, -50%);
-  }
-  .ahead-ticks i.on {
-    background: color-mix(in srgb, var(--onac, #000) 55%, transparent);
-  }
-  .ahead-slider input {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    margin: 0;
-    padding: 0;
-    background: transparent;
-    -webkit-appearance: none;
-    appearance: none;
-    cursor: pointer;
-    touch-action: pan-y;
-  }
-  .ahead-slider input::-webkit-slider-runnable-track {
-    height: 100%;
-    background: transparent;
-  }
-  .ahead-slider input::-moz-range-track {
-    background: transparent;
-  }
-  .ahead-slider input::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 22px;
-    height: 22px;
-    margin-top: 11px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
-  }
-  .ahead-slider input::-moz-range-thumb {
-    width: 22px;
-    height: 22px;
-    border: none;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
-  }
-  .ahead-slider input:focus-visible {
-    outline: none;
-  }
-  .ahead-slider input:focus-visible::-webkit-slider-thumb {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .ahead-slider input:focus-visible::-moz-range-thumb {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-
   /* -- Deezer credential ---------------------------------------------- */
   .arl-state {
     display: flex;
@@ -2266,9 +2067,6 @@
     align-items: center;
     gap: 9px;
     padding: 11px 20px;
-  }
-  .link-hint {
-    margin: 10px 0 0;
   }
   /* Separator between the one-tap flow and the manual paste below it. */
   .or {
@@ -2400,51 +2198,11 @@
   .bar span.warn {
     background: var(--accent-2);
   }
-  .bar span.indeterminate {
-    width: 35%;
-    transform: none;
-    animation: bar-slide 1.4s ease-in-out infinite;
-    transition: none;
-  }
-  @keyframes bar-slide {
-    from {
-      transform: translateX(-100%);
-    }
-    to {
-      transform: translateX(300%);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .bar span.indeterminate {
-      animation: none;
-      width: 100%;
-      opacity: 0.5;
-    }
-  }
   .gauge-txt {
     display: flex;
     justify-content: space-between;
     font-size: 0.85rem;
     margin-top: 6px;
-  }
-  .limits {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .lim {
-    padding: 7px 14px;
-    border-radius: 999px;
-    background: var(--bg);
-    border: 1px solid var(--bg-hover);
-    color: var(--text-dim);
-    font-weight: 600;
-    font-size: 0.85rem;
-  }
-  .lim.sel {
-    background: var(--btn);
-    color: var(--onbtn);
-    border-color: transparent;
   }
 
   .dl-head {
@@ -2466,6 +2224,20 @@
     white-space: nowrap;
     color: var(--text-dim);
     font-size: 0.85rem;
+  }
+  /* On the title's line (its 10 px lower margin is out of the centring) and on
+     the card's right edge, with a box of its own for the hand. */
+  .dl-head .wipe {
+    min-height: 36px;
+    margin: -8px -10px 2px 0;
+    padding: 0 10px;
+  }
+  @media (pointer: coarse) {
+    .dl-head .wipe {
+      min-height: 44px;
+      margin-top: -12px;
+      margin-bottom: -2px;
+    }
   }
   .wipe:hover {
     color: var(--btn);

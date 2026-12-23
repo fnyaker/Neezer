@@ -13,8 +13,9 @@ it already does, with nothing new to learn and no version to wait for.
 
 A Spotify title is read off its public embed page (``linkimport``, which only
 ever asks a service's own host for a parsed id, never the pasted URL), then
-found as an import finds each line: the library, then Deezer. YouTube stays the
-search box's own opt-in (``/api/youtube/search`` asks for the title's words).
+found as an import finds each line: the library, then Deezer. A link of any
+other source that reads its own (``parse_link``) and can show a title
+(``get_track``) answers with that title. YouTube stays the search box's own opt-in (``/api/youtube/search`` asks for the title's words).
 
 Somebody is waiting for that page, on a request thread, for a service that owes
 us nothing: the wait is bounded (``WAIT_S``, the read itself by ``READ_S``), one
@@ -30,9 +31,13 @@ from concurrent.futures import TimeoutError as WaitTimeout
 
 from flask import current_app
 
-from .. import linkimport
+from .. import access, archiver, linkimport
 from ..db import Track
+from ..providers.base import CATALOG, LINKS
+from ..providers.errors import ProviderError
 from ..ratelimit import WindowLimiter
+from ..sources import LEGACY_COLUMNS
+from . import sourcesearch
 
 logger = logging.getLogger(__name__)
 
@@ -68,12 +73,45 @@ def answer(text, api, user):
     or its service does not reply): never a reason to search the URL as words.
     """
     link = linkimport.parse_page(text)
-    if link is None or link["source"] not in ("deezer", "spotify"):
+    if link is None:
+        return _source_title(text, user)
+    if link["source"] not in ("deezer", "spotify"):
         return None
     if link["source"] == "spotify":
         # A Spotify playlist or album is an import (its own screen), not a hit.
         return {"tracks": _spotify_track(link, api, user)} if link["kind"] == "track" else None
     return _deezer_page(link, api)
+
+
+def of_source(text):
+    """``(source, link)`` when ``text`` is a link one of the server's own sources
+    reads and can show (``get_track``), else None. No request."""
+    if linkimport.find_url(text) is None:
+        return None
+    app = current_app._get_current_object()
+    readers = [p for p in sourcesearch.chain(app) if p.has(LINKS) and p.has(CATALOG)
+               and p.id not in LEGACY_COLUMNS]  # those two: their own search reads theirs
+    link = linkimport.parse_source(text, readers)
+    return (archiver.provider(app, link["source"]), link) if link else None
+
+
+def _source_title(text, user):
+    """The title a source's own link names; a list is an import, not a hit."""
+    found = of_source(text)
+    if found is None or found[1]["kind"] != "track":
+        return None
+    source, link = found
+    if not archiver.is_on(current_app, source) or not access.can(user, source.id, "links"):
+        return {"tracks": []}
+    allowed, retry_in = _limiter.allow(str(user.id))
+    if not allowed:
+        raise TooMany(retry_in)
+    try:
+        hit = _pool.submit(source.get_track, link["id"]).result(timeout=WAIT_S)
+    except (WaitTimeout, ProviderError):
+        logger.info("Pasted link: %s did not say which title it is", source.id, exc_info=True)
+        return {"tracks": []}
+    return {"tracks": sourcesearch.as_tracks(source, [hit])}
 
 
 def _deezer_page(link, api):
@@ -166,7 +204,7 @@ def _spotify_line(link, user):
 
 
 def _spotify_track(link, api, user):
-    from .playlist_import import _local_candidates, _Matcher, _pick
+    from .playlist_import import Matcher, _local_candidates, _pick
 
     line = _spotify_line(link, user)
     if line is None:
@@ -175,6 +213,5 @@ def _spotify_track(link, api, user):
     got = _pick(line, _local_candidates(line, visible))
     if got:
         return [got[0]]
-    store = getattr(current_app, "cache", None)
-    track, _via, _sure = _Matcher(api, False, store, set()).network(line)
+    track, _via, _sure = Matcher.of(current_app._get_current_object(), (), api).network(line)
     return [track] if track else []

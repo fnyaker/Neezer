@@ -33,8 +33,9 @@ neezer_check_sidecar_installed /usr/bin neezer-transcribe
 # says `not found` for a dependency the package forgot to declare, and that is
 # exactly the silent half of a broken install.
 for binary in /usr/bin/neezer-desktop /usr/bin/neezer-transcribe; do
-  if ldd "$binary" | grep -q 'not found'; then
-    ldd "$binary" | grep 'not found' >&2
+  # Not `ldd | grep -q`: under pipefail a match can read as « nothing missing ».
+  if missing="$(ldd "$binary" | grep 'not found')"; then
+    printf '%s\n' "$missing" >&2
     neezer_die "$binary a une bibliothèque non résolue"
   fi
 done

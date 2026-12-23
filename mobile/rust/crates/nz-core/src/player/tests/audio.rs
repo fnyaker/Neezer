@@ -335,10 +335,8 @@ fn the_normalisation_gain_lowers_the_samples_by_the_expected_db() {
 /// **And it never invents a gain.** The same switch on a track the server
 /// answered `null` for (measured as absent, or never measured) must leave the
 /// level alone: normalisation is a measurement, not a guess (`gaincache.js`).
-/// What remains is the safety limiter, which any effect puts LAST in the path
-/// (graph.js `effectsOn` includes the normalisation): its static make-up, the
-/// Web Audio `DynamicsCompressorNode`'s at −0.5 dB 20:1, is +0.285 dB, on the
-/// web and here alike (measured: +0.28 dB; the gain itself 0.00 dB).
+/// The safety limiter the setting puts in the path adds nothing under full scale
+/// (it added its make-up, +0.285 dB, while its threshold was −0.5 dB).
 #[test]
 fn the_normalisation_does_nothing_without_loudness() {
     let dir = TempDir::new("normalize-absent");
@@ -379,12 +377,9 @@ fn the_normalisation_does_nothing_without_loudness() {
         "the setting never asked about a row the server has no loudness for ({} gain requests)",
         gains_asked(&bench)
     );
-    const LIMITER_MAKEUP_DB: f64 = 0.285;
     assert!(
-        (delta_db - LIMITER_MAKEUP_DB).abs() < 0.1,
-        "the setting invented {:.2} dB for a track the server has no loudness for \
-         (beyond the limiter's +{LIMITER_MAKEUP_DB} dB make-up)",
-        delta_db - LIMITER_MAKEUP_DB
+        delta_db.abs() < 0.05,
+        "the setting invented {delta_db:.2} dB for a track the server has no loudness for"
     );
     player.shutdown();
 }

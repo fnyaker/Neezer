@@ -16,7 +16,7 @@
   // What this art represents, so a missing cover falls back to a MEANINGFUL
   // glyph (a person for an artist, a mic for a podcast…) instead of always a
   // music note. See PLACEHOLDER below.
-  export let kind = "album"; // album | track | artist | playlist | mix | podcast
+  export let kind = "album"; // album | track | artist | playlist | genre | mix | podcast
   // Optional TRACK/episode id (numeric Deezer id or a local UUID) whose art the
   // server can serve same-origin from `/api/cover/<id>` — it proxies + caches
   // the art on disk, so it works when the Deezer image CDN doesn't. Used as the
@@ -341,7 +341,7 @@
         img &&
         shown === want &&
         img.complete &&
-        img.naturalWidth > 0 &&
+        img.naturalWidth > 1 &&
         sameSrc(img.currentSrc, want)
       ) {
         loaded = true;
@@ -407,13 +407,17 @@
     podcast: "mic",
     playlist: "library",
     mix: "radio",
-    album: "music",
+    genre: "tag",
+    album: "disc",
     track: "music",
   };
   $: phIcon = PLACEHOLDER[kind] || "music";
   // …and behind that glyph, a record groove rather than an empty square
   // (DESIGN §4): a pair from Sillon's eight, chosen by what the art WOULD have
   // been, so the same album is the same disc on every screen and every launch.
+  // Both are there from the FIRST frame, under the picture: a cover that arrives
+  // fades in over them, one that never does changes nothing, so neither outcome
+  // is a pop.
   $: phGroove = grooveBackground(`${src || ""}|${alt || ""}|${fallbackId || ""}|${kind}`);
 </script>
 
@@ -423,6 +427,17 @@
   class:round
   style={`${size ? `width:${size}px;height:${size}px` : ""};--groove:${phGroove}`}
 >
+  <!-- Named only when there's something to say; an unnamed role="img" is worse
+       for a screen reader than a decorative, hidden tile. While a picture is on
+       its way, the picture carries the name. -->
+  <span
+    class="ph"
+    role={alt && (failed || !shown) ? "img" : undefined}
+    aria-label={alt && (failed || !shown) ? alt : undefined}
+    aria-hidden={alt && (failed || !shown) ? undefined : "true"}
+  >
+    <Icon name={phIcon} size={24} />
+  </span>
   {#if shown && !failed && admitted}
     {#if low && !loaded}
       <img
@@ -450,6 +465,8 @@
       decoding="async"
       class:loaded
       on:load={() => {
+        // One pixel is the server saying « being fetched »: asked again shortly.
+        if (img?.naturalWidth === 1) return onError();
         loaded = true;
         if (!usingProxy) cancelProxy(); // the base art won: the server's copy is not needed
         release(); // the slot goes to the next cover the moment this one settles
@@ -457,22 +474,6 @@
       }}
       on:error={onError}
     />
-  {:else if shown && !failed}
-    <!-- Waiting its turn: the tile's own background IS the placeholder, so a
-         queued cover looks exactly like a loading one rather than flashing a
-         "no artwork" glyph at everything below the fold. -->
-  {:else}
-    <!-- Named only when there's something to say; an unnamed role="img" is
-         worse for a screen reader than a decorative, hidden tile. -->
-    {#if alt}
-      <div class="ph" role="img" aria-label={alt} style={`--groove:${phGroove}`}>
-        <Icon name={phIcon} size={24} />
-      </div>
-    {:else}
-      <div class="ph" aria-hidden="true" style={`--groove:${phGroove}`}>
-        <Icon name={phIcon} size={24} />
-      </div>
-    {/if}
   {/if}
 </div>
 
@@ -516,30 +517,24 @@
     filter: blur(8px);
     transform: scale(1.08);
   }
-  /* Default art. Deliberately not a flat grey square: the sleeve we don't have
-     is a record groove (DESIGN §4), deterministic from the art that would have
-     been there, with a soft scrim behind the glyph so it reads on the lighter
-     rings too. The glyph SCALES with the tile, so it reads as considered at
-     40px in a track row and at 400px in the full-screen player alike. */
+  /* The glyph of what the thing is, on the groove the tile itself paints (one
+     pair of colours, one drawing). It SCALES with the tile, so it reads as
+     considered at 40px in a track row and at 400px in the full-screen player. */
   .ph {
-    width: 100%;
-    height: 100%;
+    position: absolute;
+    inset: 0;
     display: grid;
     place-items: center;
-    background-color: var(--s2);
-    background-image:
-      radial-gradient(closest-side, rgba(12, 12, 11, 0.46), rgba(12, 12, 11, 0) 78%),
-      var(--groove);
     color: #f1efe8;
   }
   .ph :global(svg) {
-    width: 36%;
-    height: 36%;
-    min-width: 13px;
-    min-height: 13px;
-    max-width: 64px;
-    max-height: 64px;
+    width: 34%;
+    height: 34%;
+    min-width: 12px;
+    min-height: 12px;
+    max-width: 72px;
+    max-height: 72px;
     stroke-width: 1.5;
-    opacity: 0.8;
+    opacity: 0.72;
   }
 </style>

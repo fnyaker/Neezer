@@ -20,26 +20,7 @@
 // The server is the repository's own bench server (tools/perf_api.py --serve,
 // 8 000 tracks) against the BUILT SPA: run `npm run build` first.
 import { existsSync } from "node:fs";
-import { startServer, login, checker } from "../harness.mjs";
-
-async function loadPlaywright() {
-  const specs = [
-    process.env.PLAYWRIGHT,
-    "playwright",
-    "playwright-core",
-    // The shared bench machine's copy, for when the repo has none.
-    "/tmp/opencode/r1/node_modules/playwright-core/index.mjs",
-  ].filter(Boolean);
-  let last;
-  for (const spec of specs) {
-    try {
-      return await import(spec);
-    } catch (e) {
-      last = e;
-    }
-  }
-  throw last;
-}
+import { loadPlaywright, startServer, login, checker } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const executablePath =

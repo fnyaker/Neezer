@@ -60,7 +60,7 @@
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { join } from "node:path";
-import { checker, loadPlaywright, login, startServer } from "../harness.mjs";
+import { checker, loadPlaywright, login, raiseNotice, startServer } from "../harness.mjs";
 
 const LEVELS = (process.env.ONLY ? process.env.ONLY.split(",") : ["full", "reduced", "eco"]).filter((level) =>
   ["full", "reduced", "eco"].includes(level),
@@ -244,6 +244,7 @@ async function open(level, viewport) {
   // HOSTNAME with a predicate, not on the URL text — an unanchored pattern may
   // match anywhere in the URL (CodeQL: "missing regular expression anchor",
   // reported on this very line).
+  await raiseNotice(ctx);
   await ctx.route(
     (url) => url.hostname === "api.deezer.com" || url.hostname === "dzcdn.net" || url.hostname.endsWith(".dzcdn.net"),
     (route) => route.abort(),
@@ -542,6 +543,9 @@ const BACKGROUND_REQUESTS = [
   // happened to touch the same state — measured at 390, `player-favori` asked
   // for it in REDUCED and not in FULL, the heart's own `/api/favorite` in both.
   /^\/api\/me$/,
+  // « Appareils » (lib/remote/here.js): the page says it is here at the pace the
+  // server sets, whatever is on screen. Counted by test/remote-here.test.mjs.
+  /^\/api\/remote\/here$/,
 ];
 const isBackground = (path) => BACKGROUND_REQUESTS.some((pattern) => pattern.test(path));
 

@@ -58,7 +58,7 @@ impl Hit {
 pub struct SearchServer {
     address: String,
     log: Arc<Mutex<Vec<Hit>>>,
-    broken: Arc<Mutex<Vec<(String, u16)>>>,
+    broken: Arc<Mutex<Vec<(String, u16, String)>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     connections: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
@@ -159,7 +159,19 @@ impl SearchServer {
         self.broken
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .push((route.to_owned(), status));
+            .push((
+                route.to_owned(),
+                status,
+                r#"{"error":"broken on purpose"}"#.to_owned(),
+            ));
+    }
+
+    /// Makes `route` answer `body` from now on.
+    pub fn say(&self, route: &str, body: &str) {
+        self.broken
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push((route.to_owned(), 200, body.to_owned()));
     }
 
     /// How many sockets were accepted at all.
@@ -190,7 +202,11 @@ impl Drop for SearchServer {
 }
 
 /// One request, one answer, one closed connection (every client reopens).
-fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<(String, u16)>>) {
+fn serve(
+    stream: &mut TcpStream,
+    log: &Mutex<Vec<Hit>>,
+    broken: &Mutex<Vec<(String, u16, String)>>,
+) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 2048];
     while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -241,12 +257,12 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<(Stri
         .unwrap_or_else(|err| err.into_inner())
         .iter()
         .rev()
-        .find_map(|(name, status)| (name == &route).then_some(*status));
+        .find_map(|(name, status, body)| (name == &route).then(|| (*status, body.clone())));
     let (status, extra, answer) = match broken_status {
-        Some(status) => (
+        Some((status, body)) => (
             status,
             "Content-Type: application/json".to_owned(),
-            br#"{"error":"broken on purpose"}"#.to_vec(),
+            body.into_bytes(),
         ),
         None => answer_for(&method, &route, &path, &body),
     };
@@ -526,7 +542,16 @@ impl Drop for TempDir {
 /// A server the core is configured for and signed in to, the way the app is at
 /// `Application.onCreate` (a stored origin and a restored session).
 pub async fn configured() -> (SearchServer, TempDir, super::Core) {
+    configured_as(None).await
+}
+
+/// [`configured`], signed in as what `me` says when it is given.
+pub async fn configured_as(me: Option<&str>) -> (SearchServer, TempDir, super::Core) {
     let server = SearchServer::start();
+    if let Some(me) = me {
+        server.say("/api/me", me);
+        server.say("/api/login", me);
+    }
     let dir = TempDir::new("search");
     let core = dir.core();
     core.set_server(&server.base())

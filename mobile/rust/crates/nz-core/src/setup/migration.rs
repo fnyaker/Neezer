@@ -201,6 +201,10 @@ pub const KNOWN_SETTINGS: &[&str] = &[
     "fx.eq.bands",
     "fx.bass",
     "fx.normalize",
+    "fx.normalizeStep",
+    "fx.normalizeLast",
+    "fx.gain",
+    "fx.gainAuto",
     "fx.presets",
     "fade.enabled",
     "fade.seconds",
@@ -856,6 +860,7 @@ mod tests {
             std::sync::Arc::clone(&player),
         );
         read.insert("audio.output".into(), json!(fx.settings().output));
+        read.insert("fx.normalizeLast".into(), json!(fx.last_normalization()));
         let transport = player.snapshot();
         read.insert("player.volume".into(), json!(transport.volume));
         read.insert("player.muted".into(), json!(transport.muted));
@@ -886,15 +891,20 @@ mod tests {
         let bands = json!([1.5, 0.0, 0.0, -2.1, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0]);
         let presets = json!([{"id":"u1","name":"Salon","builtin":false,"eq":true,
                               "bands":bands,"bass":0.25,"norm":"low"}]);
-        // One value per key, never its default.
-        let old = json!({
+        // One value per key, never its default (two literals: `json!` has a
+        // recursion limit, and the keys passed it).
+        let sound = json!({
             "player.quality": "OPUS_128", "player.volume": 0.4, "player.muted": true,
             "player.shuffle": true, "player.repeat": "all",
             "fx.eq.enabled": true, "fx.eq.bands": bands, "fx.bass": 0.35,
-            "fx.normalize": "high", "fx.presets": presets,
+            "fx.normalize": "medium", "fx.normalizeStep": "medium-high",
+            "fx.normalizeLast": "low", "fx.gain": -4.5, "fx.gainAuto": true,
+            "fx.presets": presets,
             "fade.enabled": true, "fade.seconds": 7.0, "fade.onSkip": false,
             "fade.skipSeconds": 0.8, "fade.trim": false, "fade.trimDb": -50.0,
             "audio.output": "direct", "audio.outputTrim": 120.0,
+        });
+        let mut old = json!({
             "ui.theme": "papier", "ui.accent": "#33FF66", "ui.coverAc": "#112233",
             "ui.motionOff": true,
             "viz.eco": true, "viz.mode": "scope", "viz.palette": "neon",
@@ -905,7 +915,8 @@ mod tests {
             "cache.limit": 512_u64 * 1024 * 1024, "cache.prefetch": false,
             "cache.prefetchCount": 2, "podcast.speeds": {"12": 1.5},
         });
-        let old = old.as_object().expect("an object");
+        let old = old.as_object_mut().expect("an object");
+        old.extend(sound.as_object().expect("an object").clone());
         assert_eq!(
             old.keys()
                 .map(String::as_str)

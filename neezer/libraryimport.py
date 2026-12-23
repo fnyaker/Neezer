@@ -56,9 +56,10 @@ import time
 import uuid
 from datetime import timedelta
 
+from flask import current_app, has_app_context
 from peewee import fn
 
-from . import archiveroot
+from . import archiver, archiveroot, hits
 from .db import (
     Album,
     Artist,
@@ -79,6 +80,7 @@ from .db import (
     open_connection,
 )
 from .playlist_access import bump_version
+from .providers.base import LIBRARY, Provider
 from .providers.errors import ProviderAuth, ProviderError, ProviderUnavailable
 
 logger = logging.getLogger(__name__)
@@ -94,7 +96,6 @@ FEATURE = {
 # On linking: the artists (what Nouveautés follows) and the loved tracks. An
 # album or a playlist is a bigger thing to find in one's library unasked.
 DEFAULT_AUTO = {"artists": True, "tracks": True, "albums": False, "playlists": False}
-PROVIDERS = ("deezer", "youtube")
 ENTITY_KIND = {"artists": "artist", "albums": "album", "playlists": "playlist"}
 
 EVERY = timedelta(hours=24)
@@ -167,10 +168,14 @@ def _default_of(rows):
     return rows[0] if rows else None
 
 
+def _app():
+    return current_app if has_app_context() else None
+
+
 def _rows_of(user_id):
     return list(
         ProviderAccount.select()
-        .where((ProviderAccount.user == user_id) & ProviderAccount.provider.in_(list(SOURCES)))
+        .where((ProviderAccount.user == user_id) & ProviderAccount.provider.in_(importable(_app())))
         .order_by(ProviderAccount.created, ProviderAccount.provider)
     )
 
@@ -449,35 +454,28 @@ class DeezerSource:
         return {r: make[kind](r) for r in refs}
 
 
-class YoutubeSource:
-    provider = "youtube"
+class HitSource:
+    """The account of a source that answers in the provider interface's hits:
+    ``library``, ``library_album`` and ``library_playlist``."""
 
     def __init__(self, app, row):
-        from .providers.youtube import YoutubeAdapter
-
         self.app = app
-        self.client = _youtube_client(row)
-        self.adapter = YoutubeAdapter()
+        self.provider = row.provider
+        self.adapter = archiver.provider(app, row.provider)
+        self.client = self._open(row)
 
-    def account_name(self):
-        try:
-            return self.client.account()
-        except Exception as exc:
-            from .services import ServiceAuthError
-
-            if isinstance(exc, ServiceAuthError):
-                raise ProviderAuth(str(exc), provider="youtube") from exc
-            raise ProviderUnavailable(str(exc), provider="youtube") from exc
+    def _open(self, row):
+        secret = _decrypt(row.secret)
+        if not secret:
+            raise ProviderAuth("aucun identifiant enregistré pour ce compte", provider=row.provider)
+        return self.adapter.open_account(secret)
 
     def listing(self, kind):
         return list(self.adapter.library(kind, account=self.client))
 
-    def _tracks(self, hits):
-        from .deezer import youtube as yt
-        from .providers.youtube import youtube_from_hit
-
-        archive_dir = _archive_dir(self.app)
-        return [yt.upsert_track(youtube_from_hit(h), archive_dir) for h in hits]
+    def _tracks(self, found):
+        root = _archive_dir(self.app)
+        return [hits.upsert(self.adapter, h, root) for h in filter(None, (hits.clean(self.adapter, x) for x in found))]
 
     @staticmethod
     def _artists_by_name():
@@ -497,8 +495,8 @@ class YoutubeSource:
 
     def _artist(self, ref, name, known=None):
         """The library's artist of that name when there is one (the same person
-        is not a second row because YouTube spells their id differently), else
-        a row of YouTube's own. Either way the ref is remembered."""
+        is not a second row because the source spells their id differently), else
+        a row of the source's own. Either way the ref is remembered."""
         from .deezer import ids, library
         from .sources import attach_entity
 
@@ -509,12 +507,12 @@ class YoutubeSource:
             found = known.get(name.lower())
             row = Artist.get_or_none(Artist.id == found) if found is not None else None
         if row is None:
-            aid = ids.youtube_artist_uuid(ref)
+            aid = ids.entity_uuid(self.provider, "artist", ref)
             row = Artist.get_or_none(Artist.id == aid) or library.create_or_get(
                 lambda: Artist.create(id=aid, name=name or "[unknown]", deezer_id=None),
                 lambda: Artist.get_or_none(Artist.id == aid),
             )
-        attach_entity("artist", "youtube", ref, row.id)
+        attach_entity("artist", self.provider, ref, row.id)
         return row
 
     def apply(self, kind, items, user):
@@ -536,56 +534,110 @@ class YoutubeSource:
         if kind == "albums":
             starred = []
             for item in items:
-                hits = list(self.adapter.library_album(item["ref"], self.client))
+                found = list(self.adapter.library_album(item["ref"], self.client))
                 with db.atomic():
-                    tracks = self._tracks(hits)
+                    tracks = self._tracks(found)
                 album_id = tracks[0].album_id if tracks else None
                 if album_id is not None:
-                    attach_entity("album", "youtube", item["ref"], album_id)
+                    attach_entity("album", self.provider, item["ref"], album_id)
                     starred.append(album_id)
             return _star(StarredAlbum, user.id, starred)
         if kind == "playlists":
             for item in items:
-                hits = list(self.adapter.library_playlist(item["ref"], self.client))
+                found = list(self.adapter.library_playlist(item["ref"], self.client))
                 with db.atomic():
-                    tracks = self._tracks(hits)
-                local = ids.entity_uuid("youtube", "playlist", item["ref"])
+                    tracks = self._tracks(found)
+                local = ids.entity_uuid(self.provider, "playlist", item["ref"])
                 pl = _save_playlist(user, local, item.get("title"), item.get("description"), tracks)
-                attach_entity("playlist", "youtube", item["ref"], pl.id)
+                attach_entity("playlist", self.provider, item["ref"], pl.id)
             return len(items)
         return 0
 
-    @staticmethod
-    def local_ids(kind, refs):
-        from .deezer import ids
 
-        out = {}
-        refs = list(refs)
-        for i in range(0, len(refs), CHUNK):
-            for ref, entity in (
-                EntityRef.select(EntityRef.ref, EntityRef.entity)
-                .where(
-                    (EntityRef.kind == ENTITY_KIND[kind])
-                    & (EntityRef.provider == "youtube")
-                    & EntityRef.ref.in_(refs[i : i + CHUNK])
-                )
-                .tuples()
-            ):
-                out[ref] = entity
-        if kind == "albums":
-            for r in refs:
-                out.setdefault(r, ids.youtube_album_uuid(r))
-        return out
+class YoutubeSource(HitSource):
+    """YouTube Music: its session is the one linked for the export."""
+
+    provider = "youtube"
+
+    def _open(self, row):
+        return _youtube_client(row)
+
+    def account_name(self):
+        try:
+            return self.client.account()
+        except Exception as exc:
+            from .services import ServiceAuthError
+
+            if isinstance(exc, ServiceAuthError):
+                raise ProviderAuth(str(exc), provider="youtube") from exc
+            raise ProviderUnavailable(str(exc), provider="youtube") from exc
+
+    def _tracks(self, hits):
+        from .deezer import youtube as yt
+        from .providers.youtube import youtube_from_hit
+
+        archive_dir = _archive_dir(self.app)
+        return [yt.upsert_track(youtube_from_hit(h), archive_dir) for h in hits]
 
 
+def _local_ids(provider, kind, refs):
+    """``{ref: the row its item is, or will be}``, without asking anybody."""
+    from .deezer import ids
+
+    if provider == "deezer":
+        return DeezerSource.local_ids(kind, refs)
+    out = {}
+    refs = list(refs)
+    for i in range(0, len(refs), CHUNK):
+        for ref, entity in (
+            EntityRef.select(EntityRef.ref, EntityRef.entity)
+            .where(
+                (EntityRef.kind == ENTITY_KIND[kind])
+                & (EntityRef.provider == provider)
+                & EntityRef.ref.in_(refs[i : i + CHUNK])
+            )
+            .tuples()
+        ):
+            out[ref] = entity
+    if kind == "albums":
+        for r in refs:
+            out.setdefault(r, ids.entity_uuid(provider, "album", r))
+    return out
+
+
+# Those with something of their own to do; any other goes by the interface.
 SOURCES = {"deezer": DeezerSource, "youtube": YoutubeSource}
 
 
+def _others(app) -> list:
+    reg = getattr(app, "providers", None)
+    return [
+        p for p in (reg.all() if reg is not None else ())
+        if p.id not in SOURCES and p.has(LIBRARY) and type(p).sign_in is not Provider.sign_in
+    ]
+
+
+def linkable(app) -> list:
+    """The other sources whose account a person can link here: they read one's
+    library, say whose credential it is, and are switched on."""
+    return [p for p in _others(app) if app.providers.is_enabled(p.id)]
+
+
+def importable(app) -> list:
+    """The ids of every source an account may be linked at, switched on or not."""
+    return [*SOURCES, *(p.id for p in _others(app))]
+
+
+def _off(app, provider) -> bool:
+    return provider not in SOURCES and all(p.id != provider for p in linkable(app))
+
+
 def source_for(app, row):
-    cls = SOURCES.get(row.provider)
-    if cls is None:
+    if row.provider not in importable(app):
         raise ProviderError(f"{row.provider}: no library import", provider=row.provider)
-    return cls(app, row)
+    if _off(app, row.provider):
+        raise ProviderUnavailable("cette source est éteinte sur le serveur", provider=row.provider)
+    return SOURCES.get(row.provider, HitSource)(app, row)
 
 
 # -- the items already seen ---------------------------------------------------
@@ -899,8 +951,7 @@ def listing(app, row, kind, fresh=False):
 def decorate(row, kind, items):
     """One listing as the picker shows it: ``on``, ``imported``, ``in_library``."""
     known = _known(row.id, kind)
-    source_cls = SOURCES[row.provider]
-    local = source_cls.local_ids(kind, [str(i["ref"]) for i in items])
+    local = _local_ids(row.provider, kind, [str(i["ref"]) for i in items])
     present = _present(row, kind, list(local.values()))
     out = []
     for i in items:
@@ -968,7 +1019,7 @@ def set_items(app, row, kind, refs, on):
             LibraryItem.insert_many(
                 [{"account": account, "kind": kind, "ref": r, "excluded": True} for r in part]
             ).on_conflict_ignore().execute()
-        entities = [e for e in SOURCES[row.provider].local_ids(kind, refs).values() if e is not None]
+        entities = [e for e in _local_ids(row.provider, kind, refs).values() if e is not None]
         model = {"artists": StarredArtist, "albums": StarredAlbum}.get(kind)
         for i in range(0, len(entities), CHUNK) if model is not None else ():
             model.delete().where(
@@ -984,7 +1035,7 @@ def due(row, at=None) -> bool:
     """Whether the watcher runs this account now: something is imported
     automatically, the credential was not refused, and the last run is a day
     old (an hour, after the provider did not answer)."""
-    if row.user_id is None or row.provider not in SOURCES or row.status == "auth":
+    if row.user_id is None or row.status == "auth":
         return False
     opts = options(row)
     if not any(opts["auto"].values()):
@@ -1009,13 +1060,13 @@ def run_due(app):
     rows = {}
     for row in (
         ProviderAccount.select()
-        .where(ProviderAccount.provider.in_(list(SOURCES)) & ProviderAccount.user.is_null(False))
+        .where(ProviderAccount.provider.in_(importable(app)) & ProviderAccount.user.is_null(False))
         .order_by(ProviderAccount.created, ProviderAccount.provider)
     ):
         rows.setdefault(row.user_id, []).append(row)
     for mine in rows.values():
         row = _default_of(mine)
-        if row is not None and due(row):
+        if row is not None and due(row) and not _off(app, row.provider):
             start(app, row.id, background=True)
 
 

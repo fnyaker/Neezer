@@ -124,6 +124,15 @@ opt-level = 3
 [profile.release.package.symphonia-codec-aac]
 opt-level = 3
 
+[profile.release.package.symphonia-codec-alac]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-pcm]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-vorbis]
+opt-level = 3
+
 [profile.release.package.symphonia-common]
 opt-level = 3
 
@@ -131,6 +140,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.symphonia-format-ogg]
+opt-level = 3
+
+[profile.release.package.symphonia-format-riff]
 opt-level = 3
 
 [profile.release.package.symphonia-metadata]

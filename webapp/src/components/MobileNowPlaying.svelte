@@ -9,7 +9,8 @@
   import { REMOTE, CAN_KEEP, CAN_BROWSE } from "../lib/remote/mode.js";
   import { push } from "svelte-spa-router";
   import { fadeIn, sheet, swap, motionLevel } from "../lib/motion.js";
-  import { tracker, projected, settle, eventTime, claimDrag, releaseDrag } from "../lib/gesture.js";
+  import { swipeStep } from "../lib/swipe.js";
+  import { tracker, projected, settle, eventTime, claimDrag, releaseDrag, sheetAxis } from "../lib/gesture.js";
   import {
     player,
     current,
@@ -17,12 +18,11 @@
     favorites,
     immersiveOpen,
     immersiveShown,
-    seekTo,
-    buffered,
     openMenu,
     offlineCovers,
     openPlaylistPicker,
     openShare,
+    swipeInverted,
   } from "../lib/stores.js";
   import { toggleFavorite, buildTrackMenu } from "../lib/actions.js";
   import { keepNativeMenu } from "../lib/trackmenu.js";
@@ -45,7 +45,7 @@
     vizShowStyle,
     ecoMode,
   } from "../lib/stores.js";
-  import { effectiveMode, MODE_BY_ID } from "../lib/viz/modes.js";
+  import { effectiveMode, inStrip, MODE_BY_ID } from "../lib/viz/modes.js";
   import { readout } from "../lib/audio/engine.js";
   import { servedStyleLabel } from "../lib/trackverdict.js";
   import Visualizer from "./Visualizer.svelte";
@@ -68,7 +68,7 @@
   import SpeedButton from "./SpeedButton.svelte";
   import NowPlayingMore from "./NowPlayingMore.svelte";
   import Lyrics from "./Lyrics.svelte";
-  import ChapterTicks from "./ChapterTicks.svelte";
+  import SeekBar from "./SeekBar.svelte";
 
   let showQueue = false;
   let showLyrics = false;
@@ -112,7 +112,7 @@
   // so the player never shows a dead canvas.
   $: vmode = effectiveMode($vizMode, $vizBeatDetect, $ecoMode);
   $: fullBleed = $vizFullBleed && (MODE_BY_ID.get(vmode)?.fullBleed ?? false);
-  $: stripViz = vmode === "bars";
+  $: stripViz = inStrip(vmode, $vizFullBleed);
   // The player opens first; the animation (its modules, its GL context, its
   // shaders) starts once the opening has been drawn, and stays for the exit. One
   // frame later, not in the flush that says so: building it held back the
@@ -178,6 +178,7 @@
   // with the desktop view). Resolved through the offline cache so the
   // background also shows in airplane mode.
   const bg = createBackdrop();
+  const { entering } = bg;
   // The second argument is the same-origin, server-cached copy of the same art,
   // used only if the (Deezer CDN) URL turns out to be unreachable — the backdrop
   // used to just keep the previous track's blur forever in that case.
@@ -194,10 +195,7 @@
   $: prevT = idx > 0 ? q[idx - 1] : null;
   $: nextT = idx >= 0 && idx < q.length - 1 ? q[idx + 1] : null;
   $: fav = $current && $favorites.has(trackKey($current));
-  $: progress = $player.duration ? ($player.currentTime / $player.duration) * 100 : 0;
-  $: bufferedPct = $player.duration
-    ? Math.min(100, Math.max(progress, ($buffered / $player.duration) * 100))
-    : 0;
+  let at = 0; // the second the times show
   $: repeatIcon = $player.repeat === "one" ? "repeat1" : "repeat";
 
   // Keep the playing track in view when the queue sheet is open (first quarter
@@ -580,7 +578,7 @@
       return;
     }
     const t = e.target;
-    if (t.closest(".scroller") || t.closest("input") || t.closest(".sheet") || t.closest(".under")) {
+    if (t.closest(".scroller") || t.closest("input, [data-slider]") || t.closest(".sheet") || t.closest(".under")) {
       dragArmed = false;
       return;
     }
@@ -603,8 +601,7 @@
     if (!dragArmed) return;
     const dx = e.touches[0].clientX - dragStartX;
     const dy = e.touches[0].clientY - dragStartY;
-    if (dragAxis === null && (Math.abs(dx) > AXIS_LOCK || Math.abs(dy) > AXIS_LOCK))
-      dragAxis = Math.abs(dy) > Math.abs(dx) ? "y" : "x";
+    if (dragAxis === null) dragAxis = sheetAxis(dx, dy, AXIS_LOCK);
     if (dragAxis === "y" && dy > 0) {
       // cancel the browser's native pull-to-refresh while we drag to dismiss
       if (e.cancelable) e.preventDefault();
@@ -635,12 +632,6 @@
     close();
     push(p);
   }
-  function seek(e) {
-    const t = +e.target.value;
-    player.setProgress(t, $player.duration);
-    seekTo.set(t);
-  }
-
   // -- cover carousel (native scroll-snap) ----------------------------------
   // [prev?, current, next?] keyed by the track's OCCURRENCE ORDINAL in the
   // whole queue. Neither half works alone: `trackKey` is not unique (a queue may
@@ -665,20 +656,33 @@
   let slots = [];
   let slotsQ = null;
   let slotsIdx = null;
-  $: if (q !== slotsQ || idx !== slotsIdx) {
+  let slotsSense = 0;
+  // 1: the next title lies on the right, -1: on the left (lib/swipe.js). The
+  // strip is LAID OUT that way, so the finger, the glide and the drawing agree
+  // in both settings and nothing below has a special case.
+  $: sense = swipeStep(-1, $swipeInverted);
+  $: if (q !== slotsQ || idx !== slotsIdx || sense !== slotsSense) {
+    slotsSense = sense;
     slotsQ = q;
     slotsIdx = idx;
     const s = [];
     if (idx >= 0) {
-      for (const i of [idx - 1, idx, idx + 1]) {
+      for (const i of [idx - sense, idx, idx + sense]) {
         if (i >= 0 && i < q.length) s.push({ track: q[i], key: slotKey(i) });
       }
     }
     slots = s;
   }
-  $: curSlot = idx > 0 ? 1 : 0; // index of the current cover within `slots`
+  // The index of the current cover within `slots`.
+  $: curSlot = (sense > 0 ? idx > 0 : idx >= 0 && idx < q.length - 1) ? 1 : 0;
 
   let scroller;
+  // The option changed under an open player: the strip was laid out again.
+  let senseShown = sense;
+  $: if (sense !== senseShown) {
+    senseShown = sense;
+    tick().then(centerCurrent);
+  }
   let recentering = false;
   let settleTimer;
   let swipeAdvance = false; // the queue change came from a finger swipe
@@ -824,7 +828,7 @@
     covSamples = [[performance.now(), covStartX]];
   }
   // px/ms over the trailing window; positive = content moving left, i.e. the
-  // finger is heading left, i.e. the user is reaching for the NEXT cover.
+  // finger is heading left, i.e. the user is reaching for the cover on the RIGHT.
   function releaseVelocity() {
     if (covSamples.length < 2) return 0;
     const [t0, x0] = covSamples[0];
@@ -848,8 +852,8 @@
     if (covAxis === null) {
       const dx = x - covStartX;
       const dy = y - covStartY;
-      if (Math.abs(dx) < AXIS_LOCK && Math.abs(dy) < AXIS_LOCK) return;
-      covAxis = Math.abs(dy) > Math.abs(dx) ? "y" : "x";
+      covAxis = sheetAxis(dx, dy, AXIS_LOCK);
+      if (!covAxis) return;
       covDragging = covAxis === "x";
     }
     if (covAxis === "y") {
@@ -959,7 +963,7 @@
       // The adjacent track unconditionally — NOT player.prev(), whose "restart
       // if past 3 s" semantics (right for the button) would replay the same
       // track while the carousel has already moved to the previous cover.
-      player.jump(idx + (target - curSlot));
+      player.jump(idx + (target - curSlot) * sense);
     });
   }
   // Hold the "this scroll is ours, not the user's" flag for `ms`. It MUST be a
@@ -999,7 +1003,7 @@
     stopAnim();
     setSnap(false);
     holdRecenter(600);
-    scroller.scrollLeft = center - step * dir; // start off-centre
+    scroller.scrollLeft = center - step * dir * sense; // start off-centre
     clearTimeout(settleTimer);
     requestAnimationFrame(() => glideTo(center));
   }
@@ -1050,14 +1054,15 @@
         nearest = i;
       }
     }
-    if (nearest < curSlot && prevT) {
+    const step = Math.sign(nearest - curSlot) * sense;
+    if (step < 0 && prevT) {
       captureAnchor();
       swipeAdvance = true;
       // Go to the adjacent track unconditionally — NOT player.prev(), whose
       // "restart current if >3s" semantics (right for the button) would replay
       // the same track while the carousel has already moved to the prev cover.
       player.jump(idx - 1);
-    } else if (nearest > curSlot && nextT) {
+    } else if (step > 0 && nextT) {
       captureAnchor();
       swipeAdvance = true;
       player.jump(idx + 1);
@@ -1147,7 +1152,8 @@
     {#each $bg as layer (layer.id)}
       <div
         class="bg"
-        style={`background-image:${cssUrl(layer.src)}; --bg-bright:${layer.bright ?? 1}`}
+        use:entering={layer.id}
+        style={`background-image:${cssUrl(layer.src)}; --bg-bright:${layer.bright ?? 1}; --bg-boost:${layer.boost ?? 1}`}
       ></div>
     {/each}
   {/if}
@@ -1236,7 +1242,7 @@
         on:touchcancel={onCoverCancel}
       >
         {#each slots as s (s.key)}
-          <div class="slide"><Cover src={hiResCover(s.track.album?.cover, 1000)} alt={s.track.title} kind={s.track.podcast ? "podcast" : "album"} fallbackId={trackRef(s.track)} eager /></div>
+          <div class="slide"><Cover src={hiResCover(s.track.album?.cover, 1000)} alt={s.track.title} kind={s.track.podcast ? "podcast" : "track"} fallbackId={trackRef(s.track)} eager /></div>
         {/each}
       </div>
       </div>
@@ -1262,14 +1268,9 @@
       </div>
 
       <div class="seek">
-        <span class="time">{fmtDuration($player.currentTime)}</span>
-        <div class="rail">
-          <input type="range" min="0" max={$player.duration || 0} value={$player.currentTime} on:input={seek} aria-label="Progression" style={`--p:${progress}%; --b:${bufferedPct}%`} />
-          {#if podcast}
-            <ChapterTicks chapters={chapterList} duration={$player.duration} thumb={15} />
-          {/if}
-        </div>
-        <span class="time"><TimeEnd /></span>
+        <span class="time">{fmtDuration(at)}</span>
+        <SeekBar bind:at label="Progression" chapters={podcast ? chapterList : []} />
+        <span class="time"><TimeEnd {at} /></span>
       </div>
 
       <div class="controls">
@@ -1285,7 +1286,7 @@
       {#if stripViz}
         <div class="viz">
           {#if staged}<Visualizer
-            mode="bars"
+            mode={vmode}
             quality={$vizQuality}
             palette={$vizPalette}
             intensity={$vizIntensity}
@@ -1455,8 +1456,9 @@
     background-position: center;
     /* The sleeve's own LEVEL, normalised (`lib/color.js#levelFactor`): a white
        cover is pulled down, a black one lifted, so the backdrop behind the
-       glass sits in a band instead of washing out or going black. */
-    filter: blur(60px) saturate(1.25) brightness(var(--bg-bright, 1));
+       glass sits in a band instead of washing out or going black. A dull one
+       gets its colour back (`lib/vibrance.js`). */
+    filter: blur(60px) saturate(calc(1.25 * var(--bg-boost, 1))) brightness(var(--bg-bright, 1));
     transform: scale(1.3);
     animation: bg-in 600ms cubic-bezier(0.4, 0, 0.2, 1) both;
   }
@@ -1776,13 +1778,7 @@
     align-items: center;
     gap: 10px;
     padding: 0 18px;
-  }
-  .rail {
-    position: relative;
-    display: flex;
-    align-items: center;
-    flex: 1;
-    min-width: 0;
+    --seek-h: 44px;
   }
   .time {
     font-family: var(--font-mono);
@@ -1793,60 +1789,6 @@
     font-variant-numeric: tabular-nums;
     flex: none;
   }
-  .seek input[type="range"] {
-    -webkit-appearance: none;
-    appearance: none;
-    height: 44px;
-    flex: 1;
-    min-width: 0;
-    background: transparent;
-    cursor: pointer;
-  }
-  .seek input[type="range"]:focus-visible {
-    outline: 2px solid var(--ac-text);
-    outline-offset: 2px;
-    border-radius: 999px;
-  }
-  /* Played (accent), buffered (a lighter ink), rest (the line token) — the same
-     three bands as before, drawn on the rail itself. */
-  .seek input[type="range"]::-webkit-slider-runnable-track {
-    height: 6px;
-    border-radius: 999px;
-    background: linear-gradient(
-      90deg,
-      var(--ac-mark) var(--p, 0%),
-      color-mix(in srgb, var(--tx) 42%, transparent) var(--p, 0%),
-      color-mix(in srgb, var(--tx) 42%, transparent) var(--b, 0%),
-      var(--ln) var(--b, 0%)
-    );
-  }
-  .seek input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 15px;
-    height: 15px;
-    margin-top: -4.5px;
-    border-radius: 50%;
-    background: var(--tx);
-  }
-  .seek input[type="range"]::-moz-range-track {
-    height: 6px;
-    border-radius: 999px;
-    background: linear-gradient(
-      90deg,
-      var(--ac-mark) var(--p, 0%),
-      color-mix(in srgb, var(--tx) 42%, transparent) var(--p, 0%),
-      color-mix(in srgb, var(--tx) 42%, transparent) var(--b, 0%),
-      var(--ln) var(--b, 0%)
-    );
-  }
-  .seek input[type="range"]::-moz-range-thumb {
-    width: 15px;
-    height: 15px;
-    border: 0;
-    border-radius: 50%;
-    background: var(--tx);
-  }
-
   .flow-steer {
     padding: 4px 16px 0;
   }
@@ -1917,9 +1859,9 @@
     height: 40px;
     flex: none;
     margin: 0 22px;
-    /* NO opacity and NO filter: the strip's flat colour must be EXACTLY
-       `--ac-text`, and a veil here would composite it with the sleeve behind
-       (measured `#a9cd33` for `#d2ff3c` on Encre at 0.9). */
+    /* NO opacity and NO filter: the strip's flat colours are already the
+       readable ones (viz/row.js), and a veil here would composite them with the
+       sleeve behind (measured `#a9cd33` for `#d2ff3c` on Encre at 0.9). */
   }
   /* The bars live in the space between the transport and the thumb row, not
      against the controls: the auto margins centre the fixed 40 px band in the

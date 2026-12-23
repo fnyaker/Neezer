@@ -15,6 +15,7 @@
     leftLabel,
     sleepName as name,
   } from "../lib/sleep.js";
+  import { driving } from "../lib/remote/driving.js";
   import Icon from "./Icon.svelte";
 
   export let size = 19;
@@ -68,7 +69,7 @@
 
 <svelte:window on:click={() => (open = false)} on:keydown={(e) => e.key === "Escape" && (open = false)} />
 
-<div class="sl">
+{#if !$driving}<div class="sl">
   <button
     class="trigger"
     class:on={!!$sleepTimer}
@@ -101,7 +102,7 @@
       </button>
     </div>
   {/if}
-</div>
+</div>{/if}
 
 <style>
   .sl {

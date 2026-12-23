@@ -481,6 +481,41 @@ class FakePlaylistService(
         return PlaylistReordered(rows, version = 1L, conflict = null)
     }
 
+    /** Where the last title put back went: its key and its place. */
+    var lastPutBack: Pair<String, Int>? = null
+        private set
+
+    override suspend fun putBack(id: String, track: TrackRow, at: Int): PlaylistReordered {
+        note("putBack")
+        lastPutBack = track.key to at
+        val rows = page?.rows as? FakeRows ?: FakeRows(emptyList())
+        rows.replace(rows.all.take(at) + track + rows.all.drop(at))
+        return PlaylistReordered(rows, version = 1L, conflict = null)
+    }
+
+    /** The bookmark the core answers. */
+    var left: uniffi.nz_ffi.PlaylistLeft? = null
+
+    override suspend fun left(id: String): uniffi.nz_ffi.PlaylistLeft? = left
+
+    /** Every draw asked, by its `undo`. */
+    val shuffles = mutableListOf<ULong?>()
+
+    /** Reversed for a draw, and back: enough to tell the two apart. */
+    override suspend fun shuffleOrder(id: String, undo: ULong?): PlaylistReshuffled {
+        note("shuffleOrder")
+        writeGate?.await()
+        writeFailure?.let { throw it }
+        shuffles += undo
+        val rows = page?.rows as? FakeRows ?: FakeRows(emptyList())
+        rows.replace(rows.all.reversed())
+        val conflict = conflictOf()
+        return PlaylistReshuffled(
+            PlaylistReordered(rows, version = 5L, conflict = conflict),
+            undo = if (undo == null && conflict == null) 7uL else null,
+        )
+    }
+
     override suspend fun saveAppend(id: String): PlaylistWritten {
         note("saveAppend")
         writeGate?.await()
@@ -723,6 +758,14 @@ class FakePlayer : PlaylistPlayer {
         queues += tracks.map { it.key }
     }
 
+    /** The row and the second of every start asked at a given place. */
+    val resumed = mutableListOf<Pair<Int, Int>>()
+
+    override fun playAt(tracks: List<TrackRow>, contextKind: String, contextId: String, start: Int, atS: Int) {
+        resumed += start to atS
+        play(tracks, contextKind, contextId, start)
+    }
+
     override fun shuffle(tracks: List<TrackRow>, contextKind: String, contextId: String) {
         played += tracks.size to "shuffle:$contextId"
         queues += tracks.map { it.key }
@@ -731,6 +774,13 @@ class FakePlayer : PlaylistPlayer {
     override fun queue(tracks: List<TrackRow>, next: Boolean) {
         played += tracks.size to (if (next) "next" else "last")
         queues += tracks.map { it.key }
+    }
+
+    /** The lists a Flow was started from. */
+    val flows = mutableListOf<String>()
+
+    override fun flowFrom(id: String) {
+        flows += id
     }
 }
 

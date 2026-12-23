@@ -24,6 +24,7 @@
   import Skeleton from "../components/Skeleton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import { fadeIn } from "../lib/motion.js";
+  import { keyed } from "../lib/keyed.js";
 
   export let shelf = "artists";
   // A route prop (App.svelte): "artists" or "discovery". Anything else is a
@@ -112,7 +113,7 @@
         class:three={cells === 3}
         class:four={cells === 4}
       >
-        {#each mosaic as r, i (r?.deezer_id || i)}
+        {#each keyed(mosaic, (r) => r?.deezer_id) as { item: r, rowKey }, i (rowKey)}
           <span class="cell">
             <Cover src={r?.cover || null} alt={r?.title || copy.title} kind="album" eager />
           </span>

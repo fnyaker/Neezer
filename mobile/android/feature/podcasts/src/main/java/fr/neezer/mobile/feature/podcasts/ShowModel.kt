@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.podcasts
 
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzLoan
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.pollBeat
@@ -95,6 +96,8 @@ class ShowModel(
         val stale: Boolean = false,
         val loading: Boolean = true,
         val failure: String? = null,
+        /** [failure] is a `404`: nothing to try again. */
+        val missing: Boolean = false,
         /** The windowed handle over the loaded episodes, `null` before the load. */
         val handle: ListHandle? = null,
         /** How many episodes the device holds for this show. */
@@ -268,6 +271,7 @@ class ShowModel(
                         it.copy(
                             loading = false,
                             failure = if (it.show == null) value.cause else null,
+                            missing = it.show == null && value.missing,
                             stale = it.show != null,
                             version = it.version + 1,
                         )
@@ -1239,8 +1243,7 @@ class ShowModel(
         val chosen = player.atTap()
         scope.launch {
             withContext(io) {
-                val current = player.snapshot()?.current
-                if (current != null && current.key == card.id) {
+                if (NzLoan.playingKey(player.snapshot()?.current?.key) == card.id) {
                     player.toggle()
                     return@withContext
                 }
@@ -1293,7 +1296,7 @@ class ShowModel(
         val player = player.atTap()
         scope.launch {
             withContext(io) {
-                if (player.snapshot()?.current?.key == card.id) {
+                if (NzLoan.playingKey(player.snapshot()?.current?.key) == card.id) {
                     player.seek(seconds)
                     return@withContext
                 }

@@ -11,7 +11,8 @@ import string
 from flask import current_app, request
 from peewee import fn
 
-from ..db import Folder, Artist, Album, Track, TrackArtist
+from .. import archiver
+from ..db import Folder, Artist, Album, Track, TrackArtist, prime_relations
 
 from ..numparse import read_int
 from . import get_entity, get_root_folder, api_routing
@@ -103,7 +104,9 @@ def list_indexes():
         artists += f.children[:]
         children += list(Track.visible(f.tracks, request.user))
 
-    indexes = build_indexes(artists)
+    indexes = build_indexes(
+        Folder.prime_subsonic(artists, request.user, children=False)
+    )
     return request.formatter(
         "indexes",
         {
@@ -121,7 +124,10 @@ def list_indexes():
             ],
             "child": [
                 c.as_subsonic_child(request.user, request.client)
-                for c in sorted(children, key=lambda t: t.sort_key())
+                for c in sorted(
+                    Track.prime_list(children, request.user),
+                    key=lambda t: t.sort_key(),
+                )
             ],
         },
     )
@@ -162,7 +168,12 @@ def list_artists():
         query = Artist.select().where(~Artist.only_disliked())
         if mfid is not None:
             folder = get_root_folder(mfid)
-            query = Artist.select().join(Track).where(Track.root_folder == folder)
+            # Not a join: an artist came out once per title they have there.
+            query = Artist.select().where(
+                Artist.id.in_(
+                    Track.select(Track.artist).where(Track.root_folder == folder)
+                )
+            )
     else:
         tracks = Track.select(Track.artist).where(clause)
         credits = TrackArtist.select(TrackArtist.artist).join(Track).where(clause)
@@ -174,7 +185,7 @@ def list_artists():
             (Artist.id.in_(tracks)) | (Artist.id.in_(credits))
         )
 
-    indexes = build_indexes(query)
+    indexes = build_indexes(Artist.prime_subsonic(query, request.user))
     return request.formatter(
         "artists",
         {
@@ -196,15 +207,19 @@ def list_artists():
 @api_routing("/getArtist")
 def artist_info():
     res = get_entity(Artist)
+    tracks = list(Track.visible(res.tracks, request.user))
+    prime_relations(tracks, Album, "album")
     albums = sorted(
-        {t.album for t in Track.visible(res.tracks, request.user)},
-        key=lambda a: a.sort_key(),
+        Album.prime_years({t.album for t in tracks}), key=lambda a: a.sort_key()
     )
     if not albums and res.albums.count() > 0:
         raise NotFound("Artist")
     info = res.as_subsonic_artist(request.user)
     info["albumCount"] = len(albums)
-    info["album"] = [a.as_subsonic_album(request.user) for a in albums]
+    info["album"] = [
+        a.as_subsonic_album(request.user)
+        for a in Album.prime_subsonic(albums, request.user)
+    ]
 
     return request.formatter("artist", info)
 
@@ -212,8 +227,9 @@ def artist_info():
 @api_routing("/getAlbum")
 def album_info():
     res = get_entity(Album)
-    tracks = Track.prime_credits(
-        sorted(Track.visible(res.tracks, request.user), key=lambda t: t.sort_key())
+    tracks = sorted(
+        Track.prime_list(Track.visible(res.tracks, request.user), request.user),
+        key=lambda t: t.sort_key(),
     )
     if not tracks and res.tracks.count() > 0:
         raise NotFound("Album")
@@ -222,10 +238,7 @@ def album_info():
         t.as_subsonic_child(request.user, request.client) for t in tracks
     ]
 
-    pf = getattr(current_app, "deezer_prefetch", None)
-    if pf is not None:
-        count = int(current_app.config["DEEZER"].get("preload_count") or 2)
-        pf.enqueue_many((t for t in tracks if t.deezer_id), count)
+    archiver.play_ahead(current_app._get_current_object(), tracks, browsing=True)
 
     return request.formatter("album", info)
 

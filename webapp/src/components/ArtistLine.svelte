@@ -75,7 +75,13 @@
   /* Inherit everything: the wrapper decides how the credit line looks, this
      only makes each name individually hoverable. */
   .one {
-    display: inline;
+    /* A button is one box on the line: the wrapper's ellipsis cannot cut inside
+       it, and a name alone and too long was cut with no « … ». */
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
     padding: 0;
     margin: 0;
     border: 0;

@@ -1,5 +1,6 @@
 package org.nsupysonic.app
 
+import androidx.media3.common.PlaybackException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -161,12 +162,11 @@ class NativeRoutingTest {
 
     @Test
     fun aRefusedSourceAndAMissingFileAreVerdictsAndANetworkDropIsNot() {
-        val c = androidx.media3.common.PlaybackException
-        assertFalse(NativeRouting.isRetryable(c.ERROR_CODE_IO_NO_PERMISSION, null))
-        assertFalse(NativeRouting.isRetryable(c.ERROR_CODE_IO_FILE_NOT_FOUND, null))
-        assertTrue(NativeRouting.isRetryable(c.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, null))
-        assertTrue(NativeRouting.isRetryable(c.ERROR_CODE_IO_UNSPECIFIED, null))
-        assertFalse(NativeRouting.isRetryable(c.ERROR_CODE_DECODING_FAILED, null))
+        assertFalse(NativeRouting.isRetryable(PlaybackException.ERROR_CODE_IO_NO_PERMISSION, null))
+        assertFalse(NativeRouting.isRetryable(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND, null))
+        assertTrue(NativeRouting.isRetryable(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, null))
+        assertTrue(NativeRouting.isRetryable(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, null))
+        assertFalse(NativeRouting.isRetryable(PlaybackException.ERROR_CODE_DECODING_FAILED, null))
     }
 
     @Test

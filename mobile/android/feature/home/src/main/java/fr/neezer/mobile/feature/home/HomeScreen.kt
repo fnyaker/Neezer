@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.home
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,26 +28,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -73,11 +71,14 @@ import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
+import fr.neezer.mobile.designsystem.LocalNzColors
 import fr.neezer.mobile.designsystem.NzAppear
+import fr.neezer.mobile.designsystem.NzArt
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzChip
+import fr.neezer.mobile.designsystem.NzColors
 import fr.neezer.mobile.designsystem.NzDur
 import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzGlyph
@@ -85,18 +86,19 @@ import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSkeletonKind
+import fr.neezer.mobile.designsystem.NzSlider
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.TrackRowView
 import fr.neezer.mobile.designsystem.nzCount
-import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzGrooveFor
 import fr.neezer.mobile.designsystem.nzSideScroll
 import fr.neezer.mobile.feature.trackactions.RowAdd
 import fr.neezer.mobile.feature.trackactions.RowHeart
 import java.util.Locale
+import kotlinx.coroutines.launch
 import uniffi.nz_ffi.FlowStateData
 import uniffi.nz_ffi.HomeData
 import uniffi.nz_ffi.RecentAlbumData
@@ -112,11 +114,11 @@ import uniffi.nz_ffi.TrackRow
 data class HomeActions(
     /** « Lancer le Flow » (the hero's button and the picker's). */
     val launchFlow: () -> Unit = {},
-    /** Opens or closes the hero's discovery panel. */
+    /** Opens or closes the Flow's settings, inside the hero. */
     val tune: (Boolean) -> Unit = {},
     /** A notch of the hero's row. */
     val notch: (Double?) -> Unit = {},
-    /** A stop of the hero's discovery panel. */
+    /** A preset of the discovery slider. */
     val discovery: (Double) -> Unit = {},
     /** A style chip (« Tout » clears them). */
     val pickStyle: (String) -> Unit = {},
@@ -147,8 +149,6 @@ data class HomeActions(
     val playMood: (String) -> Unit = {},
     /** The Récap card's door. */
     val openRecap: (Int) -> Unit = {},
-    /** « Reprendre » opens the player, the search door Explorer. */
-    val openPlayer: () -> Unit = {},
     val openSearch: () -> Unit = {},
     val retry: () -> Unit = {},
     /** The Flow's controls. */
@@ -163,9 +163,9 @@ data class HomeActions(
  * Accueil — lot MB5, `routes/Home.svelte` ported to Compose.
  *
  * The order is the SPA's, and so is what each block says: the hero asks ONE
- * question (« Quelle énergie ce matin ? ») with the six notches and « Lancer le
- * Flow », « Reprendre » answers « what was I listening to? », then the styles the
- * Flow rests on, the new titles, the followed artists, « Pour toi », the Récap
+ * question (« Quelle énergie ce matin ? ») with the six notches, « Lancer le
+ * Flow » and, folded in the same card, how far it strays and the styles it rests
+ * on; then the new titles, the followed artists, « Pour toi », the Récap
  * door and the « Mixes d'ambiance » that close the page. Nothing waits on the
  * network to show something: the cache paints, the answer replaces it.
  *
@@ -178,7 +178,6 @@ fun HomeScreen(
     state: HomeModel.State,
     actions: HomeActions,
     modifier: Modifier = Modifier,
-    place: ResumePlace = ResumePlace(),
 ) {
     Column(
         modifier = modifier
@@ -211,7 +210,6 @@ fun HomeScreen(
         // page, and a section that failed is a block below it, not a screen that
         // replaces it.
         HomeHero(state, actions)
-        if (state.tuneOpen) TunePanel(state, actions)
 
         // The SPA's `HomeHero` is never replaced: the day's one decision stays
         // put while the sections below it change phase. The skeleton, the
@@ -229,7 +227,6 @@ fun HomeScreen(
                             onRetry = { actions.retry() },
                             title = "L'accueil n'a pas pu se charger",
                         )
-                        StylePicker(state, actions)
                         FlowControls(state, actions)
                     }
                     HOME_PHASE_LOADING -> {
@@ -246,8 +243,6 @@ fun HomeScreen(
                         val data = state.data
                         if (data != null) {
                             if (state.stale) StaleNote()
-                            resumeCard(data.resume, place)?.let { ResumePanel(it, actions, place) }
-                            StylePicker(state, actions)
                             val releases = data.releases
                             if (releases != null && releases.tracks.isNotEmpty()) {
                                 ReleasesShelf(releases, actions)
@@ -400,25 +395,38 @@ private fun HomeHero(state: HomeModel.State, actions: HomeActions) {
                 color = colors.onac,
             )
             EnergyNotches(hero?.energySteps.orEmpty(), state.notch, actions.notch, wide)
-            // The breadth's word whole beside the button, or its glyph alone:
-            // at 130 % the chip was « Équi… », at 200 % an empty outline.
-            val breadth = state.flow?.let { flowName(it) }
+            // What the Flow aims at, whole beside the button: the level and the
+            // styles, the level alone where both do not fit, or the glyph alone (at
+            // 130 % the chip was « Équi… », at 200 % an empty outline).
+            val breadth = state.litDiscoveryStep?.name
                 ?: state.data?.discovery?.name.orEmpty().ifEmpty { "Découverte" }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val measurer = rememberTextMeasurer()
-                val words = measurer.measure(HERO_FLOW, heroFlowStyle(), softWrap = false).size.width +
-                    measurer.measure(breadth, Sillon.type.label, softWrap = false).size.width
-                val around = 15.dp + NzSpacing.s + NzSpacing.xl * 2 + NzSpacing.s +
-                    13.dp + NzSpacing.xs + NzSpacing.m * 2 + 2.dp
-                val whole = with(LocalDensity.current) { words.toDp() } + around <= maxWidth
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    HeroFlowButton(state.starting, actions.launchFlow, Modifier.weight(1f, fill = false))
-                    TuneChip(breadth, whole, open = state.tuneOpen, onClick = { actions.tune(!state.tuneOpen) })
+            val aim = state.chosen.firstOrNull()?.let { first ->
+                breadth + " · " + if (state.chosen.size > 1) "$first +${state.chosen.size - 1}" else first
+            } ?: breadth
+            // One block, so the settings that open under the buttons add their own
+            // height and nothing else (the column's gap would come in one step).
+            Column {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val measurer = rememberTextMeasurer()
+                    val launch = measurer.measure(HERO_FLOW, heroFlowStyle(), softWrap = false).size.width
+                    val around = 15.dp + NzSpacing.s + NzSpacing.xl * 2 + NzSpacing.s +
+                        13.dp + NzSpacing.xs + NzSpacing.m * 2 + 2.dp
+                    val label = Sillon.type.label
+                    val density = LocalDensity.current
+                    val shown = listOf(aim, breadth).firstOrNull { text ->
+                        val words = launch + measurer.measure(text, label, softWrap = false).size.width
+                        with(density) { words.toDp() } + around <= maxWidth
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        HeroFlowButton(state.starting, actions.launchFlow, Modifier.weight(1f, fill = false))
+                        TuneChip(aim, shown, open = state.tuneOpen, onClick = { actions.tune(!state.tuneOpen) })
+                    }
                 }
+                HeroSettings(state, actions, gap = if (wide) 20.dp else 16.dp)
             }
         }
     }
@@ -538,30 +546,34 @@ private fun HeroFlowButton(starting: Boolean, onClick: () -> Unit, modifier: Mod
     }
 }
 
-/** The discovery chip: it names the breadth before being opened. */
+/** The settings' chip: it names what the Flow aims at before being opened. */
 @Composable
-private fun TuneChip(name: String, whole: Boolean, open: Boolean, onClick: () -> Unit) {
+private fun TuneChip(name: String, shown: String?, open: Boolean, onClick: () -> Unit) {
     val colors = Sillon.colors
+    val spec = Sillon.motion.tween<Color>(NzDur.Fast)
+    val fill by animateColorAsState(if (open) colors.onac else colors.onac.copy(alpha = 0f), spec, label = "tune")
+    val ink by animateColorAsState(if (open) colors.ac else colors.onac, spec, label = "tuneInk")
     Row(
         Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(NzRadius.chip))
+            .background(fill)
             .border(1.dp, colors.onac, RoundedCornerShape(NzRadius.chip))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics {
-                contentDescription = "Découverte : $name"
+                contentDescription = "Réglages du Flow : $name"
                 stateDescription = if (open) "Ouvert" else "Fermé"
             }
-            .padding(horizontal = if (whole) NzSpacing.m else 0.dp),
+            .padding(horizontal = if (shown != null) NzSpacing.m else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs, Alignment.CenterHorizontally),
     ) {
-        Icon(glyph = NzGlyph.Sliders, size = if (whole) 13.dp else 18.dp, tint = colors.onac)
-        if (whole) {
+        Icon(glyph = NzGlyph.Sliders, size = if (shown != null) 13.dp else 18.dp, tint = ink)
+        if (shown != null) {
             Text(
-                text = name,
+                text = shown,
                 style = Sillon.type.label,
-                color = colors.onac,
+                color = ink,
                 maxLines = 1,
                 modifier = Modifier.clearAndSetSemantics {},
             )
@@ -569,168 +581,114 @@ private fun TuneChip(name: String, whole: Boolean, open: Boolean, onClick: () ->
     }
 }
 
-/** The four discovery stops, under the hero — the slider's own value set. */
+/**
+ * The Flow's settings, in the hero itself: the card grows around them and
+ * shrinks back (`HomeHero.svelte`'s `.steer`, `collapse`). What is drawn inside
+ * reads the card's two colours in place of the page's, like the web's remapped
+ * variables.
+ */
 @Composable
-private fun TunePanel(state: HomeModel.State, actions: HomeActions) {
-    val colors = Sillon.colors
-    NzCard(Modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            Text("Découverte", style = Sillon.type.titleSmall, color = colors.tx)
-
-            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-                // The same rule as the line under the chips (`discovery_step`): the last
-                // step at or under the level, so one chip is lit and it is the one the
-                // sentence describes.
-                val lit = state.litDiscoveryStep
-                for ((index, step) in state.discoverySteps.withIndex()) {
-                    NzChip(
-                        text = step.name,
-                        selected = step == lit,
-                        onClick = { actions.discovery(HomeModel.tuneLevel(index, step.value)) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            // The step the LIVE level sits on (`discovery_step`: the last one at
-            // or under it), not the hint the home was read with: the chips move
-            // with a tap and with Réglages, and the line under them follows.
-            val hint = state.litDiscoveryStep?.hint
-                ?: state.data?.discovery?.hint.orEmpty()
-            if (hint.isNotEmpty()) {
-                Text(hint, style = Sillon.type.bodySmall, color = colors.dim)
+private fun HeroSettings(state: HomeModel.State, actions: HomeActions, gap: Dp) {
+    val page = Sillon.colors
+    val motion = Sillon.motion
+    // A tall block: on the enter curve more than half of it came in one frame.
+    val grow = motion.tween<IntSize>(if (motion.moves) NzDur.Sheet else 0, NzEase.Standard)
+    AnimatedVisibility(
+        visible = state.tuneOpen,
+        enter = fadeIn(motion.fast()) + expandVertically(grow, expandFrom = Alignment.Top),
+        exit = fadeOut(motion.tween(NzDur.Fast, NzEase.Exit)) + shrinkVertically(grow, shrinkTowards = Alignment.Top),
+        modifier = Modifier.testTag(HOME_SETTINGS_TAG),
+    ) {
+        CompositionLocalProvider(LocalNzColors provides remember(page) { page.onAccent() }) {
+            Column(
+                Modifier.fillMaxWidth().padding(top = gap),
+                verticalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                DiscoverySlider(state, actions)
+                StylePicker(state, actions)
             }
         }
     }
 }
 
-// -- « Reprendre » ------------------------------------------------------------
-
-/**
- * Where « Reprendre » reads its playhead (`ResumeCard.svelte` reads
- * `$player.currentTime`): [read] is asked while [live] and the title plays, and
- * once at each [turn] of the player (another title, a pause).
- */
-data class ResumePlace(
-    val live: Boolean = false,
-    val turn: Any? = null,
-    val read: () -> uniffi.nz_ffi.PositionInfo? = { null },
+/** The page's palette for what is drawn ON the accent: its ink is the only colour. */
+private fun NzColors.onAccent(): NzColors = copy(
+    ac = onac,
+    onac = ac,
+    acText = onac,
+    acMark = onac,
+    tx = onac,
+    dim = onac.copy(alpha = 0.78f),
+    ln = onac.copy(alpha = 0.32f),
+    s1 = onac.copy(alpha = 0.07f),
+    s2 = onac.copy(alpha = 0.13f),
 )
 
 /**
- * The playhead of [resume], in seconds: the card's own until the player answers,
- * then its second. One in-memory read a second, and none while the page is
- * hidden, the card scrolled away, the app in the background or the title paused.
+ * How far the Flow strays: a rail with its four presets under it
+ * (`DiscoverySlider.svelte`). Let go between two, the thumb glides to the nearest
+ * one, which is saved once, when the hand is done.
  */
 @Composable
-private fun resumeSeconds(resume: uniffi.nz_ffi.ResumeCardData?, place: ResumePlace, seen: Boolean): State<Int> {
-    val seconds = remember(resume?.key, resume?.positionS) { mutableIntStateOf(resume?.positionS?.toInt() ?: 0) }
-    LaunchedEffect(seconds, place.live, place.turn, seen) {
-        if (resume == null || !place.live || !seen) return@LaunchedEffect
-        while (true) {
-            val now = place.read() ?: break
-            seconds.intValue = now.positionS.toInt()
-            if (!now.playing) break
-            fr.neezer.mobile.bridge.pollBeat(1_000)
-        }
-    }
-    return seconds
-}
-
-/**
- * What « Reprendre » shows, or no card at all (`HomeHero.svelte#resume`): decided
- * as the page is shown, so a title started from here never pushes the page down
- * under the finger that started it, and one that goes leaves its last words.
- */
-@Composable
-private fun resumeCard(resume: uniffi.nz_ffi.ResumeCardData?, place: ResumePlace): uniffi.nz_ffi.ResumeCardData? {
-    val shown = remember(place.live) { ShownResume(place.turn) }
-    return shown.of(resume, place)
-}
-
-private class ShownResume(private val opened: Any?) {
-    private var card: uniffi.nz_ffi.ResumeCardData? = null
-    private var late = false
-
-    fun of(resume: uniffi.nz_ffi.ResumeCardData?, place: ResumePlace): uniffi.nz_ffi.ResumeCardData? {
-        if (card == null && place.turn != opened && place.read()?.playing == true) late = true
-        if (resume != null && !late) card = resume
-        return card
-    }
-}
-
-@Composable
-private fun ResumePanel(resume: uniffi.nz_ffi.ResumeCardData, actions: HomeActions, place: ResumePlace) {
+private fun DiscoverySlider(state: HomeModel.State, actions: HomeActions) {
     val colors = Sillon.colors
-    var seen by remember { mutableStateOf(true) }
-    val seconds = resumeSeconds(resume, place, seen)
-    NzCard(
-        Modifier
-            .fillMaxWidth()
-            .testTag(HOME_RESUME_TAG)
-            .onGloballyPositioned { seen = it.boundsInWindow().height > 0f },
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            Text("REPRENDRE", style = Sillon.type.labelMono, color = colors.dim)
-            Row(
-                Modifier.fillMaxWidth().clickable(role = Role.Button) { actions.openPlayer() },
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CoverImage(url = resume.cover, sizeDp = 76.dp, seed = resume.key)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
-                    Text(
-                        resume.title,
-                        style = Sillon.type.titleSmall,
-                        color = colors.tx,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        resume.artists,
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (resume.durationS > 0u) ResumeClock(seconds, resume.durationS.toInt())
-                }
-                Icon(
-                    glyph = NzGlyph.Maximize,
-                    size = 16.dp,
-                    tint = colors.dim,
-                    contentDescription = "Ouvrir le lecteur",
-                )
-            }
-            if (resume.durationS > 0u) {
-                val total = resume.durationS.toFloat()
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(NzRadius.chip))
-                        .background(colors.ln)
-                        // The second is read where it is drawn: no recomposition.
-                        .drawBehind {
-                            val share = (seconds.value / total).coerceIn(0f, 1f)
-                            drawRect(colors.ac, size = size.copy(width = size.width * share))
-                        },
+    val steps = state.discoverySteps
+    if (steps.isEmpty()) return
+    val level = state.level.toFloat()
+    // What the hand asks for while it holds; the saved level the rest of the time.
+    var asked by remember(level) { mutableStateOf(level) }
+    val choose: (Int) -> Unit = { index ->
+        val to = HomeModel.tuneLevel(index, steps[index].value)
+        asked = to.toFloat()
+        if (to.toFloat() != level) actions.discovery(to)
+    }
+    val lit = steps.lastOrNull { it.value <= asked + 1e-6 } ?: steps.first()
+    Column {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("DÉCOUVERTE", style = Sillon.type.labelMono, color = colors.dim, modifier = Modifier.weight(1f))
+            Text(lit.name, style = Sillon.type.label, color = colors.tx)
+        }
+        NzSlider(
+            value = asked,
+            onValueChange = { asked = it },
+            onValueChangeFinished = { choose(HomeModel.nearestStep(steps, asked)) },
+            presets = steps.mapIndexed { index, step -> HomeModel.tuneLevel(index, step.value).toFloat() },
+            dots = true,
+            label = "Niveau de découverte du Flow",
+            stateText = lit.name,
+            modifier = Modifier.testTag(HOME_DISCOVERY_TAG),
+        )
+        Row(Modifier.fillMaxWidth()) {
+            for ((index, step) in steps.withIndex()) {
+                val on = step == lit
+                Text(
+                    step.name,
+                    style = Sillon.type.labelSmall.copy(
+                        fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.W700 else androidx.compose.ui.text.font.FontWeight.W500,
+                    ),
+                    color = if (on) colors.tx else colors.dim,
+                    maxLines = 1,
+                    textAlign = when (index) {
+                        0 -> TextAlign.Start
+                        steps.lastIndex -> TextAlign.End
+                        else -> TextAlign.Center
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        // Barely round: the chip's radius ate the first and last letters.
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(role = Role.RadioButton) { choose(index) }
+                        .semantics { selected = on }
+                        .heightIn(min = NzMinTouchTarget)
+                        // The name sits against its rail; the zone goes on below it.
+                        .wrapContentHeight(Alignment.Top),
                 )
             }
         }
     }
 }
 
-/** « 1:12 · 3:40 », on its own so the second moves this line and nothing else. */
-@Composable
-private fun ResumeClock(seconds: State<Int>, total: Int) {
-    Text(
-        "${nzDuration(seconds.value.coerceAtMost(total))} · ${nzDuration(total)}",
-        style = Sillon.type.mono.copy(fontFeatureSettings = "tnum"),
-        color = Sillon.colors.dim,
-    )
-}
-
-// -- « Par style » ------------------------------------------------------------
+// -- the styles ------------------------------------------------------------
 
 @Composable
 private fun StylePicker(state: HomeModel.State, actions: HomeActions) {
@@ -741,7 +699,7 @@ private fun StylePicker(state: HomeModel.State, actions: HomeActions) {
     // library) is what the fallback exists for, never a reason to hide it.
     val names = remember(state.styles) { styleChoices(state.styles) }
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        Text("Par style", style = Sillon.type.title, color = colors.tx)
+        Text("STYLES", style = Sillon.type.labelMono, color = colors.dim)
         Row(
             Modifier.nzSideScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
@@ -766,14 +724,16 @@ private fun StylePicker(state: HomeModel.State, actions: HomeActions) {
         // one removed: a fade with the row opening (closing) under it, never a
         // jump. While it closes it keeps drawing the last styles it had.
         val motion = Sillon.motion
+        // Only what the chips above do not already show ticked: a sub-genre.
+        val others = state.chosen.filterNot { it in names }
         val lastChosen = remember { mutableListOf<String>() }
-        if (state.chosen.isNotEmpty() && lastChosen != state.chosen) {
+        if (others.isNotEmpty() && lastChosen != others) {
             lastChosen.clear()
-            lastChosen.addAll(state.chosen)
+            lastChosen.addAll(others)
         }
         val grow = motion.tween<IntSize>(if (motion.moves) NzDur.Base else 0)
         AnimatedVisibility(
-            visible = state.chosen.isNotEmpty(),
+            visible = others.isNotEmpty(),
             enter = fadeIn(motion.fast()) + expandVertically(grow, expandFrom = Alignment.Top),
             exit = fadeOut(motion.tween(NzDur.Fast, NzEase.Exit)) + shrinkVertically(grow, shrinkTowards = Alignment.Top),
         ) {
@@ -788,7 +748,7 @@ private fun StylePicker(state: HomeModel.State, actions: HomeActions) {
                     color = colors.dim,
                     modifier = Modifier.padding(end = NzSpacing.xxs),
                 )
-                for (name in state.chosen.ifEmpty { lastChosen }) {
+                for (name in others.ifEmpty { lastChosen }) {
                     // The pill keeps its 36 dp look; its TARGET is the app's minimum
                     // (a 36 dp hit area missed on a phone held in one hand).
                     Box(
@@ -828,7 +788,7 @@ private fun StylePicker(state: HomeModel.State, actions: HomeActions) {
 @Composable
 private fun ReleasesShelf(releases: uniffi.nz_ffi.ReleasesCardData, actions: HomeActions) {
     val colors = Sillon.colors
-    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+    Column(Modifier.testTag(HOME_RELEASES_TAG), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
         // `Home.svelte`'s `.section-head`, on ONE line: the title, what is new,
         // then the total where it fits whole; then the actions — the outlined ▶
         // (`.btn-ghost`, label hidden under 640 px) and « Tout afficher » in `--dim`,
@@ -924,7 +884,9 @@ private fun ReleaseTile(
     val colors = Sillon.colors
     Column(
         modifier
-            .clip(RoundedCornerShape(NzRadius.card))
+            // The sleeve's round corners above; below, the artist's first letter
+            // sits in the corner, and a round one cut it.
+            .clip(RoundedCornerShape(NzRadius.card, NzRadius.card, 4.dp, 4.dp))
             .combinedClickable(
                 role = Role.Button,
                 onClick = onClick,
@@ -939,6 +901,7 @@ private fun ReleaseTile(
             sizeDp = size,
             seed = card.key,
             modifier = Modifier.width(size),
+            art = NzArt.Mix,
         )
         Text(
             card.title,
@@ -1166,7 +1129,7 @@ private fun RecentShortcut(
         horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverImage(url = album.cover, sizeDp = sleeve, seed = album.id, modifier = Modifier.size(sleeve))
+        CoverImage(url = album.cover, sizeDp = sleeve, seed = album.id, modifier = Modifier.size(sleeve), art = NzArt.Album)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 album.title,
@@ -1329,6 +1292,7 @@ private fun MoodTile(
             sizeDp = size,
             seed = mood.id,
             modifier = Modifier.width(size),
+            art = NzArt.Mix,
         )
         Text(
             mood.name,
@@ -1437,7 +1401,11 @@ internal fun FlowControls(state: HomeModel.State, actions: HomeActions) {
     }
     // The picker: the same body in a sheet (the SPA's FlowPicker in a dialog),
     // in a window of its own — composed here it was drawn inside the page.
-    fr.neezer.mobile.designsystem.NzSheetWindow(visible = state.flowPanel, onDismiss = { actions.flowPanel(false) }) {
+    fr.neezer.mobile.designsystem.NzSheetWindow(
+        visible = state.flowPanel,
+        onDismiss = { actions.flowPanel(false) },
+        scrolls = true,
+    ) {
         FlowPickerBody(state, actions)
     }
 }
@@ -1664,7 +1632,9 @@ const val HOME_MARKER = "Accueil Neezer"
  * between the two. A test tag is invisible to TalkBack.
  */
 internal const val HOME_HERO_TAG = "home-hero"
-internal const val HOME_RESUME_TAG = "home-resume"
+internal const val HOME_RELEASES_TAG = "home-releases"
+internal const val HOME_SETTINGS_TAG = "home-flow-settings"
+internal const val HOME_DISCOVERY_TAG = "home-flow-discovery"
 
 /** The bar above the page: its search door and its Flow button (JH2). */
 internal const val HOME_TOPBAR_SEARCH_TAG = "home-topbar-search"
@@ -1674,7 +1644,3 @@ internal const val HOME_SKELETON_TAG = "home-skeleton"
 
 /** `Home.svelte#RECO_ROWS`: six rows, whatever the answer holds. */
 private const val RECO_ROWS = 6
-
-
-/** The breadth's name from the Flow's own short aim ("2 genres · Voisin"). */
-private fun flowName(flow: FlowStateData): String = flow.aimShort.substringAfter("· ", flow.aimShort)

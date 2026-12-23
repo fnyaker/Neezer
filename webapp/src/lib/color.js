@@ -3,6 +3,7 @@
 // tainted; if extraction fails for any reason we fall back to a neutral purple.
 
 import { loResCover } from "./format.js";
+import { PALE, chromaOf, litChroma, pictureBoost, vivify } from "./vibrance.js";
 
 const cache = new Map();
 const CACHE_MAX = 200; // bounded: a long browse session shouldn't grow forever
@@ -46,8 +47,9 @@ export function levelFactor(rgb) {
 
 // The colour of an image ALREADY loaded in the page: drawn once into a 24 px
 // canvas and scored for the most saturated, mid-bright pixel (a basically
-// grayscale sleeve gets its average instead), plus that average's own level as
-// `factor` — one draw, two answers, because the backdrop needs both. `null`
+// grayscale sleeve gets its average instead), strengthened when it is dull
+// (lib/vibrance.js), plus that average's own level as `factor` and the
+// saturation the whole picture lacks as `boost`: one draw, three answers. `null`
 // when the canvas cannot read it at all — a cross-origin image without CORS, or
 // no DOM.
 export function sampleOfImage(img) {
@@ -66,6 +68,7 @@ export function sampleOfImage(img) {
     let g = 0;
     let b = 0;
     let n = 0;
+    const chromas = [];
     for (let i = 0; i < data.length; i += 4) {
       const a = data[i + 3];
       if (a < 200) continue;
@@ -76,6 +79,7 @@ export function sampleOfImage(img) {
       g += cg;
       b += cb;
       n++;
+      chromas.push(litChroma([cr, cg, cb]));
       // Prefer saturated, mid-bright pixels for the accent.
       const max = Math.max(cr, cg, cb);
       const min = Math.min(cr, cg, cb);
@@ -87,12 +91,15 @@ export function sampleOfImage(img) {
         best = [cr, cg, cb];
       }
     }
-    if (!n) return { color: FALLBACK, factor: 1 };
+    if (!n) return { color: FALLBACK, factor: 1, boost: 1 };
     const average = [r / n, g / n, b / n].map(Math.round);
-    // If the image is basically grayscale, use the average instead.
+    // If the image is basically grayscale, use the average instead. A pale one
+    // keeps its most coloured pixel: the average of a pastel is a grey.
+    const own = bestScore > 0.15 || chromaOf(best) >= PALE;
     return {
-      color: bestScore > 0.15 ? best : average,
+      color: vivify(own ? best : average),
       factor: levelFactor(average),
+      boost: pictureBoost(chromas),
     };
   } catch {
     return null;

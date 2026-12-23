@@ -65,7 +65,7 @@ const val SHELL_BACKDROP_COVER_TAG = "shell-backdrop-cover"
  *
  * **The full-screen player** (`shell = false`) — `MobileNowPlaying.svelte`'s
  * `.bg` + `.scrim` (lines 1411-1446) and `lib/backdrop.js`:
- * `blur(60px) saturate(1.25) brightness(level)`, `scale(1.3)`, under
+ * `blur(60px) saturate(1.25 × boost) brightness(level)`, `scale(1.3)`, under
  * `linear-gradient(bg 68 % → bg 92 %)`; a new sleeve fades in OVER the previous
  * one in 600 ms (`bg-in`, `cubic-bezier(.4,0,.2,1)`), at most two layers.
  * `level` is `sampleOfImage`'s factor ([NzCoverColor.sample]): the 24 px
@@ -107,6 +107,8 @@ internal class BackdropLayer(
     val bitmap: ImageBitmap,
     val sleeve: Boolean,
     val bright: Float = 1f,
+    /** The saturation a dull sleeve lacks (`lib/vibrance.js`), 1 for a strong one. */
+    val boost: Float = 1f,
     val tint: Color? = null,
 )
 
@@ -193,8 +195,8 @@ internal suspend fun playerFields(
     }
     val sleeve = async(work) {
         val source = loader.bitmap(cover, BACKDROP_PX) ?: return@async null
-        val level = NzCoverColor.sample(NzCoverColor.pixels(source, NzCoverColor.SAMPLE_PX)).factor
-        BackdropLayer(nzBlurBitmap(source, radius = PLAYER_BLUR_RADIUS), sleeve = true, bright = level)
+        val level = NzCoverColor.sample(NzCoverColor.pixels(source, NzCoverColor.SAMPLE_PX))
+        BackdropLayer(nzBlurBitmap(source, radius = PLAYER_BLUR_RADIUS), sleeve = true, bright = level.factor, boost = level.boost)
     }
     val quick = withTimeoutOrNull(GROOVE_GRACE_MS) { sleeve.await() ?: NO_SLEEVE }
     if (quick != null && quick !== NO_SLEEVE) {
@@ -288,7 +290,8 @@ private fun ShellGround(cover: String?) {
                 bitmap = nzBlurBitmap(source, radius = SHELL_BLUR_RADIUS),
                 sleeve = true,
                 bright = NzCoverColor.levelFactor(palette?.average),
-                tint = palette?.dominant?.let { Color(NzCoverColor.argb(it)) },
+                boost = palette?.boost ?: 1f,
+                tint = palette?.dominant?.let { Color(NzCoverColor.argb(NzCoverColor.vivify(it))) },
             )
         }
         if (layer != null) value = layer
@@ -463,7 +466,7 @@ private fun BackdropField(layer: BackdropLayer, modifier: Modifier, shell: Boole
         bitmap = layer.bitmap,
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        colorFilter = ColorFilter.colorMatrix(levelMatrix(saturation, layer.bright)),
+        colorFilter = ColorFilter.colorMatrix(levelMatrix(saturation * layer.boost, layer.bright)),
         modifier = modifier
             .fillMaxSize()
             // `transform: scale(…)`: pushes the blur's soft edge past the window.

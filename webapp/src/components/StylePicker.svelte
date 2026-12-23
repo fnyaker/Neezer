@@ -23,10 +23,11 @@
   // forgotten so the next visit tries again. The list moves slowly; a reload
   // is what refreshes it.
   let rowsPromise = null;
+  let known = []; // what it answered, for a picker that opens later
   export function loadStyleRows() {
     if (!rowsPromise) {
       rowsPromise = api.swr("/flow/styles", () => {}).then(
-        (d) => d.styles || [],
+        (d) => (known = d.styles || []),
         () => {
           rowsPromise = null;
           return [];
@@ -46,10 +47,11 @@
   import { onMount } from "svelte";
   import { startStyles, setStartStyles, STYLES_MAX } from "../lib/flow.js";
   import { STYLE_FALLBACK } from "../lib/sillon.js";
-  import { collapse, fadeIn } from "../lib/motion.js";
+  import { collapse } from "../lib/motion.js";
   import Icon from "./Icon.svelte";
+  import { keyed } from "../lib/keyed.js";
 
-  let rows = [];
+  let rows = known;
   let open = null; // the family whose sub-genres show
   let failed = false;
 
@@ -57,6 +59,8 @@
   $: families = styleFamilies(rows);
   $: visibleFamilies = families.length ? families : STYLE_FALLBACK.map((name) => ({ name }));
   $: subs = open ? flat(open) : [];
+  // Only what the row of chips does not already show ticked: a sub-genre.
+  $: others = $startStyles.filter((name) => !visibleFamilies.some((f) => f.name === name));
 
   function flat(name, depth = 0) {
     const out = [];
@@ -97,10 +101,8 @@
 </script>
 
 {#if visibleFamilies.length}
-  <section class="style-block fade-in">
-    <div class="section-head">
-      <h2 class="section-title">Par style</h2>
-    </div>
+  <div class="style-block">
+    <span class="label">Styles</span>
     <div class="chips" role="group" aria-label="Style du Flow">
       <button
         type="button"
@@ -112,7 +114,7 @@
         {#if !$startStyles.length}<Icon name="check" size={13} />{/if}
         Tout
       </button>
-      {#each visibleFamilies as f (f.name)}
+      {#each keyed(visibleFamilies, (f) => f.name) as { item: f, rowKey } (rowKey)}
         <button
           type="button"
           class="chip"
@@ -128,7 +130,7 @@
       {/each}
     </div>
     {#if open}
-      <div class="subs" in:fadeIn>
+      <div class="subs" transition:collapse>
         <button
           type="button"
           class="chip sub all"
@@ -137,7 +139,7 @@
         >
           <Icon name={$startStyles.includes(open) ? "check" : "play"} size={13} /> Tout {open}
         </button>
-        {#each subs as g (g.name)}
+        {#each keyed(subs, (g) => g.name) as { item: g, rowKey } (rowKey)}
           <button
             type="button"
             class="chip sub"
@@ -149,19 +151,19 @@
         {/each}
       </div>
     {/if}
-    {#if $startStyles.length}
+    {#if others.length}
       <!-- Comes and goes with the first style picked and the last removed:
            `collapse` (M10, a small block), never a jump of the page below. -->
       <p class="chosen" transition:collapse>
         <span class="chosen-label">Flow autour de</span>
-        {#each $startStyles as s}
+        {#each others as s}
           <button type="button" class="tag" on:click={() => pick(s)} title="Retirer {s}">
             {s} <Icon name="close" size={11} />
           </button>
         {/each}
       </p>
     {/if}
-  </section>
+  </div>
 {/if}
 
 <style>
@@ -170,6 +172,13 @@
     flex-direction: column;
     gap: 12px;
     min-width: 0;
+  }
+  .label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--dim);
   }
   /* A phone: one scrolling row, the standard chip rail of the app. A wide
      window gets the prototype's wrap: the whole vocabulary is worth seeing. */

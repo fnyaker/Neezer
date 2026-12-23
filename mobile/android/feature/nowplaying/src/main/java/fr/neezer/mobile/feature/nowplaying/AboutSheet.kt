@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +46,7 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberPaneEnter
+import fr.neezer.mobile.designsystem.nzItems
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.NowPlaying
 
@@ -200,8 +200,8 @@ internal fun AboutBody(
     LazyColumn(modifier.fillMaxWidth()) {
         if (credits != null) {
             item(key = "credits") { Box(creditsEnter) { SectionTitle("Crédits") } }
-            for (group in credits.credits) {
-                item(key = "role:${group.role}") {
+            for ((at, group) in credits.credits.withIndex()) {
+                item(key = "role:$at") {
                     Column(creditsEnter.fillMaxWidth().padding(vertical = NzSpacing.xxs)) {
                         Text(group.label, style = Sillon.type.labelMono, color = colors.dim)
                         for (person in group.people) {
@@ -312,7 +312,7 @@ internal fun AboutBody(
                     horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
                 ) {
                     Text(
-                        text = state.similarCause.ifBlank { "Deezer ne répond pas pour le moment." },
+                        text = state.similarCause.ifBlank { "Titres similaires indisponibles pour le moment." },
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                         modifier = Modifier.weight(1f),
@@ -334,7 +334,7 @@ internal fun AboutBody(
                 )
             }
             SimilarPhase.Rows -> {
-                items(state.similar, key = { row -> "similar:${row.key}" }) { row ->
+                nzItems(state.similar, key = { row -> "similar:${row.key}" }) { row ->
                     Row(
                         similarEnter
                             .fillMaxWidth()

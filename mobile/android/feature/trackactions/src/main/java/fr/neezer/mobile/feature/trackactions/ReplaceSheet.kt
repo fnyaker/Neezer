@@ -324,7 +324,7 @@ private fun CandidateRow(
                     )
                 } else if (candidate.source != "deezer") {
                     Icon(
-                        glyph = NzGlyph.Youtube,
+                        glyph = if (candidate.source == "youtube") NzGlyph.Youtube else NzGlyph.Music,
                         size = 12.dp,
                         tint = colors.dim,
                         contentDescription = candidate.source,

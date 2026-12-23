@@ -26,9 +26,13 @@ import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.feature.trackactions.ListContext
+import fr.neezer.mobile.feature.trackactions.PlayAllMode
+import fr.neezer.mobile.feature.trackactions.PlayingList
 import fr.neezer.mobile.feature.trackactions.SharedLastChoices
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import fr.neezer.mobile.feature.trackactions.TrackActionsContext
+import fr.neezer.mobile.feature.trackactions.playAllMode
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.Screens
 
@@ -79,6 +83,9 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(model, id) { model.start(id) }
+    LaunchedEffect(model, id) {
+        PlayingList.now.collect { model.playerHolds(playAllMode(it, ListContext("playlist", id)) != PlayAllMode.Start) }
+    }
     LaunchedEffect(model) { NzHearts.drawn.collect { model.heartDrawn(it.id, it.on) } }
     // The live probe (`Playlist.svelte#probe`): while the page is visible only.
     // Back in front, a change another surface made to THIS playlist is read.
@@ -177,9 +184,11 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         carPinned = folderState?.pinned == true,
         queueNext = { model.queueAll(next = true) },
         queueLast = { model.queueAll(next = false) },
+        flow = model::startFlow,
         addTracks = model::openAddTracks,
         toggleEdit = model::toggleEdit,
         archiveAll = model::archiveAll,
+        shuffleOrder = model::shuffleOrder,
     )
 
     PlaylistScreen(
@@ -189,6 +198,7 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             retry = model::retry,
             refresh = model::refresh,
             play = model::playAll,
+            playFromTop = model::playFromTop,
             shuffle = model::shufflePlay,
             toggleEdit = model::toggleEdit,
             move = model::move,
@@ -199,9 +209,15 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
                 TrackActions.open(
                     row,
                     nav,
-                    TrackActionsContext(surface = "playlist", index = index),
+                    TrackActionsContext(
+                        surface = "playlist",
+                        index = index,
+                        removeFromPlaylist = if (state.editable) ({ model.removeRow(row) }) else null,
+                    ),
                 )
             },
+            // A title like any other: its whole menu, minus what a list alone has.
+            moreRecommendation = { row -> TrackActions.open(row, nav, TrackActionsContext()) },
             queueNext = TrackActions::queueNext,
             add = { row -> TrackActions.openPicker(row, nav) },
             like = model::toggleLike,

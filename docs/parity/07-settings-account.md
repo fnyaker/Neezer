@@ -221,6 +221,9 @@ So every "Proven by" below is "none (real server)" plus the fake-server unit tes
 - Native: `settings/mod.rs:548 connect_youtube`: `headers.trim()`; `POST /services/youtube/connect {headers}` then `GET /services` **then `GET /me/accounts`** (3 requests; comment says the server also creates the "Mes comptes" YouTube account).
 - Status: DIFFERENT (trimmed string, +1 request). Proven by: `settings/mod.rs::youtube_headers_are_posted_once_and_both_lists_read_back` (fake).
 
+### 40 bis. Relier un compte d'une autre source (`linkable`)
+- Web: `MyAccounts.svelte linkOther` → `POST /api/me/accounts/source/<id>` body `{secret}`, then `GET /me/accounts`. Native: `settings/mod.rs link_source_account`, the same two. Status: SAME. Proven by: contract `settings/accounts-link-source`, `wire_settings.rs::linking_a_source_sends_what_the_web_sends_and_keeps_no_credential`.
+
 ### 41. Délier un service
 - Web: `ServicesSettings.svelte:66 disconnect` → `unlink` (services.js:40): `DELETE /api/services/<id>` no body, `GET /services`. Native: `settings/mod.rs:517 disconnect_service` `DELETE /services/<id>` body **`{}`** then `GET /services`. Status: DIFFERENT (body).
 

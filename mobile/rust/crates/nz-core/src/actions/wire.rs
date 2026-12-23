@@ -330,11 +330,11 @@ pub(super) fn row_key(track: &Track) -> String {
         .map(|id| id.as_str().to_owned())
         .filter(|id| !id.is_empty())
         .unwrap_or_else(|| track.deezer_id.to_string());
-    format!("{}:{id}", source_of(track))
+    format!("{}:{id}", key_source(track))
 }
 
-/// `deezer`, `youtube`, `upload`, `local` — what the row's source chip says.
-pub(super) fn source_of(track: &Track) -> &'static str {
+/// The prefix of the row's key, one of `actions::ROW_SOURCES`.
+pub(super) fn key_source(track: &Track) -> &'static str {
     if let Some(source) = track.source.as_deref().filter(|source| !source.is_empty()) {
         return match source {
             "youtube" => "youtube",

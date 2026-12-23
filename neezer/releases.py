@@ -42,6 +42,7 @@ import threading
 import time
 
 from . import openartists
+from .numparse import read_int
 from .db import (
     ArtistLink, ArtistRelease, ArtistTop, ArtistWatch, Artist, EntityRef, Meta,
     StarredArtist, close_connection, now, open_connection,
@@ -144,8 +145,8 @@ def save_settings(values: dict) -> dict:
         else:
             try:
                 lo, hi = BOUNDS[key]
-                value = str(min(hi, max(lo, int(raw))))
-            except (TypeError, ValueError):
+                value = str(read_int(raw, lo, hi))
+            except ValueError:
                 raise ValueError(f"{name} must be a whole number") from None
         _meta_put(key, value)
     return settings()
@@ -375,16 +376,11 @@ class _Stop(Exception):
 
 
 def _providers(app):
-    from .providers import base
-
     reg = getattr(app, "providers", None)
-    if reg is None:
-        return []
     try:
-        found = reg.with_capability(base.RELATED)
+        return reg.catalogues() if reg is not None else []
     except Exception:
         return []
-    return [p for p in found if reg.is_enabled(p.id)]
 
 
 def _ask(provider, method, ref, stats, failed=None, **kw):
@@ -804,7 +800,9 @@ def status() -> dict:
     with _lock:
         out = dict(_status)
     out["watched"] = ArtistWatch.select().count()
-    out["favourites"] = len(favourite_refs("deezer"))
+    from . import catalogues
+
+    out["favourites"] = sum(len(favourite_refs(source)) for source in catalogues.sources())
     out["releases"] = ArtistRelease.select().count()
     out["links"] = ArtistLink.select().count()
     out.update(settings())

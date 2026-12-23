@@ -36,6 +36,9 @@ class MeterLifecycleTest {
         rule.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.CREATED }
         rule.waitForIdle()
         assertEquals("screen off", false, backend.meterSubscribed)
+        val asked = backend.requests
+        rule.mainClock.advanceTimeBy(500)
+        assertEquals("no frame, no reading", asked, backend.requests)
         rule.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
         rule.waitForIdle()
         assertEquals(2, backend.subscribeCalls)

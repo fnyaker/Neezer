@@ -9,6 +9,8 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.assertIsDisplayed
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
@@ -43,8 +45,11 @@ class PlaylistFolderSheetTest {
         return PlaylistModel.State(id = "p1", page = page, rows = page.rows, more = true)
     }
 
-    /** In a folder, not pinned: the web's order, each entry one tap. */
+    /**
+     * In a folder, not pinned: the web's order, each entry one tap.
+     */
     @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h1280dp-xhdpi")
     fun theMenuNamesTheFolderAndCarEntriesInTheWebsOrder() {
         val pressed = mutableListOf<String>()
         rule.setContent {
@@ -71,6 +76,7 @@ class PlaylistFolderSheetTest {
             "Retirer du dossier",
             "Épingler pour la voiture",
             "Donner un genre",
+            "Mélanger l'ordre des titres",
             "Collaborateurs",
         ).map { c.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
         assertEquals(order.sorted(), order)
@@ -79,6 +85,9 @@ class PlaylistFolderSheetTest {
         c.onNodeWithText("Retirer du dossier").performClick()
         c.onNodeWithText("Épingler pour la voiture").performClick()
         assertEquals(listOf("move", "remove", "car"), pressed)
+        // The sheet stops at 640 dp and scrolls: at its end, no row is cut in two
+        // (one cut by the edge measures 17 dp to the check that follows a test).
+        c.onNodeWithText("Supprimer la playlist").performScrollTo().assertIsDisplayed()
     }
 
     /** Outside the library and already pinned: no folder entry, « Retirer de la voiture ». */

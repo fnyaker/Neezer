@@ -24,6 +24,8 @@ export const sources = derived(user, ($u) => listOf($u));
 let current = [];
 user.subscribe(($u) => (current = listOf($u)));
 export const mainSource = derived(sources, ($s) => $s.find((x) => x.place === "main") || null);
+/** Whether a source is in use. An older server says nothing: everything it names is. */
+export const isOn = (list, id) => !list.length || list.some((s) => s.id === id && s.place !== "off");
 export const fallbackSources = derived(sources, ($s) =>
   $s.filter((x) => x.place === "fallback").sort((a, b) => a.rank - b.rank)
 );
@@ -53,6 +55,18 @@ export function offMain(id) {
   const main = current.find((x) => x.place === "main");
   return !main || main.id !== id;
 }
+
+// The badge of a file nobody but the library has. A source that leads and answers
+// on its own (`search`) names its hits, not its rows: under it a row that says
+// nothing is not known to be an upload, and gets no badge.
+export function localFile(track) {
+  if (!track?.local) return false;
+  if (track.source) return track.source === "local";
+  return !current.find((x) => x.place === "main")?.search;
+}
+
+// Whether this source is the server's main one: its own titles need no badge.
+export const leads = (id) => current.some((x) => x.place === "main" && x.id === id);
 
 export function sourceTitle(id) {
   const main = current.find((x) => x.place === "main");

@@ -27,20 +27,21 @@ import uniffi.nz_ffi.VizFrame
  * The bars and the oscilloscope, drawn from the numbers Rust published — the
  * drawing half of `webapp/src/lib/viz/scenes/bars.js` and `scope.js`, ported.
  *
- * The LEVELLING is Rust's (`nz-viz`, the page's own `viz_bars`): the three-zone
- * auto-gain, the gamma, the envelopes and the peaks arrive in the frame. What
- * this file owns is what the browser's scene owns — where a capsule sits, how
- * wide it is, which colour it takes from the sleeve's walk, and how the trace's
- * three strokes build a beam. Every constant below is the Svelte file's, with
- * the line it comes from.
+ * The LEVELLING is Rust's (`nz-viz`, the page's own `viz_bars`): each bar's place
+ * against its recent past, the envelopes, the peaks AND the passage's loudness
+ * arrive in the frame, so nothing here multiplies by a level again (it did, by a
+ * mean of these same bars: the row was squashed twice). What this file owns is
+ * what the browser's scene owns: where a capsule sits, how wide it is, how tall
+ * « Intensité » makes the row ([VizRow]), which colour it takes from the sleeve's
+ * walk, and how the trace's strokes build a beam.
  *
  * # The two layouts
  *
  * `layout = "full"` is the visualiser screen (`reach = h * 0.31`, the row
- * grounded on the axis). `layout = "strip"` is the player's thin row (the whole
- * half-height, one flat colour, the app's `acText` — `bars.js`'s `flat` path
- * with `opts.solid`, the cheapest row there is). The full screen keeps the
- * sleeve's own colours.
+ * grounded on the axis). `layout = "strip"` is the player's thin row: the whole
+ * half-height, one flat fill per capsule in the PALETTE's colour ([VizRow.bead]),
+ * the app's accent only while a title has no sleeve. The oscilloscope has its
+ * own strip ([scopeStrip]).
  *
  * # Papier paints ink
  *
@@ -64,6 +65,12 @@ internal object VizDraw {
     private const val HALO_BRIGHT = 0.13f
     /** `scope.js#FALLBACK.divisions` — the medium tier's count. */
     private const val DIVISIONS = 6
+    /** `scope.js#STRIP_*`: the beam of the player's row, widths in dp. */
+    private const val STRIP_STOPS = 7
+    private const val STRIP_CORE = 1.8f
+    private const val STRIP_HALO = 6f
+    private const val STRIP_GHOST = 0.45f
+    private const val STRIP_GLOW = 0.2f
 
     // --- the bars ------------------------------------------------------------
 
@@ -84,6 +91,7 @@ internal object VizDraw {
         reduced: Boolean,
         beats: Float,
         solid: Color? = null,
+        share: Float = VizRow.accentTarget(frame, solid != null),
     ) {
         val bars = frame.bars.size
         if (bars == 0) return
@@ -91,11 +99,8 @@ internal object VizDraw {
         val h = scope.size.height
         if (w <= 0f || h <= 0f) return
         val ink = light
-        // The strip: ONE flat colour, the app's readable accent, no hue walk, no
-        // afterglow — `bars.js#flat` (`const flat = !full && !!solid`). On Papier
-        // that accent IS the ink, so the highlighter case cannot arise. A host
-        // that could not give one keeps the walk below, as `bars.js` does.
-        val flat = !full && solid != null
+        // The strip: one flat shape per capsule, in the palette's colour.
+        val flat = !full
         val bw = w / bars
         val body = max(2f, min(bw * 0.64f, h * 0.55f))
         val r = body / 2f
@@ -103,14 +108,12 @@ internal object VizDraw {
         val reach = if (full) h * 0.31f else h / 2f - 1f
         val smooth = frame.bars
         val peaks = frame.peaks
-        // Level is information: a breakdown is a row of small beads, not the drop
-        // renormalised to the same height.
-        val loud = 0.3f + 0.7f * clamp(frame.level * 1.5f * (0.7f + 0.3f * intensity), 0f, 1f)
+        val amp = VizRow.gain(intensity)
         val breathe = !reduced && !eco
 
         for (i in 0 until bars) {
             val t = if (bars == 1) 0f else i.toFloat() / (bars - 1)
-            val v = smooth[i] * loud
+            val v = min(1f, smooth[i] * amp)
             // The bass is a lozenge, the treble a needle; a loud band swells.
             val taper = 1.06f - 0.26f * t
             val weight = max(0f, 1f - t * 2.5f) * min(1f, v * 1.4f)
@@ -125,7 +128,7 @@ internal object VizDraw {
             val x = i * bw + (bw - halfW * 2f) / 2f
             if (flat) {
                 scope.drawRoundRect(
-                    color = solid!!,
+                    color = VizRow.bead(frame, t, light, solid, share),
                     topLeft = Offset(x, axis - half),
                     size = Size(halfW * 2f, half * 2f),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(halfW, halfW),
@@ -135,7 +138,7 @@ internal object VizDraw {
             // The band's colour: the sleeve's zone under this position when the
             // walk is live, else the palette's own low → high walk.
             val zone = colourAt(frame, t)
-            val ph = max(minHalf, (if (i < peaks.size) peaks[i] else 0f) * reach * loud)
+            val ph = max(minHalf, min(1f, (if (i < peaks.size) peaks[i] else 0f) * amp) * reach)
             if (full && !eco && ph > half + 1.5f) {
                 scope.drawRoundRect(
                     // On cream, a 16 % ghost of a LIGHT value is a pastel slab
@@ -307,6 +310,49 @@ internal object VizDraw {
         }
     }
 
+    /**
+     * `scope.js#drawStrip`: the triggered signal as ONE beam in the player's row,
+     * on a cleared ground: the right channel a ghost under the left, a halo, the
+     * core. No glass, no graticule, no phosphor: a 40 dp band is not an instrument's face.
+     * `dp` is one dp in this surface's pixels.
+     */
+    fun scopeStrip(
+        scope: DrawScope,
+        frame: VizFrame,
+        intensity: Float,
+        light: Boolean,
+        dp: Float,
+        solid: Color? = null,
+        share: Float = VizRow.accentTarget(frame, solid != null),
+    ) {
+        val cols = frame.scopeA.size / 2
+        val w = scope.size.width
+        val h = scope.size.height
+        if (cols == 0 || w <= 0f || h <= 0f) return
+        val pad = STRIP_HALO * dp / 2f
+        val span = h / 2f - pad
+        if (span <= 1f) return
+        val lane = Lane(true, pad, h / 2f, w - 2f * pad, 0f, 0f, -span, w - 2f * pad, span)
+        val scale = frame.gain * DEFLECT * VizRow.gain(intensity)
+        val beam = Brush.horizontalGradient(
+            List(STRIP_STOPS) { VizRow.bead(frame, it.toFloat() / (STRIP_STOPS - 1), light, solid, share) },
+            startX = pad,
+            endX = w - pad,
+        )
+        val path = Path()
+        fun stroke(width: Float, alpha: Float) = scope.drawPath(
+            path = path,
+            brush = beam,
+            alpha = alpha,
+            style = Stroke(width = width * dp, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        tracePath(path, lane, frame.scopeB, cols, scale)
+        stroke(STRIP_CORE, STRIP_GHOST)
+        tracePath(path, lane, frame.scopeA, cols, scale)
+        stroke(STRIP_HALO, STRIP_GLOW)
+        stroke(STRIP_CORE, 1f)
+    }
+
     private fun lanes(w: Float, h: Float, orientation: String): List<Lane> {
         val horizontal = orientation != "vertical"
         val a: FloatArray
@@ -473,14 +519,14 @@ internal object VizDraw {
 
     // --- the palette, as the scene paints it ---------------------------------
 
-    private data class Hsl(val hue: Float, val sat: Float, val light: Float)
+    internal data class Hsl(val hue: Float, val sat: Float, val light: Float)
 
     /**
      * `palette.js#colourAt` over the seven stops the frame carries: the short way
      * round the wheel, so 350° → 10° crosses red instead of sweeping the wheel
      * backwards. Falls back to the low → high walk when the sleeve has no zones.
      */
-    private fun colourAt(frame: VizFrame, t: Float): Hsl {
+    internal fun colourAt(frame: VizFrame, t: Float): Hsl {
         val stops = frame.zones
         if (frame.hasZones && stops.size >= 6) {
             val count = stops.size / 3

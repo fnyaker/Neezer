@@ -17,11 +17,13 @@ import wave
 from collections import Counter
 
 from . import base
-from .errors import Gone, NotFound, ProviderUnavailable
+from .errors import Gone, NotFound, ProviderAuth, ProviderUnavailable
 
 # The capabilities of lot A (the detailed INFO and LIBRARY of §15 are declared
 # by the providers that have them; the fake is about sound and the catalogue).
 ALL = base.CAPABILITIES - {base.INFO, base.LIBRARY}
+# Its account, for a test that declares LIBRARY (``FakeProvider.with_library``).
+SECRET = "fake-token"
 
 # A track the fake knows by default.
 DEFAULT_OFFER = {"quality": 100, "fmt": "wav", "bitrate": 1411, "lossless": True}
@@ -47,6 +49,8 @@ def tiny_wav(seconds=0.2, rate=8000, tone=440.0) -> bytes:
 
 
 class FakeProvider(base.Provider):
+    image_hosts = frozenset({"img.example"})
+
     def __init__(
         self,
         id="fake",
@@ -124,14 +128,22 @@ class FakeProvider(base.Provider):
 
     def search(self, query, kinds=("track",), limit=20):
         self._enter("search")
-        q = (query or "").lower()
-        hits = [
-            dict(h, ref=ref)
-            for ref, h in self.catalog.items()
-            if q in h.get("title", "").lower()
-            or any(q in a.get("name", "").lower() for a in h.get("artists") or [])
-        ][:limit]
-        return {"tracks": hits if "track" in kinds else [], "albums": [], "artists": [], "playlists": []}
+        words = (query or "").lower().split()
+        hits = []
+        for ref, h in self.catalog.items():
+            # « artist title », as every real catalogue understands it.
+            text = " ".join([h.get("title", "")] + [a.get("name", "") for a in h.get("artists") or []]).lower()
+            if all(w in text for w in words):
+                hits.append(dict(h, ref=ref))
+        hits = hits[:limit]
+        people = [
+            dict(a, ref=ref) for ref, a in self.artists.items()
+            if all(w in a.get("name", "").lower() for w in words)
+        ]
+        return {
+            "tracks": hits if "track" in kinds else [], "albums": [],
+            "artists": people[:limit] if "artist" in kinds else [], "playlists": [],
+        }
 
     # -- AUDIO ------------------------------------------------------------------
 
@@ -179,6 +191,18 @@ class FakeProvider(base.Provider):
             raise NotFound(ref, provider=self.id)
         return dict(self.artists[ref], ref=ref)
 
+    def popular_artists(self, limit=200):
+        self._enter("popular_artists")
+        return [dict(a, ref=ref) for ref, a in self.artists.items()][:limit] or None
+
+    def fetch_artist_picture(self, ref):
+        self._enter("fetch_artist_picture", ref)
+        return b"\xff\xd8fake-picture\xff\xd9"
+
+    def fetch_album_cover(self, ref, url=None):
+        self._enter("fetch_album_cover", ref)
+        return b"\xff\xd8fake-cover\xff\xd9"
+
     def get_artist_albums(self, ref):
         self._enter("get_artist_albums", ref)
         return [dict(a, ref=r) for r, a in self.albums.items() if ref in {x.get("ref") for x in a.get("artists", [])}]
@@ -190,6 +214,12 @@ class FakeProvider(base.Provider):
         pl = self.playlists[ref]
         return dict(pl, ref=ref, tracks=[self.get_track_quiet(r) for r in pl.get("tracks", [])])
 
+    def search_playlists(self, query, limit=20):
+        self._enter("search_playlists")
+        words = (query or "").lower().split()
+        return [{"ref": ref, "title": p["title"]} for ref, p in self.playlists.items()
+                if any(w in p["title"].lower() for w in words)][:limit]
+
     # -- ACCOUNT ----------------------------------------------------------------
 
     def account(self):
@@ -199,6 +229,32 @@ class FakeProvider(base.Provider):
     def import_account(self):
         self._enter("import_account")
         yield from self.imported
+
+    # -- LIBRARY ----------------------------------------------------------------
+
+    @classmethod
+    def with_library(cls, mine, **kw):
+        """One whose account ``SECRET`` holds ``mine``: ``{kind: [items]}``."""
+        out = cls(capabilities=ALL | {base.LIBRARY}, **kw)
+        out.features = {
+            **{f: {"auth": "none"} for f in ("search", "stream", "links")},
+            **{f"my_{kind}": {"auth": "account"} for kind in ("tracks", "albums", "artists", "playlists")},
+        }
+        out.auth_modes = ({"id": "token", "label": "Jeton", "help": ""},)
+        out.mine = mine
+        return out
+
+    def sign_in(self, secret):
+        self._enter("sign_in")
+        if secret != SECRET:
+            raise ProviderAuth("refused", provider=self.id)
+        return {"name": "Alice"}
+
+    def library(self, kind, account=None):
+        self._enter("library")
+        if account != SECRET:
+            raise ProviderAuth("refused", provider=self.id)
+        yield from (dict(i) for i in self.mine.get(kind, []))
 
     # -- LINKS ------------------------------------------------------------------
 

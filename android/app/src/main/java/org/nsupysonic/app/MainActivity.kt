@@ -1397,6 +1397,13 @@ class MainActivity : AppCompatActivity() {
                 .pin(PinnedPlaylist(cleanId, cleanTitle, count))
         }
 
+        /** The page's one option for the swipes that change the title. */
+        @JavascriptInterface
+        fun setSwipeInverted(inverted: Boolean) {
+            if (!allowed()) return
+            CarPrefs(this@MainActivity).swipeInverted = inverted
+        }
+
         @JavascriptInterface
         fun openServerSettings() {
             if (!allowed()) return

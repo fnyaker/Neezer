@@ -109,16 +109,12 @@ export function createGLScene(opts = {}) {
     orientation: opts.orientation || "horizontal",
     colour: opts.colour || "duo",
     // The player's backdrop is cream in the Papier theme, so the transparent
-    // strip must draw ink there instead of light. It rides in uCtl.w, the one
-    // unused component of the control slot (see pack below), so the block's
-    // layout does not change. It is the FALLBACK for a host that has not handed
-    // an accent: with one, the strip draws the theme's own readable accent
-    // (`solid`) and the theme is already inside it.
+    // strip must draw ink there instead of light: the spectrum's driver darkens
+    // its colours, and uCtl.w (unused by the core's pack) tells the shaders.
     light: !!opts.light,
-    // The theme's readable accent (--ac-text) as #rrggbb, measured by the host.
-    // The player's strip is printed flat in exactly this colour — one solid
-    // colour on every capsule, no palette walk, no warm tips, no pale core —
-    // and the full-screen row keeps its sleeve colours. See setSolid below.
+    // The theme's readable accent (--ac-text) as #rrggbb, measured by the host:
+    // what the player's strip is printed in when the title has no sleeve
+    // (worlds/spectrum.js, row.js#accentShare).
     solid: opts.solid || "",
     // Energy saving: the same world at a reduced grade — no bloom, no grain,
     // no lens fringe, no particle share, and the worlds' own glow/trail
@@ -177,26 +173,6 @@ export function createGLScene(opts = {}) {
   // arithmetic — no wasm rebuild, no change to the block two sides must agree on.
   let zoneRef = null;
   let zoneOK = 0;
-  // The theme's accent, for the flat strip row: parsed ONCE per change (the
-  // host can repaint it live — a theme switch, or a custom accent written
-  // inline on <html>), never per frame, and handed to every world program as
-  // uSolid/uSolidOK. The host contract is "#rrggbb" (Visualizer.svelte reads
-  // --ac-text through a canvas so any CSS colour form arrives as sRGB bytes);
-  // anything else leaves the world on its palette.
-  const solidRGB = new Float32Array(4);
-  let solidOK = 0;
-  function setSolid(css) {
-    const m = /^#([0-9a-f]{6})$/i.exec((css || "").trim());
-    solidOK = m ? 1 : 0;
-    if (!m) return;
-    const n = parseInt(m[1], 16);
-    solidRGB[0] = ((n >> 16) & 255) / 255;
-    solidRGB[1] = ((n >> 8) & 255) / 255;
-    solidRGB[2] = (n & 255) / 255;
-    solidRGB[3] = 1;
-  }
-  setSolid(o.solid);
-
   // --- timing -------------------------------------------------------------------
   let lastDrawAt = 0;
   let clockSeconds = 0;
@@ -281,7 +257,7 @@ export function createGLScene(opts = {}) {
   // spectrum (128 bins, 0..1) for the worlds that do per-band work on the CPU —
   // a view on the core's memory, re-read every picture.
   const clocks = {
-    beats: 0, bars: 0, phrases: 0, dt: 0, aspect: 16 / 9, spec: sc.specSmooth(), pitch: 0.5, melody: 0,
+    beats: 0, bars: 0, phrases: 0, dt: 0, aspect: 16 / 9, spec: sc.specSmooth(), pitch: 0.5, melody: 0, pal: null,
     hole: [0, 0, 0, 0],
     // The frame in CSS pixels, for a driver that sizes something in pixels
     // (the scope puts one column of its trace on each).
@@ -376,9 +352,6 @@ export function createGLScene(opts = {}) {
       // The cover's zones (see `zoneRef`): one upload, two stages at most.
       h.f("uZoneOK", zoneOK);
       if (zoneOK && zoneRef) h.v4a("uZone[0]", zoneRef);
-      // The theme's accent, for the flat strip (see `solidOK`).
-      h.f("uSolidOK", solidOK);
-      if (solidOK) h.v4a("uSolid", solidRGB);
     };
     load(worldId)
       .then((def) => {
@@ -842,6 +815,7 @@ export function createGLScene(opts = {}) {
     // climbs with the arpeggio): its pitch 0..1 and how present it is.
     clocks.pitch = q0[Q.Q_PITCH];
     clocks.melody = q0[Q.Q_MELODY];
+    clocks.pal = pal;
     if (prev?.driver?.step) prev.driver.step(rdt, m, clocks);
     if (cur.driver?.step) cur.driver.step(rdt, m, clocks);
     strobe();
@@ -896,10 +870,10 @@ export function createGLScene(opts = {}) {
     // A dissolve carries alpha with its colour, so an opaque world arriving
     // over a transparent one stays opaque until it is alone on screen.
     look.transparent = stripRow || lc.transparent === true || lp.transparent === true;
-    // ...and with the theme's accent in hand the strip is PRINTED: the world
-    // writes sRGB, the final pass writes it out ungraded (see FINAL_FS), so the
-    // pixels are the app's own accent rather than AgX's idea of it.
-    look.flat = stripRow && !!solidOK;
+    // ...and the strip is PRINTED: the world writes sRGB, the final pass writes
+    // it out ungraded (see FINAL_FS), so the beads are the sleeve's colours
+    // rather than AgX's idea of them.
+    look.flat = stripRow;
     look.time = clockSeconds;
     renderer.present(prev ? prev.target : null, cur.target, dissolve, seed, look);
   }
@@ -945,11 +919,8 @@ export function createGLScene(opts = {}) {
     if (next.fps != null) o.fps = next.fps;
     if (next.light != null) o.light = !!next.light;
     // The theme's accent can change while the strip is on screen (a theme
-    // switch, a custom accent): re-parsed here, once, never per frame.
-    if (next.solid != null && next.solid !== o.solid) {
-      o.solid = next.solid;
-      setSolid(o.solid);
-    }
+    // switch, a custom accent): its driver reads it live.
+    if (next.solid != null) o.solid = next.solid;
     if (next.orientation) o.orientation = next.orientation;
     if (next.colour) o.colour = next.colour;
     // Eco is a change of GRADE, not of scene: the worlds' light parameters are

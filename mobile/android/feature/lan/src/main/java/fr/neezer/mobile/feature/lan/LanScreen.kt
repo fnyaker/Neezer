@@ -37,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -295,7 +296,7 @@ private fun PeerRow(peer: LanPeerFfi) {
 private fun MyDevicesCard(host: LanModel, devices: ScreenState<List<LanDeviceFfi>>) {
     LanCard(
         title = "Mes appareils",
-        count = (devices as? ScreenState.Ready)?.data?.size,
+        count = (devices as? ScreenState.Ready)?.data?.count { it.revoked == null },
     ) {
         // The three phases replace in place (M7): the list fades in over 140 ms
         // with 4 dp of rise, and a failure arrives the same way — no pop, no exit.
@@ -313,12 +314,49 @@ private fun MyDevicesCard(host: LanModel, devices: ScreenState<List<LanDeviceFfi
                             color = Sillon.colors.dim,
                         )
                     }
-                    devices.data.forEach { device -> DeviceRow(host, device) }
+                    // Bounded: a device replaced every year leaves its row for ever.
+                    val (gone, live) = devices.data.partition { it.revoked != null }
+                    Bounded(live, "appareils") { device -> DeviceRow(host, device) }
+                    if (gone.isNotEmpty()) {
+                        var open by rememberSaveable { mutableStateOf(false) }
+                        NzButton(
+                            text = if (gone.size > 1) "${gone.size} appareils révoqués ou expirés" else "1 appareil révoqué ou expiré",
+                            onClick = { open = !open },
+                            kind = NzButtonKind.Ghost,
+                            glyph = if (open) NzGlyph.ChevronUp else NzGlyph.ChevronDown,
+                        )
+                        AnimatedVisibility(
+                            visible = open,
+                            enter = fadeIn(Sillon.motion.fast()),
+                            exit = fadeOut(Sillon.motion.tween(NzDur.Fast, NzEase.Exit)),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                                gone.forEach { device -> DeviceRow(host, device) }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
+
+/** The first rows, and the rest on demand. */
+@Composable
+private fun <T> Bounded(rows: List<T>, what: String, row: @Composable (T) -> Unit) {
+    var every by rememberSaveable { mutableStateOf(false) }
+    (if (every) rows else rows.take(FEW)).forEach { row(it) }
+    if (rows.size > FEW && !every) {
+        NzButton(
+            text = "Voir les ${rows.size} $what",
+            onClick = { every = true },
+            kind = NzButtonKind.Ghost,
+            glyph = NzGlyph.ChevronDown,
+        )
+    }
+}
+
+private const val FEW = 6
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -360,13 +398,15 @@ private fun DeviceRow(host: LanModel, device: LanDeviceFfi) {
                     text = buildString {
                         append(platformText(device.platform))
                         if (device.current) append(" · cet appareil")
-                        seenText(device.lastSeen).takeIf { it.isNotEmpty() }?.let { append(" · $it") }
+                        if (device.expired) append(" · expiré")
+                        val seen = if (revokedForGood(device)) "révoqué" else seenText(device.lastSeen)
+                        if (seen.isNotEmpty()) append(" · $seen")
                     },
                     style = Sillon.type.bodySmall,
                     color = Sillon.colors.dim,
                 )
             }
-            if (!device.current && !renaming) {
+            if (!device.current && !renaming && device.revoked == null) {
                 NzButton(
                     text = "Renommer",
                     onClick = {
@@ -418,7 +458,8 @@ private fun DeviceRow(host: LanModel, device: LanDeviceFfi) {
                     kind = NzButtonKind.Danger,
                 )
             }
-        } else if (!device.current && !renaming) {
+        } else if (!device.current && !renaming && !revokedForGood(device)) {
+            // An expired device comes back when it enrols again, unless it is revoked.
             NzButton(text = "Révoquer", onClick = { confirming = true }, kind = NzButtonKind.Ghost, glyph = NzGlyph.Trash)
         }
     }
@@ -465,7 +506,7 @@ private fun FriendsCard(host: LanModel, state: LanModel.State) {
                             color = Sillon.colors.dim,
                         )
                     }
-                    friends.data.sharesTo.forEach { friend ->
+                    Bounded(friends.data.sharesTo, "amis") { friend ->
                         FriendRow(host, friend, state, sharing = true)
                     }
                     if (friends.data.trustedBy.isNotEmpty()) {

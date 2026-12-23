@@ -214,7 +214,7 @@ test("le compteur, l'aide et les messages de fin sont ceux du plan", () => {
 
 test("feedCause nomme la panne sans code brut", () => {
   assert.equal(O.feedCause("deezer-unreachable"), "Deezer ne répond pas.");
-  assert.equal(O.feedCause("disabled"), "Le catalogue Deezer est désactivé sur ce serveur.");
+  assert.equal(O.feedCause("disabled"), "Aucun catalogue n'est activé sur ce serveur.");
   assert.equal(O.feedCause("held"), "Le catalogue est en pause après plusieurs échecs.");
   assert.equal(O.feedCause("absent"), "Aucun catalogue n'est configuré sur ce serveur.");
   assert.equal(O.feedCause("error"), "Le serveur n'a pas pu préparer la sélection.");

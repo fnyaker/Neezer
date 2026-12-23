@@ -308,7 +308,7 @@ install_and_sign_in() {
     started=$SECONDS
     while (( SECONDS - started < 60 )); do
         [[ -n "$(app_pid)" ]] || fail_screen "the app died after signing in"
-        if (( signed_in == 0 )) && ui_text | grep -qF "Accueil Neezer"; then
+        if (( signed_in == 0 )) && grep -qF "Accueil Neezer" <<<"$(ui_text)"; then
             signed_in=1
         fi
         covers="$(covers_now)"
@@ -503,7 +503,7 @@ await_text "Accueil Neezer" 30 || fail_screen "the home never painted after the 
 # Neither setup screen may be anywhere: the address form means no server, the
 # account form means a session that was forgotten.
 for forbidden in "Adresse du serveur" "Ton compte"; do
-    if ui_text | grep -qF -- "$forbidden"; then
+    if shows "$forbidden"; then
         fail_screen "« $forbidden » is on screen after the upgrade: the session was lost"
     fi
 done

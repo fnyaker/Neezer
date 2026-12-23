@@ -347,6 +347,7 @@ fn item_detail(kind: &str, item: &serde_json::Value) -> Option<String> {
 pub struct AccountsView {
     pub accounts: Vec<AccountView>,
     pub can_link: Vec<String>,
+    pub linkable: Vec<nz_model::LinkableSource>,
     pub default: Option<String>,
 }
 
@@ -360,6 +361,7 @@ pub fn accounts_view(accounts: &MyAccounts) -> AccountsView {
             .filter(|(_, allowed)| **allowed)
             .map(|(provider, _)| provider.clone())
             .collect(),
+        linkable: accounts.linkable.clone(),
         default: accounts.default.clone(),
     }
 }

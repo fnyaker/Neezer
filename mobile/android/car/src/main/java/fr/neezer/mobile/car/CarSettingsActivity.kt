@@ -551,17 +551,6 @@ class CarSettingsActivity : ComponentActivity() {
         layoutFlow = CarFlow(this).apply { gap = d(8) }
         renderLayouts()
         addStack(card, layoutFlow, 8)
-
-        addStack(card, divider(), 16)
-        addStack(card, monoLabel("GESTES"), 14)
-        addStack(
-            card,
-            toggleRow(
-                "Inverser gauche et droite",
-                car.invertSwipe,
-            ) { car.invertSwipe = it },
-            8
-        )
         return card
     }
 

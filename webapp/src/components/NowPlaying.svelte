@@ -45,7 +45,7 @@
   {#if $current}
     <div class="meta">
       <div class="art">
-        <Cover src={$current.album?.cover} alt={$current.title} kind={$current.podcast ? "podcast" : "album"} fallbackId={trackRef($current)} eager />
+        <Cover src={$current.album?.cover} alt={$current.title} kind={$current.podcast ? "podcast" : "track"} fallbackId={trackRef($current)} eager />
       </div>
       <div class="info">
         <button class="t" on:click={() => trackEntityRef($current, "album", $current.album) && go("/album/" + trackEntityRef($current, "album", $current.album))}>

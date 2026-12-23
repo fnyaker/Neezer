@@ -99,7 +99,8 @@ never committed; Rust 1.99.1):
   component `rustls:rustls-platform-verifier`), or every TLS handshake fails. Lot MB2.
 - UniFFI records are Kotlin `data class`es with `List` fields: Compose treats them as UNSTABLE and
   recomposes every row on every change. Declare `uniffi.nz_ffi.*` stable in the Compose compiler's
-  `stabilityConfigurationFile` (lot MB0), and give every `LazyColumn` item a `key`.
+  `stabilityConfigurationFile` (lot MB0), and give every `LazyColumn` item a `key`
+  (`ListWindow.itemKey(index)` for a core list: a bare row key repeats, and Compose throws).
 - A UniFFI callback runs on the Rust thread that fired it: Kotlin must hand it to a `Flow`/channel
   and return at once; never call back into Rust synchronously from inside it (deadlock on the
   core's lock). Rust never holds a lock while calling Kotlin.
@@ -684,15 +685,18 @@ two library leaves had no search or sort at all.
   its title with no warning, the clip warning, the longest warning and none, at 1× and 2× font: the
   same pixel in all four.
 - **A quantity is a slider, never a row of numbered buttons; a setting writes once per gesture.**
-  `NzSlider` (`designsystem/Controls.kt`) is the app's one horizontal rail (6 dp hairline groove,
-  20 dp thumb, 48 dp finger box, `positions` for discrete stops, `origin` for a centred zero,
-  `level` for a meter inside the groove, `setProgress` for TalkBack). A caller that WRITES a
-  setting previews in `onValueChange` and writes in `onValueChangeFinished`, only if the value
-  changed: « Titres préchargés d'avance » (1…`PREFETCH_MAX`) is one `setPrefetch` for a drag across
-  the whole rail (`AheadSliderTest`), where the ten buttons it replaced were up to ten. The
-  equaliser's bands are horizontal rows (frequency, rail with 0 dB at the centre, gain in tabular
-  figures — side columns sized in `sp` so the rail's length never changes) and write whole decibels
-  (33 stops, the SPA's `step="1"`).
+  `NzSlider` (`designsystem/NzSlider.kt`) is the app's ONE slider and `NzValueSlider` the same with a name,
+  a value and a few unevenly worth stops (cache size, night length, retention). **The value is never late,
+  the drawing is damped**: `onValueChange` gets the real value at once, the thumb follows on a critically
+  damped spring (3 600 under a finger, 600 for a tap, a release, a change made elsewhere; `lib/slider.js`
+  has the same two), read in the draw phase only, and jumps when motion is reduced. With stops it follows
+  the finger between them and glides to the nearest on release. The spring is a frame loop and not an
+  `Animatable`: cancelling an `Animatable` loses its velocity, so each move of the finger would restart it
+  from rest. A stored value that is no stop is shown between its neighbours, never rounded on its own. A
+  caller that WRITES a setting previews in `onValueChange` and writes in `onValueChangeFinished`, only if
+  it changed (`AheadSliderTest`: one write for a drag across ten stops). The equaliser's bands are rows
+  (frequency, rail with 0 dB at the centre, gain in tabular figures, side columns in `sp` so the rail's
+  length never changes) and write whole decibels.
 - **The mini card is the web's phone card** (`PlayerBar.svelte`): 12 dp from each edge, 16 dp corners,
   `glassBg2` + 1 dp `glassBorder`, title 14 sp/600, a 44 dp play disc on `btn`, then « Suivant »; the
   2 dp line is inset 10 dp on a `ln` track; nothing playing = no transport at all.
@@ -723,7 +727,7 @@ the end — anything else missing is a bug.
 | Area | SPA reference | Lot |
 |---|---|---|
 | Server choice (URL, port, SSL toggle, TOFU pin), login, logout, session restore, invite redemption (`/invite/<code>`), onboarding (artists, account link/import) | `routes/Login`, `Invite`, `Onboarding`, `components/Onboarding*`, android `SetupActivity`, `Ssl.kt` | MB4 (setup, pin, migration), MB2 (login/restore), MB5b (invite + onboarding) |
-| Home: hero, resume card, mood cards, releases card, recap card, Flow picker/controls/up next, energy picker | `routes/Home`, `HomeHero`, `ResumeCard`, `MoodCard`, `RecapHomeCard`, `FlowPicker`, `FlowControls`, `FlowUpNext`, `EnergyPicker`, `lib/flow.js` | MB5 |
+| Home: hero (the Flow's settings inside), mood cards, releases card, recap card, Flow picker/controls/up next, energy picker | `routes/Home`, `HomeHero`, `MoodCard`, `RecapHomeCard`, `FlowPicker`, `FlowControls`, `FlowUpNext`, `EnergyPicker`, `lib/flow.js` | MB5 |
 | Search: tracks/albums/artists/playlists/podcasts, top result, transcripts hits, YouTube fallback in the same list, "broad search becomes a radio" | `routes/Search`, `TopResult`, `TranscriptHits`, `lib/searchrank.js`, `lib/queryradio.js`, `lib/youtube.js` | MB6 |
 | Artist, album, discography, credits (track, person), credits sheet | `routes/Artist`, `Album`, `Credits`, `TrackCredits`, `CreditsSheet`, `PersonCredits` | MB7 |
 | Library: playlists + folders (sheet, move, order), favourites, artists, albums, uploads (+ upload usage), dislikes, unavailable, history (library leaf), local tracks | `routes/Library`, `LibraryNav`, `FolderSheet`, `MoveToFolderSheet`, `DislikedTracks`, `UnavailableList`, `routes/History`, `lib/playlistfolders.js` | MB8 |
@@ -731,7 +735,7 @@ the end — anything else missing is a bug.
 | Track actions: the ONE context-menu spec (every list), like/dislike, play next/add to queue, swipe right = play next, radio (track/artist/genre), add to playlist (picker), credits, replace (sheet, candidates), delete upload, go to album/artist, share | `ContextMenu`, `lib/trackmenu.js`, `PlaylistPicker`, `ReplaceSheet`, `lib/actions.js`, `lib/replace.js`, `lib/trackverdict.js` | MB10 |
 | Player engine: queue (4 000), shuffle, repeat, gapless, crossfade, silence trim, normalisation (ReplayGain), quality (Auto/320/128/64/FLAC), first-track normalisation, seek plan (`/ready`, `?start=`), listen accounting, podcast progress, play cache | `Player.svelte`, `lib/playback.js`, `lib/audio/seekplan.js`, `lib/gaincache.js`, `lib/edges.js`, `lib/playcache.js`, `lib/podcastProgress.js` | MB3b |
 | Mini player, full-screen player (phone thumb column, tablet reading columns), queue editor (one component, drag, remove, clear upcoming), sleep timer (incl. end of track), quality menu + badge, podcast speed, more menu, lyrics (synced, the phone's lyrics VIEW), lyric card (share image), full credits | `PlayerBar`, `MobileNowPlaying`, `DesktopNowPlaying`, `NowPlaying`, `ImmersivePlayer`, `QueueList`, `SleepButton`, `lib/sleep.js`, `QualityMenu`, `SpeedButton`, `NowPlayingMore`, `Lyrics`, `LyricCard`, `lib/lyriccard.js` | MB11 |
-| Audio effects: EQ (picker, meter, ten horizontal band rails, presets), bass lift, mono/balance, output naming + direct/processed verdict, volume warning (peak-hold, baseline) | `AudioEffects`, `TrimControl`, `lib/eqpresets.js`, `lib/audio/output.js`, `pan.js`, `saturation.js`, android `AudioRoute.kt` | MB12 |
+| Audio effects: EQ (picker, meter, ten horizontal band rails, presets), bass lift, mono/balance, output naming + direct/processed verdict, « Gain » and its saturation forecast | `AudioEffects`, `TrimControl`, `lib/eqpresets.js`, `lib/audio/output.js`, `pan.js`, `forecast.js`, `saturation.js`, android `AudioRoute.kt` | MB12 |
 | Podcasts: subscriptions, search/subscribe by URL, show (by UUID or Deezer id), episodes (cursor), progress, auto-archive, markers, chapters (list, sheet, ticks), transcript panel + search, start/stop server transcription, episode panel | `routes/Podcasts`, `Show`, `PodcastCard`, `PodcastEpisodePanel`, `ChapterList`, `ChapterSheet`, `ChapterTicks`, `TranscriptPanel`, `lib/markers.js`, `lib/chapters.js`, `lib/transcript*.js` | MB13 |
 | Discovery: Nouveautés (two shelves, per-release list, settings, seen), release shelves (`/releases/artists`, `/releases/discovery`), Récap (years, stories, share), moods, Explorer (ten parent styles, style tile → genre station), discovery slider, mute artist, playlist recommendations, `/recommend` | `routes/Releases`, `ReleaseShelf`, `ReleaseCard`, `routes/Recap`, `RecapStory`, `RecapSlide`, `RecapShare`, `ExplorerStyles`, `StylePicker`, `GenreTiles`, `DiscoverySlider`, `lib/discovery.js`, `lib/genrestation.js`, `lib/recap*.js` | MB14 |
 | Genre studio, genre tree, tag/bulk sheets, extractor, trainer, client-side analysis (`webapp/trainer`, `lib/genre/*`, `lib/analysis/*`) | `routes/Genres`, `GenreLibrary`, `GenreTree`, `GenreTagSheet`, `GenreBulkSheet`, `GenreExtractor` | MB18 |
@@ -921,6 +925,21 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
   seed. A contract can be EMPTY (`members-open`: 0 requests), and `assert_wire` still waits for
   1.5 s of quiet to prove nothing left.
 
+### « Appareils »: driving another device of the account (2026-12-22)
+
+`nz-core/src/remote/own.rs` + `feature/remote` (`DevicesSheet.kt`, `DrivingBar.kt`); the rules are
+[party-remote.md](party-remote.md)'s, the routes the web's.
+
+- **The screens do not know.** While this phone drives, `Player::set_driver` takes every command and
+  sends it out in the wire's words (`player/mod.rs#outward`): a list, a menu, the car or the lock
+  screen need no branch, and the queue here stays as it was. A start whose titles are asked first
+  (radio, Flow, « Lire » on an entity) asks from here, then sends the list.
+- **What shows the other player is `DrivingBar` and `RemoteControl`**, in the mini-player's place; the
+  full-screen player stays this phone's own.
+- **« here » is one loop in the core**, woken by `Remote::stirred` (title, play/pause, foreground), at the
+  pace the server answers. It is also what brings another device's hearts and playlists:
+  `catch_up` calls the reloads this phone's own writes use, then `NzLibrary.changed`, in front only.
+
 ### A shared link plays in the main player, its token never leaves the core (2026-12-21, row 45)
 
 - **One player, a fenced queue.** A shared page's titles play in the app's own `Player`
@@ -930,8 +949,8 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
   Binder); the queue is never persisted; listens are not reported. `player/public.rs`.
 - **The page's own chain.** While a shared row plays, `apply_audio` uses the page's
   `PublicChoices` (level « Élevée » by default, volume, mute; kv `public.choices`) and
-  nothing of the person's EQ, speed or crossfade: −6.2 dB of gain → −4.2 dB, measured
-  −3.92 dB (the limiter's +0.285 dB make-up — assert with that tolerance).
+  nothing of the person's EQ, speed or crossfade: −6.2 dB of gain → −4.2 dB, measured so
+  (the limiter adds nothing under full scale).
 - **A capability never lands in a contract or a log.** The wire normaliser shapes a token
   (16–128 of `[A-Za-z0-9_.-]`) as `{token}` on both halves; `nz-api::loggable()` redacts
   `/shared/<kind>/<token>` (the existing retry and cache-decode debug lines logged it).
@@ -3052,8 +3071,8 @@ crate, and each is declared in the PR):
   id back into a track, and a queue row with no title is a phantom row MB2 already refused to draw.
   A bare `{key, id}` is still valid (a queue from another device); the row then shows its id. One
   `PlayQueue` of 4 000 titled rows is still ONE call (**≈0.83 MB**, measured).
-- **`Normalization` has four levels** (`off`/`low`/`medium`/`high`, `graph.js`'s own), not the
-  single `ReplayGain` MB0 left open.
+- **`Normalization` is off or one of five levels** (`loudness.js`'s own). An in-between is written as its
+  lower neighbour plus a step, so an older app or SPA reads the neighbour, never off (playback.md).
 - **`Engine::set_read_ahead_bytes`** (a shared-crate addition, 3 lines in `nz-audio`'s engine):
   `set_screen_on` cannot work without it, because `EngineConfig::read_ahead_bytes` was fixed at
   construction. The desktop's behaviour is unchanged (the value is seeded from the config).
@@ -3871,6 +3890,11 @@ so the phone shows the SPA's list for the same answer and the tests are the SPA'
   beats: a person who pauses mid-word pays for one search, not for one search plus one YouTube
   query per pause. Measured on the counting server: **2 requests cold, 0 blocking warm**, and the
   `search` row of `NzCore::stats()` holds the same 2.
+- **Since 2026-12-22 each source is asked by itself** (`Core::search_sources`, `Core::source_hits`; `youtube_hits` is
+  gone): one request per source the session says to ask (two at most), side by side, each painted as it lands, one's hits
+  never erasing the other's (`one_writer`). `search` sends `wait=800`: a `pending` answer is the library alone, painted at
+  once, and `search_whole` has the rest; a whole answer the device kept is not replaced by the library alone. An older
+  server has neither word: YouTube at `/api/youtube/search`, one whole answer.
 - **Typing « daft punk » fast is ONE request.** 250 ms debounce, and a new key cancels the read in
   flight (`loadJob?.cancel()` — the FFI future is dropped, so one query is in flight at a time).
   On the emulator: `input text "daft punk"` → **1** `/api/search` in the server's log; Enter on a
@@ -4635,7 +4659,9 @@ badge, a podcast's rate — and the data behind them, in Rust.
   **position 0,247 s, 0 underrun, aucune requête pour ce titre**.
 - **`position()` is read as often as the drawing can change, and drawn in the DRAW phase.** The
   sheet's rail (`SeekRail`) reads it each time its playhead can move by half a pixel (16 to 250 ms,
-  `railReadMs`) and on the dot of the next sung line; `drawBehind` alone reads the value, so a move
+  `railReadMs`) and on the dot of the next sung line; it is drawn by `NzSeekSlider`, the app's slider with
+  its value given as a FUNCTION (`NzSlider` takes a `Float`: every read would recompose), one seek per
+  gesture and none for a drag taken back. The drawing alone reads the value, so a move
   re-composes nothing: 62.5 reads and 62.3 recompositions a second became **6.9 and 0.9**
   (`PlayheadCostTest`). The mini bar keeps the SPA's 4 Hz. Hidden or asleep: 0 reads, counted on
   the device.
@@ -5245,7 +5271,7 @@ makes a theme a property of the APP instead of a screen.
 
 | SPA | Mobile |
 |---|---|
-| Listening: `AudioEffects` (EQ, bass, mono/balance, output, volume warning) | `AudioFxSections()` (MB12), hosted under *Lecture & son* |
+| Listening: `AudioEffects` (EQ, bass, gain, mono/balance, output) | `AudioFxSections()` (MB12), hosted under *Lecture & son* |
 | `player.quality` (the player's rate) | *Lecture & son* → chips; the card reads AND writes the PLAYER (`player.audio`, through `PlaybackAudio` → `PlayerApi.setAudio`, the badge's own call), and `player.quality` is only a mirror `LocalSettings` reads — one truth |
 | `AppearanceSettings`: 3 themes, custom accent (field, reset, correction, preview), Pochette's sleeve | *Apparence*, all of it; the ink correction is `nzAccent`'s, and the sentence names the theme it corrected for |
 | `ui.theme`, `ui.accent`, `ui.coverAc` in `localStorage` | the same three keys in `kv`, read by `NzAppearance` |
@@ -5298,6 +5324,10 @@ both were red before this lot's second push): `mobile/tools/ci-emulator.sh` prov
 swipes to *Assistance* (`scroll_to_text`, a bounded gesture — never a sleep) and reads
 « Noyau (Rust) » there; `:app`'s `ShellSmokeTest.settingsShowsTheRustVersion` does the same with
 Compose semantics (`performScrollToNode`). Both are SHARED files, edited here and declared in the PR.
+
+**Where a setting stands** follows `webapp.md` (« A setting stands where one looks for it »): « Mode voiture » and
+« Genres » are rows of the menu (`SettingCategory.door`) opening their own screen, and the shared links are a page
+(`SharedLinksPage`, a `LazyColumn`: 400 links compose one screenful, counted by `SharedLinksCardTest`).
 
 ### MB17 — Réglages, admin (delivered 2026-11-18)
 
@@ -5380,15 +5410,14 @@ Deezer verdict.
 | The account sheet: role, state, last login, mail, uploads/playlists, self-guard | the account sheet; the actions are the same four, the name confirmation included |
 | `InviteSheet`: note (64), four durations, link shown once, copy, revoke, renew | the invite sheet, link and token included; `InviteSheet`'s duration picker |
 | `Settings.svelte` *Archive du serveur* (four scopes, gauge, last pass) | *Archive du serveur* |
-| *Mise à niveau des fichiers* (indeterminate gauge, counters) | *Mise à niveau des fichiers* |
-| `EnrichBackfill` (coverage, force, methods) | *Faits complétés par MusicBrainz* |
+| `NightJobs.svelte` (switch, start, duration, one state line per job, no button) | *Travaux de nuit* |
 | `CreditsBackfill` (gauge, sources, force) | *Crédits des titres* |
 | `JobFailures` (folded, ranked causes, sample, copy) | `JobFailuresBlock`, on every job card |
 | *Règles d'archivage* (7 events, artist scope + N, chapters) | *Règles d'archivage*, one field per decision |
 | *Nettoyage automatique* (threshold, age, protections, order, preview, free now) | *Nettoyage automatique* — preview first, the run asks nothing |
 | *Stockage serveur* (disk gauge, four counters, archive path, flush) | *Stockage serveur* |
 | *Quota d'upload* | the quota card |
-| `GenreLibrary`'s upkeep card (plan, three stages, where, nightly window, force, stop) | *Analyse de la bibliothèque* |
+| `GenreLibrary`'s upkeep card (plan, three stages, where, force, stop) | *Analyse de la bibliothèque* |
 | `SimilarRebuild` | *Voisins sonores* |
 | `AutomatchPanel` (switch, run, cancel, replaced with their score, misses) | *Remplacement automatique* |
 | `TranscribeSettings` (switch, reason, language, durations, budget, search, model, probe) | *Transcription des podcasts* |
@@ -5568,18 +5597,23 @@ CI's sake, the desktop's own `nz-remote::host` + `nz_player` as the controlled p
 **What landed.** The SPA's whole effects card on the phone's own player, and the one measurement
 seam the later visualiser builds on.
 
-- **`nz-core/src/audiofx/`**: `risk.rs` (the four saturation thresholds, `eqRisk`, the peak-hold
-  episode, the French readout, the recommended cut), `presets.rs` (the five built-in curves, a
+- **`nz-core/src/audiofx/`**: `account.rs` (the account's copy of the presets: the page's rules, line for line,
+  on `webapp/test/vectors/presetsync.json`; [webapp.md](webapp.md), « The presets belong to the account »; what
+  was changed offline leaves with the pending hearts' own occasions, `entity/pending.rs`), `presets.rs` (the five
+  built-in curves, a
   preset's identity, what "Mettre à jour" may write, the one-row-per-name save), `pan.rs` (the
   spec's equal-power law and mono down-mix, defensive stored values), `output.rs` (the route and its
   connection, the per-connection verdict with its doubling backoff, the probe, the six windows that
-  clear it), `meter.rs` (the band plan, a 4 096-point Blackman transform, the 25 Hz session whose
-  thread exists only while the card does), and `mod.rs` (`FxSettings`, the SPA's `kv` keys, the
-  mapping onto `AudioSettings`, the presets, the verdicts, the meter's start).
+  clear it), `meter.rs` (the band plan, a 4 096-point Blackman transform, the session whose thread
+  exists only while the card does and takes one reading per frame the screen draws), and `mod.rs` (`FxSettings`, the SPA's `kv` keys, the
+  mapping onto `AudioSettings`, the « Gain » bar and the automatic gain, the presets, the verdicts, the
+  meter's start). Whether the settings saturate is `nz-audio/src/forecast.rs`, the page's formula
+  ([playback.md](playback.md), « La prévision de saturation »): asked again only when a setting, the title
+  or the volume moved, and the title's loudness is asked of the server while the automatic gain is on.
 - **`nz-ffi/src/audiofx.rs`**: `FxState`, `FxMeterFrame`, `FxPreset`, `FxVerdict`, the
   `AudioFxListener`, and the setters — as `#[uniffi::export] impl PlayerApi` blocks, which UniFFI
-  merges into the one Kotlin class the screen already holds. **No method of this file touches the
-  network.**
+  merges into the one Kotlin class the screen already holds. **One method touches the network,
+  `fx_sync_presets`**: one request when the card opens, one 1.2 s after a preset changed.
 - **`feature/audiofx/`**: `AudioFxSections()` (Sortie audio, Mono et balance, Audio, Égaliseur with
   its presets/meter/ten band rails — vertical faders until 2026-12-17, horizontal since —, Transitions), `AudioFxModel` over an `AudioFxBackend` port
   (the JVM tests drive every control), `AudioRouteWatcher` (`AudioRoute.kt`'s ranking, ported), and
@@ -5634,9 +5668,9 @@ TapSubscription: read(&mut [f32]) -> usize      // FRAMES written, interleaved s
   stereo, 0.018 % — and **nothing at all** while the card is closed, because the chain skips both
   maxima. A separate analysis of the same audio would have been 0.35 ms per reading *and* would have
   missed the limiter (it sits after it).
-- **A fader changes the sound in the NEXT buffer.** Measured on the rendered sink: the first sample
-  that differs from the un-EQ'd reference is **sample 0 of the very next buffer** (`Chat::process`
-  reads the engine's atomics at the top of every callback).
+- **A fader is heard within the look-ahead and one buffer.** The callback reads the engine's atomics at the top of
+  every buffer; the compressors in the path hold the sound 288 frames each, as the browser's do, so the change is
+  at the ear at most 576 + 480 frames later (`a_fader_change_is_heard_within_the_look_ahead_and_a_buffer`).
 - **The chain's arithmetic is bit-identical to the one before the meter.** The lot's diff reflowed
   24 one-line statements and added the meter; running the pre-MB12 `Chain` and the merged one side
   by side on the same 4 800-frame signal (two tones, a burst, a quiet tail) with the EQ, the bass
@@ -5670,10 +5704,10 @@ TapSubscription: read(&mut [f32]) -> usize      // FRAMES written, interleaved s
 
 | What | How | Numbers |
 |---|---|---|
-| Rust, the lot | `cargo test -p nz-core audiofx` | **35 tests** (risk 6, presets 6, pan 4, output 6, meter 3, service 10) |
+| Rust, the lot | `cargo test -p nz-core audiofx` | presets, pan, output, meter, service |
 | Rust, the crates | `cargo test --offline --workspace` (mobile) and `-p nz-audio` (desktop) | **381** `nz-core`, **62** `nz-ffi`, **72 + 9** `nz-audio`, **16** `nscore` — all green; `clippy -D warnings` clean on every crate this lot touched |
 | The meter's cost | 2 000 buffers of 480 frames, release, chain engaged | **+3.7 ns/frame** (off 69.1, on 72.8) — 0.018 % of one core; **0** when the card is closed |
-| A fader | offline engine, rendered sink, 480-frame buffers | the first differing sample is **sample 0 of the next buffer** |
+| A fader | offline engine, rendered sink, 480-frame buffers | heard within the compressors' look-ahead (288 frames each, as the browser's) and one buffer |
 | The tap, two readers | `nz-audio/tests/dsp.rs`, real FLAC | both subscriptions got **2 400 frames**, identical to 1e-6 (0.2500/0.2500); the meter read **−12.04 dB**, then **−96.00 dB** (the floor) after the card left |
 | The meter's lifetime | `nz-core` + `nz-ffi` tests, counted ticks | readings while subscribed; after `stop_and_join`/`fx_meter_unsubscribe` **0 new ticks** and **0 new frames** over 200 ms |
 | Requests | `NzCore::stats()` around a card's whole life | **0 requests, 0 bytes**, cold and warm: every value is this device's `kv` |
@@ -8069,12 +8103,11 @@ ce fichier. Le test instrumenté `AppLinkColdStartTest.aTrackLinkSaysItCannotOpe
 le nœud « ne s'ouvre pas encore » dans l'arbre d'accessibilité (le toast vit 2,4 s :
 `NzToasts.LingerMs`). L'image du worker n'a ni JDK ni émulateur : la capture du toast et la passe du
 test sont prouvées par le job `Emulator smoke` de `mobile.yaml`, pas par une capture jointe au PR.
-### M7 — Genres : la porte de Réglages → Animations (delivered 2026-11-24)
+### M7 — Genres : la porte dans Réglages (delivered 2026-11-24, déplacée 2026-12-23)
 
-**La règle.** La carte « Studio de genres » vit à la FIN de « Animations », comme le bloc
-`{#if $isAdmin && CAN_ADMIN}` du SPA (`VisualizerSettings.svelte:558-566`), avec la phrase et
-« Ouvrir » qui appelle `NzNavigator.openGenres()` → `Routes.Genres` en `launchSingleTop`. Un membre
-ne la voit pas. La carte n'appelle RIEN : `GenresEntry` fait ses propres lectures (MB18).
+**La règle.** « Genres » est une ligne du menu de Réglages, groupe Bibliothèque, pour un administrateur : elle
+appelle `NzNavigator.openGenres()` → `Routes.Genres` en `launchSingleTop`. Elle vivait en carte à la FIN de
+« Animations », où personne ne la cherchait. Elle n'appelle RIEN : `GenresEntry` fait ses lectures (MB18).
 
 **Le drapeau qui n'était branché nulle part.** Le plan supposait que la coquille passait déjà
 `isAdmin` à `SettingsEntry`. Faux, mesuré : `SettingsEntry` n'a qu'UN appelant
@@ -8096,10 +8129,8 @@ partagent maintenant.
 **Mesuré.** **+0 requête, +0 octet** : la carte et `openGenres` ne font que naviguer, et
 `state.admin` est une lecture mémoire (`Me`). Preuve de forme : `grep -rn "openGenres" mobile/android`
 ne rend que l'interface, `AppGraph`, l'appel de `SettingsEntry.kt` et le test — aucun service.
-`VizGenresDoorTest` (Robolectric, `w360dp-h800dp-xhdpi`) ajoute 2 tests : un administrateur voit
-« Studio de genres » et « Ouvrir » appelle `openGenres()` **une** fois ; un membre ne voit rien. La
-carte étant sous la ligne de flottaison à 360×800 dp (l'ordre du SPA), les assertions font
-`performScrollTo()` d'abord — un doigt le fait avant le tap. La route elle-même reste prouvée par
+`VizGenresDoorTest` : un administrateur touche « Genres » et `openGenres()` part **une** fois, un membre n'a pas
+la ligne, « Animations » n'en dit rien. La route elle-même reste prouvée par
 `ci-emulator.sh` (`link=#/genres`).
 
 **Une doublure qui répond AVANT de compter rend tout comptage bancal.** Le premier passage CI du lot
@@ -8593,9 +8624,9 @@ permission demandée à froid est refusée par réflexe et ne revient jamais.
 `checkSelfPermission`, et la carte appelle `CarModeService.openSettings`, qui existait déjà (aucun
 appel FFI ajouté : `grep -n "NzCore\|nz_ffi" DevicePrompts.kt` est vide). `DevicePromptsTest`
 (Robolectric) ajoute 3 tests : API 32 → jamais de demande, API 34 → une demande puis plus jamais,
-API 34 + permission déjà accordée → aucune demande. `CarModeDoorTest` (Robolectric,
-`w360dp-h800dp-xhdpi`) compose la vraie `PlaybackSection` et trouve « Mode voiture » +
-« Ouvrir les réglages » (raccourci le 2026-12-03 : coupé à 130 %), cliquable. `grep -rn "POST_NOTIFICATIONS" mobile/android
+API 34 + permission déjà accordée → aucune demande. Depuis le 2026-12-23 la porte est
+la ligne « Mode voiture » du menu (`rememberCarDoor`), tenue par `SettingsCategoriesTest` et le parcours de
+release. `grep -rn "POST_NOTIFICATIONS" mobile/android
 --include=*.kt` rend la garde de `DevicePrompts`, les deux `launch(...)` et la garde existante de
 `CarModeService.kt:183`. Les captures d'émulateur (demande système API 35, refus avec sa phrase) ne
 sont PAS produites : l'image du worker n'a ni JDK ni SDK Android ni émulateur — le dialogue système
@@ -9863,7 +9894,7 @@ toute nouvelle théorie.
     « Tout lire · 0 fichier » au-dessus de l'état vide, et son bouton est « Importer des fichiers »
     (`library-ajouter-admin-360dp-f1.0.png`, `library-import-en-cours-360dp-f1.0.png`).
 27. **Une sortie de « Toutes les sorties » se met en favori** (`Releases.svelte#favoriteGroup`) : le
-    cœur entre « Lire » et la disclosure, seul sur un téléphone comme le `.fav` du web, ses mots
+    cœur de sa carte, ses mots
     (« Ajouter aux favoris » / « Dans tes favoris ») dans le nom accessible. Il se remplit AVANT la
     réponse (règle 4), UNE écriture (`setEntityFavorite("album", …)`), un second toucher n'envoie
     rien ; un refus le vide et dit pourquoi. Enregistré, il reste allumé en accent : désactivé, il
@@ -10257,7 +10288,7 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   `the_version_probe_is_one_read_and_sees_a_bump`).
 - **Cartes d'entité** (`Card.svelte`, `trackmenu.js#buildEntityMenu`) : chaque carte album, artiste
   ou playlist (recherche, bibliothèque, discographie et artistes similaires d'une page artiste,
-  « Autres sorties » des Nouveautés) porte le rond « Lire » en bas à droite de sa pochette,
+  Nouveautés) porte le rond « Lire » en bas à droite de sa pochette,
   TOUJOURS visible : le web le montre au survol, et sous `hover: none` il est simplement là. Le
   doigt a toujours 44 dp, mais le disque suit la pochette : **28 %** (le rapport du web, 44 px sur
   une carte d'environ 160 px), borné à 32–44 dp. Un disque de 44 dp sur les pochettes de 82 dp de la
@@ -10266,9 +10297,7 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   `TrackActionsHost`, au-dessus du lecteur quand il est ouvert) : Lire, Ouvrir, Télécharger (album,
   playlist), Ajouter aux favoris (seulement avec un `deezer_id`), Suivre (artiste). Une entrée fait
   **1** appel et répond par un toast dans les mots du web. Les cartes de playlist de la bibliothèque
-  gardent leur propre menu (dossiers) sur l'appui long. Les « Autres sorties » n'étaient pas
-  touchables du tout en natif. Ce sont maintenant des cartes en grille à 2 colonnes, avec la
-  pastille « Nouveau » posée sur la pochette (`.cell.new::after`). Dans une `LazyColumn`, un test ne
+  gardent leur propre menu (dossiers) sur l'appui long. Dans une `LazyColumn`, un test ne
   peut pas faire défiler jusqu'à une carte hors écran : elle n'est pas composée. Il vérifie donc
   celles du premier écran (`EntityActionsTest` 5, `SearchCardsTest` 2).
 
@@ -10314,7 +10343,7 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   `side` comme les squelettes.
 - **D9 — la file comme le web (`QueueList.svelte`).** Compteur en capitales mono, « Enregistrer en playlist » en bouton plein pleine largeur, ligne en cours sur fond `ac` 10 % et titre 700, titres passés à 0,5 d'opacité, plus de pastille lecture sur la pochette, fermeture par ⌄ (le web ferme le panneau vers le bas). La feuille prend 86 % de la hauteur pour qu'une file de 4 000 titres en montre au moins six d'un coup. Mesuré : 201 tests JVM, 2 goldens (`nowplaying-file`, `remote-file-modifiable`).
 - **D10 — menu d'un titre, sélecteur de playlist, Historique, champ de recherche.** Le menu (`ContextMenu.svelte` sous 640 px) s'ouvre directement sur ses entrées, sans ligne de titre ; lignes à 14 dp de marge (≥ 48 dp mesuré), sous-menu « dans » la même matière (encre 4 %, retrait 40 dp) et pas de fond propre sur l'entrée ouverte. Le sélecteur (`PlaylistPicker.svelte`) : titre 24/700, « Nouvelle playlist » en contour pointillé 52 dp (mesuré 52,0), noms 15/600, cases contour 2 dp, « RÉCENTE » cerclé, champ en pilule sur le fond avec liseré, libellé en `.label-mono`. L'Historique : carte en verre, en-tête qui PASSE À LA LIGNE (`flex-wrap`) au lieu d'écraser « 30 derniers jours » sur trois lignes, chiffres 25/700 sur s2, tops en capitales mono, cellule d'artiste qui ouvre l'artiste (elle n'ouvrait rien), jours en séparateurs 13/700 avec liseré, événements 72 dp à pochette 44 et pastille de verdict 11/700 — et plus de ⋯ par ligne : le menu est l'appui long, comme le menu contextuel du web. Champ de recherche : sans loupe, 15 sp, 18 dp de marge (`.bar input`). Goldens ajoutés : `trackactions-menu`, `trackactions-picker`, `library-historique` (il n'y en avait aucun pour ces trois écrans).
-- **D11 — Sorties, Podcasts, émission, entités.** Cartes d'étagère (`ReleaseCard.svelte` sous 640 px) : mosaïque 64 dp rayon 12 dont la 3e pochette couvre la ligne du bas, titre 22/700, lignes de 48 dp séparées par des liserés (pochette 40 rayon 8, 14/600 sur 12,5), « Tout voir » en gris sous un liseré — un repère, pas un second bouton (il était en accent). Podcasts : pochette pleine largeur de la carte, titre 700 sur une ligne, compte qui PASSE À LA LIGNE avec le badge « auto » en pastille accent 16 % (il était tronqué en « 2 000 épis… »), champ sans loupe rayon 10 sur s2. Émission : pochette 150 AU-DESSUS du texte (`GradientHeader` en colonne sous 640 px), surtitre « PODCAST » 12,8/700, titre 26, épisodes titre 16/700, date 12,8, pied 13. Entités : le surtitre (`.kind`) est en mono 12 / 0,04em, écrit tel quel (pas en capitales) ; sur la page Artiste les actions sont dans la colonne à côté du disque de 104 dp (bande 16 dp haut/bas, 14 dp d'écart). Tri : nouveau `NzSelect` (la pilule `.sortsel` + chevron, menu ancré, option cochée) suivi du bouton qui inverse l'ordre, sur la playlist et l'étagère — à la place de six puces qui défilaient. « Modifier » a le crayon (`edit`), pas la poignée.
+- **D11 — Sorties, Podcasts, émission, entités.** Cartes d'étagère (`ReleaseCard.svelte` sous 640 px) : mosaïque 64 dp rayon 12 dont la 3e pochette couvre la ligne du bas, titre 18/700, son compte et un chevron, sans aperçu ni « Tout voir » (les cartes sont juste dessous). Podcasts : pochette pleine largeur de la carte, titre 700 sur une ligne, compte qui PASSE À LA LIGNE avec le badge « auto » en pastille accent 16 % (il était tronqué en « 2 000 épis… »), champ sans loupe rayon 10 sur s2. Émission : pochette 150 AU-DESSUS du texte (`GradientHeader` en colonne sous 640 px), surtitre « PODCAST » 12,8/700, titre 26, épisodes titre 16/700, date 12,8, pied 13. Entités : le surtitre (`.kind`) est en mono 12 / 0,04em, écrit tel quel (pas en capitales) ; sur la page Artiste les actions sont dans la colonne à côté du disque de 104 dp (bande 16 dp haut/bas, 14 dp d'écart). Tri : nouveau `NzSelect` (la pilule `.sortsel` + chevron, menu ancré, option cochée) suivi du bouton qui inverse l'ordre, sur la playlist et l'étagère — à la place de six puces qui défilaient. « Modifier » a le crayon (`edit`), pas la poignée.
 - **N — Contrôle à distance.** La feuille suit la mise en page téléphone de `RemoteSheet.svelte` (sous 640 px) : titres de section en capitales 12,5/700/0,06em, niveaux en cartes sur la surface (tuile 34 dp pour le glyphe, rayon 14) qui, choisies, gardent leur fond — liseré accent, voile accent 8 %, pastille cochée en coin — au lieu d'une dalle accent pleine ; durées en contrôle segmenté (4 cases égales dans un puits de 3 dp, la case choisie sur s2) ; « Pour » rayon 12 avec liseré (accent au focus) ; « Créer le lien » pleine largeur ; liens actifs en tuiles 36 dp rayon 11 (accent quand quelqu'un est dessus) et carrés bordés 40 dp rayon 12 dessinés dans la cible de 48 ; pied empilé (« Tout couper » pleine largeur puis « Ce lecteur : {modèle} » centré), le second appui disant « Confirmer : tout le monde est déconnecté » en rouge. Bug corrigé : le carré « partager » d'un lien listé FERMAIT la carte d'invitation (`dismissInvite`) au lieu de la rouvrir (`showInvite`) — le bouton ne faisait rien ; la capture `remote-invitation` le tient. Écart volontaire : la deuxième ligne d'un lien tient sur deux lignes (à 360 dp, une seule coupait « connecté »).
 - **O — Studio de genres.** Onglets dans l'ordre du web (Bibliothèque, Arbre, Étiquetage, Modèle ; Étiquetage reste l'onglet d'ouverture), en mots soulignés sur un liseré — la couleur et la barre accent de 2 dp sont l'indicateur — avec le compte d'étiquetés en pastille ; l'ordre des candidats en deux petites pilules bordées (12,5 px, 0,72 d'opacité, accent quand choisie), « Là où le modèle hésite » comme le web. Lignes d'aide retirées (vocabulaire, empreintes, arbre, « neuf genres les plus probables », corps du vide) ; « Aucun modèle actif. », « Plus rien à étiqueter pour l'instant. », « Arbre des genres ».
 - **S — Comptes (admin).** La liste suit les cartes téléphone d'`AdminUsers.svelte` : la ligne de compte en mono capitales (« · Actualisé à … » en casse normale après) AU-DESSUS des deux actions poussées à droite ; filtres en pilules bordées sur une ligne qui défile, la choisie sur l'accent, chacune avec son compte en mono à 72 % quand il est CONNU (le modèle le calculait — `chipCount` — sans que l'écran l'affiche), « Effacer les filtres » en lien souligné au bout ; plus de boîte autour de la liste : un liseré au-dessus, un sous chaque carte de 88 dp (avatar 40, nom en face d'affiche 16/600 avec « VOUS » en pastille mono bordée, chevron au bout, rôle — bouclier et encre pour un admin — à côté de l'état avec son glyphe : coche, lien, minuteur, cercle barré), « INVITATIONS EN ATTENTE » sur sa ligne ; une invitation dit « Invitation créée {il y a…} · Expire le … » comme le web (le natif ne donnait que l'expiration) ; la ligne de rang en mono capitales. Piège mesuré : deux `weight` dans la ligne du nom (le nom `fill = false` et un `Spacer`) se partagent la place et le chevron flotte au milieu — le nom et la pastille vont dans une `Row(weight(1f))`, le chevron après.
@@ -10354,8 +10383,7 @@ animations off sans le mode éco ».
 - **Le label d'énergie et le niveau de découverte.** La rangée du lecteur est un second
   `HomeModel` qui ne lit jamais l'accueil : le cœur nomme le cran (`flow_energy_name`), les deux
   modèles s'écoutent (`HomeModel.flowChanges`), et Réglages › Découverte incrémente `Discovery` pour
-  que l'accueil et la rangée relisent. « Reprendre » se relit avec « Écoutés récemment »
-  (`Screens.homeResume`, le disque seul) : il restait sur le titre du lancement.
+  que l'accueil et la rangée relisent.
 - **Le visualiseur à 1 i/s : les rafales d'AAudio.** En `PowerSaving` (sortie profonde de
   500–1 000 ms), un rappel livre un quart de seconde d'un coup ; le robinet de 8 192 trames n'en
   gardait que la fin, et l'analyse recevait une image par rappel. Sources : le correctif de cubeb
@@ -10660,12 +10688,10 @@ Moteur partagé avec le bureau (`desktop/crates/nz-audio`), donc les deux change
 - **Ordre** (`nz-audio/src/dsp.rs`, `mixer.rs#finish`) : par voix normalisation · fondu · transport → somme →
   volume → ton (10 bandes, renfort de basses, son compresseur) → coupure (mute) → prise d'analyse → mono/balance →
   **limiteur en dernier**. Avant, la balance passait APRÈS le limiteur : à fond à gauche, `L + R` sortait à
-  **1,800** (+5,1 dBFS) ; maintenant **1,0075** (la courbe 20:1 du limiteur Web Audio et son make-up de
-  +0,285 dB). Le limiteur est dans le chemin dès qu'un effet peut dépasser 0 dBFS (une bande, les basses, la
+  **1,800** (+5,1 dBFS) ; maintenant **1,030** (+0,26 dBFS, la courbe 20:1 du limiteur au-dessus de 0 dBFS). Le limiteur est dans le chemin dès qu'un effet peut dépasser 0 dBFS (une bande, les basses, la
   normalisation, le fondu enchaîné, mono/balance : le `effectsOn` du web), sinon le chemin reste bit-transparent.
-  Conséquence voulue (parité web) : activer la normalisation seule ajoute le make-up du limiteur, **+0,285 dB**
-  (mesuré +0,29 dB sur un titre sans sonie, `the_normalisation_does_nothing_without_loudness`) ; avant, une
-  normalisation qui monte jusqu'à +12 dB n'avait AUCUN limiteur derrière elle quand l'égaliseur était à plat.
+  Sous la pleine échelle le limiteur est l'identité au bit près (seuil à 0 dBFS, `playback.md`) : la
+  normalisation seule n'ajoute plus rien à un titre sans sonie (elle ajoutait +0,285 dB au seuil de −0,5 dB).
   `nscore::dsp::Chain::set_limiter(false)` sort le limiteur du ton ; `Compressor::limiter`/`gain` sont publics.
   Le mètre de l'égaliseur lit le pic qui ATTEINT le limiteur et sa réduction (`Master::limit`). Aucun
   `AudioEffect` Android n'est posé sur la session : tout est dans le moteur Rust.
@@ -10697,7 +10723,7 @@ Moteur partagé avec le bureau (`desktop/crates/nz-audio`), donc les deux change
 
 ## Les gestes du web sur le natif : artistes, appui long (2026-12-13)
 
-Inventaire des gestes des lignes et cartes du web (`webapp/src`) face au natif. Bilan : 28 gestes, 10 déjà là, 15 ajoutés (dont 1 partiel avant), 3 laissés (en bas du tableau).
+Inventaire des gestes des lignes et cartes du web (`webapp/src`) face au natif. Bilan : 27 gestes, 10 déjà là, 14 ajoutés (dont 1 partiel avant), 3 laissés (en bas du tableau).
 
 | Geste | Web | Natif avant | Écran natif |
 |---|---|---|---|
@@ -10710,8 +10736,7 @@ Inventaire des gestes des lignes et cartes du web (`webapp/src`) face au natif. 
 | Ouvrir une page depuis le lecteur plein écran le ferme | `ArtistLine` `navigate` | ajouté (`AppGraph.go`) | tout lien sauf `AppLink.Track` |
 | Appui long sur une ligne de titre = menu | `TrackRow.svelte:284` | présent | Bibliothèque, Entité, Playlist, Recherche, Historique, Indisponibles, File |
 | Appui long sur une ligne à « ⋯ » (`TrackRowView`) | `TrackRow.svelte:284` | ajouté | Accueil, À propos, tablettes |
-| Appui long + balayage « lire ensuite » des titres d'une sortie ouverte | `Releases.svelte` (TrackList) | ajouté | `ReleasesScreen` groupes |
-| Appui long sur l'aperçu d'une carte de sortie | `ReleaseCard.svelte:70` | ajouté | `ReleasesScreen` cartes |
+| Appui long + balayage « lire ensuite » des titres d'une sortie ouverte | `Releases.svelte` (TrackList) | ajouté | `ReleasesScreen`, `OpenedTitles` |
 | Appui long sur une ligne de tablette | `TrackRow.svelte:284` | ajouté | `ReleaseShelfScreen` |
 | Appui long sur « Titres similaires » | `NowPlayingMore.svelte:228` | ajouté | `AboutSheet` |
 | Appui long sur un titre « Je n'aime pas » + son artiste | `DislikedTracks.svelte:79` | ajouté | Réglages |
@@ -11315,6 +11340,25 @@ The web's `podcastProgress.js#whereToStart` is the same rule: change both. `epis
 - **The playing row, a page's place, the drag and what stands above a list each have ONE source**: `NzPlayingRow` (fed by `PlayingList`, read by the row and never by the list, so a new title recomposes two rows), `rememberEntryModel` (a page's model lives as long as its back stack entry, the last 8 only; tab and scroll are saved for the older ones), `NzRowDrag` (queue AND playlist, scrolls at the edges; the window holds the page of the row in the hand, or that row turns into a skeleton and the gesture dies with it), `NzActionLine` + `NzListTools` (one line of actions, then search + sort disc; the rare acts go behind « … »).
 - **A row scrolled sideways uses `nzSideScroll`** (it leaves by the screen's edge, not by the margin), a choice sheet has no « Fermer » and a deciding sheet ends with `NzSheetActions` (« Annuler » first, the act last), text never sits in a fixed `height`, and the native copy says « tu ».
 
+## The player's fingers, colours and strip (2026-12-22)
+
+- **The sheet has the first word on a downward thumb** (`SheetAxis.kt`, web `gesture.js#sheetAxis`): sideways wins only
+  when it is twice the drop (AndroidX `ViewPager`'s own rule, `xDiff * 0.5 > yDiff`). The pager, a child, used to claim
+  on sideways travel alone: 16 of 20 arcs a thumb draws downwards changed the title, 0 now, and the 24 real sideways
+  paths still do (`webapp/test/data/thumb-paths.json`, modelled, both hands).
+- **A sheet caught as it closes ends where the state says** (`PlayerSheetFrame`, 2026-12-23): brought back up it calls
+  `onReopen` (it filled the screen with `open == false`, and neither the chevron nor Back answered), and a cancelled
+  drag goes to 0 or out, never to where the finger found it.
+- **Swipes that change the title are natural everywhere: left is the next one** (`NzSwipe`, `lib/swipe.js`, one table:
+  `swipe-direction.json`). One option, off by default, for the player, the card AND the car. Inverted, the
+  pager is `reverseLayout`, so the drawing still follows the finger. The car's old switch is dropped, never carried
+  over: it was turned on to GET left = next, today's default.
+- **The strip needs the title's sleeve handed to the core** (`VizSleeve`): only the visualiser screen did it, so the
+  player's row never had a « Pochette » to take. The colours, « Intensité » and the levelling are the web's
+  ([animations.md](animations.md)).
+- **A dull cover is made vivid in Oklab, a vivid one is not touched** (`CoverColor.kt`, web `lib/vibrance.js`, one table:
+  `vibrance.json`): the gain falls to exactly 1 as the chroma rises, and a grey keeps no invented hue.
+
 ## A section of Réglages is never a `LazyColumn` (2026-12-22)
 
 - **The pane of Réglages scrolls (`verticalScroll`), so a lazy list inside it has an infinite height and
@@ -11337,3 +11381,63 @@ The web's `podcastProgress.js#whereToStart` is the same rule: change both. `epis
 - **The download button of a set with a failed title opens the set's sheet**, « Réessayer » first. It
   only retried: Favoris nearly always holds a title gone from its source, so it never offered to fetch
   the list in another quality nor to remove it (`DownloadMenuTest`).
+
+## Les réglages du Flow sont dans sa carte (2026-12-22)
+
+- **`HomeHero` grandit autour d'eux** (`HeroSettings` : `expandVertically`, jamais un panneau dessous) et la puce
+  qui les ouvre les referme. Le bloc boutons + réglages est UNE colonne sans espacement : posé à côté dans la
+  colonne de la carte, son interstice arrivait d'un coup. Dedans, `LocalNzColors` est refait à partir de l'accent
+  (`onAccent()`), comme les variables de `.steer` sur le web.
+- **Un curseur lâché entre deux crans glisse au plus proche** (`HomeModel.nearestStep`, un ressort sans rebond) ;
+  le niveau enregistré est celui du cran, tout de suite, et la carte reste ouverte.
+- **Pas de carte « Reprendre »** : la barre du lecteur montre déjà la file rendue au lancement. `Screens.homeResume`
+  et `HomeData.resume` restent servis par le cœur, plus lus par l'écran.
+
+## « Lancer en Flow » et les images des genres (2026-12-22)
+
+- **`PlayEntity{kind: "flow-from", id}`** (`favorites` ou l'id d'une playlist) : le lecteur garde `Session.from` et
+  l'envoie au départ ET à chaque suite (`a_flow_from_a_list_names_it_at_every_request`) ; `startFlow(again)` relance
+  depuis le lecteur sans perdre la liste. Portes : le « … » de la playlist, le menu de sa carte (si la bibliothèque
+  la tient : son id est celui d'une ligne), le « … » de Favoris.
+- **`StyleTileData.picture`** : la pochette choisie par le serveur, carrée, dont le milieu passe dans le bandeau ;
+  `null` (serveur plus ancien, genre sans album) laisse le motif.
+
+## A playlist resumed, a title removed from its menu (2026-12-22)
+
+- **The bookmark follows the player as one more `Sink`** (`playlist::watch`, thread `nz-marks`, opened with the player):
+  never in the worker, never in a press. The page's start = `PlayQueue`, `SetShuffle(false)` if it plays here, `Seek`.
+- **`PlayEntity("playlist")` resumes too** (card, search, car): one GET, which also brings another device's bookmark; the
+  title is opened AT its second. `"playlist-top"` (the toast's « Depuis le début ») is a jump when the list plays here.
+- **`SetShuffle` sent to a driven player is a toggle** (the wire has no other): never send it « to be sure ».
+- **A `404` is a page that does not exist** (`ScreenState.Failed.missing`): its name, no « Réessayer », no status code.
+- **An entry that only its surface can do is offered by handing the act** (`TrackActionsContext.removeFromPlaylist`, like
+  `markHeard`): the core says where it stands in the menu, the page does it and gives « Annuler ».
+- **A card of a list of what the person keeps passes `EntityTarget.kept`** (`/me/artists`, `/me/albums`): its menu lets go
+  (« Ne plus suivre ») instead of offering to add again. `NzLibrary.favoriteChanged` then drops the card on screen.
+
+## A lazy list's key can come twice, and Compose closes the app (2026-12-23)
+
+- **Lists are keyed by `nzItems(rows, key)` or, over a `ListWindow`, by `window.itemKey(index)`**
+  (`designsystem/ListKeys.kt`), never by `items(rows, key = { it.key })`. The first row keeps its own
+  key, a repeat is numbered: nothing is hidden, and a removal still moves the rows below (a key made of
+  the place rebuilt them all).
+- **Where it comes from**: a playlist holding a title twice; an album or a discography the library does
+  not hold, which is the provider's answer passed on; a window whose pages were read on both sides of a
+  sort (`List::sort` works in place). The library's own lists are one row per database id.
+- `checkListKeys` (the root build file) reads every `items(` of the sources; `RepeatedTitleTest` opens an album whose
+  tracklist repeats a title.
+
+## Nouveautés as cards (2026-12-23)
+
+- **The releases show at once, in ONE `LazyVerticalGrid`** (`ReleasesScreen.kt`, from `Releases.svelte`): behind
+  « Afficher » the page read as empty. No batch of 36 as on the web: the lazy grid already composes a
+  screenful of 120 (`ReleasesCardsTest`), and an end that moves would stop a fling.
+- **`ReleasesData.cards` is the server's order**, a release whose titles are not read yet in its place. The two lists
+  it replaces (`groups`, `others`) sent those under a second heading, which the web does not have.
+- **The open release's titles are one more cell, on a whole line, after the last card of its row**
+  (`releaseCells`): the column count is computed, not `Adaptive`, because that place depends on it. The cell is added
+  once the titles are read, so it arrives at its full height. `animateItem`'s fade in plays for a cell that is ADDED,
+  never for one scrolled back to; closed, it leaves in the frame.
+- **Cards and titles share one `nzItems`** (its `span`): two calls number their keys apart, and a repeat between the two
+  closes the app.
+- **« Nouveau » is worn by the sleeve**, not by the line: at 360 dp « NOUVEAU ALBUM · 12 NOV. » needs about 160 dp for 137.

@@ -1,6 +1,7 @@
 <script>
   import { onMount } from "svelte";
   import { fadeIn } from "../lib/motion.js";
+  import { keyed } from "../lib/keyed.js";
 
   export let chapters = [];
   export let duration = 0;
@@ -37,7 +38,7 @@
     <!-- P21: the marks appear as ONE block (opacity only — the ticks are
          positioned on the seek bar, so no transform on them, M1). -->
     <span class="tick-layer" in:fadeIn>
-      {#each marks as mark (mark.start)}
+      {#each keyed(marks, (mark) => mark.start) as { item: mark, rowKey } (rowKey)}
         <span
           class="chapter-tick"
           style={`--t:${total > 0 ? mark.start / total : 0}`}

@@ -31,6 +31,14 @@ def _bounded(value, default, maximum=500):
     return read_int(value or default, 0, maximum)
 
 
+def _primed(matches):
+    """A page of folders and titles, with what each one's answer reads."""
+    matches = list(matches)
+    Folder.prime_subsonic((m for m in matches if isinstance(m, Folder)), request.user)
+    Track.prime_list((m for m in matches if isinstance(m, Track)), request.user)
+    return matches
+
+
 @api_routing("/search")
 def old_search():
     artist, album, title, anyf, count, offset, newer_than = map(
@@ -99,7 +107,7 @@ def old_search():
                         if isinstance(r, Folder)
                         else r.as_subsonic_child(request.user, request.client)
                     )
-                    for r in res
+                    for r in _primed(res)
                 ],
             },
         )
@@ -117,7 +125,7 @@ def old_search():
                     if isinstance(r, Folder)
                     else r.as_subsonic_child(request.user, request.client)
                 )
-                for r in query[offset : offset + count]
+                for r in _primed(query[offset : offset + count])
             ],
         },
     )
@@ -189,13 +197,27 @@ def new_search():
         "searchResult2",
         OrderedDict(
             (
-                ("artist", [a.as_subsonic_artist(request.user) for a in artists]),
-                ("album", [f.as_subsonic_child(request.user) for f in albums]),
+                (
+                    "artist",
+                    [
+                        a.as_subsonic_artist(request.user)
+                        for a in Folder.prime_subsonic(
+                            artists, request.user, children=False
+                        )
+                    ],
+                ),
+                (
+                    "album",
+                    [
+                        f.as_subsonic_child(request.user)
+                        for f in Folder.prime_subsonic(albums, request.user)
+                    ],
+                ),
                 (
                     "song",
                     [
                         t.as_subsonic_child(request.user, request.client)
-                        for t in Track.prime_credits(songs)
+                        for t in Track.read_list(songs, request.user)
                     ],
                 ),
             )
@@ -259,13 +281,25 @@ def search_id3():
         "searchResult3",
         OrderedDict(
             (
-                ("artist", [a.as_subsonic_artist(request.user) for a in artists]),
-                ("album", [a.as_subsonic_album(request.user) for a in albums]),
+                (
+                    "artist",
+                    [
+                        a.as_subsonic_artist(request.user)
+                        for a in Artist.prime_subsonic(artists, request.user)
+                    ],
+                ),
+                (
+                    "album",
+                    [
+                        a.as_subsonic_album(request.user)
+                        for a in Album.prime_subsonic(albums, request.user)
+                    ],
+                ),
                 (
                     "song",
                     [
                         t.as_subsonic_child(request.user, request.client)
-                        for t in Track.prime_credits(songs)
+                        for t in Track.read_list(songs, request.user)
                     ],
                 ),
             )

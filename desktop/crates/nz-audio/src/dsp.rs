@@ -1,17 +1,17 @@
 //! The web player's sound, as one place the real-time callback reads.
 //!
-//! The signal path is the page's (`webapp/src/lib/audio/graph.js`, where the
-//! volume is `element.volume`, upstream of the whole graph):
+//! The signal path is the page's (`webapp/src/lib/audio/graph.js`):
 //!
 //! ```text
-//!   voice A → gain(A) · fade(A) · transport ─┐
-//!   voice B → gain(B) · fade(B) · transport ─┼→ volume → EQ[0..9] → bass → bass comp
-//!                                            │        (the TONE stage, on the SUM)
-//!                                            └→ mute → analysis tap → mono/balance → LIMITER
+//!   voice A → level(A) · fade(A) · transport ─┐
+//!   voice B → level(B) · fade(B) · transport ─┴→ [EQ · bass shelf · bass comp] ─┐
+//!                                                  (the TONE, on the SUM)       │
+//!     device ← [LIMITER] ← [mono/balance] ← analysis tap ← mute ←───────────────┘
 //! ```
 //!
 //! **The order is the owner's rule (2026-12-13), the same on the web and the
-//! phone**: the loudness normalisation and the person's volume come FIRST, the
+//! phone**: the level comes FIRST — ONE multiplication, the product of the
+//! loudness normalisation, the « Gain » bar and the person's volume — the
 //! tone (EQ, bass lift and its compressor, the mono/balance) after them, and the
 //! safety limiter LAST, right before the device. A volume lowered takes the
 //! signal out of the limiter instead of being squashed after it; a hard balance
@@ -20,15 +20,16 @@
 //! (it can only lower) before the tap, so a muted player shows a flat
 //! visualiser and the limiter's input is exact zeros. The analysis tap keeps the
 //! original stereo image (before mono/balance, as `graph.js` taps `output`).
-//! The limiter is in the path whenever something can push the sum over full
-//! scale — an EQ band, the bass lift, the normalisation, a crossfade, mono or
-//! balance (the web's `effectsOn`) — and out of it otherwise, so the default
-//! path stays bit-transparent.
+//! What is between brackets is in the path only while it can do something: a band
+//! at 0 dB costs nothing, and the limiter is there whenever something can push
+//! the sum over full scale — an EQ band, the bass lift, the normalisation, the
+//! « Gain » bar above 0, a crossfade, mono or balance (the web's `canExceed`) — and
+//! out of it otherwise, so the default path stays bit-transparent.
 //!
-//! **Per voice** is the normalisation gain and the fade envelope: during a
+//! **Per voice** is the level and the fade envelope: during a
 //! crossfade two tracks are audible at once, each with its own loudness, so a
 //! shared gain could only be right for one of them (`graph.js`, "the
-//! normalization gain is PER SOURCE, not shared"). **On the sum** is the EQ and
+//! level is PER SOURCE, not shared"). **On the sum** is the EQ and
 //! the bass lift with their compressor and safety limiter, exactly where the
 //! page puts them: one filter chain for the mix, not one per track.
 //!
@@ -55,10 +56,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-use nscore::dsp::{Chain, EQ_MAX_DB, EQ_MIN_DB};
+use nscore::dsp::{EQ_MAX_DB, EQ_MIN_DB};
 
 use crate::clock::AtomicF32;
 use crate::crossfade::FadeSettings;
+use crate::dynamics::{self, Dynamics};
+use crate::forecast::AUTO_POINTS;
+use crate::tone::Tone;
 
 /// Deezer's reference loudness (`graph.js#RG_REFERENCE`): the ReplayGain
 /// adjustment that normalises a track is `-(gain + 18.4)` dB.
@@ -67,6 +71,10 @@ pub const RG_REFERENCE: f64 = 18.4;
 /// The web graph's gain limits (`graph.js#GAIN_MIN_DB`/`#GAIN_MAX_DB`).
 pub const GAIN_MIN_DB: f64 = -24.0;
 pub const GAIN_MAX_DB: f64 = 12.0;
+
+/// The « Gain » bar's range (`loudness.js#PREAMP_MIN_DB`/`#PREAMP_MAX_DB`).
+pub const PREAMP_MIN_DB: f64 = -20.0;
+pub const PREAMP_MAX_DB: f64 = 20.0;
 
 /// "Centre" for the balance: below this the slider is at its detent
 /// (`pan.js#CENTRE_EPS`).
@@ -80,8 +88,12 @@ pub enum Normalization {
     Off,
     /// −16 LUFS-ish.
     Low,
+    /// −14.5: between the two.
+    LowMedium,
     /// −13 LUFS-ish.
     Medium,
+    /// −11.5: between the two.
+    MediumHigh,
     /// −10 LUFS-ish, "Spotify loud".
     High,
 }
@@ -92,6 +104,8 @@ impl Normalization {
     pub fn parse(value: &str) -> Normalization {
         match value {
             "low" => Normalization::Low,
+            "low-medium" => Normalization::LowMedium,
+            "medium-high" => Normalization::MediumHigh,
             "medium" => Normalization::Medium,
             "high" => Normalization::High,
             _ => Normalization::Off,
@@ -102,6 +116,8 @@ impl Normalization {
         match self {
             Normalization::Off => "off",
             Normalization::Low => "low",
+            Normalization::LowMedium => "low-medium",
+            Normalization::MediumHigh => "medium-high",
             Normalization::Medium => "medium",
             Normalization::High => "high",
         }
@@ -112,6 +128,8 @@ impl Normalization {
         match self {
             Normalization::Off => 0.0,
             Normalization::Low => 2.0,
+            Normalization::LowMedium => 3.5,
+            Normalization::MediumHigh => 6.5,
             Normalization::Medium => 5.0,
             Normalization::High => 8.0,
         }
@@ -122,6 +140,8 @@ impl Normalization {
             1 => Normalization::Low,
             2 => Normalization::Medium,
             3 => Normalization::High,
+            4 => Normalization::LowMedium,
+            5 => Normalization::MediumHigh,
             _ => Normalization::Off,
         }
     }
@@ -132,7 +152,31 @@ impl Normalization {
             Normalization::Low => 1,
             Normalization::Medium => 2,
             Normalization::High => 3,
+            Normalization::LowMedium => 4,
+            Normalization::MediumHigh => 5,
         }
+    }
+
+    /// `(level, step)` as stored and sent (`loudness.js#splitNorm`): an
+    /// in-between travels as its lower neighbour plus a step, so a reader that
+    /// does not know it plays the neighbour, never "off".
+    pub fn split(self) -> (Normalization, &'static str) {
+        match self {
+            Normalization::LowMedium => (Normalization::Low, self.as_str()),
+            Normalization::MediumHigh => (Normalization::Medium, self.as_str()),
+            other => (other, ""),
+        }
+    }
+
+    /// The level behind a stored or received pair (`loudness.js#joinNorm`): a
+    /// step counts only beside its own neighbour.
+    pub fn join(level: &str, step: &str) -> Normalization {
+        let stepped = Normalization::parse(step);
+        let base = Normalization::parse(level);
+        if !stepped.split().1.is_empty() && stepped.split().0 == base {
+            return stepped;
+        }
+        base.split().0
     }
 }
 
@@ -162,6 +206,11 @@ pub struct Settings {
     bass: AtomicU64,
     mono: AtomicBool,
     balance: AtomicU64,
+    /// The « Gain » bar, in dB, and « Gain automatique » with its table over the
+    /// loudness of a title (`forecast.rs`).
+    preamp: AtomicU64,
+    preamp_auto: AtomicBool,
+    auto_gains: [AtomicU64; AUTO_POINTS + 1],
     speed: AtomicF32,
     fade_enabled: AtomicBool,
     fade_seconds: AtomicU64,
@@ -171,18 +220,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn new() -> Arc<Settings> {
-        Arc::new(Settings {
-            normalization: AtomicU8::new(Normalization::Off.as_u8()),
-            eq: [const { AtomicU64::new(0) }; 10],
-            bass: AtomicU64::new(0),
-            mono: AtomicBool::new(false),
-            balance: AtomicU64::new(0.0f64.to_bits()),
-            speed: AtomicF32::new(1.0),
-            fade_enabled: AtomicBool::new(false),
-            fade_seconds: AtomicU64::new(crate::crossfade::DEFAULT_SECONDS.to_bits()),
-            fade_on_skip: AtomicBool::new(false),
-            fade_skip_seconds: AtomicU64::new(crate::crossfade::DEFAULT_SKIP_SECONDS.to_bits()),
-        })
+        Arc::new(Settings::default())
     }
 
     pub fn set_normalization(&self, level: Normalization) {
@@ -249,6 +287,48 @@ impl Settings {
         f64::from_bits(self.balance.load(Ordering::Acquire))
     }
 
+    /// The « Gain » bar in dB (`loudness.js#clampPreamp`) and whether the
+    /// forecast holds the gain instead. Written LAST: the automatic gain is
+    /// worked out here, on the app's thread, for the settings already in place.
+    pub fn set_preamp(&self, db: f32, auto: bool) {
+        let db = if db.is_finite() {
+            f64::from(db).clamp(PREAMP_MIN_DB, PREAMP_MAX_DB)
+        } else {
+            0.0
+        };
+        self.preamp.store(db.to_bits(), Ordering::Release);
+        if auto {
+            for (slot, gain) in self
+                .auto_gains
+                .iter()
+                .zip(crate::forecast::auto_gains(self))
+            {
+                slot.store(gain.to_bits(), Ordering::Release);
+            }
+        }
+        self.preamp_auto.store(auto, Ordering::Release);
+    }
+
+    /// What the « Gain » bar adds to a title of this loudness, in dB.
+    pub fn preamp_db(&self, loudness: Option<f32>) -> f64 {
+        if !self.preamp_auto.load(Ordering::Acquire) {
+            return f64::from_bits(self.preamp.load(Ordering::Acquire));
+        }
+        let (n, share) = crate::forecast::auto_at(loudness);
+        let at = |i: usize| f64::from_bits(self.auto_gains[i].load(Ordering::Acquire));
+        if share == 0.0 {
+            at(n)
+        } else {
+            at(n) + (at(n + 1) - at(n)) * share
+        }
+    }
+
+    /// Whether the bar itself raises the sound.
+    fn raises(&self) -> bool {
+        !self.preamp_auto.load(Ordering::Acquire)
+            && f64::from_bits(self.preamp.load(Ordering::Acquire)) > 0.0
+    }
+
     /// The podcast speed, clamped by [`crate::stretch::clamp_speed`]. The engine
     /// applies it to episodes only; music always plays at 1×.
     pub fn set_speed(&self, speed: f32) {
@@ -289,6 +369,7 @@ impl Settings {
             bass: self.bass(),
             mono: self.mono(),
             balance: self.balance(),
+            raised: self.raises(),
             speed: self.speed(),
             fade: self.fade(),
         }
@@ -297,14 +378,15 @@ impl Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        // The fields are all atomics; `new` only exists to hand out the `Arc`
-        // a decoding and an output thread share.
         Settings {
             normalization: AtomicU8::new(Normalization::Off.as_u8()),
             eq: [const { AtomicU64::new(0) }; 10],
             bass: AtomicU64::new(0),
             mono: AtomicBool::new(false),
             balance: AtomicU64::new(0.0f64.to_bits()),
+            preamp: AtomicU64::new(0.0f64.to_bits()),
+            preamp_auto: AtomicBool::new(false),
+            auto_gains: [const { AtomicU64::new(0) }; AUTO_POINTS + 1],
             speed: AtomicF32::new(1.0),
             fade_enabled: AtomicBool::new(false),
             fade_seconds: AtomicU64::new(crate::crossfade::DEFAULT_SECONDS.to_bits()),
@@ -322,77 +404,91 @@ pub struct Snapshot {
     pub bass: f64,
     pub mono: bool,
     pub balance: f64,
+    /// The « Gain » bar is above 0 dB.
+    pub raised: bool,
     pub speed: f32,
     pub fade: FadeSettings,
 }
 
-/// The master chain: the tone (EQ, bass lift and its compressor) on the mix,
-/// and — run separately, LAST — the safety limiter.
+/// The master chain: the tone (the filter bank and the bass lift's compressor)
+/// on the mix, and — run separately, LAST — the safety limiter. A stage that
+/// cannot act is not in the path at all.
 ///
-/// `sync` is called once per buffer: it copies whatever changed into the chain
-/// (a coefficient recomputation only happens on a change, `Chain::set_eq`
-/// returns early when the value is the one it already has).
+/// `sync` is called once per buffer: it copies whatever changed.
 pub(crate) struct Master {
-    chain: Chain,
-    limiter: nscore::dsp::Compressor,
-    /// Something in the path can push the sum over full scale (module doc).
-    limiting: bool,
+    tone: Tone,
+    bass: Dynamics,
+    limiter: Dynamics,
     meter_on: bool,
-    meter: nscore::dsp::ChainMeter,
+    /// The last buffer's peak before the limiter (linear) and reduction (dB).
+    meter: (f32, f32),
     applied: Snapshot,
+    /// Nothing has gone through yet: what the first settings ask for is in
+    /// place before the first sample instead of fading in over it.
+    fresh: bool,
 }
 
 impl Master {
     pub(crate) fn new(sample_rate: u32) -> Self {
         // Two channels: the mixer's format is stereo, and the device layout
         // is the output's business (mono devices get the down-mix there).
-        let mut chain = Chain::new(sample_rate as f32, 2);
-        // The limiter is NOT the tone's last stage any more: mono/balance and
-        // the mute run between the two (`limit`).
-        chain.set_limiter(false);
         Self {
-            chain,
-            limiter: nscore::dsp::Compressor::limiter(f64::from(sample_rate.max(1))),
-            limiting: false,
+            tone: Tone::new(sample_rate),
+            bass: Dynamics::new(sample_rate, dynamics::bass_params(0.0)),
+            limiter: Dynamics::new(sample_rate, dynamics::LIMITER),
             meter_on: false,
-            meter: nscore::dsp::ChainMeter::SILENT,
+            meter: (0.0, 0.0),
             applied: Settings::default().snapshot(),
+            fresh: true,
         }
     }
 
     /// Whether `spec` puts anything in the path that can raise the level past
-    /// full scale (the web's `effectsOn`): only then is the limiter heard.
+    /// full scale (the web's `canExceed`): only then is the limiter in it.
     fn wants_limiter(spec: &Snapshot) -> bool {
         spec.eq.iter().any(|db| *db != 0.0)
             || spec.bass > 0.0
             || spec.normalization != Normalization::Off
+            || spec.raised
             || spec.fade.enabled
             || spec.mono
             || spec.balance.abs() >= CENTRE_EPS
     }
 
     pub(crate) fn sync(&mut self, spec: &Snapshot) {
-        if spec.eq != self.applied.eq {
-            for band in 0..spec.eq.len() {
-                if spec.eq[band] != self.applied.eq[band] {
-                    self.chain.set_eq(band, spec.eq[band]);
-                }
+        if spec.eq != self.applied.eq || spec.bass != self.applied.bass {
+            self.tone.aim(&spec.eq, spec.bass);
+            let amount = (spec.bass / 12.0).clamp(0.0, 1.0) as f32;
+            if amount > 0.001 {
+                self.bass.set(dynamics::bass_params(amount));
             }
+            self.bass.enable(amount > 0.001);
         }
-        if spec.bass != self.applied.bass {
-            self.chain.set_bass(spec.bass);
+        self.limiter.enable(Self::wants_limiter(spec));
+        if self.fresh {
+            self.bass.snap();
+            self.limiter.snap();
         }
-        let limiting = Self::wants_limiter(spec);
-        if !limiting && self.limiting {
-            self.limiter.clear();
-        }
-        self.limiting = limiting;
         self.applied = *spec;
     }
 
-    /// The tone stage, in place: the EQ, the bass lift and its compressor.
+    /// What the look-aheads in the path hold back, in frames.
+    pub(crate) fn latency_frames(&self) -> usize {
+        self.bass.delay() + self.limiter.delay()
+    }
+
+    /// Another sound starts from silence: nothing of the one before is left in
+    /// the look-aheads.
+    pub(crate) fn forget(&mut self) {
+        self.bass.clear();
+        self.limiter.clear();
+    }
+
+    /// The tone stage, in place: the bank, then the bass lift's compressor.
     pub(crate) fn tone(&mut self, buf: &mut [f32], frames: usize) {
-        self.chain.process(buf, frames);
+        self.fresh = false;
+        self.tone.process(buf, frames);
+        self.bass.process(buf, frames);
     }
 
     /// The safety limiter, in place: the LAST stage before the device. It also
@@ -400,41 +496,12 @@ impl Master {
     /// that reaches it and the reduction it applied, on the same buffer.
     pub(crate) fn limit(&mut self, buf: &mut [f32], frames: usize) {
         let frames = frames.min(buf.len() / 2);
-        if !self.limiting && !self.meter_on {
-            return;
-        }
-        let mut pre_max = 0f64;
-        let mut post_max = 0f64;
-        for frame in buf[..frames * 2].as_chunks_mut::<2>().0 {
-            let peak = f64::from(frame[0].abs().max(frame[1].abs()));
-            let gain = if self.limiting {
-                self.limiter.gain(peak)
-            } else {
-                1.0
-            };
-            if gain != 1.0 {
-                frame[0] = (f64::from(frame[0]) * gain) as f32;
-                frame[1] = (f64::from(frame[1]) * gain) as f32;
-            }
-            if self.meter_on {
-                pre_max = pre_max.max(peak);
-                post_max = post_max.max(peak * gain);
-            }
-        }
         if self.meter_on {
-            let db_of = |x: f64| {
-                if x > 0.0 {
-                    (20.0 * x.log10()).max(nscore::dsp::METER_FLOOR_DB)
-                } else {
-                    nscore::dsp::METER_FLOOR_DB
-                }
-            };
-            let pre = db_of(pre_max);
-            let post = db_of(post_max);
-            self.meter = nscore::dsp::ChainMeter {
-                peak_db: pre,
-                reduction_db: (pre - post).max(0.0),
-            };
+            self.meter.0 = buf[..frames * 2].iter().fold(0f32, |m, v| m.max(v.abs()));
+        }
+        self.limiter.process(buf, frames);
+        if self.meter_on {
+            self.meter.1 = -20.0 * self.limiter.take_lowest().log10();
         }
     }
 
@@ -449,21 +516,42 @@ impl Master {
     /// The equalizer card's meter, on only while that card is on screen (MB12).
     pub(crate) fn set_meter(&mut self, on: bool) {
         self.meter_on = on;
-        if !on {
-            self.meter = nscore::dsp::ChainMeter::SILENT;
-        }
+        self.limiter.take_lowest();
+        self.meter = (0.0, 0.0);
     }
 
     /// The last buffer's pre-limiter peak and limiter reduction.
-    pub(crate) fn meter(&self) -> nscore::dsp::ChainMeter {
+    pub(crate) fn meter(&self) -> (f32, f32) {
         self.meter
     }
+}
 
-    /// The chain's own filter, for the acceptance test: what the callback's
-    /// output must match at a band's centre.
-    #[cfg(test)]
-    pub(crate) fn band_magnitude(&self, sample_rate: f64, band: usize, hz: f64) -> f64 {
-        self.chain.eq_filter(band).magnitude(sample_rate, hz)
+/// The tone and the limiter alone, without a mixer: what
+/// `tests/vectors.rs` holds against the browser's own output.
+#[doc(hidden)]
+pub struct SoundChain(Master);
+
+impl SoundChain {
+    pub fn new(sample_rate: u32) -> Self {
+        Self(Master::new(sample_rate))
+    }
+
+    /// `limiter`: in the path whatever the settings ask.
+    pub fn process(&mut self, settings: &Settings, limiter: bool, buf: &mut [f32]) {
+        let frames = buf.len() / 2;
+        let first = self.0.fresh;
+        self.0.sync(&settings.snapshot());
+        if first {
+            self.0.tone.snap();
+            if limiter {
+                self.0.limiter.enable(true);
+                self.0.limiter.snap();
+            }
+        } else if limiter {
+            self.0.limiter.enable(true);
+        }
+        self.0.tone(buf, frames);
+        self.0.limit(buf, frames);
     }
 }
 
@@ -595,6 +683,7 @@ mod tests {
             bass,
             mono: false,
             balance: 0.0,
+            raised: false,
             speed: 1.0,
             fade: FadeSettings::default(),
         }
@@ -628,19 +717,31 @@ mod tests {
         for level in [
             Normalization::Off,
             Normalization::Low,
+            Normalization::LowMedium,
             Normalization::Medium,
+            Normalization::MediumHigh,
             Normalization::High,
         ] {
             assert_eq!(Normalization::parse(level.as_str()), level);
             assert_eq!(Normalization::from_u8(level.as_u8()), level);
+            // The pair an in-between travels as: an older reader takes its
+            // first half alone and plays a neighbour, never "off".
+            let (base, step) = level.split();
+            assert_eq!(Normalization::join(base.as_str(), step), level);
+            assert!((base.offset_db() - level.offset_db()).abs() <= 1.5);
+            assert_eq!(base == Normalization::Off, level == Normalization::Off);
         }
+        // A step left behind by another level counts for nothing.
+        assert_eq!(
+            Normalization::join("high", "low-medium"),
+            Normalization::High
+        );
+        assert_eq!(Normalization::join("off", "low-medium"), Normalization::Off);
         assert_eq!(Normalization::parse("loud"), Normalization::Off);
     }
 
     /// The EQ the callback applies must be the web's: at a band's centre the
-    /// level a sine gains equals `Biquad::magnitude`, to 0.1 dB. Measured
-    /// relative to the same chain flat, so the safety limiter's static makeup
-    /// (which the browser's `DynamicsCompressorNode` adds too) cancels.
+    /// level a sine gains equals the filter's own response, to 0.1 dB.
     /// Measured at +6 dB on the 250 Hz band: 6.000 dB, error 0.000 dB.
     #[test]
     fn the_eq_reaches_the_web_magnitude_at_every_band_centre() {
@@ -670,10 +771,8 @@ mod tests {
                 .sqrt();
             20.0 * (rms / (0.1 / 2f64.sqrt())).log10()
         };
-        // The chain's own level with the effect path active but the filter
-        // transparent: one biquad at +0.001 dB is a pass-through, and it is what
-        // the safety limiter's static makeup adds to every effect (the browser's
-        // `DynamicsCompressorNode` has the same makeup).
+        // The chain with the effect path active and the filter transparent: the
+        // limiter adds nothing of its own (its make-up is 1).
         let baseline = level(0.001);
         let boosted = level(6.0);
         let error = ((boosted - baseline) - 6.0).abs();
@@ -687,16 +786,9 @@ mod tests {
             boosted - baseline
         );
         // And the formula itself is the response we asked for.
-        let mut master = Master::new(SR);
-        master.sync(&spec_with(
-            {
-                let mut eq = [0.0; 10];
-                eq[3] = 6.0;
-                eq
-            },
-            0.0,
-        ));
-        assert!((master.band_magnitude(f64::from(SR), 3, hz) - 1.995_262).abs() < 1e-5);
+        let w = core::f64::consts::TAU * hz / f64::from(SR);
+        let formula = crate::tone::Coefs::band(f64::from(SR), hz, 6.0).power(w);
+        assert!((formula.sqrt() - 1.995_262).abs() < 1e-5);
     }
 
     /// With everything flat the chain is bit-transparent (nscore's own rule for

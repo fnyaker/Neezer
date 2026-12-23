@@ -8,10 +8,11 @@
   import Icon from "./Icon.svelte";
   import LoadFailed from "./LoadFailed.svelte";
   import { modalFocus } from "../lib/modal.js";
-  import { iconOf, offMain, sourceTitle } from "../lib/sources.js";
+  import { iconOf, offMain, sourceTitle, localFile } from "../lib/sources.js";
   import { sheet, veil } from "../lib/motion.js";
   import { toBody } from "../lib/portal.js";
   import Cover from "./Cover.svelte";
+  import { keyed } from "../lib/keyed.js";
 
   // Modal (desktop) / bottom-sheet (mobile) to add tracks to a playlist. Search
   // covers both Deezer and the local library (the /search endpoint merges them),
@@ -136,12 +137,12 @@
         <p class="state">Aucun résultat pour « {q.trim()} ».</p>
       {/if}
 
-      {#each results as t (trackKey(t))}
+      {#each keyed(results, trackKey) as { item: t, rowKey } (rowKey)}
         <div class="res">
           <span class="thumb"><Cover src={t.album?.cover} alt={t.title} size={40} kind="track" fallbackId={trackRef(t)} /></span>
           <span class="meta">
             <span class="t">
-              {#if offMain(t.source)}<span class="src" title={sourceTitle(t.source)}><Icon name={iconOf(t.source)} size={12} /></span>{:else if t.local}<span class="src" title="Fichier local"><Icon name="cloudOff" size={12} /></span>{/if}
+              {#if offMain(t.source)}<span class="src" title={sourceTitle(t.source)}><Icon name={iconOf(t.source)} size={12} /></span>{:else if localFile(t)}<span class="src" title="Fichier local"><Icon name="cloudOff" size={12} /></span>{/if}
               <span class="tt">{t.title}</span>
             </span>
             <span class="sub2">{artistLine(t)}{t.album?.title ? " · " + t.album.title : ""}</span>

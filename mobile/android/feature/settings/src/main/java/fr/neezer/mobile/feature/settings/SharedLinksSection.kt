@@ -2,15 +2,20 @@ package fr.neezer.mobile.feature.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,15 +34,17 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzItems
 import uniffi.nz_ffi.SharedLinkData
 
 /**
  * `SharedLinks.svelte`: every public link this account still holds, newest
  * first — the title, who sings it, when it expires and when it was last heard,
- * « Copier le lien » and « Révoquer » (asked twice, as the web asks).
+ * « Copier le lien » and « Révoquer » (asked twice, as the web asks). The card
+ * holds the [LINKS_ON_CARD] newest; the rest is a page of its own ([SharedLinksPage]).
  */
 @Composable
-internal fun SharedLinksCard(model: SettingsModel, state: SettingsModel.State) {
+internal fun SharedLinksCard(model: SettingsModel, state: SettingsModel.State, onAll: () -> Unit = {}) {
     val colors = Sillon.colors
     val section = state.links
     SettingsCard(title = "Liens partagés") {
@@ -61,12 +68,63 @@ internal fun SharedLinksCard(model: SettingsModel, state: SettingsModel.State) {
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                            links.forEach { link ->
+                            links.take(LINKS_ON_CARD).forEach { link ->
                                 key(link.id) {
                                     SharedLinkRow(link, busy = state.revoking == link.id, onRevoke = { model.revokeSharedLink(link.id) })
                                 }
                             }
+                            if (links.size > LINKS_ON_CARD) {
+                                NzButton(
+                                    text = "Voir les ${links.size} liens",
+                                    onClick = onAll,
+                                    kind = NzButtonKind.Secondary,
+                                    glyph = NzGlyph.ChevronRight,
+                                )
+                            }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The page of every link: `/settings/links`, as the web. */
+internal const val LINKS_PAGE: String = "links"
+private const val LINKS_ON_CARD = 4
+
+/** Every link, a filter, and only the rows on screen composed (hundreds of them). */
+@Composable
+internal fun SharedLinksPage(model: SettingsModel, state: SettingsModel.State, onBack: () -> Unit) {
+    val colors = Sillon.colors
+    var query by rememberSaveable { mutableStateOf("") }
+    val section = state.links
+    val links = section.data.orEmpty()
+    val shown = remember(links, query) {
+        val needle = foldSearch(query)
+        if (needle.isEmpty()) links else links.filter { foldSearch("${it.title} ${it.artist}").contains(needle) }
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = NzSpacing.pageX, end = NzSpacing.pageX, bottom = NzSpacing.pageY),
+        verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        item("titre") { PaneTitle("Liens partagés", onBack, "Retour au compte", inset = false) }
+        when {
+            section.data == null && section.failure != null -> item("panne") {
+                LoadFailed(cause = section.failure.orEmpty(), onRetry = model::loadSharedLinks)
+            }
+            section.data == null -> item("attente") {
+                Text("Chargement…", style = Sillon.type.bodySmall, color = colors.dim)
+            }
+            else -> {
+                item("filtre") { SettingsFilter(query, { query = it }, placeholder = "Titre ou artiste") }
+                if (shown.isEmpty()) {
+                    item("vide") { Text("Aucun lien ne correspond.", style = Sillon.type.bodySmall, color = colors.dim) }
+                }
+                nzItems(shown, key = { it.id }) { link ->
+                    Box(Modifier.animateItem()) {
+                        SharedLinkRow(link, busy = state.revoking == link.id, onRevoke = { model.revokeSharedLink(link.id) })
                     }
                 }
             }

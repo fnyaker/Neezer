@@ -842,6 +842,8 @@ def device_json(device, current_id=None):
         "created": _iso(device.created),
         "last_seen": _iso(device.last_seen),
         "revoked": _iso(device.revoked),
+        "expires": _iso(device.not_after),
+        "expired": lapsed(device),
         "current": current_id is not None and device.id == current_id,
     }
 
@@ -878,13 +880,47 @@ def revoke_device(user, device_id, current_id=None):
     """Revoke one of the caller's devices (``self`` allowed): 204, and the next
     revocation list names every key it held while they can still be valid."""
     device = _own_device(user, current_id if device_id == "self" else device_id)
-    if device.revoked is None:
-        LanDevice.update(revoked=now()).where(LanDevice.id == device.id).execute()
+    if device.revoked is None or lapsed(device):
         device.revoked = now()
+        LanDevice.update(revoked=device.revoked).where(LanDevice.id == device.id).execute()
         _bump_revocation_serial()
         # Keep the lazy ``revocation_state`` from bumping a second time.
         _meta_set(META_REV_DIGEST, _digest(revoked_pubkeys()))
     return device
+
+
+def lapsed(device):
+    """Revoked by the expiry of its key, not by a person: ``expire_devices``
+    stamps the expiry itself, a hand stamps the moment it acted."""
+    return device.revoked is not None and device.revoked == device.not_after
+
+
+def expire_devices():
+    """Revoke every device whose key has expired; how many. The expiry is always
+    known (``not_after`` is never null: every credential is signed with one). A
+    device heard from in the last day is in use and only waits for its renewal."""
+    at = now()
+    return (
+        LanDevice.update(revoked=LanDevice.not_after)
+        .where(
+            LanDevice.revoked.is_null(True)
+            & (LanDevice.not_after <= at)
+            & (LanDevice.last_seen <= at - timedelta(days=1))
+        )
+        .execute()
+    )
+
+
+def seen_device(device_id):
+    """The device just read its roster. At most one write an hour."""
+    if not device_id:
+        return
+    at = now()
+    LanDevice.update(last_seen=at).where(
+        (LanDevice.id == device_id)
+        & LanDevice.revoked.is_null(True)
+        & (LanDevice.last_seen <= at - timedelta(hours=1))
+    ).execute()
 
 
 def live_device_count(user):
@@ -980,10 +1016,13 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
         # THIS account's subject, and the refusal says nothing more.
         raise _bad_proof()
 
-    device = None
+    device, back = None, False
     if device_id is not None:
         device = _own_device(user, device_id)
-        if device.revoked is not None:
+        # A device whose key only expired comes back under its own row: the
+        # person's session vouches for it, exactly as for a new one.
+        back = lapsed(device)
+        if device.revoked is not None and not back:
             raise Refused(
                 "device_revoked",
                 "Cet appareil a été révoqué : réenrôlez-le comme un nouvel appareil.",
@@ -1004,7 +1043,8 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
         .tuples()
         .first()
     )
-    if retired is not None and (retired[0] is not None or retired[1]):
+    own = back and retired is not None and retired[2] == device.id
+    if retired is not None and ((retired[0] is not None and not own) or retired[1]):
         raise Refused("key_revoked", "Cette clé d'appareil a été révoquée.", 409)
     if retired is not None and (device is None or retired[2] != device.id):
         # A key has ONE history row, tied to the device that first held it.
@@ -1014,7 +1054,7 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
             "key_in_use", "Cette clé d'appareil est déjà enrôlée.", 409, field="pubkey"
         )
 
-    if device is None and live_device_count(user) >= MAX_DEVICES:
+    if (device is None or back) and live_device_count(user) >= MAX_DEVICES:
         raise Refused(
             "too_many_devices",
             "Trop d'appareils enrôlés (20 au plus) : révoques-en un dans Réglages.",
@@ -1057,9 +1097,11 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
                 platform=platform,
                 last_seen=at_time,
                 not_after=not_after,
+                revoked=None,
             ).where(LanDevice.id == device.id).execute()
             device.pubkey, device.name, device.platform = pubkey, name, platform
             device.last_seen, device.not_after = at_time, not_after
+            device.revoked = None
             if previous_pubkey != pubkey:
                 # The retired key keeps ITS expiry — that is until when a
                 # credential it signed may still be presented.

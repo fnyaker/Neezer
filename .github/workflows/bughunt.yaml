@@ -32,6 +32,12 @@ permissions:
   contents: read
   actions: read
 
+# `bash` by its name adds `pipefail`: without it a step is green whatever the left
+# side of a `|` did (tests/test_workflows.py). A job's own `defaults` REPLACES this.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   web:
     name: Web hunt (SPA + bench server)
@@ -43,6 +49,7 @@ jobs:
     timeout-minutes: 90
     defaults:
       run:
+        shell: bash
         working-directory: webapp
     steps:
       - uses: actions/checkout@v4
@@ -56,7 +63,7 @@ jobs:
           cache-dependency-path: webapp/package-lock.json
 
       - name: Install the SPA
-        run: npm ci --no-audit --no-fund
+        run: ../tools/ci-retry.sh npm ci --no-audit --no-fund
 
       # The bughunt drives a real Chromium; the version is pinned so two reports
       # never compare two browsers by accident. 1.63.0 (headless shell 153):
@@ -64,14 +71,14 @@ jobs:
       # #/settings/playback, 4 runs of 4 (docs/agents/bughunt.md).
       - name: Install Playwright
         run: |
-          npm i --no-save playwright@1.63.0
-          npx playwright install --with-deps chromium
+          ../tools/ci-retry.sh npm install --no-save playwright@1.63.0
+          ../tools/ci-retry.sh npx playwright install --with-deps chromium
 
       # measure.wasm is not committed: the SPA build needs it (webapp.yaml's own
       # step, copied here so this workflow never depends on another one).
       - name: Build the measures core (WebAssembly)
         run: |
-          rustup target add wasm32-unknown-unknown
+          ../tools/ci-retry.sh rustup target add wasm32-unknown-unknown
           node measure/build.mjs
 
       - name: Build the SPA
@@ -88,18 +95,7 @@ jobs:
       # The SPA plays what the bench TRANSCODES (Opus, seeks): without ffmpeg
       # « Lecture/Pause » and « Lire » looked like buttons that do nothing
       # (the same 500 as the native hunt, run 46695947821).
-      - name: Install ffmpeg (the image's static build)
-        working-directory: .
-        run: |
-          set -euo pipefail
-          ref="$(sed -n 's/^FROM \(mwader\/static-ffmpeg:[^ ]*@sha256:[0-9a-f]\{64\}\) AS ffmpeg$/\1/p' Dockerfile)"
-          [ -n "$ref" ] || { echo "no pinned static ffmpeg in the Dockerfile" >&2; exit 1; }
-          id="$(docker create "$ref")"
-          mkdir -p "$RUNNER_TEMP/ffmpeg"
-          docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
-          docker rm "$id" >/dev/null
-          "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n1
-          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/image-ffmpeg
 
       # The pass is long by construction (32 screens, every element once). The
       # harnais bounds itself (`--max-minutes 25`); this step is the outer stop.
@@ -141,19 +137,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check for the harness
-        id: harness
-        run: |
-          if [ -f mobile/tools/bughunt/explore.sh ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Bughunt::skipped: mobile/tools/bughunt/explore.sh absent (lot B2)"
-          fi
-
       # The documented recipe: /dev/kvm must be readable by the runner user.
       - name: Enable KVM
-        if: steps.harness.outputs.present == 'true'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -161,13 +146,11 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - uses: actions/setup-java@v4
-        if: steps.harness.outputs.present == 'true'
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Install the SDK, the image and the AVD
-        if: steps.harness.outputs.present == 'true'
         env:
           ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
         run: |
@@ -180,12 +163,10 @@ jobs:
             -n nz35 -k "system-images;android-35;default;x86_64" --device pixel_6 --force
 
       - uses: actions/setup-python@v5
-        if: steps.harness.outputs.present == 'true'
         with:
           python-version: "3.12"
 
       - name: Install the bench server
-        if: steps.harness.outputs.present == 'true'
         run: pip install -e .
 
       # The bench TRANSCODES: an Opus stream, a seek and a slice are ffmpeg's.
@@ -193,25 +174,13 @@ jobs:
       # player paused on « erreur du serveur (HTTP 500) » (run 46695947821) —
       # the runner's fault, not the app's. The image's own static build, as
       # `tests.yaml` installs it.
-      - name: Install ffmpeg (the image's static build)
-        if: steps.harness.outputs.present == 'true'
-        run: |
-          set -euo pipefail
-          ref="$(sed -n 's/^FROM \(mwader\/static-ffmpeg:[^ ]*@sha256:[0-9a-f]\{64\}\) AS ffmpeg$/\1/p' Dockerfile)"
-          [ -n "$ref" ] || { echo "no pinned static ffmpeg in the Dockerfile" >&2; exit 1; }
-          id="$(docker create "$ref")"
-          mkdir -p "$RUNNER_TEMP/ffmpeg"
-          docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
-          docker rm "$id" >/dev/null
-          "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n1
-          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/image-ffmpeg
 
 
       # The APK the hunt walks is the release one a person installs: the last
       # green `mobile.yaml` of master (`workflow_dispatch.apk_run_id` forces one
       # run). Neither `mobile.yaml` nor its artifacts are modified here.
       - name: Fetch the release APK of the last green master
-        if: steps.harness.outputs.present == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           APK_RUN_ID: ${{ github.event.inputs.apk_run_id }}
@@ -230,7 +199,6 @@ jobs:
           gh run download "$run_id" -n neezer-mobile-native -D mobile/android/bridge
 
       - name: Walk the native app
-        if: steps.harness.outputs.present == 'true'
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
@@ -240,7 +208,7 @@ jobs:
       # proof (captures), but a reader who cannot download it (an agent behind a
       # proxy, a phone) still sees each finding and its cause.
       - name: Print the report
-        if: always() && steps.harness.outputs.present == 'true'
+        if: always()
         run: |
           report=mobile/tools/bughunt/out/bughunt-native.md
           if [ -f "$report" ]; then
@@ -249,7 +217,7 @@ jobs:
           fi
 
       - name: Keep the report
-        if: always() && steps.harness.outputs.present == 'true'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: bughunt-native

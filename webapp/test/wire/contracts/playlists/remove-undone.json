@@ -1,0 +1,47 @@
+{
+  "action": "playlists/remove-undone",
+  "web": "webapp/src/routes/Playlist.svelte removeRow → putBack (lib/trackmenu.js « Retirer de la playlist »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/playlist/35ae46d0-6827-4028-b9e5-91a1612fe43f/tracks",
+      "q": {},
+      "b": [
+        "indexes",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/playlist/35ae46d0-6827-4028-b9e5-91a1612fe43f/tracks",
+      "q": {},
+      "b": [
+        "at",
+        "tracks",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

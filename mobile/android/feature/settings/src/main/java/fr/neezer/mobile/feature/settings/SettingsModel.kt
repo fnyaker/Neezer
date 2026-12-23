@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AccessData
 import uniffi.nz_ffi.AccountData
 import uniffi.nz_ffi.AccountsData
+import uniffi.nz_ffi.LinkableSourceData
 import uniffi.nz_ffi.DeezerStatusData
 import uniffi.nz_ffi.ReleaseSettingsChange
 import uniffi.nz_ffi.ReleaseSettingsData
@@ -236,6 +237,7 @@ class SettingsModel(
                 loadSharedLinks()
                 state = state.copy(versions = service.versions())
             }
+            LINKS_PAGE -> loadSharedLinks()
             "discovery" -> {
                 loadDislikes()
                 state = state.copy(discoveryLevel = readDiscoveryLevel())
@@ -602,6 +604,20 @@ class SettingsModel(
                 "Compte Deezer relié. Tes favoris restent synchronisés avec ta plateforme par défaut"
             },
         )
+    }
+
+    /**
+     * `MyAccounts.svelte#linkOther`: [secret] goes to the server and nowhere
+     * else — the state never holds it. The form keeps it until [onLinked], so a
+     * refusal said in a toast can be corrected.
+     */
+    fun linkSource(source: LinkableSourceData, secret: String, onLinked: () -> Unit = {}) = serverWrite {
+        if (secret.isBlank()) return@serverWrite
+        val accounts = service.linkSource(source.id, secret.trim())
+        state = state.copy(accounts = Section(accounts))
+        pollImports()
+        onLinked()
+        toast("Compte ${source.name} relié")
     }
 
     // --- who may use what --------------------------------------------------

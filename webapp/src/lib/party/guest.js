@@ -15,6 +15,7 @@
 
 import { get, writable } from "svelte/store";
 import { outputTrim } from "../stores.js";
+import { makeLimiter } from "../audio/loudness.js";
 import { fetchWithin, soloLoop, startClock } from "./clock.js";
 import { appCore, loadAppCore } from "../appcore/core.js";
 import { PartyEngine, makeClockBridge } from "./engine.js";
@@ -102,12 +103,7 @@ export function joinParty(pid, name) {
   }
   ctx.resume().catch(() => {});
 
-  const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -0.5;
-  limiter.knee.value = 0;
-  limiter.ratio.value = 20;
-  limiter.attack.value = 0.002;
-  limiter.release.value = 0.06;
+  const limiter = makeLimiter(ctx);
   limiter.connect(ctx.destination);
 
   let latency = get(outputTrim);

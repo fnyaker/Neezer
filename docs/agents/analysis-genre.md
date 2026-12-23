@@ -46,6 +46,13 @@ does not change, so neither does the answer. Measure once, keep it in `track_ana
   on it. The same bytes, squared and smoothed, now have to rise 1 dB within 30 ms at least 40 times
   a minute (held tones and chords: 0; the sparsest record with a beat: 99.7). The rise is small on
   purpose — a limitered hard kick's tail sits 2 dB under its attack, and 3 dB lost those.
+- **One ffmpeg for the low band, the beats and the embedding** (`onedecode.py`), after the spectral
+  pass: three outputs on three pipes, each with its own pass's options (`LOW_BAND_OUTPUT`,
+  `beats.output`, `embedding.OUTPUT`: change them there, both ways follow), so the bytes are the same
+  (17 files: flac 32 to 96 kHz, mono to 5.1, mp3, ogg, opus, aac, 22 min, cut, damaged). CPU a title of
+  4 min: 3.07 → 2.01 s, 1.25 → 0.97 s without a beat. The beat samples wait (64 MB at most) for the
+  low band's verdict: analysed as they came, a title with no beat cost 0.7 s MORE than three decodes.
+  Any failure there returns None and each measure decodes for itself, with its own error.
 - The DESCRIPTORS come from ffmpeg's `aspectralstats` and `ebur128`: centroid, spread, flatness,
   entropy, rolloff and flux per frame, plus integrated loudness and **loudness range**. LRA is the
   single best "how squashed is this" axis there is — a limitered hardcore master sits near 3 LU, a
@@ -105,6 +112,11 @@ does not change, so neither does the answer. Measure once, keep it in `track_ana
   worker the Deezer bpm lookup is skipped on purpose — its session is not meant to be hammered from
   several threads — and the tempo is measured from the files. Each pool thread takes and returns its
   own peewee connection; the work is ffmpeg, so the box bounds it, not Python.
+- **BLAS runs on one thread** (`OPENBLAS_NUM_THREADS`, `neezer/__init__.py`, before numpy is imported;
+  the operator's value wins): its idle threads spin. The neighbours' rebuild (`similar.py`) scores 200
+  tracks per matrix product and ranks the best 66 again from the track's own product, which keeps the
+  one-by-one order: 8 000 titles, 91.7 → 33.1 s of CPU, and 138 → 4.1 ms a title against the
+  four-thread default on a busy machine.
 - **A crashed ffmpeg is not the same as a failed measurement.** Some ffmpeg builds trip
   `av_assert0(best_input >= 0)` in the CLI's filtergraph scheduler (`ffmpeg_filter.c`) while
   flushing at END OF STREAM: the process dies of SIGABRT (`returncode -6`) having already decoded
@@ -566,9 +578,23 @@ embed, re-decide (`start_relabel`) — each resumable (checkpoint) and each unit
   return False; the walk leaves WITHOUT writing the checkpoint for the page in hand, so the next run
   re-walks that page (finished tracks are current and skipped).
 - **The nightly window** (`schedule_loop`, Meta `analysis_schedule`, `PUT /api/analysis/schedule`,
-  default 03:00 for 6 h, enabled): once per window-day, polled each minute so a settings change
+  default 03:00 for 6 h, enabled; any `HH:MM`, 1 to 23 h, a free field and a slider since a row of
+  buttons could not say 02:40): once per window-day, polled each minute so a settings change
   applies at once and a restart inside the window joins it. A window that crosses midnight belongs to
-  the day it opened on. It does nothing when `plan().todo` is 0.
+  the day it opened on. The analysis does nothing when `plan().todo` is 0.
+- **The window carries three jobs, none has a button** (`webui/nightly.py`, one thread beside the
+  analysis): the files' upgrade (`deezer/diskmigrate.py`), then the MusicBrainz facts
+  (`enrich/backfill.py`), one after the other so they never compete. The buttons were pressed by
+  nobody, and the two boot resumes ran in the middle of the day. They share one `Throttle`, asked
+  before EACH row (`libjob.LibraryJob(throttle=)`), so a listener or the end of the window stops them
+  at the row in hand and the checkpoint is that row: the next night goes on from there.
+- **A job with nothing to do costs one statement.** The files: `disk_migrate_done` (Meta) holds the
+  format, the date and the last counts, and `due()` is false until the format moves, or 30 days when
+  files failed. MusicBrainz: `_due()` selects only rows never asked or past their retry date. Five
+  unreachable answers in a row end that night's pass, with its cause, and mark no track (a failure
+  to reach a provider is not a verdict). 1 request/s and the generic `User-Agent` are `enrich/http.py`'s.
+- The same tick retires expired LAN keys once a day, window on or off ([lan-nodes.md](lan-nodes.md)).
+- `POST /api/enrich/backfill` and `/api/archive/migrate` stay for the apps already installed.
 
 ## Analysis on the client PC (WASM)
 

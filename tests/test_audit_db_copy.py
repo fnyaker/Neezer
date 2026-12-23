@@ -325,7 +325,10 @@ class VersionPerMigrationTestCase(unittest.TestCase):
             with mock.patch.object(dbmod.importlib, "import_module", recording_import):
                 init_database(self.uri)
 
-        self.assertEqual(ran, ["20261203.py", "20261204.py", "20261207.sql", "20261220.sql"])
+        self.assertEqual(ran, [
+            "20261203.py", "20261204.py", "20261207.sql", "20261220.sql", "20261224.sql",
+            "20261225.sql", "20261226.sql",
+        ])
         self.assertEqual(Meta["schema_version"].value, dbmod.SCHEMA_VERSION)
 
     def test_a_full_chain_ends_on_the_current_version(self):

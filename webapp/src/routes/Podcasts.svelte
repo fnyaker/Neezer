@@ -12,6 +12,7 @@
   import LoadFailed from "../components/LoadFailed.svelte";
   import Icon from "../components/Icon.svelte";
   import { fadeIn } from "../lib/motion.js";
+  import { keyed } from "../lib/keyed.js";
 
   // Inside the library's "Podcasts" chip: the library already says where you are.
   export let embedded = false;
@@ -147,7 +148,7 @@
       {:else if searchResults.length}
         <h2>Résultats</h2>
         <div class="grid" in:fadeIn>
-          {#each searchResults as p (p.deezer_id)}
+          {#each keyed(searchResults, (p) => p.deezer_id) as { item: p, rowKey } (rowKey)}
             <PodcastCard item={p} />
           {/each}
         </div>

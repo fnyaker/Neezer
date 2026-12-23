@@ -18,6 +18,8 @@ const browser = await chromium.launch();
 async function open(viewport, mobile) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2, isMobile: !!mobile, hasTouch: !!mobile });
   await ctx.route((u) => ["dzcdn.net", "api.deezer.com"].some((h) => u.hostname === h || u.hostname.endsWith("." + h)), (r) => r.abort());
+  // Deezer switched off says nothing: an account that stopped working does.
+  await ctx.route(/\/api\/deezer\/status/, (r) => r.fulfill({ json: { ok: false, reason: "expired", admin: true } }));
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log("pageerror:", e.message));
   await login(page, base);

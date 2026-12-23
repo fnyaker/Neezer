@@ -33,8 +33,16 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import uniffi.nz_ffi.ExplorerStylesData
 
+/** The feed with its first release open on its titles, and in the favourites. */
+internal fun openedReleases() = ReleasesModel.State(
+    screen = ScreenState.Ready(DiscoveryFixtures.releases()),
+    opened = "501",
+    titles = mapOf("501" to DiscoveryFixtures.rows().take(2)),
+    saved = setOf("501"),
+)
+
 /**
- * Découverte, rendered and VERIFIED: the releases page with one group open at
+ * Découverte, rendered and VERIFIED: the releases page with one release open at
  * 360 dp (plan T3's matrix, one representative state).
  *
  * T3 replaced MB14's write-only captures with this golden. The real
@@ -55,18 +63,12 @@ class DiscoveryGoldenTest {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
-                    // No outer scroll: the screen scrolls itself (a LazyColumn
+                    // No outer scroll: the screen scrolls itself (a lazy grid
                     // cannot be measured inside one).
                     Column(Modifier.fillMaxSize()) {
                         ReleasesScreen(
-                            state = ReleasesModel.State(
-                                screen = ScreenState.Ready(DiscoveryFixtures.releases()),
-                                showAll = true,
-                                opened = setOf("501"),
-                                groupRows = mapOf("501" to DiscoveryFixtures.rows().take(2)),
-                                saved = setOf("501"),
-                            ),
-                            actions = ReleasesActions(favoriteGroup = {}),
+                            state = openedReleases(),
+                            actions = ReleasesActions(favorite = {}),
                         )
                     }
                 }
@@ -100,9 +102,6 @@ class DiscoveryGoldenTest {
 
         state = ReleasesModel.State(
             screen = ScreenState.Ready(DiscoveryFixtures.releases()),
-            showAll = true,
-            opened = setOf("501"),
-            groupRows = mapOf("501" to DiscoveryFixtures.rows().take(2)),
         )
         rule.composeRule.waitForIdle()
         rule.composeRule.onNodeWithTag(DISCOVERY_LOADING_TAG).assertDoesNotExist()

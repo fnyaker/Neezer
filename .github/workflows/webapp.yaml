@@ -13,9 +13,6 @@ name: Web app
 # Measured on 8 pull requests, 2026-12-22: 91 runner-minutes and 27 min of
 # waiting, of which seven identical set-ups, six identical builds, and wire
 # contracts that spend two thirds of their 20 s an action waiting for a timer.
-#
-# viz.test.mjs reads the genre vocabulary out of neezer/deezer/analysis.py,
-# so that file is a dependency of this suite too.
 
 on:
   push:
@@ -23,23 +20,42 @@ on:
       - master
     paths:
       - webapp/**
-      - neezer/deezer/analysis.py
+      # The server the page talks to: alone, it runs the benches it can break
+      # (tools/ci_scope.py).
+      - neezer/**
+      - deezerpy/**
+      - tests/assets/**
       # The wire contracts are recorded through the bench's request log.
       - tools/perf_api.py
       - tools/wirelog.py
-      # What the browser jobs install.
-      - .github/actions/spa-bench/**
+      - tools/ci_scope.py
+      - tests/test_client_names.py
+      # What the jobs install; the Dockerfile pins the ffmpeg.
+      - tools/ci-retry.sh
+      - Dockerfile
+      - .github/actions/**
       - .github/workflows/webapp.yaml
   pull_request:
     paths:
       - webapp/**
-      - neezer/deezer/analysis.py
+      # The server the page talks to: alone, it runs the benches it can break
+      # (tools/ci_scope.py).
+      - neezer/**
+      - deezerpy/**
+      - tests/assets/**
       # The wire contracts are recorded through the bench's request log.
       - tools/perf_api.py
       - tools/wirelog.py
-      # What the browser jobs install.
-      - .github/actions/spa-bench/**
+      - tools/ci_scope.py
+      - tests/test_client_names.py
+      # What the jobs install; the Dockerfile pins the ffmpeg.
+      - tools/ci-retry.sh
+      - Dockerfile
+      - .github/actions/**
       - .github/workflows/webapp.yaml
+  # The benches of the `weekly` group alone (webapp/test/benches.mjs).
+  schedule:
+    - cron: "37 4 * * 1" # Mondays, 04:37 UTC
   workflow_dispatch:
 
 concurrency:
@@ -49,13 +65,39 @@ concurrency:
 permissions:
   contents: read
 
+# `bash` by its name adds `pipefail`: without it a step is green whatever the left
+# side of a `|` did (tests/test_workflows.py). A job's own `defaults` REPLACES this.
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  scope:
+    name: What this change can reach
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      spa: ${{ steps.scope.outputs.spa }}
+      benches: ${{ steps.scope.outputs.benches }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: python3 tools/ci_scope.py webapp
+      - name: No source named without a reason
+        run: python3 -m unittest tests.test_client_names
+
   test:
     name: npm test
+    needs: scope
+    if: needs.scope.outputs.spa == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
+        shell: bash
         working-directory: webapp
     steps:
       - name: Checkout
@@ -73,16 +115,24 @@ jobs:
       # `npm ci`: the committed lockfile, exactly — and a lockfile that has
       # drifted from package.json fails here rather than in the Docker build.
       - name: Install
-        run: npm ci --no-audit --no-fund
+        run: ../tools/ci-retry.sh npm ci --no-audit --no-fund
 
       # measure.wasm is not committed: built here from webapp/measure (no dependencies).
       - name: Build the measures core (WebAssembly)
         run: |
-          rustup target add wasm32-unknown-unknown
+          ../tools/ci-retry.sh rustup target add wasm32-unknown-unknown
           node measure/build.mjs
 
       - name: Test
         run: npm test
+
+      # The code behind the .wasm files, whose own tests nothing ran (36 of them,
+      # no dependency, about a minute).
+      - name: Test the Rust crates
+        run: |
+          for crate in rhythm appcore measure trainer; do
+            cargo test --release --manifest-path "$crate/Cargo.toml"
+          done
 
   # The production build, once, for every job below. Its own job and not the end
   # of `test`: the benches then start after 1.5 min instead of 4.
@@ -92,6 +142,7 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
+        shell: bash
         working-directory: webapp
     steps:
       - name: Checkout
@@ -109,16 +160,22 @@ jobs:
       # `npm ci`: the committed lockfile, exactly — and a lockfile that has
       # drifted from package.json fails here rather than in the Docker build.
       - name: Install
-        run: npm ci --no-audit --no-fund
+        run: ../tools/ci-retry.sh npm ci --no-audit --no-fund
 
       # measure.wasm is not committed: built here from webapp/measure (no dependencies).
       - name: Build the measures core (WebAssembly)
         run: |
-          rustup target add wasm32-unknown-unknown
+          ../tools/ci-retry.sh rustup target add wasm32-unknown-unknown
           node measure/build.mjs
 
       - name: Build
         run: npm run build
+
+      # The check of the BUILT page, which skips in `npm test` (nothing is built there).
+      - name: Test the built page
+        env:
+          NS_REQUIRE_BUILD: "1"
+        run: node --test test/boot.test.mjs
 
       # measure.wasm goes along: a bench that serves the sources imports it.
       - name: Hand the build to the browser jobs
@@ -143,7 +200,8 @@ jobs:
     name: wire contracts ${{ matrix.shard }}/2 (what the native core must send too)
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    needs: build
+    needs: [build, scope]
+    if: needs.scope.outputs.spa == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -168,12 +226,12 @@ jobs:
   benches:
     name: browser benches (${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    needs: build
+    timeout-minutes: ${{ matrix.group == 'weekly' && 75 || 40 }}
+    needs: [build, scope]
     strategy:
       fail-fast: false
       matrix:
-        group: [screens, audio]
+        group: ${{ fromJSON(needs.scope.outputs.benches) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

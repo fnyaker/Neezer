@@ -21,6 +21,7 @@ import types
 import unittest
 from pathlib import Path
 
+from neezer import downloads
 from neezer.config import DefaultConfig
 from neezer.db import PodcastChannel, PodcastEpisode, User, release_database
 from neezer.deezer import archive, ids, library
@@ -303,10 +304,9 @@ class PodcastApiTestCase(ApiTestBase):
 
     def _download(self, eid):
         """Ask for an episode, then wait for the worker that archives it."""
-        from neezer.api import podcast
 
         self._make_request("downloadPodcastEpisode", {"id": eid})
-        self.assertTrue(podcast.wait_downloads(30), "the episode download never ended")
+        self.assertTrue(downloads.of(self.client.application).wait(30), "the episode download never ended")
 
     def _refresh(self):
         """Press the client's refresh button, then wait for its worker."""
@@ -574,7 +574,6 @@ class PodcastBackgroundTestCase(PodcastApiTestCase):
         self.assertNotIn(threading.get_ident(), provider.askers)
 
     def test_download_podcast_episode_answers_before_the_body_is_fetched(self):
-        from neezer.api import podcast
 
         eps = [episode_obj(i, f"Ep {i}") for i in (1, 2, 3)]
         provider = GatedEpisodeProvider(
@@ -582,7 +581,7 @@ class PodcastBackgroundTestCase(PodcastApiTestCase):
         )
         self.client.application.deezer = provider
         self.addCleanup(provider.gate.set)
-        self.addCleanup(podcast.wait_downloads, 30)
+        self.addCleanup(downloads.of(self.client.application).wait, 30)
         self._create_channel()
         eid = str(ids.episode_uuid("1"))
 
@@ -593,12 +592,12 @@ class PodcastBackgroundTestCase(PodcastApiTestCase):
         self.assertTrue(provider.started.wait(10), "the download worker never started")
         # The second press is the same episode, already in flight: nothing queued.
         self._make_request("downloadPodcastEpisode", {"id": eid})
-        self.assertEqual(podcast.pending_episodes(), {eid})
+        self.assertEqual(downloads.of(self.client.application).refs("episode"), {eid})
         self.assertEqual(provider.downloads, 1)
         self.assertNotEqual(PodcastEpisode[ids.episode_uuid("1")].status, "completed")
 
         provider.gate.set()
-        self.assertTrue(podcast.wait_downloads(30), "the episode download never ended")
+        self.assertTrue(downloads.of(self.client.application).wait(30), "the episode download never ended")
         episode = PodcastEpisode[ids.episode_uuid("1")]
         self.assertEqual(episode.status, "completed")
         self.assertTrue(os.path.isfile(episode.path))

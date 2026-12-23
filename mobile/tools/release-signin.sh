@@ -198,7 +198,7 @@ while (( SECONDS - budget_started < 60 )); do
         app_crash_cause >&2
         exit 1
     fi
-    if (( signed_in == 0 )) && dump_ui | grep -qF "Accueil Neezer"; then
+    if (( signed_in == 0 )) && grep -qF "Accueil Neezer" <<<"$(dump_ui)"; then
         signed_in=1
     fi
     covers="$(grep -cE '"GET /api/cover/[^ ]+ HTTP/[0-9.]+" 200' "$access_log" || true)"

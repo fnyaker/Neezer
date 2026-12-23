@@ -6,13 +6,14 @@
 """Réglages → Archive: bring the archives already on disk to the current format.
 
 The work is ``neezer/deezer/diskmigrate.py`` (a resumable library job on a
-worker thread); this is the button and its progress. Admin only: it rewrites
+worker thread); the night starts it (``nightly.py``) and this is its
+progress, plus the start an older app still asks for. Admin only: it rewrites
 files.
 """
 
 from flask import current_app, jsonify, request
 
-from . import _json_object
+from . import _json_object, nightly
 from . import admin_required, login_required, webapi
 
 
@@ -33,4 +34,5 @@ def archive_migrate_start():
 def archive_migrate_status():
     from ..deezer import diskmigrate
 
-    return jsonify(diskmigrate.status())
+    status = diskmigrate.status()
+    return jsonify({**status, "paused": nightly.paused() if status["running"] else None})

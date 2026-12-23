@@ -74,12 +74,8 @@ fun SettingsEntry(
     nav: NzNavigator,
     modifier: Modifier = Modifier,
     /**
-     * M7 : la carte « Studio de genres » n'est dessinée que pour un
-     * administrateur. `null` — ce que passe la coquille, qui n'a pas de `Me` en
-     * main — laisse l'écran lire la vérité qu'il calcule DÉJÀ : `state.admin`,
-     * le drapeau de la session (`/api/me`, **+0 requête**). Un test le force.
-     * Un simple `false` par défaut aurait rendu la carte morte : le seul appel
-     * de `SettingsEntry` (`NavGraph.kt`) ne passe que deux arguments.
+     * Un test force le rôle ; `null` (la coquille) laisse l'écran lire celui de
+     * la session, `state.admin` (`/api/me`, +0 requête).
      */
     isAdmin: Boolean? = null,
     // The seam a JVM test uses (`SettingsScreenshotTest`): the app passes
@@ -114,22 +110,27 @@ fun SettingsEntry(
             return@BoxWithConstraints
         }
 
-        val go: (String) -> Unit = { id -> nav.go(AppLink.Settings(section = id)) }
+        val openCar = rememberCarDoor()
+        val go: (String) -> Unit = { id ->
+            when (id) {
+                "car" -> openCar()
+                "genres" -> nav.openGenres()
+                else -> nav.go(AppLink.Settings(section = id))
+            }
+        }
         // Wide, the menu AND a page are on screen: the bare route shows the first
         // category (no history entry, no « page qui arrive » on the right).
         val shown = section ?: if (wide) SETTING_CATEGORIES.first().id else null
         LaunchedEffect(wide, section) {
             if (wide && section == null) model.open(shown)
         }
-        // `state.admin` est déjà l'administrateur de la session (le drapeau de
-        // `/api/me`, aucun appel) : la coquille n'a rien à transmettre.
-        val admin = isAdmin ?: state.admin
         if (wide) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.width(200.dp).fillMaxHeight()) {
                     SettingsMenu(
                         model = model,
                         state = state,
+                        isAdmin = isAdmin,
                         selected = menuSection(shown),
                         onOpen = go,
                         showChevron = false,
@@ -137,7 +138,7 @@ fun SettingsEntry(
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    SettingsPane(
+                    if (shown == LINKS_PAGE) SharedLinksPage(model, state, onBack = { nav.back() }) else SettingsPane(
                         model = model,
                         state = state,
                         section = shown,
@@ -148,9 +149,6 @@ fun SettingsEntry(
                         // opens the SPA's projector. One line, declared out of MB21's
                         // file list in its PR.
                         onOpenViz = { nav.openViz() },
-                        // M7: la carte du studio de genres, réservée à un administrateur.
-                        isAdmin = admin,
-                        onGenres = { nav.openGenres() },
                         // M2's two doors out of « Compte » and « Serveur ».
                         nav = nav,
                         modifier = paneScroll(shown),
@@ -161,11 +159,14 @@ fun SettingsEntry(
             SettingsMenu(
                 model = model,
                 state = state,
+                isAdmin = isAdmin,
                 selected = null,
                 onOpen = go,
                 showChevron = true,
                 modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             )
+        } else if (section == LINKS_PAGE) {
+            SharedLinksPage(model, state, onBack = { nav.back() })
         } else {
             SettingsPane(
                 model = model,
@@ -173,8 +174,6 @@ fun SettingsEntry(
                 section = section,
                 onBack = { nav.back() },
                 onOpenViz = { nav.openViz() },
-                isAdmin = admin,
-                onGenres = { nav.openGenres() },
                 nav = nav,
                 modifier = Modifier.fillMaxSize().then(paneScroll(section)),
             )
@@ -196,6 +195,7 @@ private fun paneScroll(section: String?): Modifier =
 private fun SettingsMenu(
     model: SettingsModel,
     state: SettingsModel.State,
+    isAdmin: Boolean?,
     selected: String?,
     onOpen: (String) -> Unit,
     showChevron: Boolean,
@@ -214,7 +214,7 @@ private fun SettingsMenu(
             onValue = model::setQuery,
             modifier = Modifier.padding(horizontal = NzSpacing.pageX),
         )
-        val groups = state.categories
+        val groups = if (isAdmin == null) state.categories else filterCategories(categoriesFor(isAdmin), state.query)
         if (groups.isEmpty()) {
             Text(
                 text = "Aucun réglage ne porte ce nom.",
@@ -308,10 +308,11 @@ private fun nzChipTint() = fr.neezer.mobile.designsystem.nzMix(
 
 /** "Chercher un réglage…" — a pill field, Sillon's own colours, 48 dp. */
 @Composable
-private fun SettingsFilter(
+internal fun SettingsFilter(
     value: String,
     onValue: (String) -> Unit,
     modifier: Modifier = Modifier,
+    placeholder: String = "Chercher un réglage…",
 ) {
     val colors = Sillon.colors
     val shape = RoundedCornerShape(NzRadius.chip)
@@ -341,7 +342,7 @@ private fun SettingsFilter(
                 Box(Modifier.weight(1f)) {
                     if (value.isEmpty()) {
                         Text(
-                            text = "Chercher un réglage…",
+                            text = placeholder,
                             style = Sillon.type.body,
                             color = colors.dim,
                             maxLines = 1,
@@ -363,6 +364,42 @@ private fun SettingsFilter(
     )
 }
 
+/** A page's head: the back circle and its title. */
+@Composable
+internal fun PaneTitle(title: String, onBack: (() -> Unit)?, backLabel: String, inset: Boolean = true) {
+    val colors = Sillon.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = if (!inset) 0.dp else if (onBack != null) NzSpacing.s else NzSpacing.pageX,
+                end = if (inset) NzSpacing.pageX else 0.dp,
+                top = NzSpacing.l,
+                bottom = NzSpacing.xs,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        // `.sub-head` on a phone: the back circle and the 32 px title share
+        // one line, 8 px apart (`Settings.svelte`, max-width 899px).
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (onBack != null) {
+            NzIconButton(
+                glyph = NzGlyph.ChevronLeft,
+                contentDescription = backLabel,
+                onClick = onBack,
+                size = 22.dp,
+                tint = colors.dim,
+            )
+        }
+        Text(
+            text = title,
+            style = Sillon.type.displaySmall,
+            color = colors.tx,
+            modifier = Modifier.semantics { heading() },
+        )
+    }
+}
+
 /** One category's page: its back button, its title, its cards. */
 @Composable
 private fun SettingsPane(
@@ -372,10 +409,6 @@ private fun SettingsPane(
     onBack: (() -> Unit)?,
     /** MB21: opens the full-screen visualiser (null in a screenshot test). */
     onOpenViz: (() -> Unit)? = null,
-    /** M7: la carte « Studio de genres », pour un administrateur seulement. */
-    isAdmin: Boolean = false,
-    /** M7: ouvre le studio de genres (null dans un banc qui n'a pas de coquille). */
-    onGenres: (() -> Unit)? = null,
     /** M2: les deux portes de la carte « Compte » (null dans le banc de captures). */
     nav: NzNavigator? = null,
     modifier: Modifier = Modifier,
@@ -386,36 +419,7 @@ private fun SettingsPane(
         modifier = modifier.fillMaxWidth().padding(bottom = if (section == DOWNLOADED_PAGE) 0.dp else NzSpacing.pageY),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = if (onBack != null) NzSpacing.s else NzSpacing.pageX,
-                    end = NzSpacing.pageX,
-                    top = NzSpacing.l,
-                    bottom = NzSpacing.xs,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            // `.sub-head` on a phone: the back circle and the 32 px title share
-            // one line, 8 px apart (`Settings.svelte`, max-width 899px).
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (onBack != null) {
-                NzIconButton(
-                    glyph = NzGlyph.ChevronLeft,
-                    contentDescription = "Retour aux réglages",
-                    onClick = onBack,
-                    size = 22.dp,
-                    tint = colors.dim,
-                )
-            }
-            Text(
-                text = sectionTitle(section),
-                style = Sillon.type.displaySmall,
-                color = colors.tx,
-                modifier = Modifier.semantics { heading() },
-            )
-        }
+        PaneTitle(sectionTitle(section), onBack, "Retour aux réglages")
         if (section == DOWNLOADED_PAGE) {
             fr.neezer.mobile.feature.offline.DownloadedTracksPage(
                 modifier = Modifier.weight(1f).padding(horizontal = NzSpacing.pageX),
@@ -427,7 +431,7 @@ private fun SettingsPane(
                 when (section) {
                     "playback" -> PlaybackSection(model, state)
                     "appearance" -> AppearanceSection(model, state)
-                    "viz" -> VizSection(model, state, onOpenViz, isAdmin = isAdmin, onGenres = onGenres)
+                    "viz" -> VizSection(model, state, onOpenViz)
                     "downloads" -> DownloadsSection { nav?.go(AppLink.Settings(section = DOWNLOADED_PAGE)) }
                     "discovery" -> DiscoverySection(model, state)
                     // LN14's own screen, hosted (MB16's extension point).

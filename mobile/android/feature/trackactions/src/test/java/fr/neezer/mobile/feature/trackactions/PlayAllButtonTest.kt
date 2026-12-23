@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import fr.neezer.mobile.bridge.NzLoan
 import fr.neezer.mobile.designsystem.NzTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -157,6 +158,36 @@ class PlayAllButtonTest {
         feed.value = now("releases", null, playing = false)
         rule.waitForIdle()
         rule.onNodeWithText("Tout lire · 12").assertExists()
+    }
+
+    /**
+     * Another device is driven, and the page's own list waits here, paused: the
+     * button is the DRIVEN player's. It read this phone's, so « Lire » sent a
+     * bare « play » to the other one, which went on with its own title.
+     */
+    @Test
+    fun whileAnotherDeviceIsDrivenItsListDecides() {
+        val mode = { playAllMode(PlayingList.now.value, album) }
+        try {
+            PlayingList.publish(snapshot(PlayState.PAUSED, 0u, album.kind, album.id))
+            assertEquals(PlayAllMode.Resume, mode())
+            NzLoan.drive(true)
+            assertEquals("not read yet: nothing to resume", PlayAllMode.Start, mode())
+            NzLoan.hear(NzLoan.Driven("t1", playing = true, contextKind = "radio", contextId = "9"))
+            assertEquals(PlayAllMode.Start, mode())
+            NzLoan.hear(NzLoan.Driven("t1", playing = true, contextKind = album.kind, contextId = album.id))
+            assertEquals(PlayAllMode.Pause, mode())
+            // This phone's own pushes say nothing about it.
+            PlayingList.publish(snapshot(PlayState.PAUSED, 0u, "radio", "1"))
+            assertEquals(PlayAllMode.Pause, mode())
+            NzLoan.drive(false)
+            assertEquals(PlayAllMode.Start, mode())
+            NzLoan.hear(NzLoan.Driven("t1", playing = true, contextKind = album.kind, contextId = album.id))
+            assertEquals("a late read, once back here", PlayAllMode.Start, mode())
+        } finally {
+            NzLoan.drive(false)
+            PlayingList.publish(null)
+        }
     }
 
     /** No player (a golden, a process without a core): the plain button, a tap plays. */

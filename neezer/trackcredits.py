@@ -275,6 +275,10 @@ _job = None
 _counts: dict = {}
 
 
+#: Who says all there is to say: MusicBrainz's rows alone may still be added to.
+COMPLETE = ("deezer", "tags")
+
+
 def _new_counts():
     return {"local": 0, "deezer": 0, "none": 0, "unreachable": 0, "waiting": 0}
 
@@ -294,12 +298,28 @@ class _Backfill:
         self.pending: list = []
         self.listdata_has_credits = None  # unknown until a batch answered
         self.failures: dict = {}
+        self.known: set = set()
+
+    def page(self, rows):
+        """The page's tracks whose credits are here already, in one query: a
+        library that was complete cost one statement a track after every boot."""
+        said = (
+            TrackCredit.select(TrackCredit.track)
+            .where(
+                TrackCredit.track.in_([r.id for r in rows])
+                & (TrackCredit.source << COMPLETE)
+            )
+            .distinct()
+        )
+        self.known = {c.track_id for c in said}
 
     def work(self, track):
         # What the label or the file said is already here: nothing to learn.
         # (MusicBrainz's rows alone do not count: Deezer may still name more.)
-        if TrackCredit.select().where(
-            (TrackCredit.track == track.id) & (TrackCredit.source << ["deezer", "tags"])
+        # Asked again for a title the page lacked: it may have been completed since
+        # (it was just played), and that is not to be written over.
+        if track.id in self.known or TrackCredit.select().where(
+            (TrackCredit.track == track.id) & (TrackCredit.source << COMPLETE)
         ).exists():
             return None
         local = local_statements(track)
@@ -398,7 +418,7 @@ class BackfillJob:
         query = Track.select()
         self.job = LibraryJob(
             "credits", query, self.state.work, cursor_key=CURSOR_KEY, force=force,
-            page_size=BATCH * 2, page_done=self._page_done,
+            page_size=BATCH * 2, page_start=self.state.page, page_done=self._page_done,
         )
 
     def _page_done(self, rows):

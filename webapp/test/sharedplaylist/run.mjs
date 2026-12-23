@@ -2,7 +2,8 @@
 // The public PLAYLIST page (/pl/<token>, SharedPlaylist.svelte) as a guest with
 // no session, on the built SPA and the real server, with REAL audio:
 //   · opening it costs ONE payload request and zero audio bytes;
-//   · « Lire » streams Opus (`?q=OPUS_128`, audio/ogg), never the FLAC;
+//   · « Lire » streams Opus (`?q=OPUS_128`, audio/ogg) on a link nobody may
+//     measure, and the archived FLAC on one measured fast enough for it;
 //   · at the default level « Élevée » the measured output of a known-loudness
 //     title (440 Hz at −12 dBFS, gain −6.2 dB) is −4.2 dB; « Désactivée » 0 dB;
 //     the volume bar at 50 % −6.0 dB; both kept on the device;
@@ -17,7 +18,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadPlaywright, startServer, login, checker } from "../harness.mjs";
+import { loadPlaywright, startServer, login, checker, dataSaver } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 mkdirSync("/tmp/opencode", { recursive: true });
@@ -28,14 +29,13 @@ const SECONDS = 8;
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `sine=f=440:d=${SECONDS}`, "-af", "volume=-12dB",
   "-ar", "48000", "-ac", "2", FLAC]);
 // The file's own RMS, measured (ffmpeg's mono→stereo upmix is −3 dB per
-// channel: never assume it), and the limiter's makeup gain: the Web Audio
-// DynamicsCompressor adds (1/curve(0 dBFS))^0.6 — with threshold −0.5 dB,
-// ratio 20 and no knee, 0.6 × (0.5 − 0.5/20) = +0.285 dB on everything.
+// channel: never assume it). The limiter adds nothing: its automatic make-up,
+// (1/curve(0 dBFS))^0.6, is 1 for a threshold at full scale (it was +0.285 dB
+// on everything at −0.5 dB).
 const fileDb = +/RMS level dB: (-?[\d.]+)\s*$/m.exec(
   spawnSync("ffmpeg", ["-hide_banner", "-i", FLAC, "-af", "astats=measure_perchannel=none", "-f", "null", "-"]).stderr.toString()
 )?.[1];
 const TONE_RMS = 10 ** (fileDb / 20);
-const MAKEUP_DB = 0.6 * (0.5 - 0.5 / 20);
 const GAIN_DB = -6.2;
 const COVER = resolve(dirname(fileURLToPath(import.meta.url)), "../../../tests/assets/cover.jpg");
 
@@ -81,6 +81,7 @@ try {
   // -- desktop guest -----------------------------------------------------------
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
   await ctx.addInitScript(instrument);
+  await ctx.addInitScript(dataSaver);
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log("pageerror:", e.message));
   const reqs = [];
@@ -143,18 +144,18 @@ try {
   await page.evaluate(() => (window.__TAP = "pre"));
   const preHigh = await levelDb();
   await page.evaluate(() => (window.__TAP = ""));
-  check(Math.abs(high - preHigh - MAKEUP_DB) < 0.1,
-    `far below its threshold the limiter adds only its makeup (${(high - preHigh).toFixed(3)} dB)`, `${preHigh} → ${high}`);
+  check(Math.abs(high - preHigh) < 0.1,
+    `under full scale the limiter adds nothing (${(high - preHigh).toFixed(3)} dB)`, `${preHigh} → ${high}`);
   const gHigh = await nodes();
   check(gHigh.length === 2 && Math.abs(gHigh[0] - 10 ** (want / 20)) < 0.005,
     `« Élevée »: the loudness GainNode is ${want.toFixed(1)} dB`, JSON.stringify(gHigh));
-  check(Math.abs(high - want - MAKEUP_DB) < 0.3, `and the measured output is ${high?.toFixed(2)} dB (want ${want.toFixed(1)} + ${MAKEUP_DB.toFixed(3)} makeup ± 0.3)`, `${high}`);
+  check(Math.abs(high - want) < 0.3, `and the measured output is ${high?.toFixed(2)} dB (want ${want.toFixed(1)} ± 0.3)`, `${high}`);
   await page.locator(".chip-btn").click();
   await page.getByRole("menuitemradio", { name: /Désactivée/ }).click();
   const off = await levelDb();
-  check(Math.abs((await nodes())[0] - 1) < 0.005 && Math.abs(off - MAKEUP_DB) < 0.3,
-    `« Désactivée »: ×1, measured ${off?.toFixed(2)} dB (want 0 + ${MAKEUP_DB.toFixed(3)} makeup ± 0.3)`, `${off}`);
-  await page.locator("input.vol").evaluate((el) => {
+  check(Math.abs((await nodes())[0] - 1) < 0.005 && Math.abs(off) < 0.3,
+    `« Désactivée »: ×1, measured ${off?.toFixed(2)} dB (want 0 ± 0.3)`, `${off}`);
+  await page.locator('.vol input[type="range"]').evaluate((el) => {
     el.value = "50";
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -239,10 +240,11 @@ try {
   await phoneCtx.close();
 
   // -- a browser without Ogg Opus (Safari before 18.4) ---------------------------
-  // It gets the archived file as it is, the page's behaviour before Opus, and a
-  // seek is a byte range inside it, never a `?start=` slice.
+  // It gets a whole AAC file, and a seek stays inside it, never a `?start=` slice.
   const oldCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await oldCtx.addInitScript(dataSaver);
   await oldCtx.addInitScript(() => {
+    Object.defineProperty(navigator, "mediaCapabilities", { value: undefined }); // it would say yes for this Chromium
     const can = HTMLMediaElement.prototype.canPlayType;
     HTMLMediaElement.prototype.canPlayType = function (type) {
       return /opus/i.test(type) ? "" : can.call(this, type);
@@ -257,8 +259,8 @@ try {
   await old.waitForSelector(".tracks li");
   await old.getByRole("button", { name: /^Lire$/ }).first().click();
   await old.waitForFunction(() => document.querySelector("audio").currentTime > 0.3, null, { timeout: 30000 });
-  check(oldStreams.length >= 1 && oldStreams.every((u) => !u.includes("?")),
-    "without Opus, « Lire » plays the archived file itself", JSON.stringify(oldStreams));
+  check(oldStreams.length >= 1 && oldStreams.every((u) => /\?q=AAC_128(&|$)/.test(u)),
+    "without Opus, « Lire » plays AAC 128", JSON.stringify(oldStreams));
   const seen = oldStreams.length;
   await old.evaluate(() => {
     // To 5 s: the bar spans the title's LISTED length, the bench's file is 8 s.
@@ -272,6 +274,18 @@ try {
   check(oldStreams.slice(seen).every((u) => !u.includes("start=")),
     "and a seek stays inside it (no slice asked)", JSON.stringify(oldStreams.slice(seen)));
   await oldCtx.close();
+
+  // -- a fast link ---------------------------------------------------------------
+  const fastCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const fast = await fastCtx.newPage();
+  const probed = fast.waitForResponse((r) => r.url().includes("/api/shared/probe"), { timeout: 20000 });
+  await fast.goto(url, { waitUntil: "load" });
+  await (await probed).finished();
+  const sent = fast.waitForRequest((r) => r.url().includes("/stream/"), { timeout: 20000 });
+  await fast.getByRole("button", { name: /^Lire$/ }).first().click();
+  const got = (await sent).url().slice(base.length);
+  check(got.endsWith("?q=FLAC"), "on a link measured fast, « Lire » plays the archived FLAC", got);
+  await fastCtx.close();
 } finally {
   await browser.close();
   await stop();

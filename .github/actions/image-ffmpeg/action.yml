@@ -14,7 +14,7 @@ runs:
         set -euo pipefail
         ref="$(sed -n 's/^FROM \(mwader\/static-ffmpeg:[^ ]*@sha256:[0-9a-f]\{64\}\) AS ffmpeg$/\1/p' Dockerfile)"
         [ -n "$ref" ] || { echo "no pinned static ffmpeg in the Dockerfile" >&2; exit 1; }
-        id="$(docker create "$ref")"
+        id="$(tools/ci-retry.sh docker create "$ref")"
         mkdir -p "$RUNNER_TEMP/ffmpeg"
         docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
         docker cp "$id:/ffprobe" "$RUNNER_TEMP/ffmpeg/ffprobe"

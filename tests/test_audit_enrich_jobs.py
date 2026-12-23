@@ -47,7 +47,7 @@ class _BackfillCase(LanDatabaseCase):
 
 
 class ResumeTestCase(_BackfillCase):
-    def test_a_forced_run_cut_by_a_restart_resumes_forced_and_is_the_live_job(self):
+    def test_a_forced_run_cut_by_a_restart_is_finished_forced_by_the_night(self):
         self.checkpoint(force=True)
         seen = []
         entered, release = threading.Event(), threading.Event()
@@ -59,7 +59,8 @@ class ResumeTestCase(_BackfillCase):
             return "done", "isrc", None
 
         with mock.patch.object(enrich_queue, "enrich_track", enrich):
-            (job,) = backfill.resume_if_interrupted(self.app)
+            job = backfill.make_nightly_job(None)
+            backfill.start(self.app, job)
             self.assertTrue(entered.wait(20), "the resumed job never worked a track")
             # What the status route must be able to show: the job in flight.
             self.assertIs(backfill.current(), job)
@@ -72,12 +73,45 @@ class ResumeTestCase(_BackfillCase):
         self.assertIsNone(backfill.current())
         self.assertIsNone(Meta.get_or_none(Meta.key == backfill.CURSOR_KEY))
 
-    def test_nothing_is_resumed_without_a_checkpoint(self):
-        self.assertEqual(backfill.resume_if_interrupted(self.app), [])
-        self.assertIsNone(backfill.current())
+    def test_a_night_asks_only_what_is_due(self):
+        from datetime import timedelta
+
+        from neezer.db import TrackEnrichment, now
+
+        never, fresh_error, old_error, done = self.tracks
+        for track, status, age in (
+            (fresh_error, "error", timedelta(hours=2)),
+            (old_error, "error", timedelta(days=2)),
+            (done, "done", timedelta(days=400)),
+        ):
+            TrackEnrichment.create(track=track, status=status, method="isrc", tried=now() - age)
+        seen = []
+        with mock.patch.object(
+            enrich_queue, "enrich_track",
+            lambda track, force=False: (seen.append(track.id), ("done", "isrc", None))[1],
+        ):
+            job = backfill.make_nightly_job(None)
+            self.assertEqual(job.snapshot()["total"], 2)
+            job.run()
+        self.assertEqual(set(seen), {never.id, old_error.id})
+        TrackEnrichment.delete().execute()
+        for track in self.tracks:
+            TrackEnrichment.create(track=track, status="done", method="isrc")
+        self.assertIsNone(backfill.make_nightly_job(None))
+
+    def test_an_unreachable_musicbrainz_ends_the_night_not_the_library(self):
+        self.make_tracks(26)
+        Track.update(last_modification=1).execute()
+        asked = []
+        with mock.patch.object(
+            enrich_queue, "enrich_track",
+            lambda track, force=False: (asked.append(track.id), ("error", "isrc", "down"))[1],
+        ):
+            backfill.make_nightly_job(None).run()
+        self.assertEqual(len(asked), backfill.UNREACHABLE_STREAK)
 
     def test_a_second_job_takes_over_instead_of_walking_beside_the_first(self):
-        """The button pressed while a resumed job is in flight. Counted: how
+        """The button pressed while the night's job is in flight. Counted: how
         many jobs are inside a track at once, and how often each track is
         asked."""
         inside, peak, asked = [0], [0], []
@@ -108,8 +142,8 @@ class ResumeTestCase(_BackfillCase):
             self.join()
         self.assertEqual(peak[0], 1)
         self.assertEqual(sorted(asked), sorted(str(t.id) for t in self.tracks))
-        self.assertEqual(first.snapshot()["done"], 2)  # stopped at its page's end
-        self.assertEqual(second.snapshot()["done"], 2)
+        self.assertEqual(first.snapshot()["done"], 1)  # stopped at its row's end
+        self.assertEqual(second.snapshot()["done"], 3)
         self.assertTrue(second.snapshot()["finished"])
 
 

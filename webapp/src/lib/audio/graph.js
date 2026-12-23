@@ -16,46 +16,39 @@
 // The chain is (the ORDER is the person's own rule, identical in the native
 // app's engine — see docs/agents/playback.md, « the order of the chain »):
 //
-//   elA → srcA → normA → fadeA ─┐
-//   elB → srcB → normB → fadeB ─┼→ input → volume → eq[0..9] → bass → bassComp
-//   preview → normP → fadeP ───────────────┘ (after `volume`: the share sheet's
-//                                             element keeps its own volume)
-//                                                              │
-//                                                              ├→ satPre  (the EQ's meter —
-//                                                              ↓            see saturation.js)
-//                                                          limiter → output ─┬→ [mono gain → panner → limiter] → lookahead → destination
-//                                                                             ├→ analysisBus → analyserLo/Hi
-//                                                                             └→ analysisBus → scope, rhythm
+//   elA → srcA → level → fade ─┐
+//   elB → srcB → level → fade ─┼→ input → [EQ bands · bass shelf · bassComp] → output
+//   preview → srcP → level → fade ─┘                                             │
+//                                                        analysers, scope, rhythm ┤
+//                                                                                ↓
+//          destination ← look-ahead ← [LIMITER] ← ear ← [mono gain → panner] ←───┘
+//                                                  └→ satPre (the EQ's meter)
 //
-//  1. LEVEL first: the track's loudness normalization (`norm`, per source) and
-//     the person's volume (`volume`, shared — their slider, mute and the sleep
-//     timer's fade). Both are plain linear gains, so between themselves their
-//     order changes nothing; what matters is that they come BEFORE anything
-//     that is not linear. The volume used to be the element's own `volume`,
-//     which Chromium applies before the MediaElementAudioSourceNode but the
-//     spec does not promise (and iOS ignores outright): a node says it.
-//  2. TONE after the level: the ten EQ bands, then the bass shelf and the
-//     compressor that tames it. The compressor's threshold is absolute, so it
-//     must see the level the listener chose: a bass lift on a track turned
-//     down is not a bass lift that needs taming. The EQ before the shelf: both
-//     are linear filters (their order is free), the compressor belongs right
-//     after the boost it exists for.
-//  3. The LIMITER last. Nothing after it may raise a sample: `output`, the
-//     look-ahead (a delay) and the analysis taps only copy or delay. The one
-//     stage that can raise one — the balance, whose W3C stereo law folds the
-//     far channel INTO the near one (R + L·sin, up to +6 dB at a hard pan) — is
-//     inserted only while engaged and carries its own limiter at its end, so
-//     the last node the ear path crosses before the destination is always a
-//     limiter. The analysers keep reading `output` (post-limiter, pre-balance:
-//     the original stereo image, see pan.js).
+// What stands between brackets is in the path only while it can do something: a
+// band at 0 dB, a bass lift at 0, a limiter nothing can push past full scale are
+// not nodes doing nothing, they are not there (stretch.js crosses the change).
+//
+//  1. LEVEL first, ONE multiplication: the track's normalization, the person's
+//     volume (their slider, mute, the sleep timer's fade) and the « Gain » bar (or
+//     the automatic one) are scalars, so their product is applied once, per
+//     source, on one smoothed param (`levelFor`). Before anything that is not
+//     linear: the compressor's threshold is absolute and must see the level the
+//     listener chose.
+//  2. TONE after it: the bands that are not at 0 dB, the bass shelf (one more
+//     section of the same cascade: a shelf times a band is of order four, it
+//     cannot be folded INTO a band), then the compressor that tames the lift.
+//  3. The LIMITER last, once: after the balance, whose W3C stereo law folds the
+//     far channel INTO the near one (R + L·sin, up to +6 dB at a hard pan). Only
+//     a delay follows it. The analysers read `output`, before the ears' own
+//     stages: the original stereo image (see pan.js).
 //
 // The crossfade's `fade` gain is PER SOURCE and upstream of everything shared:
 // the transition envelope of one track, never the person's level.
 //
 // Three things about that shape are load-bearing:
 //
-//  - the normalization gain is PER SOURCE, not shared. A crossfade has two
-//    tracks audible at once and each carries its own ReplayGain, so one shared
+//  - the level is PER SOURCE, not shared. A crossfade has two tracks audible at
+//    once and each carries its own ReplayGain, so one shared
 //    node could only ever be right for one of them — the overlap would step the
 //    other track's level. The fade gain is a second, separate node on purpose:
 //    normalization and the fade envelope are scheduled independently (a level
@@ -100,6 +93,8 @@ import {
   eqEnabled,
   eqBands,
   bassBoost,
+  fxGain,
+  fxGainAuto,
   normalization,
   crossfadeEnabled,
   vizLookahead,
@@ -107,7 +102,23 @@ import {
 } from "../stores.js";
 import { directOutput } from "./output.js";
 import { CENTRE_EPS, clampBalance, panSettings } from "./pan.js";
-import { NORM_OFFSET, makeLimiter, normalizationGain } from "./loudness.js";
+import {
+  BASS_HZ,
+  BASS_MAX_DB,
+  EQ_FREQS,
+  EQ_MAX_DB,
+  EQ_MIN_DB,
+  EQ_Q,
+  NORM_OFFSET,
+  bassComp as bassCompFor,
+  canExceed,
+  dbToGain,
+  makeLimiter,
+  normalizationDb,
+  normalizationGain,
+} from "./loudness.js";
+import { forecast, panPeakDb } from "./forecast.js";
+import { createStretch } from "./stretch.js";
 
 let ctx = null;
 // How many contexts this page has built: a new number is a fresh context.
@@ -117,31 +128,25 @@ let analyserHi = null; // fine TIME resolution — transients and the high end
 
 // The DSP nodes, built once with the context.
 let inputNode = null; // every source sums here
-// The person's level (volume × mute × sleep fade), shared: after the sources'
-// normalization, before the tone stage. See the chain above.
-let volumeNode = null;
-let volumeLevel = null; // the level last scheduled on it
 let outputNode = null;
 // What every reader of the sound taps: the processed output, and on the direct
 // path the captured copies of the elements.
 let analysisBus = null;
 let lookaheadNode = null; // DelayNode, 0 s unless the user asks for compensation
-// The mono/balance stage (lib/audio/pan.js): output → panGain → panNode →
-// look-ahead while either setting is on, and a direct output → look-ahead
-// otherwise. `panDry` carries the sound only during the ~30 ms dry/wet fade
+// Where the ears' own stages end and the limiter begins.
+let earNode = null;
+// The mono/balance stage (lib/audio/pan.js): output → panGain → panNode → ear
+// while either setting is on, and a direct output → ear otherwise. `panDry` carries the sound only during the ~30 ms dry/wet fade
 // that enters or leaves the stage (and during the channel-count change of the
 // mono switch), then it is disconnected. The analysers tap `outputNode`, BEFORE
 // all of this: they keep the original stereo signal.
 let panGain = null; // the mono down-mix (channelCount 1) and the wet gain
 let panNode = null; // StereoPannerNode (the balance), when the browser has one
 let panDry = null; // the dry branch of entering/leaving the stage
-// The stage's own safety limiter, the last node of the wet path: the balance
-// can raise a sample the main limiter already let through (see the chain).
-let panLimiter = null;
 let panStageOn = false; // steady state: the sound goes through panGain/panNode
-let panDirectLive = false; // outputNode → lookaheadNode is the active path
-let panDryLive = false; // outputNode → panDry → lookaheadNode is connected
-let panWetLive = false; // outputNode → panGain → panNode → lookaheadNode is connected
+let panDirectLive = false; // outputNode → earNode is the active path
+let panDryLive = false; // outputNode → panDry → earNode is connected
+let panWetLive = false; // outputNode → panGain → panNode → earNode is connected
 let panMonoSet = false; // the channelCount currently set on panGain
 let panSerial = 0; // invalidates a transition's deferred cleanup
 // The dry/wet fade's time constant. 6 ms settles in ~36 ms: long enough to hide
@@ -150,16 +155,11 @@ let panSerial = 0; // invalidates a transition's deferred cleanup
 // constant, so they sum to exactly 1 through the whole transition — no +6 dB
 // overlap and no notch in the middle.
 const PAN_FADE_TAU = 0.006;
-let eqFilters = [];
-let bassNode = null;
-// Two-stage protection for the bass lift:
-//  1) bassComp — a gentle, soft-knee compressor whose amount tracks the boost.
-//     It does ~90% of the taming, smoothly and (near-)inaudibly, so the low end
-//     stays controlled instead of ballooning.
-//  2) limiterNode — a true brick-wall AFTER it, as a last-resort safety that
-//     only nips the rare peak the compressor let through, so nothing clips.
-let bassComp = null;
-let limiterNode = null;
+// The two stretches whose nodes come and go (stretch.js): the tone (input →
+// output) and the safety limiter (ear → look-ahead).
+let tone = null;
+let guard = null;
+let pruneTimer = 0;
 
 // The equalizer's own meter tap (lib/audio/saturation.js): an analyser AFTER
 // the EQ, the bass shelf and its compressor and BEFORE the safety limiter. It
@@ -190,12 +190,6 @@ let analysisActive = false;
 // The direct path is in force (lib/audio/output.js#directOutput).
 let direct = false;
 
-// Fixed graphic-EQ centre frequencies (Hz), low→high. 10 bands.
-const EQ_FREQS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
-// Per-band gain range (dB).
-const EQ_MIN_DB = -16;
-const EQ_MAX_DB = 16;
-
 // Analyser sizes. The old graph had ONE 512-point analyser: at 48 kHz that is a
 // 93 Hz bin, so every log-spaced bar below ~400 Hz landed on the same two or
 // three bins and the low end rendered as flat groups of identical bars. The fix
@@ -208,9 +202,7 @@ const FFT_LO = 8192;
 const FFT_HI = 2048;
 // The equalizer meter's own analyser. 4096 points → 11.7 Hz bins and an 85 ms
 // window at 48 kHz: fine enough for octave bands down to 31 Hz, and half the
-// FFT cost of the visualizer's fine analyser. The meter reads its POST peak
-// from analyserLo (8192 points) and compares the most recent 4096 samples of
-// each, so both sides of the limiter are judged on the same 85 ms of audio.
+// FFT cost of the visualizer's fine analyser.
 const SAT_FFT = 4096;
 // Where the readers stop trusting LO and start trusting HI. Below it LO's
 // resolution is what matters; above it HI's speed is.
@@ -223,6 +215,9 @@ const fx = {
   bands: new Array(10).fill(0),
   bass: 0,
   norm: "off",
+  // The « Gain » bar, in dB, and whether the forecast holds it instead.
+  gain: 0,
+  gainAuto: false,
   crossfade: false,
   lookahead: 0,
   lookaheadAuto: true,
@@ -242,11 +237,14 @@ function normLinearFor(gainDb) {
   return normalizationGain(gainDb, fx.norm);
 }
 
+const forecasts = new Map(); // soundForecast's last few, for the current settings
+
 function effectsOn() {
   return (
     (fx.norm && fx.norm !== "off") ||
     (fx.eq && fx.bands.some((g) => Math.abs(g) > 0.01)) ||
     fx.bass > 0.01 ||
+    (!fx.gainAuto && fx.gain !== 0) ||
     fx.crossfade ||
     // Mono and balance are heard only through the graph, so they route the
     // element exactly like an effect does. Off/centre costs nothing.
@@ -427,41 +425,8 @@ function ensureGraph() {
     ctx = new AC({ latencyHint: "playback" });
     ctxSerial++;
     inputNode = ctx.createGain();
-    volumeNode = ctx.createGain();
-    volumeNode.gain.value = baseVolume;
-    volumeLevel = baseVolume;
     outputNode = ctx.createGain();
-
-    eqFilters = EQ_FREQS.map((f) => {
-      const b = ctx.createBiquadFilter();
-      b.type = "peaking";
-      b.frequency.value = f;
-      b.Q.value = 1.1;
-      b.gain.value = 0;
-      return b;
-    });
-
-    bassNode = ctx.createBiquadFilter();
-    bassNode.type = "lowshelf";
-    bassNode.frequency.value = 120;
-    bassNode.gain.value = 0;
-
-    // Stage 1 — gentle, soft-knee compressor that carries most of the bass
-    // taming. Its params are set from the boost amount in applyEffects; neutral
-    // (ratio 1) when there's no boost, so it's inaudible on normal audio.
-    bassComp = ctx.createDynamicsCompressor();
-    bassComp.threshold.value = 0;
-    bassComp.knee.value = 30; // wide, soft knee → smooth, not pumping
-    bassComp.ratio.value = 1;
-    bassComp.attack.value = 0.012;
-    bassComp.release.value = 0.22;
-
-    // Stage 2 — true brick-wall safety limiter AFTER the compressor: threshold
-    // just below 0 dBFS, high ratio, fast attack. It only nips the rare peak the
-    // compressor let through, so it stays essentially inaudible while still
-    // guaranteeing nothing saturates. Transparent below threshold, so it never
-    // touches normal, already-normalized audio.
-    limiterNode = makeLimiter(ctx);
+    earNode = ctx.createGain();
 
     // Smoothing stays at 0 on BOTH analysers: the readers run their own
     // attack/release envelopes per band, and the onset detector needs raw,
@@ -489,22 +454,13 @@ function ensureGraph() {
     lookaheadNode.delayTime.value = scheduledLead;
     leadSettlesAt = 0;
 
-    // Wire the fixed chain (sources attach to inputNode in wireAudio).
-    inputNode.connect(volumeNode);
-    let node = volumeNode;
-    for (const b of eqFilters) {
-      node.connect(b);
-      node = b;
-    }
-    node.connect(bassNode);
-    node = bassNode;
-    node.connect(bassComp);
-    node = bassComp;
-    node.connect(limiterNode);
-    node = limiterNode;
-    node.connect(outputNode);
-    outputNode.connect(lookaheadNode);
-    // The mono/balance stage. `outputNode → lookaheadNode` above is the
+    // The tone and the limiter: whatever the settings ask for, in place before
+    // the first sample (sources attach to inputNode in wireAudio).
+    tone = createStretch(ctx, inputNode, outputNode, afterAudio);
+    guard = createStretch(ctx, earNode, lookaheadNode, afterAudio);
+    applyTone(true);
+    outputNode.connect(earNode);
+    // The mono/balance stage. `outputNode → earNode` above is the
     // BYPASS: the stage's nodes are built here but not inserted unless the
     // persisted setting asks for them (`applyPan(true)` below wires it before
     // the first sample, so a fresh graph never starts in the wrong mode).
@@ -517,7 +473,6 @@ function ensureGraph() {
     if (panNode) panNode.pan.value = clampBalance(fx.balance);
     panDry = ctx.createGain();
     panDry.gain.value = 1;
-    panLimiter = makeLimiter(ctx);
     panStageOn = false;
     panDirectLive = true;
     panDryLive = false;
@@ -542,8 +497,8 @@ function ensureGraph() {
   } catch {
     ctx = null;
     analysisBus = null;
-    volumeNode = null;
-    panGain = panNode = panDry = panLimiter = null;
+    earNode = tone = guard = null;
+    panGain = panNode = panDry = null;
     panStageOn = panDirectLive = panDryLive = panWetLive = panMonoSet = false;
     panSerial++;
     return false;
@@ -553,35 +508,73 @@ function ensureGraph() {
 // Push the current fx settings onto the live nodes (ramped so changes don't
 // click). Safe to call before the graph exists (it no-ops).
 function applyEffects() {
+  forecasts.clear();
   if (!ctx) return;
-  const t = ctx.currentTime;
-  const bands = fx.eq ? fx.bands : new Array(10).fill(0);
-  eqFilters.forEach((b, i) => {
-    const g = Math.max(EQ_MIN_DB, Math.min(EQ_MAX_DB, +bands[i] || 0));
-    b.gain.setTargetAtTime(g, t, 0.02);
-  });
-
-  const bass = Math.max(0, Math.min(1, +fx.bass || 0));
-  const bassDb = bass * 12; // low-shelf lift, 0..+12 dB
-  bassNode.gain.setTargetAtTime(bassDb, t, 0.02);
-  // Stage-1 compressor scales with the boost: more lift → lower threshold and a
-  // higher ratio, so it does most of the taming. At bass 0 it's neutral
-  // (threshold 0, ratio 1) and inaudible.
-  if (bass > 0.001) {
-    bassComp.threshold.setTargetAtTime(-6 - bass * 14, t, 0.05); // 0→-6, 1→-20 dB
-    bassComp.ratio.setTargetAtTime(2 + bass * 4, t, 0.05); // 0→2, 1→6
-  } else {
-    bassComp.threshold.setTargetAtTime(0, t, 0.05);
-    bassComp.ratio.setTargetAtTime(1, t, 0.05);
-  }
-
+  applyTone();
   applyLookahead();
 
-  // Static normalization gain on every wired source. Ramp here: this path runs
-  // on a LEVEL change (or an EQ/bass tweak) that happens mid-track, where an
-  // instant jump would click. A track HANDOVER snaps instead — see setTrackGain.
+  // The level of every wired source: a setting moved mid-track, so it glides.
+  // A track HANDOVER snaps instead — see setTrackGain.
   for (const el of strips.keys()) applyNorm(el, false);
   applyDirectVolumes();
+}
+
+const bandGain = (i) => (fx.eq ? Math.max(EQ_MIN_DB, Math.min(EQ_MAX_DB, +fx.bands[i] || 0)) : 0);
+const bassAmount = () => (fx.bass > 0.001 ? fx.bass : 0);
+
+function toneNodes(bands, bass) {
+  const nodes = bands.map((i) => {
+    const b = ctx.createBiquadFilter();
+    b.type = "peaking";
+    b.frequency.value = EQ_FREQS[i];
+    b.Q.value = EQ_Q;
+    b.gain.value = bandGain(i);
+    b.band = i;
+    return b;
+  });
+  if (bass) {
+    const shelf = ctx.createBiquadFilter();
+    shelf.type = "lowshelf";
+    shelf.frequency.value = BASS_HZ;
+    shelf.gain.value = bassAmount() * BASS_MAX_DB;
+    // A soft-knee compressor whose amount follows the lift: it does most of the
+    // taming, so the low end stays controlled instead of ballooning.
+    const comp = ctx.createDynamicsCompressor();
+    const c = bassCompFor(bassAmount());
+    for (const k in c) comp[k].value = c[k];
+    nodes.push(shelf, comp);
+  }
+  return nodes;
+}
+
+// The tone's nodes for the current settings. A stage that starts to act is wired
+// in at once; one that stopped stays a second at 0 dB, so a hand that crosses 0
+// on a fader does not rebuild the chain at every pass (`prune`).
+function applyTone(snap = false, prune = false) {
+  if (!ctx || !tone) return;
+  const t = ctx.currentTime;
+  const bands = EQ_FREQS.map((_, i) => i).filter((i) => bandGain(i) !== 0);
+  const bass = bassAmount() > 0;
+  const live = new Set(tone.nodes.map((n) => n.band ?? n.type).filter((v) => v !== undefined));
+  const covered = bands.every((i) => live.has(i)) && (!bass || live.has("lowshelf"));
+  const extra = live.size > bands.length + (bass ? 1 : 0);
+  clearTimeout(pruneTimer);
+  if (snap || prune || !covered) tone.set(`${bands}|${bass}`, () => toneNodes(bands, bass), snap);
+  else if (extra) pruneTimer = setTimeout(() => applyTone(false, true), 1000);
+  const comp = bassCompFor(bassAmount());
+  for (const n of tone.nodes) {
+    if (n.band !== undefined) n.gain.setTargetAtTime(bandGain(n.band), t, 0.02);
+    else if (n.type === "lowshelf") n.gain.setTargetAtTime(bassAmount() * BASS_MAX_DB, t, 0.02);
+    else if (bass) {
+      n.threshold.setTargetAtTime(comp.threshold, t, 0.05); // -6..-20 dB
+      n.ratio.setTargetAtTime(comp.ratio, t, 0.05); // 2..6
+    }
+  }
+  // Out of the path when nothing we do can pass full scale: the untouched sound
+  // then crosses plain gains at 1 and comes out bit for bit.
+  const limit = canExceed({ ...fx, gain: fx.gainAuto ? 0 : fx.gain });
+  if (snap || limit !== (guard.key === "limiter"))
+    guard.set(limit ? "limiter" : "none", () => (limit ? [makeLimiter(ctx)] : []), snap);
 }
 
 // --- mono and balance (lib/audio/pan.js) -----------------------------------
@@ -589,7 +582,7 @@ function applyEffects() {
 // The stage is two nodes in steady state — a GainNode whose channelCount=1
 // down-mixes 0.5·(L+R) when mono is on, and a StereoPannerNode for the balance —
 // plus a third, `panDry`, which only exists during the crossfade that enters or
-// leaves the stage. The stage is bypassed by `outputNode → lookaheadNode` when
+// leaves the stage. The stage is bypassed by `outputNode → earNode` when
 // mono is off and balance is 0, so the default path has no extra node and no
 // extra latency; the analysers keep reading `outputNode`, i.e. the ORIGINAL
 // stereo signal (see the file header).
@@ -659,14 +652,14 @@ function rampPan(param, to, t, tau = PAN_FADE_TAU) {
 
 function connectDirect() {
   if (panDirectLive) return;
-  outputNode.connect(lookaheadNode);
+  outputNode.connect(earNode);
   panDirectLive = true;
 }
 
 function disconnectDirect() {
   if (!panDirectLive) return;
   try {
-    outputNode.disconnect(lookaheadNode);
+    outputNode.disconnect(earNode);
   } catch {
     /* already gone */
   }
@@ -676,7 +669,7 @@ function disconnectDirect() {
 function connectDry() {
   if (panDryLive || !panDry) return;
   outputNode.connect(panDry);
-  panDry.connect(lookaheadNode);
+  panDry.connect(earNode);
   panDryLive = true;
 }
 
@@ -689,7 +682,7 @@ function disconnectDry() {
     /* already gone */
   }
   try {
-    panDry.disconnect(lookaheadNode);
+    panDry.disconnect(earNode);
   } catch {
     /* already gone */
   }
@@ -698,16 +691,13 @@ function disconnectDry() {
 function connectWet() {
   if (panWetLive || !panGain) return;
   outputNode.connect(panGain);
-  // The wet path ends on its own limiter: the balance can raise a sample.
-  const last = panLimiter || lookaheadNode;
   if (panNode) {
     panGain.connect(panNode);
-    panNode.connect(last);
+    panNode.connect(earNode);
   } else {
     // No StereoPannerNode in this engine: mono still works, balance cannot.
-    panGain.connect(last);
+    panGain.connect(earNode);
   }
-  if (panLimiter) panLimiter.connect(lookaheadNode);
   panWetLive = true;
 }
 
@@ -727,13 +717,6 @@ function disconnectWet() {
   if (panNode) {
     try {
       panNode.disconnect();
-    } catch {
-      /* already gone */
-    }
-  }
-  if (panLimiter) {
-    try {
-      panLimiter.disconnect(lookaheadNode);
     } catch {
       /* already gone */
     }
@@ -933,8 +916,9 @@ function applyPan(snap = false) {
   }
 }
 
-// Push a source's normalization gain onto its live node. `snap` sets it
-// instantly; a ramp smooths it over ~0.2 s.
+// The one gain of a source: normalization × the « Gain » bar × the person's volume
+// (the share sheet's preview mirrors that last one on its own element). `snap`
+// sets it instantly; otherwise it glides.
 //
 //  - HANDOVER (snap=true): the incoming source is still buffering — silent — so
 //    the value is in place before its first audible sample. This is the whole
@@ -943,14 +927,57 @@ function applyPan(snap = false) {
 //    when the next track plays instantly from the prefetch cache).
 //  - MID-TRACK (snap=false): a level change or a late gain backfill on the
 //    track that's already audible — ramp so it doesn't click.
-function applyNorm(el, snap) {
+function applyNorm(el, snap, tau = 0.05) {
   const strip = strips.get(el);
   if (!ctx || !strip) return;
   const t = ctx.currentTime;
-  const g = normLinearFor(strip.gainDb);
-  strip.norm.gain.cancelScheduledValues(t);
-  if (snap) strip.norm.gain.setValueAtTime(g, t);
-  else strip.norm.gain.setTargetAtTime(g, t, 0.05);
+  const g = levelFor(strip);
+  strip.level.gain.cancelScheduledValues(t);
+  if (snap) strip.level.gain.setValueAtTime(g, t);
+  else strip.level.gain.setTargetAtTime(g, t, tau);
+}
+
+// Exponential, in linear gain: it never steps, it is on its way in the first
+// quantum, and it is the shape the volume always had.
+function levelFor(strip) {
+  return normLinearFor(strip.gainDb) * dbToGain(preampDb(strip.gainDb)) * (strip.preview ? 1 : baseVolume);
+}
+
+/**
+ * What the « Gain » bar adds to a title of this loudness, in dB: the bar's own
+ * value, or what the forecast asks for while « Gain automatique » is on (one
+ * number for the whole title, for the player's volume at its highest).
+ */
+export function preampDb(gainDb) {
+  return fx.gainAuto ? soundForecast(gainDb, { full: true }).gain : fx.gain;
+}
+
+/** The saturation forecast (forecast.js) for the settings in force. `full`: at the
+ *  highest volume and without the « Gain » bar. */
+export function soundForecast(gainDb, { full = false } = {}) {
+  const key = `${gainDb}|${full}|${full ? "" : baseVolume}`;
+  if (!forecasts.has(key)) {
+    if (forecasts.size > 8) forecasts.clear();
+    forecasts.set(
+      key,
+      forecast({
+        bands: EQ_FREQS.map((_, i) => bandGain(i)),
+        bass: bassAmount(),
+        gainDb: normalizationDb(gainDb, fx.norm) + (full ? 0 : preampDb(gainDb) + 20 * Math.log10(Math.max(1e-5, baseVolume))),
+        loudness: gainDb,
+        panDb: panPeakDb(fx.mono, fx.balance),
+        // One forecast for the settings, whatever the device: the native engine asks
+        // at the same rate.
+        sampleRate: 48000,
+      })
+    );
+  }
+  return forecasts.get(key);
+}
+
+/** The loudness of the title being played, null when unknown. */
+export function currentLoudness() {
+  return strips.get(currentEl)?.gainDb ?? vols.get(currentEl)?.gainDb ?? pendingGain.get(currentEl) ?? null;
 }
 
 // Remember a source's ReplayGain even when it isn't wired yet, so the value is
@@ -1236,7 +1263,7 @@ export function setPreviewGain(db, snap = true) {
 function disconnectSource(el) {
   const strip = strips.get(el);
   if (!strip) return;
-  for (const n of [strip.source, strip.norm, strip.fade]) {
+  for (const n of [strip.source, strip.level, strip.fade]) {
     try {
       n.disconnect();
     } catch {
@@ -1312,7 +1339,7 @@ export function wireAudio(el) {
 }
 
 // `preview`: the share sheet's element keeps its own volume (it mirrors the
-// player's level itself), so its strip joins AFTER the shared volume node.
+// player's level itself), so its strip's level leaves the volume out.
 function wireStrip(el, preview) {
   if (!el || strips.has(el)) return;
   if (direct) {
@@ -1326,13 +1353,12 @@ function wireStrip(el, preview) {
     // The chain (input→…→destination) is already connected, so the audible path
     // exists the moment the source joins inputNode — a failure here can't mute.
     const source = ctx.createMediaElementSource(el);
-    const norm = ctx.createGain();
+    const level = ctx.createGain();
     const fade = ctx.createGain();
-    norm.gain.value = 1;
     fade.gain.value = 1;
-    source.connect(norm);
-    norm.connect(fade);
-    fade.connect(preview ? eqFilters[0] || bassNode : inputNode);
+    source.connect(level);
+    level.connect(fade);
+    fade.connect(inputNode);
     const gainDb = pendingGain.has(el) ? pendingGain.get(el) : null;
     // An element that was played direct hands its envelope over to the nodes.
     const was = vols.get(el);
@@ -1341,8 +1367,8 @@ function wireStrip(el, preview) {
       vols.delete(el);
       if (!vols.size) stopRampTimer();
     }
-    strips.set(el, { source, norm, fade, gainDb, preview });
-    // From here the person's level is the shared volume node's, so the
+    strips.set(el, { source, level, fade, gainDb, preview });
+    // From here the person's level is in the strip's, so the
     // element plays at unity. Set AFTER the source is routed: for the moment
     // both apply, the sound dips (volume²) rather than jumps to full.
     if (!preview && el.volume !== 1) el.volume = 1;
@@ -1389,17 +1415,14 @@ export function getContext() {
 //
 // fftSize is SAT_FFT (4096 → 11.7 Hz bins, 85 ms at 48 kHz): fine enough for
 // one-octave bands down to 31 Hz, and half the FFT the visualizer's analysers
-// pay. The meter takes its POST-limiter peak from analyserLo, whose window is
-// larger, and compares the most recent 4096 samples of each — the same 85 ms
-// of audio on both sides of the limiter, whichever way the two sizes move.
-// The window is also what makes a 25 Hz reading honest: a transient stays in
-// it for two readings, so none can fall between them.
+// pay. The window also keeps a transient in several readings, so none can fall
+// between them. What the limiter does is read on the limiter itself.
 //
 // maxDecibels 0: this is dBFS. A band pushed past full scale reads as 0 dB
 // rather than a wrapped or clamped value, and the time-domain peak (which is
 // not clamped by the analyser) is what reports the overload.
 function buildSaturationTap() {
-  if (satPre || !ctx || !bassComp) return;
+  if (satPre || !ctx || !earNode) return;
   let a = null;
   try {
     a = ctx.createAnalyser();
@@ -1409,7 +1432,7 @@ function buildSaturationTap() {
     a.smoothingTimeConstant = 0;
     a.minDecibels = -100;
     a.maxDecibels = 0;
-    bassComp.connect(a);
+    earNode.connect(a);
     satPre = a;
   } catch {
     // Nothing half-connected survives a failed build: an analyser left on the
@@ -1426,7 +1449,7 @@ function buildSaturationTap() {
 function teardownSaturationTap() {
   if (!satPre) return;
   try {
-    bassComp?.disconnect(satPre);
+    earNode?.disconnect(satPre);
   } catch {
     /* already gone: its context was closed */
   }
@@ -1456,19 +1479,17 @@ export function releaseSaturationTap() {
 /**
  * What lib/audio/saturation.js reads, or null when the sound is not going
  * through the graph. `pre` is the tap above (EQ, bass and their compressor,
- * before the limiter); `post` is the visualizer's fine analyser, after the
- * limiter. Their fftSizes differ (SAT_FFT against FFT_LO), so the meter reads
- * the most recent min(fftSize) samples of each: the same 85 ms of audio on
- * both sides of the limiter. `running` is false while the context is
- * suspended, when both analysers hold their last window and a reading would be
- * a frozen one.
+ * before the limiter); `limiter` is the limiter's node, whose `reduction` says
+ * what it takes off. `running` is false while the context is suspended, when the
+ * analyser holds its last window and a reading would be a frozen one.
  */
 export function getSaturationTap() {
-  if (!ctx || !satPre || !analyserLo) return null;
+  if (!ctx || !satPre) return null;
   return {
     pre: satPre,
-    post: analyserLo,
+    limiter: guard?.nodes[0] || null,
     sampleRate: ctx.sampleRate,
+    time: ctx.currentTime,
     running: ctx.state === "running",
   };
 }
@@ -1890,23 +1911,25 @@ function setVolFade(el, value) {
  * always has; a direct one takes it times its normalization and its fade.
  */
 export function setPlayerVolume(v, elements = []) {
-  baseVolume = clamp01(+v || 0);
-  // The routed elements' level: the shared node, smoothed (τ 10 ms, settled in
+  const next = clamp01(+v || 0);
+  const moved = next !== baseVolume;
+  baseVolume = next;
+  // The routed elements' level: their strip's gain, smoothed (τ 10 ms, settled in
   // ~50 ms) so a slider drag never steps the sound — `element.volume` is
   // applied per buffer, with no ramp.
   // Only a CHANGE is scheduled: the player calls this on every store tick
   // (four a second), and each call would otherwise add an event to the
   // param's timeline.
-  if (ctx && volumeNode && volumeLevel !== baseVolume) {
-    volumeLevel = baseVolume;
-    volumeNode.gain.setTargetAtTime(baseVolume, ctx.currentTime, 0.01);
+  if (moved) {
+    forecasts.clear();
+    for (const el of strips.keys()) applyNorm(el, false, 0.01);
   }
   for (const el of elements) syncElementVolume(el);
 }
 
 /**
  * Give one element the volume it should have for the player's current level:
- * unity when it is routed (the graph's volume node carries the level), its
+ * unity when it is routed (its strip carries the level), its
  * envelope on the direct path, the player's level otherwise. What the player
  * calls on an element it is about to start, instead of copying another
  * element's volume (a routed element's own volume is 1, not the level).
@@ -2105,18 +2128,17 @@ function closeContext() {
   untapRhythm();
   ctx = null;
   analyserLo = analyserHi = null;
-  inputNode = volumeNode = outputNode = analysisBus = lookaheadNode = null;
+  inputNode = outputNode = earNode = analysisBus = lookaheadNode = null;
   // The mono/balance stage's nodes lived in the context that is closing; the
   // next ensureGraph builds them again and re-applies the persisted setting.
-  panGain = panNode = panDry = panLimiter = null;
+  panGain = panNode = panDry = null;
   panStageOn = false;
   panDirectLive = false;
   panDryLive = false;
   panWetLive = false;
   panMonoSet = false;
   panSerial++; // a pending crossfade cleanup must not touch the new graph
-  eqFilters = [];
-  bassNode = bassComp = limiterNode = null;
+  tone = guard = null;
   // Its node lived in the context that is closing; ensureGraph builds it again
   // for whatever still wants it (satRefs is not reset).
   satPre = null;
@@ -2148,6 +2170,13 @@ function closeContext() {
  * steers by volume, whether the animations read a copy, the context's state and
  * the loudest bin the fast analyser sees (dB; -Infinity on silence).
  */
+/** How many compressors the sound goes through right now: each one holds it back
+ *  by its look-ahead, and the listen party's line must say so. */
+export function compressorsIn() {
+  if (!tone) return 0;
+  return (tone.nodes.some((n) => n.type === "lowshelf") ? 1 : 0) + (guard.key === "limiter" ? 1 : 0);
+}
+
 export function pathState(el) {
   let level = null;
   if (analyserHi && ctx && ctx.state === "running") {
@@ -2176,16 +2205,20 @@ export function pathState(el) {
     // The equalizer's meter tap (lib/audio/saturation.js): absent until a
     // meter asks for it, and never a second path for the sound.
     saturation: satPre ? { fft: satPre.fftSize, refs: satRefs } : null,
+    // The stages the sound goes through right now: which bands, the bass lift,
+    // the limiter.
+    stages: tone
+      ? { bands: tone.nodes.filter((n) => n.band !== undefined).map((n) => n.band), bass: tone.nodes.some((n) => n.type === "lowshelf"), limiter: guard.key === "limiter" }
+      : null,
+    gain: preampDb(currentLoudness()),
     // The audible-output stage (lib/audio/pan.js). `stage` is the steady state;
-    // `nodes` counts what is BETWEEN outputNode and the look-ahead (0 = the
+    // `nodes` counts what is BETWEEN outputNode and earNode (0 = the
     // bypass), and `channelCount` is 1 exactly while mono is engaged.
     pan: {
       mono: !!fx.mono,
       balance: fx.balance,
       stage: panStageOn,
-      nodes: (panWetLive ? (panNode ? 2 : 1) + (panLimiter ? 1 : 0) : 0) + (panDryLive ? 1 : 0),
-      // The last node of the wet path is a limiter (the balance can raise a sample).
-      limiter: !!(panWetLive && panLimiter),
+      nodes: (panWetLive ? (panNode ? 2 : 1) : 0) + (panDryLive ? 1 : 0),
       channelCount: panStageOn && panGain ? panGain.channelCount : null,
     },
     level,
@@ -2231,6 +2264,14 @@ bassBoost.subscribe((v) => {
 });
 normalization.subscribe((v) => {
   fx.norm = v in NORM_OFFSET ? v : "off";
+  onFxChange();
+});
+fxGain.subscribe((v) => {
+  fx.gain = Number.isFinite(+v) ? +v : 0;
+  onFxChange();
+});
+fxGainAuto.subscribe((v) => {
+  fx.gainAuto = !!v;
   onFxChange();
 });
 crossfadeEnabled.subscribe((v) => {

@@ -39,7 +39,8 @@ import kotlin.math.roundToInt
  * 40 dp or more, a tap under 14 dp, otherwise nothing. A cancelled touch, a
  * second finger, the view being hidden and a size change all drop the pending
  * long press; a tap goes through performClick so TalkBack and the click sound
- * keep working. [CarPrefs.invertSwipe] swaps the ULTRA's left/right actions.
+ * keep working. A swipe left is the next title, unless
+ * [CarPrefs.swipeInverted].
  *
  * Placement: FULL has a dedicated 44 dp move handle in the transport row's end
  * slot (tap + drag, light haptic, clamped by the service and remembered per
@@ -72,8 +73,8 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
         const val MIN_TARGET_DP = 56
         const val PRESS_ALPHA = 0.86f
         const val DEFAULT_ULTRA_DESCRIPTION =
-            "Sillon : toucher pour lire, glisser à gauche pour le titre précédent, " +
-                "à droite pour le titre suivant, vers le haut pour développer, " +
+            "Sillon : toucher pour lire, glisser à gauche pour le titre suivant, " +
+                "à droite pour le titre précédent, vers le haut pour développer, " +
                 "appui long pour réduire en barre."
     }
 
@@ -529,11 +530,11 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
     }
 
     private fun swipeLeft() {
-        if (host.prefs.invertSwipe) skip(forward = true) else skip(forward = false)
+        skip(forward = !host.prefs.swipeInverted)
     }
 
     private fun swipeRight() {
-        if (host.prefs.invertSwipe) skip(forward = false) else skip(forward = true)
+        skip(forward = host.prefs.swipeInverted)
     }
 
     private fun skip(forward: Boolean) {
@@ -924,9 +925,9 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
 
     private fun updateUltraDescription() {
         val action = if (shownPlaying) "mettre en pause" else "lire"
-        val inverted = host.prefs.invertSwipe
-        val leftTitle = if (inverted) "le titre suivant" else "le titre précédent"
-        val rightTitle = if (inverted) "le titre précédent" else "le titre suivant"
+        val inverted = host.prefs.swipeInverted
+        val leftTitle = if (inverted) "le titre précédent" else "le titre suivant"
+        val rightTitle = if (inverted) "le titre suivant" else "le titre précédent"
         val description =
             "Sillon : toucher pour $action, glisser à gauche pour $leftTitle, " +
                 "à droite pour $rightTitle, vers le haut pour développer, " +

@@ -6,9 +6,10 @@
 """One partest worker: runs the units of tests it is handed, one after the other.
 
 Started by ``tools/partest.py`` as ``python -m tools._partest_worker <in> <out>``,
-two pipe descriptors: a line in is a JSON list of test ids, a line out is what
-they took. The next unit is asked for by answering the last one, so a worker
-that had the short ones takes more. The end of the input is the end of the run.
+two pipe descriptors: a line in is a JSON list of test ids, a line out is
+``[what each took, why each skipped one was]``. The next unit is asked for by
+answering the last one, so a worker that had the short ones takes more. The end
+of the input is the end of the run.
 Never stdin: a program a test starts would inherit it and eat the work.
 """
 
@@ -47,7 +48,8 @@ def main(argv):
             runner = unittest.TextTestRunner(resultclass=_TimingResult, verbosity=1)
             result = runner.run(suite)
             ok = ok and result.wasSuccessful()
-            done.write(json.dumps(result.timings) + "\n")
+            skips = {test.id(): reason for test, reason in result.skipped}
+            done.write(json.dumps([result.timings, skips]) + "\n")
             done.flush()
     return 0 if ok else 1
 

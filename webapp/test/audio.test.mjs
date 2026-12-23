@@ -2,7 +2,7 @@
 // (lib/audio/spectrum.js — what the engine falls back to when the analyser
 // cannot start, and the geometry every band reader shares), the fade
 // automation in graph.js, and the equalizer's meter (lib/audio/saturation.js:
-// risk classification, limiter reduction, band mapping, subscription life).
+// limiter reduction, band mapping, subscription life).
 // Run with `npm test` (node --test).
 //
 // The ANALYSIS is no longer JavaScript: it is webapp/rhythm (Rust, compiled to
@@ -23,15 +23,12 @@ import { buildBandPlan, buildEnergyPlan, readBands, readEnergy, ENERGY_BANDS } f
 import {
   BAND_FLOOR_DB,
   BANDS,
-  CLIP_PEAK_DB,
-  CLIP_REDUCTION_DB,
   PEAK_FLOOR_DB,
-  WARN_PEAK_DB,
-  WARN_REDUCTION_DB,
   bandEdges,
-  classifyRisk,
+  createBallistics,
+  createLamp,
+  createReduction,
   createSaturationMeter,
-  limiterReduction,
   readSaturation,
   subscribeSaturation,
 } from "../src/lib/audio/saturation.js";
@@ -298,13 +295,12 @@ test("an engine that restarts an interrupted curve cannot make the player's gain
 
 // -- the equalizer's meter (lib/audio/saturation.js) -------------------------
 //
-// The meter reads two AnalyserNodes, so the tests drive it with two fakes that
-// answer the two getters it calls. Everything below the getter — the band plan,
+// The meter reads one AnalyserNode and the limiter's own `reduction`, so the
+// tests drive it with fakes. Everything below the getter — the band plan,
 // readBands' interpolation, the peak-to-dB arithmetic, the classification — is
 // the shipped code.
 
 const PRE_FFT = 4096; // graph.js#SAT_FFT
-const POST_FFT = 8192; // analyserLo
 const RATE = 48000;
 
 // A square wave of the chosen amplitude (its abs peak is exactly `amplitude`,
@@ -328,10 +324,10 @@ function fakeAnalyser(fftSize, { amplitude = 0, tone = 0, toneDb = -6 } = {}) {
   };
 }
 
-function fakeTap(preOpts, postOpts = {}) {
+function fakeTap(preOpts, reduction = 0) {
   return {
     pre: fakeAnalyser(PRE_FFT, preOpts),
-    post: fakeAnalyser(POST_FFT, postOpts),
+    limiter: { reduction },
     sampleRate: RATE,
   };
 }
@@ -381,63 +377,78 @@ test("silence reads the meter floor, never -Infinity or NaN", () => {
   const snap = createSaturationMeter().measure(fakeTap({ amplitude: 0 }), 7);
   assert.equal(snap.peakDb, PEAK_FLOOR_DB);
   assert.equal(snap.headroomDb, -PEAK_FLOOR_DB);
-  assert.equal(snap.risk, "ok");
   assert.equal(snap.reductionDb, 0);
   assert.ok(snap.bandsDb.every((v) => v === BAND_FLOOR_DB));
   assert.ok(snap.bands.every((v) => v === 0));
 });
 
-test("the risk is ok, warn or clip at the documented bars", () => {
-  assert.equal(classifyRisk(-20, 0), "ok");
-  // A modern master peaking at -0.1 dBFS is normal, not a warning.
-  assert.equal(classifyRisk(-0.1, 0.38), "ok");
-  // Reaching full scale, and a limiter touching it, are normal too: only
-  // +2 dBFS or 2 dB of reduction says a curve is doing something.
-  assert.equal(classifyRisk(0, 0), "ok", "a loud master is not a fault");
-  assert.equal(classifyRisk(0, 1.9), "ok");
-  assert.equal(classifyRisk(-3, 1.9), "ok", "the limiter starting to work is not a warning");
-  assert.equal(classifyRisk(WARN_PEAK_DB, 0), "warn", "2 dB past full scale");
-  assert.equal(classifyRisk(-3, WARN_REDUCTION_DB), "warn", "2 dB of reduction is a warning");
-  assert.equal(classifyRisk(5.999, 0), "warn");
-  assert.equal(classifyRisk(CLIP_PEAK_DB, 0), "clip", "6 dB past full scale");
-  assert.equal(classifyRisk(-30, CLIP_REDUCTION_DB), "clip", "6 dB of limiting convicts on its own");
+test("the reduction is the limiter's own reading, not a difference of windows", () => {
+  const read = (amplitude, reduction) =>
+    createSaturationMeter().measure(fakeTap({ amplitude }, reduction), 1);
+  assert.equal(read(0.5, 0).reductionDb, 0, "a limiter at rest reads nothing");
+  const pulled = read(1.4, -3.1);
+  assert.equal(pulled.reductionDb, 3.1);
+  // At full scale the limiter is the identity.
+  const full = read(1, 0);
+  assert.equal(full.peakDb, 0);
+  const over = read(2, -5.7);
+  assert.equal(over.peakDb, 6);
+  // Out of the path (nothing can saturate): no node, no reduction.
+  const out = createSaturationMeter().measure({ ...fakeTap({ amplitude: 1 }), limiter: null }, 1);
+  assert.equal(out.reductionDb, 0);
 });
 
-test("the reduction is the limiter's own work, and never negative", () => {
-  assert.equal(limiterReduction(-6, -6), 0, "nothing to catch");
-  assert.equal(limiterReduction(-6, -3), 0, "a post peak above the pre one is not a reduction");
-  assert.equal(limiterReduction(-6, -12), 6);
-  // ...and through the meter: 0.5 → 0.35 is 3.1 dB of reduction.
-  const pulled = createSaturationMeter().measure(
-    fakeTap({ amplitude: 0.5 }, { amplitude: 0.35 }),
-    1
-  );
-  assert.ok(Math.abs(pulled.reductionDb - 3.1) <= 0.1, `measured ${pulled.reductionDb} dB`);
-  assert.equal(pulled.risk, "warn", "a limiter pulling 3.1 dB is a warning");
-  // Same level both sides: nothing was reduced.
-  const even = createSaturationMeter().measure(
-    fakeTap({ amplitude: 0.2 }, { amplitude: 0.2 }),
-    1
-  );
-  assert.equal(even.reductionDb, 0);
-  assert.equal(even.risk, "ok");
-  // At full scale the limiter held it without pulling: a loud master, not a risk.
-  const full = createSaturationMeter().measure(
-    fakeTap({ amplitude: 1 }, { amplitude: 1 }),
-    1
-  );
-  assert.equal(full.peakDb, 0);
-  assert.equal(full.risk, "ok");
-  assert.equal(full.reductionDb, 0, "the limiter held it at full scale without pulling");
-  // Six dB over full scale is the clip bar.
-  const over = createSaturationMeter().measure(
-    fakeTap({ amplitude: 2 }, { amplitude: 1 }),
-    1
-  );
-  assert.equal(over.peakDb, 6);
-  assert.equal(over.risk, "clip");
-  assert.equal(over.reductionDb, 6, "the reduction is the measurement of the limiter's work");
-  assert.equal("marginDb" in over, false, "no estimated margin rides along with it");
+test("the bars and their marks move the same at 60, 90 and 144 Hz", () => {
+  const run = (hz) => {
+    const b = createBallistics(1);
+    const at = {};
+    for (let i = 0; i <= 3 * hz; i++) {
+      const t = (i * 1000) / hz;
+      b.step([t < 100 ? 1 : 0.2], t);
+      for (const s of [0.5, 1, 1.5, 2.5]) if (at[s] === undefined && t >= s * 1000) at[s] = [b.level[0], b.mark[0]];
+    }
+    return at;
+  };
+  const ref = run(60);
+  for (const hz of [90, 144])
+    for (const s in ref)
+      for (const k of [0, 1])
+        assert.ok(Math.abs(run(hz)[s][k] - ref[s][k]) < 0.015, `${hz} Hz at ${s} s: ${run(hz)[s]} against ${ref[s]}`);
+  assert.ok(ref[0.5][0] < 0.8, "the bar has come down");
+  assert.equal(ref[1][1], 1, "the mark stays a second on the highest value");
+  assert.ok(ref[2.5][1] < 0.85 && ref[2.5][1] > 0.6, `then comes down slowly (${ref[2.5][1]})`);
+});
+
+// Chrome's `reduction` attacks at once and comes back at 325 ms. On the raw
+// value the lamp stayed lit 1.6 s after a 13 dB reduction had ended.
+test("the reading is the limiter's gain now, its meter's slow release taken back", () => {
+  for (const hz of [60, 144]) {
+    const read = createReduction();
+    const lit = [];
+    let meter = 0;
+    for (let i = 0; i <= 3 * hz; i++) {
+      const t = i / hz;
+      const real = t >= 0.5 && t < 1 ? 13 : t >= 2 && t < 2.02 ? 3 : 0;
+      meter = real > meter ? real : real + (meter - real) * Math.exp(-1 / hz / 0.325);
+      const r = read(meter, t);
+      if (t > 0.6 && t < 0.98) assert.ok(Math.abs(r - 13) < 0.01, `${r}`);
+      if (r >= 0.1) lit.push(t);
+    }
+    const first = lit.filter((t) => t < 1.5);
+    assert.ok(first[0] - 0.5 < 0.04, `seen at ${first[0]}`);
+    assert.ok(first.at(-1) < 1.08, `${hz} Hz: still read at ${first.at(-1)}`);
+    assert.ok(lit.some((t) => t >= 2 && t < 2.05), "a 20 ms burst is seen");
+    assert.ok(lit.at(-1) < 2.1);
+  }
+});
+
+test("the lamp is lit by a real reduction only, held long enough to be seen, then goes out", () => {
+  const lamp = createLamp();
+  assert.equal(lamp(0, 0), false);
+  assert.equal(lamp(0.05, 10), false, "under a tenth nothing is heard");
+  assert.equal(lamp(0.1, 20), true);
+  assert.equal(lamp(0, 200), true, "one frame of reduction does not flash");
+  assert.equal(lamp(0, 280), false);
 });
 
 test("the direct path answers unavailable, with no reading and no exception", async () => {
@@ -451,7 +462,6 @@ test("the direct path answers unavailable, with no reading and no exception", as
     assert.equal(snap.bandsDb.length, BANDS);
     assert.equal(snap.bands.length, BANDS);
     assert.equal(snap.peakDb, PEAK_FLOOR_DB);
-    assert.equal(snap.risk, "ok");
   } finally {
     audioOutput.set("auto");
   }
@@ -461,36 +471,23 @@ test("the direct path answers unavailable, with no reading and no exception", as
   assert.equal(idle.reason, "idle");
 });
 
-test("the meter runs only while somebody listens", () => {
-  const realSet = globalThis.setInterval;
-  const realClear = globalThis.clearInterval;
-  let started = 0;
-  let stopped = 0;
-  globalThis.setInterval = (fn, ms) => {
-    started++;
-    return realSet(fn, ms);
-  };
-  globalThis.clearInterval = (id) => {
-    stopped++;
-    return realClear(id);
-  };
+test("the meter runs only while somebody listens", async () => {
+  const seen = [];
+  const a = subscribeSaturation((s) => seen.push(s));
+  assert.ok(seen.length >= 1, "answered at once");
+  assert.equal(typeof seen[0].available, "boolean");
+  assert.equal(seen[0].bandsDb.length, BANDS);
+  const real = globalThis.setTimeout;
+  let armed = 0;
+  globalThis.setTimeout = (fn, ms) => (armed++, real(fn, ms));
   try {
-    const seen = [];
-    const a = subscribeSaturation((s) => seen.push(s));
-    assert.equal(started, 1, "the first subscriber starts one timer");
-    assert.ok(seen.length >= 1, "and is answered at once");
-    assert.equal(typeof seen[0].available, "boolean");
-    assert.equal(seen[0].bandsDb.length, BANDS);
-
     const b = subscribeSaturation(() => {});
-    assert.equal(started, 1, "a second subscriber shares the timer");
-
+    assert.equal(armed, 0, "a second subscriber shares the loop");
     a();
-    assert.equal(stopped, 0, "one subscriber is left: the timer stays");
     b();
-    assert.equal(stopped, 1, "the last unsubscribe stops it");
+    await new Promise((r) => real(r, 400));
+    assert.equal(armed, 0, "the last unsubscribe stops it");
   } finally {
-    globalThis.setInterval = realSet;
-    globalThis.clearInterval = realClear;
+    globalThis.setTimeout = real;
   }
 });

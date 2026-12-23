@@ -144,7 +144,7 @@ export const SKINS = {
   proghouse: { world: "galaxy", hue: 20, p: { arms: 4, tilt: 0.3 } },
   melodichouse: { world: "aurora", hue: 25, p: { rays: 1.1, water: 1.2 } },
   electrohouse: { world: "spectrum", hue: -20 },
-  bigbeat: { world: "spectrum", hue: 30, p: { width: 0.72, curve: 1.3 } },
+  bigbeat: { world: "spectrum", hue: 30, p: { width: 0.72 } },
   frenchhouse: { world: "discoball", hue: 15, p: { spots: 1.2, turn: 1.2, beams: 1.3 } },
   ghettohouse: { world: "slices", hue: -15, p: { angle: 45, bands: 12, jump: 1.4 } },
   dance: { world: "discoball", hue: 200, p: { beams: 1.2, turn: 1.3 } },

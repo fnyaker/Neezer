@@ -81,7 +81,7 @@ fun TrackMenuSheet(
         backdrop = {
             // Full-pane on purpose: the sleeve covers the whole sheet, so the list
             // behind cannot ghost through the labels at the pane's edges either.
-            CoverImage(url = state.row.cover, sizeDp = 640.dp, seed = state.row.id)
+            CoverImage(url = state.row.cover, sizeDp = 640.dp, seed = state.row.id, art = null)
         },
     ) {
         Column(

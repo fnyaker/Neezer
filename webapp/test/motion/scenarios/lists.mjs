@@ -47,7 +47,7 @@
 // compare) and the lot's own assertions in `act`/`settle`; a per-scenario
 // opt-out of the request comparison is `test/motion/run.mjs`'s call to make
 // (T0/T7), not this file's.
-import { silence } from "../../harness.mjs";
+import { silence, COVER_JPG } from "../../harness.mjs";
 
 const WAV = silence();
 
@@ -130,16 +130,6 @@ const quiet = (page) =>
     )
     .catch(() => {});
 
-/** One 1x1 transparent PNG: what the sleeve CDN answers in this bench. The
- *  runner ABORTS the real one, and a failed image is not cached — so every row
- *  that remounts (a keyed `<img>` in a windowed list) asks again, and the number
- *  of those requests depends on how long the window was. Stubbed, the art
- *  settles and the three levels compare like for like. */
-const PIXEL = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAwAB/wD/9oP8BwAAAABJRU5ErkJggg==",
-  "base64",
-);
-
 /** The synthetic library's tracks have no audio: without a stream that answers,
  *  the player fails the first load and skips to the next title, moving the
  *  playhead (and the queue's rows) under the scenario. One minute of silence,
@@ -149,14 +139,16 @@ async function stubAudio(page) {
   await page.route(/\/api\/stream\//, (route) =>
     route.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } }),
   );
-  // Registered AFTER the runner's abort, so it wins: a sleeve, not an error.
+  // Registered AFTER the runner's abort, so it wins: a sleeve, not an error. A
+  // failed image is not cached, so every row that remounts would ask again and the
+  // number of requests would depend on how long the window was.
   await page.route(
     (url) => url.hostname === "dzcdn.net" || url.hostname.endsWith(".dzcdn.net"),
     (route) =>
       route.fulfill({
         status: 200,
-        body: PIXEL,
-        headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" },
+        body: COVER_JPG,
+        headers: { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=86400" },
       }),
   );
   page.__audioStubbed = true;

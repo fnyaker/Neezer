@@ -197,6 +197,84 @@ second interface to keep in step with the first, and that is the whole design:
   too, and where the service worker answers the navigation, `lib/linkrescue.js` (main.js's FIRST
   import, before the router reads the location) turns the path back into its hash route.
 
+**« Appareils »: the account's own players** (`neezer/webui/devices.py`, `lib/remote/{here,driving}.js`,
+`DevicesSheet.svelte`; native `nz-core/src/remote/own.rs`, `DevicesSheet.kt`). The remote's channel,
+commands and `ack`, between two devices of ONE account, with no link and no loan: each request names
+the player it is about (`?device=&from=`). A lent session (`rc`) can never name one.
+
+- **Who takes control shows what the OTHER plays, never the reverse** (owner's rule, both ways round).
+  `attach` posts no command; the taker's own player is paused and its queue waits untouched until
+  « Revenir ici ». The one exception is asked for by name: « Y lancer ma file » on a screen with nothing.
+- **One action, one request, to the one it concerns.** The player gets what touches playback or its
+  queue (transport, volume, queue, modes, sound and animation settings); hearts, dislikes, playlists,
+  downloads, tags, search and account settings go to the server and are not relayed. The table and
+  the count per action are `test/remote-actions.test.mjs`, which fails on an unclassified action.
+- **« Annuler » on « File vidée » is `add`s**: the driver keeps what it dropped and sends it back after
+  the clearing, 2 000 titles a command, in the order shown (a shuffle's own). Once, only behind the
+  same title, and never after letting go (it landed in the driver's own queue). What `add` cannot say
+  stays lost: the order from before the shuffle, and the endless continuation the clearing ended.
+- **The server sets the pace** (`next` in `POST /api/remote/here`), so a new cadence never waits for
+  the apps: 120 s alone on the account, 20 s with others, 8 s with a page looked at, 60 s behind a
+  locked screen on mobile data, 1.5 s while a list is open. Silent and hidden: one last word, then
+  nothing. Measured (`test/remote-here.test.mjs`), requests an hour: one device playing 35, two
+  playing 189, a phone with its screen off on mobile data 69, silent on screen 30 then none after
+  ten minutes untouched, silent and hidden 1. Before: 0.
+- **`rev`, in the same answer, is what makes a heart or a playlist made on one device show on the
+  other**: a write under `/api/` that others may be showing bumps it (`SHOWN_ELSEWHERE`), and a page
+  in FRONT re-reads with the stores' own functions. Lists used to wait for a focus older than 60 s,
+  hearts for a reload (`test/devices/sync.mjs`: 26 s without a change before; 3.4 s, 8.0 s and
+  7.6 s for a heart, a playlist and a title of the open playlist after; nothing in the background).
+- **The played history is the target's**: it plays, it writes it, once.
+- Taking a player back is `DELETE /api/remote/links?own=1&device=`; the driver reads a 410 `released`.
+  Signing out forgets the device; a new password or a disabled account ends both sides at the next
+  request (401), with no code of its own.
+
+- **A button decides on the player it commands.** The web's `$player` IS the driven one; the native
+  snapshot stays this phone's, so what decides there reads `NzLoan.driven` first (« Lire » / « Pause »
+  of a list, an episode's seek, the skip of a refused Flow title). The same playlist waiting here,
+  paused and shuffled, turned the OTHER player's shuffle over (« Reprendre », « Depuis le début ») or
+  sent it a bare `play`. A list gone on with is ONE command, `play_queue` with `at` (the second; the
+  player that gets it turns its own shuffle off): never a queue, then a shuffle, then a seek.
+
+**« Diffuser »: a link that MAKES a player** (`neezer/webui/{cast,castplayer}.py`,
+`webapp/public/screen/`, `ScreenSheet.svelte`, table `cast_link`, dead rows purged once a day by `cast.purge`). Whatever opens `/cast/<token>`
+becomes a player of this account's, driven like a device. `/tv` shows a six-sign code for a
+television nobody wants to type a token on (the OAuth device flow, RFC 8628).
+
+- **The queue lives on the SERVER** (`castplayer.py`), as a Cast receiver's does: the phone that
+  started it can leave. The screen asks one small question (`sync`: what is on, how loud, what next)
+  every 1 s driven or while the owner's list is open (10 s after its last read), 5 s otherwise, 15 s
+  after 10 min of silence: at 15 s from the start, « Y lancer ma file » took 14.3 s, now 2.5 s. No shared clock: two screens are not in step.
+- **What the link opens**: the current title, the previous one (its end is still playing) and the
+  next ones only when the view shows them. Media are named by a key made from the link AND the title,
+  never by a track id; the page has no session, no name of the account, no other route. One screen at
+  a time per link; a second one waits for the place, a
+  restart included (`rid` is saved with the queue).
+- **A link that is cut stops the body it already opened** (`cutoff.guarded`, around every audio answer
+  of a screen, a shared title and a shared playlist): checked only when the request came in, a slow
+  reader of a revoked link got its 48 MB to the last byte. The link is read again every 2 s of sending, and the
+  body is cut, never ended as if it were whole. The same place marks somebody as listening: those
+  routes are not `/api/stream`, and the night's jobs did not stand aside for a television.
+- **What a stranger posts is bounded by `request.max_content_length`**, never by a look at
+  `content_length`: a chunked body has none (32 MB were read where 4 kB were meant).
+- **The loudness factor never exceeds 1**: an element cannot be louder than its file, and a quiet
+  title's 3.98 left the volume at « 30 % » at full.
+- **The page is ES5 and three small files, outside the SPA and its service worker**: a television's
+  engine does not move for its whole life (webOS 3 is Chromium 38, Tizen 2018 Chromium 56). The remote
+  control's keys and focus, sizes in `vw`/`vh`, no hover; a refused autoplay is one big button, and
+  the driver reads « Active le son sur l'écran ».
+- Plays are written by the server, on the driver's account, bounded by its own clock.
+
+**What a guest's browser can play is asked, then tried** (`webapp/public/screen/formats.js`, one
+file for the shared title, the shared playlist and the screen; `neezer/webui/formats.py`). FLAC when
+the chosen quality allows it and the link was measured fast enough, else Opus, AAC, and MP3 last.
+`canPlayType` lies both ways (Safari plays Opus in Ogg only from 18.4), so a real clip is loaded
+once, and a title that fails to play falls to the next format, remembered. AAC and MP3 are whole
+files made from the archived FLAC, cached, two encodes at most, behind everything a person waits for.
+A title not on disk is fetched by the provider that holds it (`cast.py#_source`), whichever is on, with
+the link owner's rights (« stream »): USER when the screen waits for it, PREFETCH for the next one, and
+only from a source that allows an automatic fetch. An outage answers « later », never « gone ».
+
 **The desktop app is the fourth client of this contract** (`desktop/` D15a
 [wiring/remote_host.rs](../..//desktop/app/src/wiring/remote_host.rs) and
 `remote_controller.rs`; the plan is in [desktop.md](desktop.md)). It speaks the same routes with

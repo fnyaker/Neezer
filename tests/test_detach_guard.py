@@ -268,7 +268,8 @@ class ProviderGuardTestCase(unittest.TestCase):
 
         calls = []
         for cap in adapter.capabilities:
-            for name in base.METHODS[cap]:
+            optional = ("open_stream", "fetch_cover") if cap == base.AUDIO else ()
+            for name in base.METHODS[cap] + optional:
                 if name == "library":
                     calls += [(name, (kind,)) for kind in ("tracks", "albums", "artists", "playlists", "shows")]
                 elif name == "info":

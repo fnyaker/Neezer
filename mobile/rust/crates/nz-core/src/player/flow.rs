@@ -5,7 +5,7 @@
 //!
 //! - **`PlayEntity { kind, id }` fetches the list and starts it.** The kinds are
 //!   the server's own routes (`album`, `playlist`, `artist`, `favorites`,
-//!   `local`, `podcast`, `genre`, `flow`, `radio`); an unknown kind is refused
+//!   `local`, `podcast`, `genre`, `flow`, `flow-from`, `radio`); an unknown kind is refused
 //!   with a French cause, never with a silent empty queue.
 //! - **The Flow is asked ONE title at a time** (`webapp/src/lib/flow.js`): the
 //!   queue holds the playing title and at most the next one, and the next is
@@ -28,6 +28,8 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use super::source::block_on;
+use crate::core::Core;
+use crate::playlist::Left;
 
 /// What the session remembers of what it heard (`flow.js#HEARD_MAX`).
 pub const HEARD_MAX: usize = 40;
@@ -45,14 +47,23 @@ pub const EXCLUDE_MAX: usize = 400;
 /// screen pages the rest with MB13's own cursor).
 pub const EPISODE_PAGE: u32 = 100;
 
+/// « Depuis le début » of a playlist that went on where it was left.
+pub const PLAYLIST_TOP: &str = "playlist-top";
+
 /// What a `PlayEntity` or a start asked for, once resolved.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fill {
     /// A plain list: the rows ARE the queue.
     Rows(Vec<nz_player::Entry>),
+    /// A playlist, and where the person left it.
+    Playlist(Vec<nz_player::Entry>, Option<Left>),
     /// A Flow: the queue starts with what came back and asks for more at the
     /// end of each row (`context.kind == "flow"`).
-    Flow { style: Option<String> },
+    /// `from` is the list it is launched from: a playlist's id or `favorites`.
+    Flow {
+        style: Option<String>,
+        from: Option<String>,
+    },
     /// A radio, anchored on its seed.
     Radio { kind: String, id: String },
 }
@@ -114,6 +125,14 @@ impl Filler {
         if kind == "flow" {
             return Ok(Fill::Flow {
                 style: (!id.is_empty()).then(|| id.to_owned()),
+                from: None,
+            });
+        }
+        // « Lancer en Flow » on a playlist or the favourites (`flow.js#flowFrom`).
+        if kind == "flow-from" {
+            return Ok(Fill::Flow {
+                style: None,
+                from: Some(id.to_owned()),
             });
         }
         if kind == "radio" {
@@ -127,7 +146,6 @@ impl Filler {
         let api = Arc::clone(&self.api);
         let tracks = match kind.as_str() {
             "album" => entries(self.wait(api.album(id))?.tracks),
-            "playlist" => entries(self.wait(api.playlist(id))?.tracks),
             // « Lire » an artist is the artist's RADIO (`actions.js#playEntity`).
             "artist" => entries(self.wait(api.artist_radio(id))?.tracks),
             "favorites" => entries(self.wait(api.my_favorites())?.tracks),
@@ -140,6 +158,13 @@ impl Filler {
         // when shuffle is turned off, and turns the shuffle flag on.
         let _ = shuffle;
         Ok(Fill::Rows(tracks))
+    }
+
+    /// A playlist's titles; not `again`: and where it goes on.
+    pub fn playlist(&mut self, core: &Core, id: &str, again: bool) -> Result<Fill, String> {
+        let api = Arc::clone(&self.api);
+        let (tracks, left) = self.wait(core.playlist_to_play(&api, id))?;
+        Ok(Fill::Playlist(entries(tracks), left.filter(|_| !again)))
     }
 
     /// One Flow request. The body is the session's own

@@ -62,7 +62,7 @@ class HomeModel(
         val chosen: List<String> = emptyList(),
         /** The Flow's steering, refreshed after every change. */
         val flow: FlowStateData? = null,
-        /** The discovery panel under the hero is open. */
+        /** The Flow's settings are unfolded, inside the hero. */
         val tuneOpen: Boolean = false,
         /** The Flow's picker panel is open. */
         val flowPanel: Boolean = false,
@@ -186,8 +186,8 @@ class HomeModel(
      */
     fun refreshRecent() {
         scope.launch {
-            val (recent, resume) = try {
-                withContext(io) { service.recentAlbums() to service.resume() }
+            val recent = try {
+                withContext(io) { service.recentAlbums() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -195,14 +195,7 @@ class HomeModel(
             }
             _state.update { state ->
                 val ready = state.screen as? ScreenState.Ready ?: return@update state
-                // « Reprendre » too: the card is the saved queue's title and
-                // playhead NOW, as the web's `ResumeCard` reads `$current`
-                // (reported 2026-12-03: it stayed on the launch's title).
-                val card = (resume as? Resume.Known)?.card
-                val next = ready.data.copy(
-                    recent = recent,
-                    resume = if (resume is Resume.Known) card else ready.data.resume,
-                )
+                val next = ready.data.copy(recent = recent)
                 if (next == ready.data) state else state.copy(screen = ready.copy(data = next))
             }
         }
@@ -232,8 +225,11 @@ class HomeModel(
 
     // -- the Flow's steering ---------------------------------------------------
 
-    /** Opens or closes the hero's discovery panel. */
-    fun tune(open: Boolean) = _state.update { it.copy(tuneOpen = open) }
+    /** Unfolds or folds the Flow's settings inside the hero (its genres are asked for on opening). */
+    fun tune(open: Boolean) {
+        _state.update { it.copy(tuneOpen = open) }
+        if (open) loadStyles()
+    }
 
     /** Opens or closes the Flow's picker (its genres are asked for on opening). */
     fun flowPanel(open: Boolean) {
@@ -293,10 +289,13 @@ class HomeModel(
         reaimIfLive()
     }
 
-    /** A stop of the discovery ladder: the chip, the Flow's picker, the hero's panel. */
+    /**
+     * A stop of the discovery ladder: the Flow's picker, the hero's slider. The
+     * hero stays unfolded: what closes it is the chip that opened it.
+     */
     fun chooseDiscovery(level: Double) {
         val before = _state.value.level
-        _state.update { it.copy(flow = it.flow?.copy(level = level), tuneOpen = false) }
+        _state.update { it.copy(flow = it.flow?.copy(level = level)) }
         // « Pour toi » follows the level, in the same tick as the save
         // (`discovery.js#settle`: the PUT is fire-and-forget, then every
         // listener — the home's `loadReco(lv)`); the web's contract
@@ -327,11 +326,12 @@ class HomeModel(
      *
      * One request carrying the notch, the level and the styles; the queue then
      * holds the playing title and AT MOST the next (the player's own refill asks
-     * for one more at the end of each row).
+     * for one more at the end of each row). [again]: relaunched from the player,
+     * a session started from a playlist or the favourites keeps its list.
      */
-    fun launchFlow() {
+    fun launchFlow(again: Boolean = false) {
         flowStart.begin("flow", player, { toast("Le Flow ne répond pas, réessaie : ${NzErrors.text(it)}") }) { player ->
-            val start = withContext(io) { service.startFlow() }
+            val start = withContext(io) { service.startFlow(again) }
             if (!player.stillChosen()) return@begin
             if (start.tracks.isEmpty()) {
                 toast("Rien à proposer pour l'instant")
@@ -556,6 +556,16 @@ class HomeModel(
          * at another `d` (contract `search/discovery-level`: `d=0.63`).
          */
         fun tuneLevel(index: Int, from: Double): Double = if (index == 0) 0.0 else from + 0.125
+
+        /** The preset nearest to where the slider was let go (a tie goes up). */
+        fun nearestStep(steps: List<uniffi.nz_ffi.DiscoveryStepData>, at: Float): Int {
+            var best = 0
+            for (i in steps.indices) {
+                val here = kotlin.math.abs(tuneLevel(i, steps[i].value) - at)
+                if (here <= kotlin.math.abs(tuneLevel(best, steps[best].value) - at)) best = i
+            }
+            return best
+        }
 
         const val CONTEXT_FLOW = "flow"
         const val CONTEXT_RELEASES = "releases"

@@ -495,18 +495,6 @@ class CarSettingsActivity : AppCompatActivity() {
         letterFlow = CarFlow(this).apply { gap = d(8) }
         renderLetters()
         addStack(card, letterFlow, 8)
-
-        addStack(card, divider(), 16)
-        addStack(card, monoLabel("GESTES"), 14)
-        addStack(
-            card,
-            toggleRow(
-                "Inverser gauche et droite",
-                "Pour les habitudes RTL : le glissé gauche passe au titre suivant.",
-                car.invertSwipe,
-            ) { car.invertSwipe = it },
-            8
-        )
         return card
     }
 

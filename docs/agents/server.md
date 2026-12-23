@@ -40,7 +40,8 @@ Three code layers, from low to high:
      (https://lrclib.net); synced wins over plain. `ensure_lyrics` is called on
      archive and on first `/api/lyrics` view; `backfill_archived_lyrics` (CLI `deezer lyrics`)
      backfills every already-archived track that lacks a sidecar.
-   - `prefetch.py` — background preload of upcoming tracks + the `/api/download` pre-archive worker.
+   - `prefetch.py` — what Deezer puts in the server's one download queue (`neezer/downloads.py`): the next
+     tracks, `/api/download`, likes, episodes.
    - `scheduler.py` — auto-sync: full sync on startup (after ~20s) then daily at `sync_at` (04:00)
      or every `sync_interval`. With Deezer it needs a `sync_user`; WITHOUT Deezer it runs as soon as there is
      an archive folder (scan of dropped files + sweep of the source that leads, for the `sync_user` or the
@@ -475,7 +476,8 @@ or shared to the native app. Every rule is about calling YouTube as little as po
   same title by another uploader, 0.733). "Radio Edit" is NO version marker (the variant words the
   query lacks, minus two when both "radio" and "edit" are among them): 0.875 instead of 0.45. A real
   version nobody typed (live, remix…: 0.648) stays under the bar — "very slightly" wider, on purpose.
-- **The wide search is the same ONE request with `filter="videos"`** (`GET /api/youtube/search?q=…&wide=1`
+- **The wide search is the same ONE request with `filter="videos"`** (`GET /api/search/source/youtube?q=…&wide=1`,
+  `/api/youtube/search` for older clients
   → `{"tracks": […], "wide": true}`; `youtube.search(wide=True)`), cached a day apart from the songs
   (key `videos\0<query>`), behind the same switch, `youtube:search`, per-account limiter and hold. It
   is offered at the bottom of the titles only when the songs search kept fewer than 3 hits after
@@ -502,7 +504,7 @@ or shared to the native app. Every rule is about calling YouTube as little as po
 - **A hit costs nothing until it is played.** It is served under the UUID its row WILL have
   (`ids.youtube_track_uuid(video_id)`) and its metadata is remembered (`remember`/`recall`: memory
   + the disk cache), so starring it, adding it to a playlist or choosing it as a replacement
-  creates the row from the search's own answer (`webui/youtube.materialize`, reached from
+  creates the row from the search's own answer (`archiver.materialize` → `hits.upsert`, for any source; reached from
   `/stream`, `/favorite`, `_resolve_tracks`, `availability._resolve_local`) — no second request.
   An id whose hit is forgotten is simply unknown. **A search answered from its day-long cache
   re-remembers the hits the memory lost** (4 096 entries; the disk copy can go too): it used to
@@ -517,15 +519,14 @@ or shared to the native app. Every rule is about calling YouTube as little as po
   sidecar. A prefetch (`X-NS-Background`) never fetches; the cleanup
   never deletes it (it only considers `deezer_id` rows). **A DOWNLOAD does** (2026-12-17): the
   native downloader sends `X-NS-Download: 1` with `X-NS-Background` (`Api::stream_wanted`, only
-  `ApiDownloader`: analysis and prefetch reads on the same Bulk lane do not), and `stream_cold`
-  queues the video on ONE reniced worker (`youtube.queue_archive`: one job per video, 512 waiting at
-  most, `quiet_wait` before each) and answers `503 {"queued": true}` + `Retry-After: 30`; the next
+  `ApiDownloader`: analysis and prefetch reads on the same Bulk lane do not), and `coldplay._nobody_listens`
+  queues the video in the server's download queue (`youtube.queue_archive`, one video at a time) and answers `503 {"queued": true}` + `Retry-After: 30`; the next
   ask is the file, or the cause (`youtube-unreachable` 502 while the last failure is remembered,
   410 once YouTube said gone). Before: every never-played YouTube title answered `503 queued:false`
   for ever and ended « le serveur n'a pas pu préparer ce titre ». Subsonic's `stream` goes through the same
-  call (`api/media._ensure_youtube_archived`).
-- **The first play is heard while it downloads** (`youtube.start_live`/`LiveFetch`,
-  `webui/youtube._live_response`): it used to send NOTHING until the download, the remux, the tags
+  first play (`coldplay.for_subsonic`).
+- **The first play is heard while it downloads** (`livefile.LiveFile`,
+  `webui/coldplay.py`: the one path of every source, Deezer's `LiveFile` being opened by the route; YouTube's half is `youtube.start_live`/`LiveFetch`): it used to send NOTHING until the download, the remux, the tags
   and the thumbnail were done — 10 to 40 s of silence on a slow fetch, past a reverse proxy's
   patience (nginx `proxy_read_timeout` 60 s, Cloudflare 100 s), and a tap that did nothing to a
   friend driving the player from the remote (#518). yt-dlp writes `<file>.part` sequentially (its
@@ -539,7 +540,7 @@ or shared to the native app. Every rule is about calling YouTube as little as po
   hook, so a stand-in `_download(video_id, workdir)` is unchanged), so the archive is written once
   whoever listens, a listener who leaves does not cancel it, and a second listener JOINS the running
   fetch (one download). The body is generated (`Accept-Ranges: none`); a fetch that breaks or stalls
-  `LIVE_STALL_SECONDS` CUTS it (never an end that looks complete), and the player's retry meets the
+  `livefile.STALL_SECONDS` CUTS it (never an end that looks complete), and the player's retry meets the
   remembered failure, `502 + X-NS-Error`. AAC (no Opus for that video) and a `?start=` slice wait for
   the whole file, as before. The foreground mark (`_Waited.until_sent`) lasts until the last byte.
   Measured (`tests/test_youtube_live.py`, a 20 s WebM written in 2.1 s by a stand-in that writes
@@ -554,6 +555,12 @@ or shared to the native app. Every rule is about calling YouTube as little as po
   it was re-encoded UP before (180 KB → 403 KB of Opus, after a transcode the phone waited for).
   Only a lower rung encodes. A Deezer row is a FLAC master: always encoded to the rung asked.
   Tests: `tests/test_stream_as_is.py`, `test_youtube` (*download*).
+- **A client is never sent a file it cannot read** (`webui/readable.py`): FLAC, MP3, Ogg, Opus, WebM, AAC, WAV go as they
+  are to everybody; AIFF and ALAC only to a client that says it reads them (`X-NS-Reads`, the native apps); WMA, WavPack,
+  Monkey's Audio, Musepack and DSD as Opus 320, with or without `?q=`, in `/ready` and `?start=` alike. An uploaded WMA
+  was silent everywhere before, even at `?q=OPUS_320` when it held less. A format the engine gains is added to
+  `nz_api::READS`. A bare `.aac` has no container and often no tag: `filetags.load_tags` counts its frames (30.0 s where
+  mutagen guesses 33.1) and takes its title from an ID3 tag, else from the file name. Tests: `tests/test_upload_formats.py`, `real_uploads.rs` (each uploaded and heard).
 - A row is `deezer_id NULL` + `youtube_id` set, so it is NOT an upload: `scan_local` never prunes
   it, `/me/local` and the local search skip it until it is archived, the probe answers "unknown"
   without asking anyone, and `verify_gone` only accepts YouTube's own verdict. Its artist/album
@@ -572,8 +579,8 @@ or shared to the native app. Every rule is about calling YouTube as little as po
   reloads a broken stream four times and a native one three, and each reload was a whole new
   extraction (measured: 4 yt-dlp runs for one tap → 1). **The probe names the cause**
   (`youtube-unreachable` while held or remembered, `youtube-disabled`, `youtube-denied`, with
-  `retry_in`; `webui/youtube.play_cause`), since `<audio>` cannot read `X-NS-Error`: the web player
-  passes that title at once with YouTube's sentence (`refusal.js#youtubeRefusal`) instead of four
+  `retry_in`; `coldplay.cause`, `<id>-…` for any source), since `<audio>` cannot read `X-NS-Error`: the web player
+  passes that title at once with YouTube's sentence (`refusal.js#sourceRefusal`) instead of four
   reloads ending on « Titre indisponible ». A hit with no row yet is a known, unarchived title to
   `/stream/<id>/ready` (`ready: false`) and `/head` (503): a 400 there is a verdict to the native
   players, which skip on a 4xx.
@@ -635,8 +642,10 @@ left anywhere but the 30 s preview Deezer's public API may still serve for it, s
 reference (the user's choice: no ISRC shortcut; no preview → left for a person). Candidates pass a
 metadata gate first (same core title, same main artist, ±20 s), then: files on disk; Deezer (its
 preview, then — if that did not overlap — its whole stream, decrypted straight into ffmpeg, never
-archived); YouTube only when Deezer had nothing, at most 2 downloads, staged and deleted unless the
-candidate wins (then `ensure_archived(produced=)` publishes that very file). ≥ `THRESHOLD` (0.99)
+archived); the other sources, in the order of Réglages → Sources, each only when those before had
+nothing, at most 2 downloads each through `search` and `fetch`, staged and deleted unless the
+candidate wins (then `Provider.adopt` publishes that very file). The reference stays Deezer's: the
+only source whose excerpt outlives the title. ≥ `THRESHOLD` (0.99)
 replaces everywhere with the admin's scope (`availability.replace_everywhere`, the same code as a
 person's replacement) WITHOUT asking — so the panel always lists what it replaced, with the score.
 What 0.99 means is measured on real ffmpeg (`tests/test_audiomatch.py`): the same master as FLAC,
@@ -1052,6 +1061,21 @@ Tests: `tests/test_search_affinity.py` (fails on the plain order).
   hold, family ids included). At most 6 styles, names resolved by the tree (an unknown name is a 400, not "everything");
   a style the person never played has no taste and rests on the library's titles of that genre. The choice lives on the
   device (`flow.styles`) and rides in the session body.
+- **A Flow FROM a list** (`neezer/flowseed.py`, `from` = a playlist's id or `favorites` on `POST /api/flow/next`,
+  « Lancer en Flow »): the list's own titles first, chosen by the same settings; a title from outside is a guest,
+  one in 12 (Proche) to one in 4 (Aventure), and only above **the list's own bar**: its affinity (mean of its 3 best
+  stored similarities to the list) must reach the median of the list's own titles measured one against the others.
+  No fixed threshold separates anything: stored scores are 0.9 all through a dense genre. On 8 000 titles, 600
+  artists, 24 genres (any stored neighbour → over the bar): a genre list of 60, 1 135 titles 68 % in the genre → 227
+  at 100 %; 300 favourites by 30 artists, 3 431 → 178; 60 drawn at random, 2 331 → 30; 3 titles, 145 at 88 % → 2 at
+  100 %; 7 600 titles, 261 → 160. The bar sat at 0.60-0.91; reading a list costs 57-375 ms of CPU, once a session.
+  Once the list was heard its neighbours follow (floor 0.6), then the Flow around its genres. A setting nothing in
+  the list meets is ignored for the session (a calm notch on a hardcore list would have emptied it). Source out of
+  reach: library titles on disk only. `tests/test_flow_seed.py`.
+- **A genre tile's picture** (`neezer/genrepicture.py`, `picture` on `GET /api/explorer/styles`): the sleeve of a
+  library album that IS that genre, by an artist held a lot in it; one statement a day, no provider asked, shared
+  titles only, never a disliked artist, two tiles never the same album. Ranked by coarse steps that saturate with the
+  oldest first, so it stays when the library grows; none left = `null`, the pattern stays. `tests/test_genre_pictures.py`.
 - **Energy** (`neezer/energy.py`, `user_taste.energy`) is ABSOLUTE, one scale for every library: a weighted
   mean of LUFS (-24..-7, 0.25), spectral entropy (0.10..0.70, 0.25), trusted tempo (70..175 BPM, 0.20; a
   measured file with NO beat reads 0), `pulse` (0.10..0.60, 0.10), centroid (700..3 200 Hz, 0.12), LRA
@@ -1119,7 +1143,8 @@ Tests: `tests/test_search_affinity.py` (fails on the plain order).
   absent one keeps its rows and is served at the first tick after it returns). Every 6 h for everybody was 1,040
   calls a day with 5 accounts, a night's round is 260. One request a second, stopping at the first outage (never a verdict). The tables are
   keyed by the PROVIDER's ref (`artist_watch`, `artist_release`, `artist_link`, `artist_top`); catalogue
-  suggestions are never downloaded to be proposed.
+  suggestions are never downloaded to be proposed. The screens read them for every source, under
+  ids a client can play: `neezer/catalogues.py` (providers.md, *Ajouter une source*).
 
 **A genre station** (`webui/genre_radio.py`, `GET /api/radio/genre/<path:style>`,
 `POST /api/radio/genre/next`; the Explorer tile's play disc and *Toutes les stations*): the Flow built
@@ -1225,6 +1250,11 @@ had nothing (`RELATED_RETRY`). A pool past its 24 h is rebuilt at most once an h
 (`REBUILD_RETRY_S`; the "attempted" flag alone was never cleared, so it was never rebuilt for the
 life of the process). Portraits are fetched through 3 slots (`PICTURE_SLOTS`) and a refused one is
 left alone for 1 h (`PICTURE_REFUSED_S`).
+A source that is neither Deezer nor YouTube stands beside Deezer in the feed (`_leading`: before it when it is the
+main one) with `popular_artists`, once a day; a short list is completed with the library. The search asks the next
+only when the one before had nothing, « who is close » is its `similar_artists`, a portrait goes through
+`fetch_artist_picture` (the CSP shows nobody else's images). With none installed not one statement is added.
+`tests/test_source_people.py`.
 
 **The onboarding account step** (`webui/onboarding_account.py`, blueprint
 `onboarding_account_api`): `GET /api/onboarding/account/options` returns what the person can
@@ -1530,8 +1560,22 @@ neither `.flac` nor `.ogg` nor `.m4a`, so in the slim image the archive's format
 
 **Subsonic lists are primed, and a folder's hierarchy ends with its separator.**
 `Track.prime_subsonic` loads the caller's stars, their ratings and the averages for a whole list
-(three statements, not three per title); `getStarred` goes through it too — **211 statements for
-40 favourites, 328 before**. "Everything below this folder" is `path + os.sep`
+(three statements, not three per title), and `prime_list` adds what else an entry reads: credits,
+album, artist, folder. Every other list does the same (`Folder`/`Artist`/`Album.prime_subsonic`,
+`PodcastChannel.episodes_of`), so **no list costs a statement per row**: each lookup is one per 400 ids.
+4 000 favourites and 500 albums: `getStarred2` 22 547 → 75 statements, 6.1 → 0.74 s of CPU;
+`getAlbumList2` of 500 3 503 → 10, 0.88 → 0.06 s; `getArtists` of 500 1 003 → 7.
+**A long song list is read as tuples** (`Track.read_list`: playlist, favourites, random, genre,
+search2/3), because building four model objects per title was two thirds of the answer. A
+`ListedTrack` borrows `Track.as_subsonic_child`, so there is one writer and nothing to keep equal.
+4 000 titles: `getPlaylist` 420 → 140 ms of CPU, `getStarred2` 360 → 175 (75 → 18 statements), a search
+of 500 47 → 23. A page with a LIMIT picks its ids first: joining before the sort made
+`getRandomSongs` of 10 cost 10 ms instead of 3. `getAlbum` and `getMusicDirectory` keep `prime_list`
+(-15 % only). A new field in an
+`as_subsonic_*` is primed too: `tests/api/test_list_cost.py` grows each list and fails if the count
+follows. An SQL aggregate goes out through `int()` / `float()`: PostgreSQL's `AVG` and MySQL's `SUM`
+are decimals, which JSON sent as text (`"3.0000000000000000"`); `test_schema_external` runs these lists
+on both. "Everything below this folder" is `path + os.sep`
 (`Folder.__hierarchy_prefix`): the bare path also matched its siblings, so deleting "Discovery" took
 the rows, stars and ratings of "Discovery (Live)", and root `/music` the folders of `/music2`.
 
@@ -1613,9 +1657,14 @@ or unreadable root is a volume that did not mount, and nothing is deleted.
 `ON DELETE CASCADE` in the SQLite/PostgreSQL base schemas although the models declare it. A SQLite
 table rebuild of those big tables was judged not safe enough; the explicit delete is portable. On
 MySQL a cascade is only real as a `CONSTRAINT … FOREIGN KEY` clause — written inline it is ignored
-(schema `20261207` adds nine). MySQL `TEXT` is 64 KB: genre model weights (130 KB to 8 MB) are
+(schema `20261207` adds nine). MariaDB and MySQL 9 do NOT ignore it: a table that names a later one is refused
+(errno 150), which stopped every fresh MariaDB install from 2026-07-29 (`track.owner_id` names `user`, created
+after it) until the inline reference went; an upgraded server was never affected. MySQL `TEXT` is 64 KB: genre model weights (130 KB to 8 MB) are
 `LONGTEXT`. `track_analysis.style` is 64 characters (genre names reach 48–64; PostgreSQL raised
-`DataError` on 24).
+`DataError` on 24). An id from an address is read as a `uuid.UUID` (or matched) BEFORE it is
+compared: SQLite takes any text, PostgreSQL's `uuid` and a NUL in any string raise (`/api/cover/-1` was
+a 500). `SUM` of integers is a `Decimal` on MySQL and MariaDB: `int()` it before any float (the
+search's own ranking was silently off there).
 
 **The login limiter counts the account by its folded name** (`ratelimit.py`), as authentication
 matches it: « Admin » and « ADMIN » each had a fresh counter. A provider error in releases is
@@ -1637,6 +1686,12 @@ it now ends with `error` set to the exception's kind.
 `LibraryJob.crash(exc)` is how: `run()` calls it for its own failure (the cause was lost), and every wrapper
 (`diskmigrate`, `coverstore`, `trackcredits`, `enrich/backfill`, `chapters`, `libjob.resume_if_interrupted`) for one before it.
 
+**A job that asks the database the same thing of every row asks it once a page** (`LibraryJob(page_start=)`,
+called with the rows before the first is worked): after every boot, a library that was COMPLETE still cost
+one statement a title (`credits`) and two an album (`covers-store`), 10 666 on the bench's 8 000 titles;
+1 and 3 a page now, counted in `test_trackcredits` and `test_covers_store`. What a page's answer cannot
+settle (a folder two albums share, a file that is gone) goes through the row's own code.
+
 **What the static audit of 2026-12-22 taught** (each rule has its `tests/test_audit_*.py`):
 
 - **A file event under the archive root never decides about a provider's row** (`scanner.__provider_keeps`, the one
@@ -1653,9 +1708,29 @@ it now ends with `error` set to the exception's kind.
   lock is held while the body arrives, and ten uploads at once cannot pass a quota that fits one.
 - **A number a client sent goes through `numparse.read_int` / `read_float`**, never `int()` / `float()`: `1e999`, `NaN`,
   400 digits and `true` are a `ValueError`, so the route's 400 or its default.
+- **A Subsonic `p=` password just accepted is remembered 5 minutes** (`managers/passmemory.py`, `try_auth(repeated=True)`,
+  that path ONLY: never a login, a confirmation or HTTP Basic): 137 ms of CPU a request became 0.75. The key is an HMAC
+  over the stored hash read on this request, so a changed password needs no invalidation in any worker; refusals are never
+  kept; a disabled account always pays argon2, or a quick refusal would say the password was right.
+- **The JSON a client sent goes through `neezer/jsonbody.py`**: `request.get_json` does by itself, a module reading
+  its own bounded body calls `jsonbody.loads`, never `json.loads`. It drops NULs and lone surrogates (the engines
+  refuse them), turns `[`×200 000 into a bad body and bounds a chunked one (64 KB signed out, 24 MB signed in; it read
+  32 MB for anybody). A NUL in a path is a 404, in a query a 400, before any route. `tests/test_hostile_input.py` walks the
+  `url_map`, so a new route is covered by itself: 88 of 408 answered 500, and 8 more on PostgreSQL alone.
+- **A response body that wraps another is a class with `close()`, not a generator** (`workload._Counted`): a generator
+  never started (a HEAD) runs no `finally`, and one that is closed does not close the file under it.
 - **Every write that changes who may use an account calls `access.bump()`**, disabling, enabling and an import that
   finds the account refused (or well again) included: the rights are cached until the version moves.
 - **Stopped is not interrupted**: a stopped analysis keeps its cursor marked `stopped`, for the button and the next
   window; a boot resumes only a run that was cut.
 - **A name compared folded in Python is not limited in SQL**: `onboarding_pool.local_search` read the 500 most played
   artists only. All of them cost 75 ms for 8 000 artists (one match), 22 ms for a common word.
+- **Where a person left a playlist** (`webui/playlist_marks.py`, `playlist_mark`, schema `20261224`): `advance` moves it from
+  each `/listen` in a playlist (never shuffled), `PUT …/resume {id, place, position, age}` says a second; the latest
+  wins, by the client's `age` and never by its clock. A `/listen` that waited for the link must not beat the second heard
+  since (`SETTLE`). `POST …/shuffle` draws the order from a seed and answers it as `undo`: no former order is stored.
+
+- **What several devices edit offline is merged per ROW, by date, with its deletions kept** (`webui/soundpresets.py`,
+  the equalizer presets of an account): `PUT` carries changes, never a list, and answers the merged list. The date is
+  the client's, capped at this server's clock, and is in the `UPDATE`'s own condition, so two writers at once keep the
+  later change on all three databases. A row the account cannot hold is answered in `refused`, never dropped in silence.

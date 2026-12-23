@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.discovery
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -55,6 +55,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzBleed
+import fr.neezer.mobile.designsystem.nzItems
 import kotlinx.coroutines.delay
 import uniffi.nz_ffi.RecapSlideData
 
@@ -235,7 +236,7 @@ private fun YearChips(state: RecapModel.State, actions: RecapActions) {
         contentPadding = PaddingValues(horizontal = NzSpacing.pageX),
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
-        items(state.chips, key = { it.year }) { chip ->
+        nzItems(state.chips, key = { it.year }) { chip ->
             NzChip(
                 text = chip.label,
                 selected = chip.year == state.activeYear,
@@ -307,7 +308,7 @@ private fun SlideCard(
                     if (slide.mosaic.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
                             slide.mosaic.take(4).forEachIndexed { at, cover ->
-                                CoverImage(url = cover, sizeDp = if (slide.mosaic.size == 1) 120.dp else 84.dp, seed = "recap-$at")
+                                CoverImage(url = cover, sizeDp = if (slide.mosaic.size == 1) 120.dp else 84.dp, seed = "recap-$at", art = NzArt.Album)
                             }
                         }
                     }

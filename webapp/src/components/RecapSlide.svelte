@@ -22,6 +22,7 @@
     periodLabel,
     posterLines,
   } from "../lib/recap.js";
+  import { keyed } from "../lib/keyed.js";
 
   export let payload;
   export let index = 0;
@@ -128,7 +129,7 @@
         <p class="lede">{count(totals.listens, "écoute", "écoutes")} · {formatMinutes(totals.minutes)}</p>
         {#if covers.length}
           <div class="mosaic" class:one={covers.length === 1} class:two={covers.length === 2}>
-            {#each covers as url (url)}
+            {#each keyed(covers, (url) => url) as { item: url, rowKey } (rowKey)}
               <span class="tile"><Cover src={url} alt="" kind="album" eager /></span>
             {/each}
           </div>
@@ -149,7 +150,7 @@
         </div>
       {:else if id === "artists"}
         <ol class="ranks">
-          {#each artists as row, i (row.id || row.name || i)}
+          {#each keyed(artists, (row) => row.id || row.name) as { item: row, rowKey }, i (rowKey)}
             <li>
               <span class="rank mono">{i + 1}</span>
               <span class="thumb round"><Cover src={row.cover} alt="" kind="artist" round size={44} /></span>
@@ -162,7 +163,7 @@
         </ol>
       {:else if id === "tracks"}
         <ol class="ranks">
-          {#each tracks as row, i (row.track.id || i)}
+          {#each keyed(tracks, (row) => row.track.id) as { item: row, rowKey }, i (rowKey)}
             <li>
               <span class="rank mono">{i + 1}</span>
               <span class="thumb"><Cover src={row.track.album && row.track.album.cover} alt="" kind="track" size={40} fallbackId={row.track.id} /></span>
@@ -179,7 +180,7 @@
         </button>
       {:else if id === "albums"}
         <ol class="ranks">
-          {#each albums as row, i (row.id || row.title || i)}
+          {#each keyed(albums, (row) => row.id || row.title) as { item: row, rowKey }, i (rowKey)}
             <li>
               <span class="rank mono">{i + 1}</span>
               <span class="thumb"><Cover src={row.cover} alt="" kind="album" size={40} /></span>
@@ -197,7 +198,7 @@
           {count(genreInfo && genreInfo.explored, "style exploré", "styles explorés")}
         </p>
         <ol class="ranks genres">
-          {#each genres as row, i (row.name || i)}
+          {#each keyed(genres, (row) => row.name) as { item: row, rowKey }, i (rowKey)}
             <li>
               <span class="rank mono">{i + 1}</span>
               <span class="rowtext">

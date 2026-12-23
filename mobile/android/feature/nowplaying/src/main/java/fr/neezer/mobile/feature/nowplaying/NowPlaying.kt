@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,6 +54,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
@@ -75,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.NzSwipe
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.NzBackHandler
 import fr.neezer.mobile.designsystem.NzBlurredBackdrop
@@ -152,7 +155,8 @@ private const val MINI_READ_MS = 250L
  * player). The play/pause and « Suivant » buttons answer for themselves.
  *
  * The card's swipes ([miniCardGestures]): up opens the player, left is
- * « Suivant », right is « Précédent » — the same model commands as the
+ * « Suivant », right is « Précédent » (the other way round with the person's
+ * option, [NzSwipe]) — the same model commands as the
  * buttons, so the priority and preload rules are the buttons' own. The sleeve
  * and the names follow a sideways finger (1:1, then a rubber band) and spring
  * back while the new title swaps in.
@@ -189,6 +193,7 @@ fun MiniPlayer(
     val colors = Sillon.colors
     // The sleeve and the names' sideways follow, read in the layer phase only.
     val swipe = remember { MiniSwipe() }
+    val inverted = rememberSwipeInverted()
     val motion = Sillon.motion
     val rise = with(LocalDensity.current) { if (motion.moves) 8.dp.roundToPx() else 0 }
     AnimatedVisibility(
@@ -226,8 +231,8 @@ fun MiniPlayer(
                             swipe = swipe,
                             canSkip = true,
                             onOpen = onClick,
-                            onNext = { model.next() },
-                            onPrevious = { model.previousTitle() },
+                            onNext = { if (inverted) model.previousTitle() else model.next() },
+                            onPrevious = { if (inverted) model.next() else model.previousTitle() },
                         )
                         .semantics {
                             contentDescription = "Ouvrir le lecteur plein écran"
@@ -534,6 +539,7 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
     PlayerSheetFrame(
         opened = opened,
         onDismiss = { NowPlayingState.hide() },
+        onReopen = { NowPlayingState.show() },
         modifier = modifier.fillMaxSize(),
         // The swipe up opens what the « À propos » peek opens, while a title is
         // there and no pane is over the player.
@@ -555,7 +561,8 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
             // la coquille n'y passait rien : ni la soirée ni la télécommande
             // n'avaient de porte (audit 5 et 6).
             party = { PartyButton() },
-            remote = { RemoteButton() },
+            // Control taken, this player gives way to the other one's (`go` closes it).
+            remote = { RemoteButton(onDriving = { nav.go(uniffi.nz_ffi.AppLink.RemoteClaim("")) }) },
         )
     }
 
@@ -663,6 +670,8 @@ private val PlayerPaneGround = fr.neezer.mobile.designsystem.NzSheetGroundSpec(o
 internal fun PlayerSheetFrame(
     opened: Boolean,
     onDismiss: () -> Unit,
+    /** The finger caught the sheet as it was closing and brought it back up. */
+    onReopen: () -> Unit,
     modifier: Modifier = Modifier,
     /**
      * A swipe UP on the player (`MobileNowPlaying.svelte`'s `revealMove`/
@@ -680,17 +689,19 @@ internal fun PlayerSheetFrame(
     var offsetY by remember { mutableFloatStateOf(0f) }
     var visible by remember { mutableStateOf(false) }
     var pendingOpen by remember { mutableStateOf(false) }
-    /** Where this drag started, for a cancel that must not decide (S8). */
-    var dragStart by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
     val moves = Sillon.motion.moves
     val path = remember { FingerPath() }
+    val grip = remember { SleeveGrip() }
     val settleJob = remember { mutableStateOf<Job?>(null) }
+    /** Where the running settle goes. */
+    val settleGoal = remember { floatArrayOf(Float.NaN) }
 
     // One settle at a time, from the offset the sheet has NOW and with the speed
     // the finger left it: the next `down` cancels it, and so does the next door.
     fun settleTo(target: Float, velocityPx: Float, damping: Float, onDone: () -> Unit = {}) {
         settleJob.value?.cancel()
+        settleGoal[0] = target
         if (!moves) {
             offsetY = target
             onDone()
@@ -718,6 +729,20 @@ internal fun PlayerSheetFrame(
     // The latest `opened` for a settle that finishes later than the state it was
     // started by: a re-open in the exit's last frame must not hide the sheet.
     val openedNow by rememberUpdatedState(opened)
+    val reopen by rememberUpdatedState(onReopen)
+
+    // The finger's two answers. A sheet caught while the chevron was closing it is
+    // already closed for [NowPlayingState]: left open on the screen, its chevron and
+    // Back would do nothing, so bringing it up says so.
+    fun stay(velocityPx: Float) {
+        settleTo(0f, velocityPx, RETURN_DAMPING)
+        if (!openedNow) reopen()
+    }
+    fun leave(sheetHeight: Float, velocityPx: Float) =
+        settleTo(sheetHeight, velocityPx, DISMISS_DAMPING) { if (openedNow) onDismiss() else visible = false }
+    // A cancel is never a decision: the sheet goes where its state says it is, not
+    // where the drag found it (part-way, when it caught a settle).
+    fun rest(sheetHeight: Float) = if (openedNow) stay(0f) else leave(sheetHeight, 0f)
 
     // The entrance — and a re-open that interrupts an exit: both end at 0. The
     // first entrance has no height yet, so the size callback owns its snap.
@@ -726,7 +751,8 @@ internal fun PlayerSheetFrame(
             visible = true
             if (height > 0f) {
                 pendingOpen = false
-                settleTo(0f, 0f, RETURN_DAMPING)
+                // The finger that reopened it already sends it up, at its own speed.
+                if (settleJob.value?.isActive != true || settleGoal[0] != 0f) settleTo(0f, 0f, RETURN_DAMPING)
             } else {
                 pendingOpen = true
             }
@@ -789,7 +815,6 @@ internal fun PlayerSheetFrame(
                         val flingPx = DISMISS_VELOCITY.toPx()
                         val revealPx = REVEAL_VELOCITY.toPx()
                         val maxLift = MAX_LIFT.toPx()
-                        val start = offsetY
                         var claimed = false
                         /** An upward swipe toward « À propos »: the sheet lifts, damped. */
                         var lifting = false
@@ -801,9 +826,15 @@ internal fun PlayerSheetFrame(
                         // follows the finger, so its local positions cannot carry a speed.
                         val down = awaitFirstDown(requireUnconsumed = false)
                         path.down(down.uptimeMillis)
+                        val onSleeve = grip.held
                         try {
                             while (true) {
-                                val event = awaitPointerEvent()
+                                // On the cover strip the sheet reads first ([SleeveGrip]), to
+                                // the end: the strip gets only what the sheet left it.
+                                val first = onSleeve
+                                val event = awaitPointerEvent(
+                                    if (first) PointerEventPass.Initial else PointerEventPass.Main,
+                                )
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (change.changedToUpIgnoreConsumed()) {
                                     // A REAL up is never consumed; Compose delivers a
@@ -831,18 +862,21 @@ internal fun PlayerSheetFrame(
                                 if (!claimed) {
                                     travelY += delta.y
                                     travelX += delta.x
-                                    if (abs(travelY) <= slop) continue
+                                    if (!onSleeve && abs(travelY) <= slop) continue
                                     // A mostly horizontal drag belongs to the cover carousel
                                     // or the seek rail; an upward one has nowhere to go (the
                                     // sheet is already at 0). Neither is ours: consume
                                     // nothing, so the child keeps its gesture.
-                                    if (abs(travelX) > abs(travelY)) break
-                                    if (start <= 0f && travelY < 0f) {
-                                        if (swipeUp == null) break
-                                        lifting = true
-                                    }
-                                    claimed = true
+                                    val axis = sheetAxis(travelX, travelY, slop) ?: continue
+                                    if (axis == SheetAxis.Sideways) break
+                                    val up = offsetY <= 0f && travelY < 0f
+                                    if (up && swipeUp == null) break
+                                    // From where the sheet is NOW: a settle may still have been
+                                    // moving it when the finger landed.
                                     settleJob.value?.cancel()
+                                    val start = offsetY
+                                    lifting = up
+                                    claimed = true
                                     change.consume()
                                     if (lifting) {
                                         liftTravel = travelY + slop
@@ -865,13 +899,12 @@ internal fun PlayerSheetFrame(
                             // system gesture, a call, another window taking the pointer):
                             // the sheet must not be left half-open, so the cancel still
                             // returns it, then the cancellation continues.
-                            if (claimed) settleTo(start, 0f, RETURN_DAMPING)
+                            if (claimed) rest(sheetHeight)
                             throw interrupted
                         }
                         if (!claimed) return@awaitEachGesture
                         if (cancelled) {
-                            // A cancel is never a decision: back to where it started.
-                            settleTo(start, 0f, RETURN_DAMPING)
+                            rest(sheetHeight)
                             return@awaitEachGesture
                         }
                         val velocity = path.velocityY()
@@ -879,7 +912,7 @@ internal fun PlayerSheetFrame(
                             // The web's `revealEnd`: far enough, or a flick upward. The
                             // sheet settles back either way; « À propos » slides over it.
                             val open = -liftTravel > sheetHeight * REVEAL_FRACTION || -velocity > revealPx
-                            settleTo(0f, velocity, RETURN_DAMPING)
+                            stay(velocity)
                             if (open) swipeUp?.invoke()
                             return@awaitEachGesture
                         }
@@ -888,14 +921,14 @@ internal fun PlayerSheetFrame(
                         val dismiss = velocity > flingPx ||
                             (offsetY > sheetHeight * DISMISS_FRACTION && velocity > -flingPx)
                         if (dismiss) {
-                            settleTo(sheetHeight, velocity, DISMISS_DAMPING) { onDismiss() }
+                            leave(sheetHeight, velocity)
                         } else {
-                            settleTo(0f, velocity, RETURN_DAMPING)
+                            stay(velocity)
                         }
                     }
                 },
         ) {
-            content()
+            CompositionLocalProvider(LocalSleeveGrip provides grip, content = content)
         }
     }
 }

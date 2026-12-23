@@ -9,7 +9,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 globalThis.sessionStorage = globalThis.localStorage;
 
 const { user } = await import("../src/lib/stores.js");
-const { nameOf, offMain, sourceTitle, chain } = await import("../src/lib/sources.js");
+const { chain, isOn, leads, localFile, nameOf, offMain, sourceTitle } = await import("../src/lib/sources.js");
 
 const src = (id, name, place, rank) => ({ id, name, place, rank });
 
@@ -38,4 +38,18 @@ test("a chain of sources in words", () => {
   assert.equal(chain([]), "");
   assert.equal(chain([s("A")]), "A");
   assert.equal(chain([s("A"), s("B"), s("C")]), "A, B puis C");
+});
+
+test("a source's own buttons are offered only where it is in use", () => {
+  assert.equal(isOn([src("youtube", "YouTube", "main", 0)], "deezer"), false);
+  assert.equal(isOn([src("deezer", "Deezer", "off", 0)], "deezer"), false);
+  assert.equal(isOn([src("deezer", "Deezer", "fallback", 1)], "deezer"), true);
+  assert.equal(isOn([], "deezer"), true); // an older server says nothing
+});
+
+test("a title of the source that leads is no « Fichier local »", () => {
+  user.set({ name: "a", sources: [src("youtube", "YouTube", "main", 0)] });
+  assert.equal(leads("youtube"), true);
+  assert.equal(localFile({ local: true, source: "youtube" }), false);
+  assert.equal(localFile({ local: true, source: "local" }), true);
 });

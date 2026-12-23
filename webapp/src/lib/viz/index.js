@@ -58,6 +58,8 @@ export function createScene(mode, opts = {}) {
   // hand. A core that cannot load (no WebAssembly at all, which also means no
   // analysis to draw) rejects like a chunk that could not be fetched, and the
   // host leaves the canvas empty.
+  // The scope in the player's strip is one beam on a canvas: no shader for it.
+  if (mode === "scope" && opts.layout === "strip") return createFallback(mode, opts);
   if (mode === "smart" || FIXED[mode])
     return Promise.all([glModule(), loadVizCore()]).then(([m, core]) =>
       m.createGLScene({ ...opts, fixed: FIXED[mode] || null, core })

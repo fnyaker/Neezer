@@ -122,8 +122,8 @@ fn the_persons_equaliser_applies_to_the_party_and_does_not_move_it() {
         "with the chain engaged: first sound at {first}, expected {expected} ({} frames off)",
         first as i64 - expected as i64
     );
-    // Only the filter's own group delay may move it, and this chain's is zero at
-    // the biquads' cutoff (a minimum-phase EQ is not a delay line).
+    // The two look-aheads (12 ms) are taken off the schedule, and a minimum-phase
+    // EQ is not a delay line.
     assert!(
         first.abs_diff(expected) <= 2,
         "the DSP chain shifted the party's audio: {first} vs {expected}"

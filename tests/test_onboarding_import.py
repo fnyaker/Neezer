@@ -278,7 +278,7 @@ class OptionsTestCase(OnboardingAccountTestCase):
         self.assertEqual(payload["youtube"]["auth_modes"], [])
         by_source = {item["source"]: item for item in payload["imports"]}
         self.assertEqual(
-            sorted(by_source), ["apple", "deezer", "spotify", "youtube"]
+            sorted(by_source), ["apple", "deezer", "fake", "spotify", "youtube"]
         )
         self.assertFalse(by_source["deezer"]["available"])
         self.assertEqual(by_source["deezer"]["reason"], "deezer_disabled")

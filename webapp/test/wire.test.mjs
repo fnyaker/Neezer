@@ -12,7 +12,7 @@ export const SHAPES = [
   ["0b3f0c1e-5a7d-4c2b-9d61-1f2e3a4b5c6d", "{id}"],
   ["5d41402abc4b2a76b9719d911017c592", "{id}"],
   ["123", "{id}"],
-  ["12", "12"],
+  ["4", "{id}"],
   ["playlists", "playlists"],
   ["deadbeefdeadbeef", "deadbeefdeadbeef"],
   ["", ""],

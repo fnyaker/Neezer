@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.podcasts
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +52,7 @@ import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.nzItems
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.ShowData
 
@@ -344,7 +345,7 @@ private fun ShowGrid(
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
-        items(shows, key = { it.id.ifEmpty { it.deezerId ?: it.title } }) { show ->
+        nzItems(shows, key = { it.id.ifEmpty { it.deezerId ?: it.title } }) { show ->
             ShowCard(
                 show = show,
                 onOpen = { onOpen(show.id.ifEmpty { show.deezerId ?: show.id }) },
@@ -381,6 +382,7 @@ private fun ShowCard(
                     url = show.cover,
                     sizeDp = maxWidth,
                     seed = show.id.ifEmpty { show.deezerId ?: show.title },
+                    art = NzArt.Podcast,
                 )
             }
             Text(

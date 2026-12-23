@@ -61,9 +61,8 @@ const shard = (() => {
 })();
 
 // `--jobs n`: n actions at once, each with its own server, browser and log, so
-// nothing is shared but the CPU. An action is mostly waiting (the SPA's warm,
-// 10 s after the boot, then 1.5 s of silence twice): ~20 s of it on a CI
-// runner, a third of that in CPU.
+// nothing is shared but the CPU. An action is mostly waiting (the warm's gaps,
+// then 1.5 s of silence twice).
 const jobsAt = process.argv.indexOf("--jobs");
 const jobs = jobsAt > 0 ? Number(process.argv[jobsAt + 1]) : 1;
 if (!(Number.isInteger(jobs) && jobs >= 1)) {
@@ -131,7 +130,21 @@ function networkWatch(page) {
 // listed playlist has been answered (by the warm, or by an earlier read of the
 // page, which the warm then skips). Once done, it never sends again for the
 // same lists (it skips what is less than 24 h old).
+//
+// Its 10 s of patience are cut to nothing for the boot of a bench: they were half
+// of an action's 20 s, 150 times. Only that delay, and only until the warm is over:
+// then the page has its own timers back, and a reload by the action keeps them.
 const WARM_MAX = 25;
+const WARM_START_DELAY = 10000; // lib/actions.js
+const hurryWarm = (delay) => {
+  if (sessionStorage.getItem("wire-warmed")) return;
+  const real = window.setTimeout;
+  window.setTimeout = (fn, ms, ...rest) => real(fn, ms === delay ? 0 : ms, ...rest);
+  window.__timersBack = () => {
+    window.setTimeout = real;
+    sessionStorage.setItem("wire-warmed", "1");
+  };
+};
 function warmWatch(page) {
   const answered = new Set();
   let ids = null;
@@ -225,13 +238,14 @@ async function runAction(action) {
   // The test-only failures (tools/wirelog.py#Faults): `ctx.fault(rule)` makes the
   // server fail ONE request the way a contract about a failed write needs.
   const faults = join(work, "faults.json");
-  const srv = await startServer([...SEED, "--request-log", log, "--fault-file", faults, ...(action.server || [])]);
+  const srv = await startServer([...SEED, "--runs", "0", "--request-log", log, "--fault-file", faults, ...(action.server || [])]);
   const browser = await chromium.launch({ args: LOCAL_ONLY });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
     await login(page, srv.base);
     await context.addInitScript(installSessionPrefix);
+    await page.addInitScript(hurryWarm, WARM_START_DELAY);
     await context.addInitScript(keepToastActions);
     const warmed = warmWatch(page);
     // The session cookie is set by login()'s fetch: a reload is what makes the
@@ -241,6 +255,7 @@ async function runAction(action) {
     const quiet = networkWatch(page);
     await page.reload();
     await warmed();
+    await page.evaluate(() => window.__timersBack());
     await quiet();
     // The server wrote `[]` there when it started (wirelog.Faults): one read,
     // no existence check first (a check-then-read is a race for nothing).

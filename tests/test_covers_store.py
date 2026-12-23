@@ -18,9 +18,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from neezer.cache import Cache
-from neezer.db import Album, Folder, Meta, Track
+from neezer.db import Album, Folder, Meta, Track, db
 from neezer.deezer import coverstore, ids, library
 
 from .testbase import TestBase
@@ -209,6 +210,57 @@ class CoverStoreTestCase(TestBase):
         self.assertIsNone(coverstore._migrate_album(album))
         self.assertIsNone(library.album_cover_file(album))
 
+    def _bare_album(self, n):
+        """An album of the catalogue, or with ``cover.jpg`` beside its archive."""
+        root = library.get_root_folder(self.archive)
+        track = library.upsert_track(_raw_track(str(1000 + n), str(1000 + n)), root, "FLAC")
+        return track
+
+    def _covered_album(self, n):
+        track = self._bare_album(n)
+        folder = os.path.join(self.archive, f"f{n}")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "cover.jpg"), "wb") as fh:
+            fh.write(_jpeg())
+        row = Folder.create(root=False, name=f"f{n}", path=folder, cover_art="cover.jpg",
+                            parent=library.get_root_folder(self.archive))
+        Track.update(folder=row, last_modification=1700000000).where(Track.id == track.id).execute()
+        return Track[track.id]
+
+    def test_a_page_of_albums_costs_the_same_queries_as_one_album(self):
+        """Two statements an album, after the boot of every server (2 666 on the
+        bench's 8 000 titles): measured 106 for these 40 albums, 9 now."""
+        with db.atomic():
+            for n in range(20):
+                self._bare_album(n)
+                self._covered_album(100 + n)
+        seen = []
+        real = db.execute_sql
+
+        def counted(sql, *a, **k):
+            seen.append(sql)
+            return real(sql, *a, **k)
+
+        with mock.patch.object(type(db.obj), "execute_sql", lambda _s, sql, *a, **k: counted(sql, *a, **k)):
+            done = coverstore.make_job().run()
+        self.assertEqual((done["done"], done["failed"]), (40, 0))
+        self.assertLessEqual(len(seen), 10, len(seen))
+
+    def test_what_is_not_plain_is_still_looked_at(self):
+        bare, covered = self._bare_album(1), self._covered_album(2)
+        gone = self._covered_album(3)
+        os.remove(os.path.join(gone.folder.path, "cover.jpg"))
+        one, other = self._covered_album(4), self._covered_album(5)
+        Track.update(folder=one.folder).where(Track.id == other.id).execute()
+        looked = []
+        with mock.patch.object(coverstore, "_migrate_album", lambda a: looked.append(a.id)):
+            coverstore.make_job().run()
+        self.assertEqual(set(looked), {t.album_id for t in (gone, one, other)})
+        # And the shortcut never disagrees with the album-by-album answer.
+        for track in (bare, covered):
+            with mock.patch.object(coverstore, "_embedded_art", side_effect=AssertionError):
+                self.assertIsNone(coverstore._migrate_album(Album[track.album_id]))
+
     def test_the_job_resumes_where_a_restart_cut_it(self):
         _need_ffmpeg()
         _archived_track(self.archive, sid="1", alb="10")
@@ -217,12 +269,7 @@ class CoverStoreTestCase(TestBase):
 
         # One album per page, so the run really stops between two of them —
         # what a container restart does to a job of thousands.
-        from neezer.libjob import LibraryJob
-
-        job = LibraryJob(
-            "covers-store", Album.select(), coverstore._migrate_album,
-            cursor_key=coverstore.CURSOR_KEY, page_size=1,
-        )
+        job = coverstore.make_job(page_size=1)
         first = job.run(limit=1)
         self.assertFalse(first["finished"])
         self.assertEqual(first["done"], 1)

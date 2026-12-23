@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
@@ -40,6 +39,7 @@ import fr.neezer.mobile.designsystem.NzSlider
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzItems
 import fr.neezer.mobile.feature.genres.GenresModel.TreeSheet
 import kotlin.math.roundToInt
 import uniffi.nz_ffi.GenreTreeRow
@@ -115,7 +115,7 @@ private fun UnderBody(row: GenreTreeRow, model: GenresModel, state: GenresModel.
                 ParentLine(GenresCopy.TREE_TO_ROOT, enabled = !state.busy) { model.treeMove(row, null) }
             }
         }
-        items(state.treeParents, key = { "under-$it" }) { name ->
+        nzItems(state.treeParents, key = { "under-$it" }) { name ->
             ParentLine(name, enabled = !state.busy, onSecond = { model.treeSecondParent(row, name) }) {
                 model.treeMove(row, name)
             }
@@ -235,7 +235,7 @@ private fun CreateBody(model: GenresModel, state: GenresModel.State) {
         item(key = "root") {
             ParentLine(GenresCopy.TREE_NO_PARENT, enabled = true, chosen = parent == null) { parent = null }
         }
-        items(state.treeParents, key = { "new-$it" }) { genre ->
+        nzItems(state.treeParents, key = { "new-$it" }) { genre ->
             ParentLine(genre, enabled = true, chosen = parent == genre) { parent = genre }
         }
     }

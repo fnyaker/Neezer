@@ -100,7 +100,7 @@ class TestBase(unittest.TestCase):
         self.__db = tempfile.mkstemp()
         self.__dir = tempfile.mkdtemp()
         self.config = TestConfig(self.__with_webui__, self.__with_api__)
-        self.config.BASE["database_uri"] = "sqlite:///" + self.__db[1]
+        self.config.BASE["database_uri"] = self.database_uri(self.__db[1])
         self.config.WEBAPP["cache_dir"] = self.__dir
 
         self.__app = create_application(self.config)
@@ -108,6 +108,10 @@ class TestBase(unittest.TestCase):
 
         UserManager.add("alice", "Alic3", admin=True)
         UserManager.add("bob", "B0b")
+
+    def database_uri(self, path):
+        """A fresh database for the case (``test_schema_external`` gives its own)."""
+        return "sqlite:///" + path
 
     def _patch_client(self):
         self.client.get = patch_method(self.client.get)

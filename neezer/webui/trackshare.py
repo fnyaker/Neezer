@@ -67,7 +67,8 @@ from flask import current_app, jsonify, make_response, request, send_file
 
 from ..db import Album, Artist, Track, TrackShare, User, now
 from ..numparse import read_int
-from . import _may_access_track, login_required, webapi
+from ..providers.errors import ProviderError
+from . import _may_access_track, coldplay, login_required, webapi
 from .playlist_share import _RequestLimiter
 
 logger = logging.getLogger(__name__)
@@ -307,16 +308,13 @@ def _archive_for_share(track, mid):
             return None, (jsonify({"error": "not found"}), 404)
         return track, None
 
-    if track.youtube_id:
-        from ..api.media import _ensure_youtube_archived
-
+    source, ref = coldplay.source_of(track)
+    if source is not None:
         try:
-            _ensure_youtube_archived(track)
-        except Exception:
-            logger.warning(
-                "share: YouTube archive failed for %s", track.id, exc_info=True
-            )
-            return None, (jsonify({"error": "not archived"}), 409)
+            if coldplay.cause(source, ref) is None:
+                coldplay.begin(source, track, ref, live=False)
+        except ProviderError:
+            logger.warning("share: the fetch of %s failed", track.id, exc_info=True)
         track = Track.get_or_none(Track.id == track.id)
         if track is not None and track.path and os.path.isfile(track.path):
             return track, None
@@ -634,9 +632,10 @@ def opus_answer(track, bitrate, start=None):
 
 @webapi.route("/shared/track/<token>/stream")
 def shared_track_stream(token):
-    """The archived audio, transcoded to Opus and nothing else: never the FLAC,
-    never an MP3 straight from Deezer, never a provider call. ``?start=`` is a
-    seek into a stream that is still being encoded."""
+    """The archived audio as Opus, never an MP3 straight from Deezer, never a
+    provider call. ``?start=`` is a seek into a stream that is still being
+    encoded. ``?q=`` is what the page measured it can play instead: AAC, MP3 as
+    a last resort, or the archived FLAC on a fast link (``formats.py``)."""
     share = _public_share(token)
     if share is None:
         return _no_store(jsonify({"error": "not found"})), 404
@@ -663,7 +662,15 @@ def shared_track_stream(token):
         resp.status_code = 503
         return resp
     _touch_used(share)
-    return opus_answer(track, _requested_bitrate(), start)
+    from .cutoff import guarded
+    from .formats import shared_answer
+
+    other = shared_answer(track)
+    if other is None:
+        return guarded(
+            opus_answer(track, _requested_bitrate(), start), lambda: _public_share(token)
+        )
+    return _no_store(guarded(other, lambda: _public_share(token)))
 
 
 @webapi.route("/shared/track/<token>/download", methods=["GET", "HEAD"])
@@ -915,6 +922,7 @@ _PAGE = string.Template(
     "$background<div class=scrim></div>"
     "<main class=card>$body</main>"
     "$icons"
+    "<script nonce='$nonce' src='$formats'></script>"
     "<script nonce='$nonce'>$script</script>"
     "</body></html>"
 )
@@ -1144,6 +1152,7 @@ _SCRIPT = """
 var d=document,$=function(i){return d.getElementById(i)},a=$('a'),b=$('play'),sk=$('seek'),
 cu=$('cur'),du=$('dur'),mu=$('mute'),vo=$('vol'),nb=$('norm'),nl=$('nl'),me=$('menu'),
 dl=$('dl'),to=$('toast'),tt=$('tt'),rt=$('retry'),
+F=window.NzFormats,q='',skip={},from=0,rdy='',
 src=a.getAttribute('data-src'),total=+a.getAttribute('data-duration')||0,
 gv=a.getAttribute('data-gain'),gain=gv===null||gv===''?null:+gv,N=__NORM__,
 P='neezer.public.',started=false,off=0,pend=0,drag=false,ctx=null,ng=null,vg=null,
@@ -1168,7 +1177,7 @@ var it=me.querySelectorAll('button');for(var i=0;i<it.length;i++)
 it[i].setAttribute('aria-checked',it[i].getAttribute('data-l')===level?'true':'false')}
 function graph(){if(ctx||!AC)return;try{var c=new AC(),s=c.createMediaElementSource(a),
 g1=c.createGain(),g2=c.createGain(),l=c.createDynamicsCompressor();
-l.threshold.value=-.5;l.knee.value=0;l.ratio.value=20;l.attack.value=.002;l.release.value=.06;
+l.threshold.value=0;l.knee.value=0;l.ratio.value=20;l.attack.value=.002;l.release.value=.06;
 s.connect(g1);g1.connect(g2);g2.connect(l);l.connect(c.destination);ctx=c;ng=g1;vg=g2;apply(true)}
 catch(e){ctx=null}}
 function wake(){if(ctx&&ctx.state!=='running'){try{ctx.resume()}catch(e){}}}
@@ -1195,10 +1204,22 @@ function ask(url,then){if(!window.fetch){then(['Lecture impossible pour l’inst
 fetch(url,{method:'HEAD',cache:'no-store'}).then(function(r){then(r.ok?null:why(r),r)},
 function(){then(['Pas de connexion au serveur.',1])})}
 function fail(){if(!started)return;busy(false);started=false;pend=now();state();
-ask(a.currentSrc||src,function(w,r){if(!w)w=r?why(r):['Lecture impossible pour l’instant.',1];say(w[0],w[1])})}
-function load(at){started=true;off=at>.5?at:0;a.src=src+(off?'?start='+off.toFixed(2):'');a.load()}
+ask(a.currentSrc||src,function(w,r){if(!w&&r&&F){started=true;other(pend);return}if(!w)w=r?why(r):['Lecture impossible pour l’instant.',1];say(w[0],w[1])})}
+function best(){if(!F)return'';var f=F.pick('FLAC',skip);return f==='FLAC'?f:F.pick('OPUS_128',skip)||''}
+function prep(f,then){var x=new XMLHttpRequest();x.open('GET',src+'?q='+f+'&ready=1');
+x.onload=x.onerror=function(){var r='';try{r=JSON.parse(x.responseText).ready}catch(e){}
+if(r==='ready')rdy=f;then(r)};x.send()}
+function wait(f,at,n){prep(f,function(r){if(!started||q!==f)return;if(r==='ready'){use(f,at);play()}
+else if(r==='failed'||n>90)other(at);else setTimeout(function(){wait(f,at,n+1)},1000)})}
+function use(f,at){off=0;from=at>.5?at:0;a.src=src+'?q='+f;a.load()}
+function other(at){if(F)F.failed(q);skip[F?F.kind(q):'']=1;if(F&&best()){load(at);play();return true}
+busy(false);started=false;state();say('Ce navigateur ne sait pas lire ce titre. Téléchargez-le pour l’écouter.',0)}
+function load(at){started=true;q=best();if(F&&F.whole(q)&&rdy!==q){off=at;a.removeAttribute('src');wait(q,at,0);return}
+if(q==='FLAC'||(F&&F.whole(q))){use(q,at);return}
+off=at>.5?at:0;a.src=src+(off?'?start='+off.toFixed(2):'');a.load()}
 function toggle(){if(!src)return;graph();wake();if(started&&!a.paused){a.pause();return}
-hush();if(!started)load(pend);busy(true);var p=a.play();if(p&&p.catch)p.catch(function(e){
+hush();if(!started)load(pend);play()}
+function play(){busy(true);if(!a.getAttribute('src'))return;var p=a.play();if(p&&p.catch)p.catch(function(e){
 if(e&&e.name==='NotAllowedError'){busy(false);state()}})}
 function seekable(r){var s=isFinite(a.duration)?a.seekable:a.buffered;for(var i=0;i<s.length;i++)if(s.start(i)<=r&&r<=s.end(i))return true;return false}
 function seek(T){T=Math.max(0,total?Math.min(T,total-.25):T);if(!started){pend=T;paint();return}
@@ -1208,7 +1229,8 @@ a.addEventListener('playing',function(){busy(false);state()});
 a.addEventListener('play',function(){wake();state()});
 a.addEventListener('pause',function(){busy(false);state()});
 a.addEventListener('waiting',function(){busy(true)});
-a.addEventListener('timeupdate',paint);
+a.addEventListener('timeupdate',function(){if(F&&a.currentTime>1)F.played(q||'OPUS');paint()});
+a.addEventListener('loadedmetadata',function(){if(from){try{a.currentTime=from}catch(e){}from=0}});
 a.addEventListener('ended',function(){started=false;pend=0;off=0;busy(false);state();paint()});
 a.addEventListener('error',fail);
 sk.addEventListener('input',function(){drag=true;fill(sk);cu.textContent=fmt(sk.value*total/1000)});
@@ -1247,6 +1269,9 @@ var H={play:toggle,pause:toggle,seekto:function(e){seek(e.seekTime)},
 seekbackward:function(e){seek(now()-(e.seekOffset||10))},seekforward:function(e){seek(now()+(e.seekOffset||10))}};
 for(var h in H){try{ms.setActionHandler(h,H[h])}catch(e){}}}
 apply(true);paint();
+if(F&&src){F.init(a);window.addEventListener('load',function(){setTimeout(function(){
+if(F.mayMeasure())F.measure(src.replace(/[/]track[/].*$/,'/probe'));
+var f=F.pick('OPUS_128',{});if(F.whole(f))prep(f,function(){})},300)})}
 })();
 """
 
@@ -1589,6 +1614,7 @@ def track_page(token):
         body=body,
         icons=_Markup(_ICONS if streamable else ""),
         nonce=nonce,
+        formats=f"{request.script_root.rstrip('/')}/app/screen/formats.js",
         script=_Markup(_SCRIPT),
     )
     _touch_used(share)

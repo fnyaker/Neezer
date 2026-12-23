@@ -73,5 +73,28 @@ class WorkerTestCase(unittest.TestCase):
         self.assertEqual(len(queue), 1)  # left for the other workers
 
 
+class MemoryTmpTestCase(unittest.TestCase):
+    """The temporary files go in memory only where there is memory for them."""
+
+    def ask(self, free, env=()):
+        with tempfile.TemporaryDirectory() as shm, \
+                mock.patch.dict(os.environ, dict(env)), \
+                mock.patch.object(partest.shutil, "disk_usage", lambda _p: mock.Mock(free=free)):
+            if not env:
+                os.environ.pop("TMPDIR", None)
+            made = partest.memory_tmp(shm)
+            return made and os.path.dirname(made) == shm
+
+    def test_a_large_one_is_used_and_a_container_s_64_mb_is_not(self):
+        self.assertTrue(self.ask(8 << 30))
+        self.assertIsNone(self.ask(64 << 20))
+
+    def test_the_caller_s_own_folder_wins(self):
+        self.assertIsNone(self.ask(8 << 30, {"TMPDIR": "/var/tmp"}))
+
+    def test_no_memory_folder_keeps_the_disk(self):
+        self.assertIsNone(partest.memory_tmp("/nowhere"))
+
+
 if __name__ == "__main__":
     unittest.main()

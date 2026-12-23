@@ -128,6 +128,8 @@ class EntityModelTest {
         var fresh: () -> AlbumView = { EntityFixtures.albumView() },
         var rest: List<TrackRow> = emptyList(),
     ) : AlbumService {
+        var leads: String? = null
+        override fun mainSource(): String? = leads
         var cachedCalls = 0
         var freshCalls = 0
         var restCalls = 0
@@ -661,6 +663,14 @@ class EntityModelTest {
 
         assertNotNull(model.state.value.data)
         assertTrue(model.state.value.deezerDown)
+        assertEquals("an older server does not say", "Deezer", model.state.value.elsewhere)
+
+        // « YouTube est injoignable »: the source that leads is the one named.
+        val led = FakeAlbum().apply {
+            leads = "YouTube"
+            failRest = service.failRest
+        }
+        assertEquals("YouTube", AlbumHarness(led).loaded().state.value.elsewhere)
     }
 
     @Test

@@ -95,7 +95,7 @@ async fn every_screen_reads_a_real_server() {
     let album = std::env::var("NZ_LIVE_ALBUM").unwrap_or_else(|_| "2000000".into());
     check!(fails, "home", core.home().await);
     check!(fails, "flow styles", core.flow_styles().await);
-    check!(fails, "start flow", core.start_flow().await);
+    check!(fails, "start flow", core.start_flow(false).await);
     check!(fails, "more suggestions", core.more_suggestions().await);
     check!(fails, "releases", core.releases().await);
     check!(fails, "release settings", core.release_settings().await);
@@ -279,7 +279,7 @@ fn a_flow_against_a_real_server_keeps_playing() {
     // The phone's own path (`HomeModel.launchFlow`): the home's start route,
     // then the rows played as a queue whose context is the Flow's session.
     let start = runtime
-        .block_on(player_core.start_flow())
+        .block_on(player_core.start_flow(false))
         .expect("the Flow's first titles");
     println!(
         "start: sid {} with {} titles",

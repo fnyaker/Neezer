@@ -3,6 +3,7 @@
   // not. Everything here plays through lib/party/guest.js — this screen is the
   // landing card (who invited you, what is playing, one tap to join), then the
   // live view.
+  import Slider from "../components/Slider.svelte";
   import { onDestroy, onMount } from "svelte";
   // The guest screen renders outside the router, so it has no page enter: its
   // content branch fades once the peek answers, and the latency chip and the
@@ -39,6 +40,7 @@
   }
 
   const bg = createBackdrop();
+  const { entering } = bg;
   $: st = $view && $view.state ? $view.state : peek;
   $: track = st && st.track;
   $: if (!$ecoMode) bg.set(track ? track.cover : "", "");
@@ -145,14 +147,14 @@
   }
 
   function onVolume(e) {
-    if (session) session.setVolume(+e.target.value);
+    if (session) session.setVolume(e.detail);
   }
 </script>
 
 <div class="party">
   {#if !$ecoMode}
     {#each $bg as layer (layer.id)}
-      <div class="bg" style={`background-image:${cssUrl(layer.src)}`} in:fade={{ duration: 420 }}></div>
+      <div class="bg" use:entering={layer.id} style={`background-image:${cssUrl(layer.src)}`}></div>
     {/each}
     <div class="scrim"></div>
   {/if}
@@ -237,10 +239,10 @@
           {/if}
 
           <div class="controls">
-            <label class="vol">
+            <div class="vol">
               <Icon name="volume" size={18} />
-              <input type="range" min="0" max="1" step="0.01" value={$view ? $view.volume : 1} on:input={onVolume} aria-label="Volume" />
-            </label>
+              <Slider value={$view ? $view.volume : 1} on:input={onVolume} label="Volume" text={(v) => `${Math.round(v * 100)} %`} />
+            </div>
             <button class="ghost" class:on={showLatency} aria-pressed={showLatency} on:click={() => (showLatency = !showLatency)}>
               <Icon name="timer" size={16} /> Décalage{latencyDraft ? ` ${latencyDraft > 0 ? "+" : ""}${latencyDraft} ms` : ""}
             </button>
@@ -285,6 +287,18 @@
     background-position: center;
     filter: blur(60px) saturate(1.4) brightness(0.55);
     transform: scale(1.3);
+    animation: bg-in 420ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+  /* Its end is what takes the previous sleeve away (lib/backdrop.js#entering). */
+  @keyframes bg-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bg {
+      animation: none;
+    }
   }
   .scrim {
     position: absolute;
@@ -581,6 +595,7 @@
   }
 
   .controls {
+    --slider-h: 32px;
     display: flex;
     align-items: center;
     gap: 16px;
@@ -591,28 +606,6 @@
     align-items: center;
     gap: 10px;
     color: var(--text-dim);
-  }
-  .vol input {
-    flex: 1;
-    -webkit-appearance: none;
-    appearance: none;
-    height: 4px;
-    border-radius: 2px;
-    background: rgba(255, 255, 255, 0.2);
-  }
-  .vol input::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: #fff;
-  }
-  .vol input::-moz-range-thumb {
-    width: 16px;
-    height: 16px;
-    border: none;
-    border-radius: 50%;
-    background: #fff;
   }
   .ghost {
     display: inline-flex;

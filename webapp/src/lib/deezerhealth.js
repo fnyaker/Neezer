@@ -11,8 +11,6 @@ import { push } from "svelte-spa-router";
 import { api, onServerError } from "./api.js";
 import { online } from "./net.js";
 import { notices, user } from "./stores.js";
-import { mainSource } from "./sources.js";
-import { scopedKey } from "./account.js";
 
 const NOTICE_ID = "deezer-arl";
 const OFFLINE_ID = "deezer-offline";
@@ -28,30 +26,6 @@ const RECHECK_CEILING = 5 * 60 * 1000;
 
 let last = 0;
 
-// A proxy switched off is the admin's CHOICE (Deezer is optional: everything
-// on disk plays), not a failure. Said once, as information; dismissed, it stays
-// dismissed until Deezer has been seen working again — it used to come back on
-// every load, every 15 min and after every 503, hanging over the top of each
-// screen (the floating strip covered the Bibliothèque's « + » at 412 px).
-const DISABLED_SEEN = "deezer-disabled-dismissed";
-function disabledDismissed() {
-  try {
-    const key = scopedKey(DISABLED_SEEN);
-    return !!key && localStorage.getItem(key) === "1";
-  } catch {
-    return false;
-  }
-}
-function rememberDisabled(on) {
-  try {
-    const key = scopedKey(DISABLED_SEEN);
-    if (!key) return;
-    if (on) localStorage.setItem(key, "1");
-    else localStorage.removeItem(key);
-  } catch {
-    /* storage refused: the notice simply comes back next time */
-  }
-}
 let inFlight = null;
 // Bumped when another credential is saved: a check asked before that is about
 // the old one, and must not put « expiré » back over the working account.
@@ -70,7 +44,6 @@ export async function checkDeezer({ force = false } = {}) {
     .then((status) => {
       if (!status || asked !== epoch) return null;
       if (status.ok) {
-        rememberDisabled(false);
         notices.dismiss(NOTICE_ID);
         notices.dismiss(OFFLINE_ID);
         clearTimeout(recheck);
@@ -93,20 +66,8 @@ export async function checkDeezer({ force = false } = {}) {
       }
       notices.dismiss(OFFLINE_ID);
       if (status.reason === "disabled") {
-        // A server led by another source is not missing anything.
-        const lead = get(mainSource);
-        if ((lead && lead.id !== "deezer") || disabledDismissed()) {
-          notices.dismiss(NOTICE_ID);
-          return status;
-        }
-        notices.push({
-          id: NOTICE_ID,
-          kind: "info",
-          message: status.message || "Le proxy Deezer est désactivé sur ce serveur.",
-          actionLabel: status.admin ? "Réglages" : undefined,
-          action: status.admin ? () => push("/settings/sources") : undefined,
-          onDismiss: () => rememberDisabled(true),
-        });
+        // Off is the admin's choice: nothing is broken, nothing to say.
+        notices.dismiss(NOTICE_ID);
         return status;
       }
       notices.push({

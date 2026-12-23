@@ -403,6 +403,36 @@ def window_due(settings, at_time, last_fired):
     return end.timestamp()
 
 
+def nightly_tick(app, fired, at_time):
+    """One look at the clock. ``fired`` remembers the night each part last ran
+    for, so a restart inside the window joins it and nothing runs twice."""
+    from .. import lan
+    from . import cast, nightly
+
+    today = at_time.date().isoformat()
+    if fired.get("devices") != today:
+        # Not a job (two statements), and due even where the window is off.
+        fired["devices"] = today
+        expired = lan.expire_devices()
+        if expired:
+            logger.info("LAN: %s expired device(s) revoked", expired)
+        cast.purge()
+
+    settings = schedule_settings()
+    night = _window(settings, at_time)[0].date().isoformat()
+    deadline = window_due(settings, at_time, fired.get("upkeep"))
+    if deadline is not None and nightly.start(app, deadline):
+        fired["upkeep"] = night
+    deadline = window_due(settings, at_time, fired.get("analysis"))
+    if deadline is not None:
+        p = plan()
+        if not p["todo"]:
+            fired["analysis"] = night
+        elif start_job(app, mode="night", deadline=deadline, total=p["total"]):
+            fired["analysis"] = night
+            logger.info("Nightly analysis window: %s tracks to do", p["todo"])
+
+
 def schedule_loop(app):
     """The nightly window: once a day, from ``at`` for ``hours``, run whatever
     is out of date. Polls once a minute so a change of settings applies at once
@@ -412,7 +442,7 @@ def schedule_loop(app):
 
     def loop():
         _t.sleep(RESUME_DELAY)
-        last = None
+        fired = {}
         while True:
             try:
                 with app.app_context():
@@ -420,26 +450,14 @@ def schedule_loop(app):
 
                     open_connection(reuse=True)
                     try:
-                        settings = schedule_settings()
-                        deadline = window_due(settings, datetime.now(), last)
-                        if deadline is not None:
-                            p = plan()
-                            if p["todo"] and start_job(
-                                app, mode="night", deadline=deadline, total=p["total"]
-                            ):
-                                start, _ = _window(settings, datetime.now())
-                                last = start.date().isoformat()
-                                logger.info("Nightly analysis window: %s tracks to do", p["todo"])
-                            elif not p["todo"]:
-                                start, _ = _window(settings, datetime.now())
-                                last = start.date().isoformat()
+                        nightly_tick(app, fired, datetime.now())
                     finally:
                         close_connection()
             except Exception:
-                logger.warning("Analysis schedule check failed", exc_info=True)
+                logger.warning("Nightly schedule check failed", exc_info=True)
             _t.sleep(60)
 
-    threading.Thread(target=loop, name="analysis-schedule", daemon=True).start()
+    threading.Thread(target=loop, name="nightly-schedule", daemon=True).start()
 
 
 #: Let the server finish coming up before a library job takes the disk.

@@ -190,16 +190,6 @@ def _starred_ids(user, cards):
     return {str(value) for (value,) in rows}
 
 
-def _build_flags(app):
-    deezer = pool.state_of(app, "deezer")
-    youtube = pool.state_of(app, "youtube")
-    return (
-        bool(deezer.get("building") or youtube.get("building")),
-        deezer.get("error") or youtube.get("error"),
-        deezer if deezer.get("ready") else youtube,
-    )
-
-
 def _card_for_uuid(app, raw):
     card = pool.artist_cache.by_entity(raw)
     if card is not None:
@@ -343,25 +333,25 @@ def _row_for_card(card):
             raise _unavailable("deezer-unreachable", "Artiste indisponible.")
         sources.attach_entity("artist", "deezer", card.ref, row.id)
         return row, card
-    if card.provider == "youtube":
+    if card.provider != "local":
         mapping = EntityRef.get_or_none(
             (EntityRef.kind == "artist")
-            & (EntityRef.provider == "youtube")
+            & (EntityRef.provider == card.provider)
             & (EntityRef.ref == card.ref)
         )
         if mapping is not None:
             row = Artist.get_or_none(Artist.id == mapping.entity)
             if row is not None:
                 return row, card
-        uid = ids.youtube_artist_uuid(card.ref)
+        uid = uuid.UUID(card.entity_id)
         row = Artist.get_or_none(Artist.id == uid)
         if row is None:
             row = library.create_or_get(
                 lambda: Artist.create(id=uid, name=card.name, deezer_id=None),
                 lambda: Artist.get_or_none(Artist.id == uid),
             )
-            if row is not None:
-                sources.attach_entity("artist", "youtube", card.ref, row.id)
+        if row is not None:  # told apart from a namesake's, followed by the releases
+            sources.attach_entity("artist", card.provider, card.ref, row.id)
         if row is None:
             raise _unavailable("deezer-unreachable", "Artiste indisponible.")
         return row, card
@@ -433,19 +423,7 @@ def _search_payload(app, user, raw_query, limit):
         }
         search_cache.put(cache_key, payload, 60)
         return dict(payload)
-    remote = []
-    error = None
-    try:
-        remote = pool.deezer_search(raw_query, limit)
-    except pool.PoolError as exc:
-        error = exc.code
-        if len(local_ranked) < 3 and pool._youtube_usable(user):
-            try:
-                remote = pool.youtube_search(raw_query, min(limit, 20))
-                if remote:
-                    error = None
-            except pool.PoolError as youtube_exc:
-                error = youtube_exc.code
+    remote, error = pool.remote_search(app, user, raw_query, limit, youtube=local_count < 3)
     pool.remember_cards(remote)
     ranked = rank_search(local_ranked, remote, raw_query)[:limit]
     payload = {
@@ -487,7 +465,7 @@ def onboarding_get():
                 "progress": feed["progress"],
             },
             "account": pool.account_state(request_app(), user),
-            "fallback": None if feed["source"] == "deezer" else feed["source"],
+            "fallback": feed["source"] if feed["degraded"] else None,
             "youtube": pool.youtube_status(user),
         }
     )
@@ -522,11 +500,12 @@ def onboarding_artists():
     app = request_app()
     cards, source, library_count = pool.feed_cards(app, user)
     pool.ensure_feed(app, user, library_count=library_count)
-    build = (
-        pool.state_of(app, "deezer").get("build")
-        if source == "deezer"
-        else pool.state_of(app, "youtube").get("build")
-    )
+    building, error, state = pool.flags(app, user, source)
+    if not cards:  # a source that answers at once has finished meanwhile
+        cards, source, library_count = pool.feed_cards(app, user)
+        if cards:
+            _over, error, state = pool.flags(app, user, source)
+    build = pool.state_of(app, "youtube" if source == "library" else source).get("build")
     seed = seed_for(user.id, build or "library")
     ordered = diversify(cards, seed, limit=MAX_FEED)
     page = ordered[after : after + limit]
@@ -535,7 +514,6 @@ def onboarding_artists():
     visible = [card for card in page if not disliked.holds(card.provider, card.ref, card.entity_id, card.name)]
     pool.remember_cards(visible)
     hints = page_hints(visible)
-    building, error, state = _build_flags(app)
     return jsonify(
         {
             "items": [
@@ -547,7 +525,7 @@ def onboarding_artists():
             ],
             "next": next_after(after + limit, len(ordered)),
             "source": source,
-            "degraded": source != "deezer",
+            "degraded": source in ("library", "youtube"),
             "building": building,
             "error": error,
             "state": "ready" if cards else ("building" if building else "unavailable"),

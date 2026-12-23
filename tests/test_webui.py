@@ -307,10 +307,13 @@ class MockDz:
 
 class WebUITestCase(unittest.TestCase):
     def setUp(self):
-        # Process memory a previous test's first-play lyrics may have left.
+        # Process memory a previous test may have left: first-play lyrics, and the
+        # albums said to have no art (their ids are the same in every test).
+        from neezer.deezer import archive as _archive
         from neezer.deezer import lyrics as _lyrics
 
         _lyrics._cold.clear()
+        _archive._no_art.clear()
         self.__db = tempfile.mkstemp()
         self.__dir = tempfile.mkdtemp()
         self.archive = tempfile.mkdtemp()
@@ -453,7 +456,7 @@ class WebUITestCase(unittest.TestCase):
             self.assertEqual(read.call_count, 1, "the same link costs one page")
             # The YouTube fallback searches the title's words, never the URL's.
             with mock.patch("neezer.deezer.youtube.search", return_value=[]) as yt, mock.patch(
-                "neezer.webui.youtube.enabled", return_value=True
+                "neezer.deezer.youtube.installed", return_value=True
             ):
                 self.assertEqual(self._ask("11dFghVXANMlKmJXsNCbNl", "/api/youtube/search").status_code, 200)
             self.assertEqual(yt.call_args[0][0], "Carly Rae Jepsen Cut To The Feeling")
@@ -518,7 +521,7 @@ class WebUITestCase(unittest.TestCase):
         pasted = self._pasted()
         with mock.patch.object(
             linkimport, "read_spotify", side_effect=linkimport.LinkError("non")
-        ) as read, mock.patch("neezer.webui.youtube.enabled", return_value=True):
+        ) as read, mock.patch("neezer.deezer.youtube.installed", return_value=True):
             for n in range(pasted.PER_MINUTE):
                 self.assertEqual(self._ask(f"{n:022d}").status_code, 200)
             for route in ("/api/search", "/api/youtube/search"):

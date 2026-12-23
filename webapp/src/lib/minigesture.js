@@ -1,9 +1,12 @@
+import { swipeStep } from "./swipe.js";
+
 // The phone's collapsed player card: what a finger on it means.
 //
 //   tap anywhere (sleeve, title, the artists' names) → the full-screen player
 //   swipe up (a short pull or a quick flick)          → the full-screen player
 //   swipe left                                        → « Suivant »
 //   swipe right                                       → « Précédent »
+//   (the other way round with the person's option, lib/swipe.js)
 //
 // The convention is the established apps' own: Spotify's Now Playing bar (swipe
 // left skips, right goes back), YouTube Music's miniplayer (left/right for
@@ -56,16 +59,16 @@ export function miniAxis(dx, dy, slop = MINI.SLOP) {
  * slop (what the content followed), `vx`/`vy` the release speed in px/ms,
  * positive right and down. Distance OR a flick; a clear flick BACK cancels even
  * past the distance (the finger changed its mind — the sheet's own rule).
- * @param {{axis: "x" | "y" | null, pastX?: number, pastY?: number, vx?: number, vy?: number}} g
+ * @param {{axis: "x" | "y" | null, pastX?: number, pastY?: number, vx?: number, vy?: number, inverted?: boolean}} g
  * @returns {"next" | "prev" | "open" | null}
  */
-export function miniRelease({ axis, pastX = 0, pastY = 0, vx = 0, vy = 0 }, m = MINI) {
+export function miniRelease({ axis, pastX = 0, pastY = 0, vx = 0, vy = 0, inverted = false }, m = MINI) {
   if (axis === "x") {
     const dir = pastX !== 0 ? Math.sign(pastX) : Math.sign(vx);
     if (dir === 0) return null;
     const along = vx * dir;
     if (along <= -m.SKIP_V) return null;
-    if (Math.abs(pastX) >= m.SKIP_PX || along >= m.SKIP_V) return dir < 0 ? "next" : "prev";
+    if (Math.abs(pastX) >= m.SKIP_PX || along >= m.SKIP_V) return swipeStep(dir, inverted) > 0 ? "next" : "prev";
     return null;
   }
   if (axis === "y") {

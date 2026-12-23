@@ -38,6 +38,7 @@ async fn warmed(bench: &Bench) -> (Core, PathBuf, LibraryTree) {
 /// adds one it is only a member of).
 async fn warmed_with(bench: &Bench, playlists: usize) -> (Core, PathBuf, LibraryTree) {
     let (core, dir) = bench.device("bench", "phone").await;
+    bench.warm_at_once(&core);
     let from = bench.wire_mark();
     let tree = core
         .library_playlists()
@@ -227,6 +228,61 @@ async fn remove_track_sends_what_the_web_sends() {
     done(core, dir);
 }
 
+/// « Retirer de la playlist » from a title's own menu, then « Annuler »:
+/// `PlaylistModel.removeAt` then `putBack` — the title goes back to its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_undone_sends_what_the_web_sends() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    let page = open_playlist(&core, &id).await;
+    let before: Vec<String> = page.rows.iter().map(|row| row.id.clone()).collect();
+
+    let mark = bench.wire_mark();
+    core.playlist_cut(&id, &[2]).expect("the instant cut");
+    core.playlist_save_cut(&id, &[2]).await.expect("removed");
+    core.playlist_put(&id, &[page.rows[2].clone()], Some(2))
+        .expect("the instant half");
+    let write = core.playlist_save_append(&id).await.expect("put back");
+    assert!(write.conflict.is_none());
+    bench.assert_wire(mark, "playlists/remove-undone");
+    let kept: Vec<String> = write.data.rows.iter().map(|row| row.id.clone()).collect();
+    assert_eq!(kept, before, "this device");
+    let there = core.playlist(&id).await.expect("read again");
+    let there: Vec<String> = there.rows.iter().map(|row| row.id.clone()).collect();
+    assert_eq!(there, before, "the server");
+    done(core, dir);
+}
+
+/// « Mélanger l'ordre des titres », then « Annuler »: `PlaylistModel.shuffleOrder`
+/// and `unshuffle`. One request each, the server's order on the screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shuffled_order_and_its_undo_send_what_the_web_sends() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    let page = open_playlist(&core, &id).await;
+    let ids = |rows: &nz_core::playlist::Rows| -> Vec<String> {
+        rows.iter().map(|row| row.id.clone()).collect()
+    };
+    let before = ids(&page.rows);
+
+    let mark = bench.wire_mark();
+    let drawn = core.playlist_shuffle(&id, None).await.expect("shuffled");
+    let undone = core
+        .playlist_shuffle(&id, drawn.undo)
+        .await
+        .expect("undone");
+    bench.assert_wire(mark, "playlists/shuffle-order");
+    assert_ne!(ids(&drawn.order.rows), before);
+    assert_eq!(ids(&undone.order.rows), before, "the exact order back");
+    core.playlist_shuffle(&id, None).await.expect("shuffled");
+    let here = ids(&core.playlist_rows(&id).expect("open"));
+    let there = core.playlist(&id).await.expect("read again");
+    assert_eq!(ids(&there.rows), here, "the server's own order");
+    done(core, dir);
+}
+
 /// The title « Ajouter des titres » looks for: the first of « Playlist 1 » that
 /// « Playlist 0 » lacks, read by another client — the web action's own rule
 /// (`webapp/test/wire/actions/playlists.mjs`, `add-tracks-sheet`).
@@ -274,7 +330,7 @@ async fn each_tap_in_the_add_sheet_is_one_post_like_the_web() {
         .collect();
     assert_eq!(held.len(), page.rows.len());
     let found = core
-        .search(&term, nz_core::search::Scope::Library, false)
+        .search_whole(&term, false)
         .await
         .expect("the sheet's search");
     let row = found

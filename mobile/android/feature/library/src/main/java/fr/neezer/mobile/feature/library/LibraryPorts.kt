@@ -352,6 +352,9 @@ interface LibraryPlayer : LatePlayer<LibraryPlayer> {
 
     /** Swipe right on a row: « Lire ensuite ». */
     fun playNext(row: TrackRow)
+
+    /** « Lancer en Flow » of the favourites: the player asks the server for their Flow. */
+    fun flowFromFavorites() = Unit
 }
 
 /** A port that does nothing, for a process whose core could not be built. */
@@ -405,6 +408,10 @@ class NzLibraryPlayer(
 
     override fun playNext(row: TrackRow) {
         player.send(choice, PlayerCommand.PlayNext(tracks = listOf(ref(row))), 0uL)
+    }
+
+    override fun flowFromFavorites() {
+        player.send(choice, PlayerCommand.PlayEntity(kind = "flow-from", id = "favorites", shuffle = false), 0uL)
     }
 
     /** A screen row, as the queue's own reference (what a playlist row hands it). */

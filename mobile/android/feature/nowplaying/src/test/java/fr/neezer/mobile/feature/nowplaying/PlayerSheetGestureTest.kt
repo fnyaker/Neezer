@@ -297,6 +297,81 @@ class PlayerSheetGestureTest {
         assertTrue("and the sheet stays open", NowPlayingState.open)
     }
 
+    // -- a sheet caught on its way ---------------------------------------------
+
+    /** The chevron's exit, stopped by the clock when the sheet is part-way down. */
+    private fun closeAndCatch() {
+        rule.mainClock.autoAdvance = false
+        rule.runOnIdle { NowPlayingState.hide() }
+        stepUntil(millis = 2_000) { sheetTopDp() > sheetHeightDp() * 0.2f }
+        val caught = sheetTopDp()
+        assertTrue("the sheet is part-way ($caught dp)", caught > 0f && caught < sheetHeightDp() * 0.9f)
+    }
+
+    /**
+     * **Brought back up, the player is OPEN again**, so its chevron and Back close it.
+     * The state said "closed" over a sheet that filled the screen, and neither did a thing.
+     */
+    @Test
+    fun aSheetCaughtWhileItClosesAndFlickedUpIsOpenAgain() {
+        openSheet()
+        closeAndCatch()
+        rule.onNodeWithTag(TAG).performTouchInput {
+            down(Offset(centerX, top + 40.dp.toPx()))
+            repeat(4) {
+                advanceEventTime(16)
+                moveBy(Offset(0f, -60f))
+            }
+            up()
+        }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertEquals("the flick brought the sheet up", 0f, sheetTopDp(), 1f)
+        assertTrue("and the player says it is open", NowPlayingState.open)
+        rule.runOnIdle { NowPlayingState.hide() }
+        rule.waitForIdle()
+        rule.onNodeWithTag(TAG).assertDoesNotExist()
+    }
+
+    /** **A cancel lets the close finish**: it never leaves the sheet part-way. */
+    @Test
+    fun aCancelWhileTheSheetClosesLetsItClose() {
+        openSheet()
+        closeAndCatch()
+        rule.onNodeWithTag(TAG).performTouchInput {
+            down(Offset(centerX, top + 40.dp.toPx()))
+            advanceEventTime(16)
+            moveBy(Offset(0f, 80f))
+            cancel()
+        }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertFalse(NowPlayingState.open)
+        rule.onNodeWithTag(TAG).assertDoesNotExist()
+    }
+
+    /** **A cancel on a sheet that was springing back** ends at 0, not where it was caught. */
+    @Test
+    fun aCancelWhileTheSheetSpringsBackEndsAtZero() {
+        openSheet()
+        rule.mainClock.autoAdvance = false
+        drag(0.15f, durationMs = 2_000)
+        rule.onNodeWithTag(TAG).performTouchInput { up() }
+        repeat(3) { rule.mainClock.advanceTimeByFrame() }
+        rule.waitForIdle()
+        assertTrue("still on its way (${sheetTopDp()} dp)", sheetTopDp() > 5f)
+        rule.onNodeWithTag(TAG).performTouchInput {
+            down(Offset(centerX, top + 40.dp.toPx()))
+            advanceEventTime(16)
+            moveBy(Offset(0f, 60f))
+            cancel()
+        }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertTrue(NowPlayingState.open)
+        assertEquals("the sheet is back at 0", 0f, sheetTopDp(), 1f)
+    }
+
     // -- the 1:1 property -----------------------------------------------------
 
     /**
@@ -618,6 +693,7 @@ class PlayerSheetGestureTest {
                 PlayerSheetFrame(
                     opened = NowPlayingState.open,
                     onDismiss = { NowPlayingState.hide() },
+                    onReopen = { NowPlayingState.show() },
                     onSwipeUp = onSwipeUp,
                 ) {
                     // The tag sits INSIDE the frame's offset box: `Modifier.offset`

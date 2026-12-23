@@ -15,9 +15,10 @@ within ``MAX_DURATION_DELTA``) so the ears are spent on plausible ones:
    against ours (one small MP3, and two previews of one master are usually
    cut from the same place), then — only if that was not conclusive — its whole
    audio, streamed and decrypted straight into ffmpeg, NOT archived;
-3. YouTube, only when Deezer had nothing that matched, at most
-   ``YOUTUBE_CANDIDATES`` downloads (into a staging directory, deleted unless
-   the candidate wins — then it is archived without a second download).
+3. the other sources, in the order the admin put them, each only when those
+   before had nothing that matched, at most ``OTHER_CANDIDATES`` downloads each
+   (into a staging directory, deleted unless the candidate wins — then it is
+   archived without a second download).
 
 The first candidate at or over ``audiomatch.THRESHOLD`` wins. The verdict is
 returned, never applied here: replacing is the web layer's (it owns the
@@ -37,16 +38,20 @@ import tempfile
 import unicodedata
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from deezerpy.errors import DataException, is_transport_failure
 
 from ..db import Album, Artist, Track
+from ..providers import quality
+from ..providers.errors import ProviderHeld
 from . import audiomatch, workload
 
 logger = logging.getLogger(__name__)
 
 DEEZER_CANDIDATES = 3
-YOUTUBE_CANDIDATES = 2
+OTHER_CANDIDATES = 2
+OTHER_SEARCH = 20
 #: How long a candidate download stands aside for a foreground fetch.
 QUIET_WAIT = 5.0
 MAX_DURATION_DELTA = 20  # seconds: a version that much longer is a different cut
@@ -56,15 +61,15 @@ STAGING_DIR = ".automatch-staging"  # a dot-directory: the local scanner skips i
 
 @dataclass
 class Candidate:
-    source: str              # "local" | "deezer" | "youtube"
-    id: str                  # Track.id (local), Deezer id, YouTube video id
+    source: str              # "local" | the id of a source
+    id: str                  # Track.id (local), that source's ref
     title: str
     artist: str
     duration: int = 0
     album: str = ""
     preview: str | None = None
-    hit: dict | None = None  # the YouTube search hit
-    path: str | None = None  # local file, or the YouTube download
+    hit: dict | None = None  # another source's search hit
+    path: str | None = None  # local file, or what that source sent
 
 
 @dataclass
@@ -242,17 +247,25 @@ def deezer_candidates(provider, track: Track) -> list:
     return out
 
 
-def youtube_candidates(track: Track, store=None) -> list:
-    from . import youtube as yt
-
+def other_candidates(source, track: Track) -> list:
     artist = track.artist.name if track.artist else ""
-    hits = yt.search(f"{artist} {core_title(track.title)}".strip(), yt.SEARCH_LIMIT, store)
+    found = source.search(f"{artist} {core_title(track.title)}".strip(), ("track",), OTHER_SEARCH)
     return [
-        Candidate("youtube", h["video_id"], h["title"],
-                  ", ".join(a["name"] for a in h.get("artists") or []),
-                  int(h.get("duration") or 0), h.get("album") or "", hit=h)
-        for h in hits
+        Candidate(source.id, str(h["ref"]), h.get("title") or "",
+                  ", ".join(a.get("name") or "" for a in h.get("artists") or []),
+                  int(h.get("duration") or 0), (h.get("album") or {}).get("name") or "", hit=h)
+        for h in found.get("tracks") or [] if h.get("ref")
     ]
+
+
+def _bring(source, ref, folder) -> str:
+    """The title's audio, in a file of ``folder``."""
+    offer = quality.best(source.offers(ref))
+    if offer is None:
+        raise audiomatch.MatchError(f"{source.id} offers nothing for it")
+    path = os.path.join(tempfile.mkdtemp(dir=folder), f"heard.{offer.get('fmt') or 'bin'}")
+    source.fetch(ref, offer, path)
+    return path
 
 
 # -- the whole decision ----------------------------------------------------------------
@@ -261,11 +274,10 @@ def _label(c: Candidate) -> str:
     return f"{c.source}:{c.id}"
 
 
-def decide(provider, track: Track, archive_dir: str, *, youtube_enabled=False,
-           store=None, dead=frozenset()) -> Verdict:
+def decide(provider, track: Track, archive_dir: str, *, others=(), dead=frozenset()) -> Verdict:
     """Listen to the plausible candidates for ``track``; return the first match.
 
-    ``dead``: Deezer ids already known to be unavailable (never a candidate).
+    ``others``: the sources asked once Deezer had nothing. ``dead``: Deezer ids already known to be unavailable (never a candidate).
     Raises nothing for a candidate that fails — that is recorded in ``tried``
     and the next one is heard — but a transport failure on the REFERENCE
     propagates: it says nothing about the track, and the run should stop
@@ -326,7 +338,7 @@ def decide(provider, track: Track, archive_dir: str, *, youtube_enabled=False,
                     if hear(c, audiomatch.decode(p)) >= audiomatch.THRESHOLD:
                         return _won(verdict, c)
                 # A whole stream at link speed: behind whoever just tapped a
-                # track, as every other bulk download is (prefetch._dl_worker).
+                # track, as every other bulk download is (neezer/downloads.py).
                 workload.quiet_wait(QUIET_WAIT)
                 stream_url, _fmt, _info, used = provider.resolve(c.id)
                 chunks = provider.iter_decrypted(stream_url, used)
@@ -337,28 +349,26 @@ def decide(provider, track: Track, archive_dir: str, *, youtube_enabled=False,
                     raise
                 fail(c, exc)
 
-        # 3. YouTube, only when Deezer had nothing.
-        if youtube_enabled:
-            from . import youtube as yt
-
+        # 3. The others, one after the other, only when Deezer had nothing.
+        for source in others:
             try:
-                yfound = [c for c in youtube_candidates(track, store) if plausible(track, c)]
-            except yt.YoutubeError as exc:
-                yfound = []
-                verdict.tried.append(("youtube:search", cause(exc)))
-            for c in _rank(track, yfound)[:YOUTUBE_CANDIDATES]:
+                found = [c for c in other_candidates(source, track) if plausible(track, c)]
+            except Exception as exc:
+                found = []
+                verdict.tried.append((f"{source.id}:search", cause(exc)))
+            for c in _rank(track, found)[:OTHER_CANDIDATES]:
                 try:
                     workload.quiet_wait(QUIET_WAIT)
-                    c.path = yt.download_audio(c.id, tempfile.mkdtemp(dir=work))
+                    c.path = _bring(source, c.id, work)
                     if hear(c, audiomatch.decode(c.path)) >= audiomatch.THRESHOLD:
                         # Survives the cleanup below: it becomes the archive.
-                        keep = os.path.join(staging, f"won-{c.id}{os.path.splitext(c.path)[1]}")
+                        keep = os.path.join(staging, f"won-{uuid4().hex}{os.path.splitext(c.path)[1]}")
                         shutil.move(c.path, keep)
                         c.path = keep
                         return _won(verdict, c)
-                except yt.YoutubeHeld as exc:
+                except ProviderHeld as exc:
                     fail(c, exc)
-                    break  # YouTube asked us to stop: we stop
+                    break  # it asked us to stop: we stop
                 except Exception as exc:
                     fail(c, exc)
 

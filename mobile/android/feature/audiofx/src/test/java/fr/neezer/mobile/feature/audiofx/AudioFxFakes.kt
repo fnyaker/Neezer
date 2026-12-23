@@ -4,8 +4,8 @@ import uniffi.nz_ffi.FxMeterFrame
 import uniffi.nz_ffi.FxMeterStats
 import uniffi.nz_ffi.FxPreset
 import uniffi.nz_ffi.FxState
+import uniffi.nz_ffi.FxSynced
 import uniffi.nz_ffi.FxVerdict
-import uniffi.nz_ffi.FxWarning
 
 /**
  * The screen's port, faked: every control writes to a plain state and answers it,
@@ -56,8 +56,19 @@ internal class FakeAudioFx(
 
     override fun setBass(lift: Float) = apply("bass=$lift", state.copy(bass = lift))
 
+    override fun setGain(db: Float) =
+        apply("gain=$db", state.copy(gainDb = db, gainShownDb = db.toDouble(), risk = if (db > 0f) "sure" else "none"))
+
+    override fun setGainAuto(on: Boolean) = apply("gainAuto=$on", state.copy(gainAuto = on))
+
     override fun setNormalization(level: String) =
-        apply("norm=$level", state.copy(normalization = level))
+        apply(
+            "norm=$level",
+            state.copy(
+                normalization = level,
+                normalizationLast = if (level == "off") state.normalizationLast else level,
+            ),
+        )
 
     override fun setMono(mono: Boolean) = apply("mono=$mono", state.copy(mono = mono))
 
@@ -81,7 +92,7 @@ internal class FakeAudioFx(
     override fun savePreset(name: String): FxPreset? {
         failure?.let { throw it }
         writes += "save=$name"
-        val preset = FxPreset(id = "p-new", name = name, builtin = false, spark = List(10) { 0.5f }, modified = false)
+        val preset = FxPreset(id = "p-new", name = name, builtin = false, bands = List(10) { 0f }, fav = false, usedMs = 0L, modified = false)
         state = state.copy(presets = state.presets + preset, activePreset = preset.id)
         return preset
     }
@@ -97,6 +108,7 @@ internal class FakeAudioFx(
     override fun deletePreset(id: String): Boolean {
         failure?.let { throw it }
         writes += "delete=$id"
+        deleted = state.presets.firstOrNull { it.id == id }
         state = state.copy(
             presets = state.presets.filterNot { it.id == id },
             activePreset = state.activePreset?.takeIf { it != id },
@@ -113,6 +125,29 @@ internal class FakeAudioFx(
         return next
     }
 
+    private var deleted: FxPreset? = null
+    private fun presets(name: String, change: (List<FxPreset>) -> List<FxPreset>) =
+        apply(name, state.copy(presets = change(state.presets)))
+
+    override fun restorePreset() = presets("restore") { it + listOfNotNull(deleted) }
+    override fun renamePreset(id: String, name: String) =
+        presets("rename=$id/$name") { list -> list.map { if (it.id == id) it.copy(name = name) else it } }
+    override fun favouritePreset(id: String, on: Boolean) =
+        presets("fav=$id/$on") { list -> list.map { if (it.id == id) it.copy(fav = on) else it } }
+    override fun copyPreset(id: String) = presets("copy=$id") { list ->
+        list + list.first { it.id == id }.let { it.copy(id = "$id-2", name = "${it.name} 2", builtin = false) }
+    }
+    override fun revert(was: FxState) =
+        apply("revert", state.copy(eqEnabled = was.eqEnabled, bands = was.bands, activePreset = was.activePreset))
+
+    /** What the account answers, and the exchanges asked of it. */
+    val syncs = mutableListOf<Boolean>()
+    var account = FxSynced(changed = false, refused = 0u)
+    override fun syncPresets(soon: Boolean, done: (FxSynced) -> Unit) {
+        syncs += soon
+        done(account)
+    }
+
     override fun subscribeMeter(onFrame: (FxMeterFrame) -> Unit) {
         subscribeCalls += 1
         meterSubscribed = true
@@ -126,12 +161,15 @@ internal class FakeAudioFx(
         listener = null
     }
 
+    /** Frames the screen asked a reading for. */
+    var requests = 0
+
+    override fun requestMeter() {
+        requests += 1
+    }
+
     override fun meterStats(): FxMeterStats =
         FxMeterStats(ticks = ticks.toULong(), frames = ticks.toULong(), running = meterSubscribed)
-
-    override fun noteChange(key: String) {
-        writes += "change=$key"
-    }
 
     override fun retryNow() {
         writes += "retry"
@@ -162,13 +200,13 @@ internal class FakeAudioFx(
 /** The card's data for the tests and the screenshots. */
 internal object FxFixtures {
     fun presets() = listOf(
-        FxPreset("flat", "Plat", true, List(10) { 0.5f }, false),
-        FxPreset("bass", "Basses+", true, List(10) { 0.6f }, false),
-        FxPreset("vocal", "Voix", true, List(10) { 0.45f }, false),
-        FxPreset("treble", "Aigus+", true, List(10) { 0.55f }, false),
-        FxPreset("loud", "Loudness", true, List(10) { 0.5f }, false),
-        FxPreset("p-car", "Voiture", false, List(10) { 0.62f }, false),
-        FxPreset("p-night", "Nuit", false, List(10) { 0.4f }, false),
+        FxPreset("flat", "Plat", true, List(10) { 0f }, false, 0L, false),
+        FxPreset("bass", "Basses+", true, List(10) { 4f }, false, 0L, false),
+        FxPreset("vocal", "Voix", true, List(10) { 2f }, false, 0L, false),
+        FxPreset("treble", "Aigus+", true, List(10) { 3f }, false, 0L, false),
+        FxPreset("loud", "Loudness", true, List(10) { 0f }, false, 0L, false),
+        FxPreset("p-car", "Voiture", false, List(10) { 5f }, false, 0L, false),
+        FxPreset("p-night", "Nuit", false, List(10) { -4f }, false, 0L, false),
     )
 
     fun state(
@@ -187,6 +225,7 @@ internal object FxFixtures {
         bands = bands,
         bass = bass,
         normalization = "medium",
+        normalizationLast = "medium",
         mono = mono,
         balance = balance,
         panText = if (balance == 0f) "Centre" else "30 % à gauche",
@@ -206,20 +245,21 @@ internal object FxFixtures {
         verdicts = verdicts,
     )
 
-    fun measured(peak: Double = 7.3, reduction: Double = 6.4, warning: Boolean = true) = FxMeterFrame(
+    fun measured(
+        peak: Double = 7.3,
+        reduction: Double = 6.4,
+        risk: String = "sure",
+        gain: Double = 0.0,
+    ) = FxMeterFrame(
         available = true,
         measured = true,
         peakDb = peak,
         headroomDb = -peak,
         reductionDb = reduction,
-        risk = if (reduction >= 6.0) "clip" else if (reduction >= 2.0) "warn" else "ok",
+        risk = risk,
+        gainDb = gain,
         bands = listOf(0.62f, 0.5f, 0.41f, 0.3f, 0.26f, 0.58f, 0.36f, 0.22f, 0.14f, 0.06f),
         bandsDb = listOf(-22.8f, -30f, -35.4f, -42f, -44.4f, -25.2f, -38.4f, -46.8f, -51.6f, -56.4f),
-        warning = if (warning) {
-            FxWarning(tone = "clip", reductionDb = reduction, cutDb = 6.5, fromChange = false)
-        } else {
-            null
-        },
         reason = "",
     )
 
@@ -229,10 +269,10 @@ internal object FxFixtures {
         peakDb = -96.0,
         headroomDb = 96.0,
         reductionDb = 0.0,
-        risk = "ok",
+        risk = "none",
+        gainDb = 0.0,
         bands = List(10) { 0f },
         bandsDb = List(10) { -60f },
-        warning = null,
         reason = "idle",
     )
 }

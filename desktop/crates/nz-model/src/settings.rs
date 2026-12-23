@@ -23,6 +23,13 @@ pub struct UserSource {
     pub lossless: bool,
     #[serde(default)]
     pub rank: Option<i64>,
+    /// Its hits are asked for by themselves (`/api/search/source/<id>`). `None`
+    /// is a server that predates the word: only YouTube was, at its own route.
+    #[serde(default)]
+    pub search: Option<bool>,
+    /// It can search wider than its plain search (`?wide=1`).
+    #[serde(default)]
+    pub wide: Option<bool>,
 }
 
 /// The signed-in person, as `/api/me` describes them.
@@ -268,8 +275,25 @@ pub struct MyAccounts {
     /// the credential is not linkable a second time.
     #[serde(default)]
     pub can_link: BTreeMap<String, bool>,
+    /// The other sources whose account one credential links (`sign_in`).
+    #[serde(default)]
+    pub linkable: Vec<LinkableSource>,
     #[serde(default)]
     pub default: Option<String>,
+}
+
+/// A source this person may link their account at, and what its form says.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LinkableSource {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// The credential's name in the source's own words (« Jeton »).
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub help: String,
 }
 
 /// The quality a source serves, as `/api/sources` spells it.

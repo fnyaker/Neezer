@@ -25,6 +25,9 @@ import fr.neezer.mobile.designsystem.Sillon
 import kotlinx.coroutines.isActive
 import uniffi.nz_ffi.VizFrame
 
+/** The height of the player's row, in dp: the strip's beam is drawn to it. */
+const val VIZ_STRIP_DP = 40
+
 /**
  * The visualiser's drawing surface (lot MB21): bars or the oscilloscope, fed by
  * `VizApi::frame()` — `components/Visualizer.svelte`'s host, ported.
@@ -97,15 +100,11 @@ fun VizSurface(
     var beats by remember { mutableFloatStateOf(0f) }
     var wash by remember { mutableFloatStateOf(VizDraw.wash(1f / 60f)) }
     val full = layout != "strip"
-    // THE STRIP'S ONE COLOUR IS THE APP'S: `--ac-text`, which `Visualizer.svelte`
-    // measures and hands to `bars.js` as `opts.solid` (the lemon on Encre, the ink
-    // on Papier, `--tx` on Pochette, a custom accent's readable ink). Read from
-    // the theme in composition, so a new accent, a new theme or Pochette's next
-    // sleeve recomposes the canvas with it — no frame, no Rust call. Before, the
-    // strip took the Rust palette's hue, whose sleeve only the full-screen
-    // visualiser ever set: the row stayed lemon on every theme and every title
-    // (reported 2026-12-08: « les couleurs des barres ne se mettent pas à jour »).
-    val solid: Color? = if (full) null else colours.acText
+    // The strip's colours are the PALETTE's (the sleeve's, with « Pochette »); the
+    // app's readable accent stands in only while a title has no sleeve. The part
+    // it takes eases, so the colours arrive with the sleeve instead of popping.
+    val solid: Color? = if (full) null else stripAccent(colours)
+    var share by remember { mutableStateOf<Float?>(null) }
 
     // The shape: capsules and columns from the width the surface really has.
     val widthDp = with(density) { size.width.toDp().value }
@@ -140,7 +139,9 @@ fun VizSurface(
                     // No tempo at the spectrum depth: the SPA's own fallback
                     // period (0.5 s) advances the rest breath.
                     beats += dt / 0.5f
-                    frame = service.frame()
+                    val next = service.frame()
+                    if (next != null) share = VizRow.accentShare(share, next, solid != null, dt)
+                    frame = next
                 }
             }
         }
@@ -191,6 +192,7 @@ fun VizSurface(
                 paintSprite(
                     target, density, current, mode, intensity, scopeOrientation, scopeColour,
                     light, full, motion, wash, alpha, beats, measurer, fontScale, solid,
+                    share ?: VizRow.accentTarget(current, solid != null),
                 )
                 drawImage(
                     image = target,
@@ -198,7 +200,7 @@ fun VizSurface(
                     srcSize = androidx.compose.ui.unit.IntSize(target.width, target.height),
                     dstOffset = androidx.compose.ui.unit.IntOffset.Zero,
                     dstSize = androidx.compose.ui.unit.IntSize(size.width, size.height),
-                    alpha = spriteAlpha(mode, alpha),
+                    alpha = spriteAlpha(mode, alpha, full),
                     filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
                 )
             } else {
@@ -206,6 +208,7 @@ fun VizSurface(
                     current, mode, intensity, scopeOrientation, scopeColour,
                     light, full, motion, wash, alpha, beats, measurer, fontScale,
                     solid = solid,
+                    share = share ?: VizRow.accentTarget(current, solid != null),
                 )
             }
         }
@@ -213,14 +216,18 @@ fun VizSurface(
 }
 
 
+/** `Visualizer.svelte#readAccent`: on Pochette `acText` is the page's near-white ink, so the accent is `ac`. */
+private fun stripAccent(c: fr.neezer.mobile.designsystem.NzColors): Color =
+    if (c.kind == fr.neezer.mobile.designsystem.NzThemeKind.Pochette) c.ac else c.acText
+
 /**
  * The opacity the sprite is blitted with. The scope already folds [alpha] into its
  * phosphor (`wash * alpha`), so a second factor would fade it squared; the bars have
  * no other way to fade, and used to stay at full opacity until `alpha <= 0.01` hid the
  * whole scene at once (audit MOBILEKT09-08).
  */
-internal fun spriteAlpha(mode: String, alpha: Float): Float =
-    if (mode == "scope") 1f else alpha.coerceIn(0f, 1f)
+internal fun spriteAlpha(mode: String, alpha: Float, full: Boolean = true): Float =
+    if (mode == "scope" && full) 1f else alpha.coerceIn(0f, 1f)
 
 /**
  * One paint into the backing store, which KEEPS what the last paint left:
@@ -244,6 +251,7 @@ internal fun paintSprite(
     measurer: androidx.compose.ui.text.TextMeasurer,
     fontScale: Float,
     solid: Color? = null,
+    share: Float = VizRow.accentTarget(current, solid != null),
 ) {
     val canvas = androidx.compose.ui.graphics.Canvas(target)
     androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
@@ -257,6 +265,7 @@ internal fun paintSprite(
             light, full, motion, wash, alpha, beats, measurer, fontScale,
             persistent = true,
             solid = solid,
+            share = share,
         )
     }
 }
@@ -283,6 +292,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScene(
     fontScale: Float,
     persistent: Boolean = false,
     solid: Color? = null,
+    share: Float = VizRow.accentTarget(current, solid != null),
 ) {
     // `persistent`: the scope is drawn into the backing store, which KEEPS the
     // last paint. Reported 2026-12-03: « l'oscillo n'affiche rien, les barres
@@ -290,10 +300,20 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScene(
     // cleared the store, so a capsule never came back down), and the scope was
     // repainted opaque each time, so a beam drawn at the phosphor's per-frame
     // alpha (`wash`, 0.3 at 60 i/s) never built up to its brightness.
-    if (persistent && mode != "scope") {
+    if (persistent && (mode != "scope" || !full)) {
         drawRect(Color.Transparent, blendMode = androidx.compose.ui.graphics.BlendMode.Clear)
     }
-    if (mode == "scope") {
+    if (mode == "scope" && !full) {
+        VizDraw.scopeStrip(
+            scope = this,
+            frame = current,
+            intensity = intensity,
+            light = light,
+            dp = size.height / VIZ_STRIP_DP,
+            solid = solid,
+            share = share,
+        )
+    } else if (mode == "scope") {
         // The scope's smoked glass: OPAQUE and dark on every theme — an
         // instrument's face, and the one surface that is not the page's. A
         // translucent near-black wash over cream rendered mid-grey and took the
@@ -335,6 +355,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScene(
             reduced = motion.level == fr.neezer.mobile.designsystem.NzMotionLevel.Reduced || motion.eco,
             beats = beats,
             solid = solid,
+            share = share,
         )
     }
 }
@@ -362,7 +383,16 @@ fun VizStill(
     Canvas(
         modifier = modifier.fillMaxSize().clearAndSetSemantics { },
     ) {
-        if (mode == "scope") {
+        if (mode == "scope" && !full) {
+            VizDraw.scopeStrip(
+                scope = this,
+                frame = frame,
+                intensity = intensity,
+                light = !colours.isDark,
+                dp = size.height / VIZ_STRIP_DP,
+                solid = stripAccent(colours),
+            )
+        } else if (mode == "scope") {
             // The same flat smoked glass the screen draws (`drawScene`), not the
             // SPA's radial gradient: at 6 % lightness the picture is the same and
             // the per-pixel maths is not.
@@ -395,7 +425,7 @@ fun VizStill(
                 eco = false,
                 reduced = !motion.moves,
                 beats = 0f,
-                solid = if (full) null else colours.acText,
+                solid = if (full) null else stripAccent(colours),
             )
         }
     }

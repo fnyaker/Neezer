@@ -1,0 +1,29 @@
+name: A real speech model and a real voice
+description: >-
+  Local transcription is proven on a REAL model, not a stub: eleven seconds of speech
+  (whisper.cpp's `jfk.wav`, at the tag this build vendors) and `ggml-tiny` (78 MB),
+  in $RUNNER_TEMP/whisper. Cached by their hashes, so that a bumped model is a new key
+  and never a silent change, and checked against them on every run.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache the transcription fixtures
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/whisper
+        key: whisper-fixtures-tiny-be07e048-59dfb9a4
+    - name: Fetch the transcription fixtures (SHA-256 pinned)
+      shell: bash
+      run: |
+        fetch="$GITHUB_WORKSPACE/tools/ci-retry.sh"
+        mkdir -p "$RUNNER_TEMP/whisper"
+        cd "$RUNNER_TEMP/whisper"
+        test -f ggml-tiny.bin || "$fetch" curl -o ggml-tiny.bin \
+          https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+        test -f jfk.wav || "$fetch" curl -o jfk.wav \
+          https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.3/samples/jfk.wav
+        printf '%s  %s\n' \
+          be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21 ggml-tiny.bin \
+          59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e jfk.wav |
+          sha256sum -c -

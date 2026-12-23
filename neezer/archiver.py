@@ -16,12 +16,15 @@ fallback's title is fetched when it is played or explicitly downloaded, as ever,
 so a server with Deezer asks YouTube for nothing more than before.
 """
 
+import itertools
 import logging
 import os
+from uuid import UUID
 
-from . import sources
+from . import downloads, hits, sources
 from .db import Track, TrackSource
 from .deezer.workload import Priority
+from .providers.base import SEARCH
 from .providers.errors import ProviderError
 
 logger = logging.getLogger(__name__)
@@ -42,6 +45,43 @@ def provider(app, provider_id):
     from .providers.builtin import unregistered
 
     return unregistered(app, provider_id)
+
+
+def _searched(app):
+    """The sources whose hits are asked for by themselves: the only ones that
+    show a title before it has a row under an id that is not their own."""
+    registry = getattr(app, "providers", None)
+    found = registry.sound() if registry is not None else []
+    known = {p.id for p in registry.all()} if registry is not None else set()
+    found = found + [provider(app, pid) for pid in sources.LEGACY_COLUMNS if pid not in known]
+    return [p for p in found if SEARCH in p.capabilities and not p.whole_page]
+
+
+def hit_source(app, track_id):
+    """Whose search hit this id is, when it is one still remembered and not a row
+    yet; None otherwise. No statement, and nobody is asked."""
+    try:
+        tid = UUID(str(track_id))
+    except (ValueError, AttributeError):
+        return None
+    return next((p for p in _searched(app) if p.recall_hit(app, tid) is not None), None)
+
+
+def materialize(app, track_id):
+    """The row behind a search hit's id, made from what the search said. Nothing
+    is asked of the source; a hit no longer remembered, or whose source is
+    switched off, is simply unknown."""
+    source = hit_source(app, track_id)
+    if source is None or not is_on(app, source):
+        return None
+    return hits.materialize(app, source, UUID(str(track_id)))
+
+
+def is_on(app, source) -> bool:
+    registry = getattr(app, "providers", None)
+    if registry is not None and registry.get(source.id) is not None:
+        return registry.is_enabled(source.id)
+    return source.switch() is not False and source.configured()
 
 
 def owners(tracks) -> dict:
@@ -136,6 +176,43 @@ def queue(app, tracks, priority=Priority.BULK) -> int:
     return 0
 
 
+def _ahead_from(app, browsing):
+    """``row -> bool``: may this row's source be asked for what comes next in the
+    same list? Decided from the row itself, without a statement."""
+    answers = {}
+
+    def may(pid):
+        if pid is None:
+            return not browsing and _others_lead(app)
+        source = provider(app, pid)
+        # Opened is not played: a source that bears one download at a time is
+        # not spent on a list somebody is only looking at.
+        if source is None or (browsing and source.archive_seats == 1):
+            return False
+        return automatic(app, pid)
+
+    def follows(row):
+        columns = sources.LEGACY_COLUMNS.items()
+        pid = next((p for p, column in columns if getattr(row, column, None)), None)
+        if pid not in answers:
+            answers[pid] = may(pid)
+        return answers[pid]
+
+    return follows
+
+
+def play_ahead(app, tracks, after=None, browsing=False) -> int:
+    """Queue the first ``preload_count`` titles of a list somebody opened or
+    plays, so that the next one starts at once. ``tracks`` is not read when
+    nothing can follow ``after``, the title being played."""
+    conf = app.config.get("DEEZER") or {}
+    follows = _ahead_from(app, browsing)
+    if not conf.get("preload", True) or (after is not None and not follows(after)):
+        return 0
+    rows = itertools.islice(filter(follows, tracks), int(conf.get("preload_count") or 2))
+    return queue(app, list(rows), Priority.PREFETCH)
+
+
 def archive(app, track) -> None:
     """Bring this row's file on disk now, from its own source."""
     pid, ref = owners([track])[track.id]
@@ -143,12 +220,8 @@ def archive(app, track) -> None:
 
 
 def pending(app) -> int:
-    """Titles waiting in every source's queue."""
-    registry = getattr(app, "providers", None)
-    known = [p for p in registry.all() if "audio" in p.capabilities] if registry is not None else []
-    have = {p.id for p in known}
-    known += [provider(app, pid) for pid in sources.LEGACY_COLUMNS if pid not in have]
-    return sum(p.archive_pending(app) for p in known if p is not None)
+    """Titles of every source not on disk yet, the ones downloading included."""
+    return downloads.of(app).pending()
 
 
 def sourced_clause(app):
