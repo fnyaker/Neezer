@@ -680,6 +680,7 @@ class SearchModelTest {
         bench.model.leave()
         advanceUntilIdle()
         assertEquals(listOf("daft punk"), bench.service.recents)
+        assertEquals("« Récents » has it without a relaunch", listOf("daft punk"), bench.model.state.value.recent)
 
         // A word the box still holds but nobody searched is not remembered
         // (`Search.svelte#onDestroy`: `searchedFor === q`).
@@ -857,7 +858,8 @@ class SearchModelTest {
      * on the caller's thread (recentSearches at construction, recentSearches +
      * isAdmin + sources in start, noteSearch + recentSearches on Enter,
      * noteSearch on leave, clearRecentSearches), 0 on io; here 0 on the caller's
-     * thread and 7 on io (construction no longer reads at all).
+     * thread and 8 on io (construction no longer reads at all; leaving reads
+     * the terms again).
      */
     @Test
     fun theDeviceTermsAreReadAndWrittenOnIo() = runTest {
@@ -890,9 +892,9 @@ class SearchModelTest {
         assertTrue(service.inner.recents.isEmpty())
         assertTrue(model.state.value.recent.isEmpty())
         assertEquals(emptyList<String>(), service.offIo)
-        // 7 term reads and writes, plus the two answers' « may this account see
+        // 8 term reads and writes, plus the two answers' « may this account see
         // the shows? » (a member: asked again per answer, on io — it was read on
         // the main thread before: `[isAdmin, isAdmin]` off io).
-        assertEquals(9, service.onIo)
+        assertEquals(10, service.onIo)
     }
 }

@@ -368,7 +368,9 @@ async fn a_not_ready_and_a_conflict_are_told_apart_by_the_real_server() {
             message,
             code,
             scope,
+            job,
         } => {
+            assert_eq!(job, &None, "no job to follow");
             assert_eq!(message, "conflict", "the server's own label");
             assert_eq!(code, &None, "this refusal carries no machine code");
             assert_eq!(

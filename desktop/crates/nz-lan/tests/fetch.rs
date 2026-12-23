@@ -1294,6 +1294,197 @@ async fn a_bulk_fetch_holds_the_one_bulk_lane_and_a_play_never_waits() {
     .await;
 }
 
+/// A person's request, or the next track's, takes the link of a transfer already
+/// running: not one more chunk while it is in flight, and the whole file after.
+#[tokio::test]
+async fn a_running_bulk_fetch_steps_aside_for_the_person() {
+    bounded("a_running_bulk_fetch_steps_aside", async {
+        let fixture = Fixture::new("aside");
+        let bytes = vec![0x41u8; 2 * 1024 * 1024];
+        fixture.download("bulk", &bytes);
+        let index = fixture.index();
+        index.refresh();
+        let server = Server::new(index, Arc::new(Gates::new()), ServeLimits::default());
+        let pair = pair("aside", server).await;
+
+        for lane in [Lane::User, Lane::Prefetch] {
+            let gates = Gates::new();
+            let person = std::sync::Mutex::new(None);
+            let after = AtomicUsize::new(0);
+            let mut progress = |received: u64, _total: u64| {
+                let mut person = person.lock().expect("the person");
+                if received == nz_lan::fetch::CHUNK_BYTES as u64 {
+                    // Admitted by its first poll: the tap falls between two chunks.
+                    let mut tap = std::pin::pin!(gates.acquire(lane));
+                    let mut idle = std::task::Context::from_waker(std::task::Waker::noop());
+                    match tap.as_mut().poll(&mut idle) {
+                        std::task::Poll::Ready(guard) => *person = Some(guard),
+                        std::task::Poll::Pending => panic!("{lane:?} waited for a download"),
+                    }
+                } else if person.is_some() {
+                    after.fetch_add(1, Ordering::Relaxed);
+                }
+            };
+            let part = fixture.root.join("aside.part");
+            let mut fetch = std::pin::pin!(fetch_to_file(
+                pair.plan("bulk", 0, Urgency::Bulk),
+                &part,
+                &gates,
+                tokio::sync::watch::channel(false).1,
+                &mut progress,
+            ));
+            // Until the tap (the gate's 1 s first), then a while beside it.
+            while person.lock().expect("the person").is_none() {
+                let early = tokio::time::timeout(Duration::from_millis(50), &mut fetch).await;
+                assert!(
+                    early.is_err(),
+                    "{lane:?}: the file went by a request in flight"
+                );
+            }
+            let beside = tokio::time::timeout(Duration::from_secs(1), &mut fetch).await;
+            assert!(
+                beside.is_err(),
+                "{lane:?}: the file went by a request in flight"
+            );
+            assert_eq!(
+                after.load(Ordering::Relaxed),
+                0,
+                "{lane:?}: chunks beside it"
+            );
+
+            drop(person.lock().expect("the person").take());
+            let fetched = fetch.await.expect("the transfer goes on");
+            assert_eq!(fetched.sha256, sha256_hex(&bytes));
+        }
+        pair.requester.close().await;
+        pair.responder.close().await;
+    })
+    .await;
+}
+
+/// A peer that goes silent, before its answer or in the middle of the file, does
+/// not keep the device's other downloads waiting for the 30 s idle timeout.
+#[tokio::test]
+async fn a_silent_peer_leaves_the_bulk_lane() {
+    bounded("a_silent_peer_leaves_the_bulk_lane", async {
+        for (name, answers) in [("silent-head", false), ("silent-body", true)] {
+            let fixture = Fixture::new(name);
+            let subject = Subject([0x34; 16]);
+            let mine = device(&format!("{name}-requester"), subject);
+            let theirs = device(&format!("{name}-responder"), subject);
+            let requester = node(mine, trust(subject, None), "Téléphone");
+            let responder = node(theirs, trust(subject, None), "PC");
+            let (client, accepted) =
+                tokio::join!(requester.connect(address(&responder)), responder.accept());
+            let client = client.expect("authenticated");
+            let accepted = accepted.expect("accepted").expect("authenticated");
+            let (asked, mut heard) = tokio::sync::mpsc::unbounded_channel();
+            let silent = tokio::spawn(async move {
+                let opened = accepted.connection().accept_bi().await;
+                let (mut send, mut recv) = opened.expect("the fetch");
+                let _ = codec::read_frame_bytes(&mut recv, codec::MAX_FRAME_BYTES).await;
+                if answers {
+                    let head = Response::FetchOk {
+                        len: 1024 * 1024,
+                        tag: None,
+                        quality: WireQuality::Flac,
+                    };
+                    codec::write_frame(&mut send, &head).await.expect("head");
+                    send.write_all(&[0x7e; 1024]).await.expect("a first KiB");
+                }
+                let _ = asked.send(());
+                std::future::pending::<()>().await;
+            });
+
+            let gates = Gates::new();
+            let part = fixture.root.join("silent.part");
+            let mut progress = |_received: u64, _total: u64| {};
+            let plan = FetchPlan {
+                peer: client,
+                track: "silent".to_owned(),
+                quality: nz_api::Quality::Flac,
+                urgency: Urgency::Bulk,
+                from: 0,
+                expect: None,
+            };
+            let never = tokio::sync::watch::channel(false).1;
+            let fetch = fetch_to_file(plan, &part, &gates, never, &mut progress);
+            let other = async {
+                heard.recv().await.expect("the peer was asked");
+                // Half the idle timeout, which used to be what freed it.
+                tokio::time::timeout(Duration::from_secs(15), gates.acquire(Lane::Bulk)).await
+            };
+            tokio::select! {
+                lane = other => assert!(lane.is_ok(), "{name}: the lane stayed taken"),
+                end = fetch => panic!("{name}: the transfer ended by itself: {end:?}"),
+            }
+            silent.abort();
+            requester.close().await;
+            responder.close().await;
+        }
+    })
+    .await;
+}
+
+/// The other end: a requester that asks for a file and reads nothing does not keep
+/// the downloads of the device that serves it waiting.
+#[tokio::test]
+async fn a_requester_that_reads_nothing_leaves_the_responders_lane() {
+    bounded("a_requester_that_reads_nothing", async {
+        let fixture = Fixture::new("unread");
+        fixture.download("bulk", &vec![0x42u8; 32 * 1024 * 1024]);
+        let index = fixture.index();
+        index.refresh();
+        let gates = Arc::new(Gates::new());
+        let server = Server::new(index, Arc::clone(&gates), ServeLimits::default());
+        let subject = Subject([0x35; 16]);
+        let requester = node(
+            device("unread-a", subject),
+            trust(subject, None),
+            "Téléphone",
+        );
+        let responder = node(device("unread-b", subject), trust(subject, None), "PC");
+        let (client, accepted) =
+            tokio::join!(requester.connect(address(&responder)), responder.accept());
+        let client = client.expect("authenticated");
+        let accepted = accepted.expect("accepted").expect("authenticated");
+
+        let ask = async {
+            let (mut send, mut recv) = client.connection().open_bi().await.expect("a stream");
+            let request = proto::Request::Fetch {
+                track: "bulk".to_owned(),
+                quality: WireQuality::Flac,
+                from: 0,
+                expect: None,
+                urgency: Urgency::Bulk,
+            };
+            codec::write_frame(&mut send, &request)
+                .await
+                .expect("asked");
+            let head = codec::read_frame::<Response>(&mut recv, codec::MAX_FRAME_BYTES).await;
+            assert!(
+                matches!(head, Ok(Some(Response::FetchOk { .. }))),
+                "{head:?}"
+            );
+            // The head came: the serve holds the lane. Nothing more is read.
+            let lane = tokio::time::timeout(Duration::from_secs(15), gates.acquire(Lane::Bulk));
+            assert!(lane.await.is_ok(), "the responder's lane stayed taken");
+            drop(recv);
+        };
+        let serve = async {
+            let incoming = accepted.next_incoming().await.expect("the request");
+            server.handle(&Scope::Own, incoming).await
+        };
+        tokio::select! {
+            () = ask => {}
+            end = serve => panic!("the serve ended by itself: {end:?}"),
+        }
+        requester.close().await;
+        responder.close().await;
+    })
+    .await;
+}
+
 // --- 4. throughput -----------------------------------------------------------
 
 /// The CPU this thread has spent, in ms: both nodes of a test run on it, and no

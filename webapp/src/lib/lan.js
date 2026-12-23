@@ -17,6 +17,7 @@
 
 import { api, failureCause } from "./api.js";
 import { user } from "./stores.js";
+import { duringSession } from "./account.js";
 
 const BASE = "/api";
 
@@ -34,7 +35,8 @@ const PLAYLISTS = "/me/playlists";
 // -- the wire ----------------------------------------------------------------
 
 /** One JSON request. Returns the body, or null for the routes that answer 204. */
-async function send(path, method, payload) {
+const send = (...args) => duringSession(() => ask(...args));
+async function ask(path, method, payload) {
   let res;
   try {
     res = await fetch(BASE + path, {

@@ -82,6 +82,8 @@ fn chosen(core: &Core) -> Vec<&'static str> {
 /// offered it.
 #[test]
 fn a_sign_out_leaves_nothing_to_the_next_person() {
+    // A real logout stops the process's one LAN node: not another test's.
+    let _one = crate::lan::tests::only_one();
     let dir = TempDir::new("account-out");
     let bench = bench_of(&dir);
     let (core, player) = core_and_player(&dir, bench.base());
@@ -174,6 +176,8 @@ fn an_expired_session_gives_the_queue_back_to_the_same_person_only() {
 /// Old code: the first server's queue played on under the second.
 #[test]
 fn another_server_is_another_account() {
+    // A real logout stops the process's one LAN node: not another test's.
+    let _one = crate::lan::tests::only_one();
     let dir = TempDir::new("account-server");
     let (bench, second) = (bench_of(&dir), bench_of(&dir));
     let (core, player) = core_and_player(&dir, bench.base());
@@ -247,6 +251,8 @@ fn a_queue_with_no_owner_is_the_person_kept_on_the_device() {
 /// second one's session, when they changed title.
 #[test]
 fn a_listen_of_one_person_is_never_sent_as_the_next() {
+    // A real logout stops the process's one LAN node: not another test's.
+    let _one = crate::lan::tests::only_one();
     let dir = TempDir::new("account-listen");
     let bench = bench_of(&dir);
     let (core, player) = core_and_player(&dir, bench.base());

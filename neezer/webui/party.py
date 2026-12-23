@@ -221,7 +221,8 @@ def _get(pid: str) -> "Party | None":
     if party is not None:
         from ..db import User
 
-        if User.select(User.disabled).where(User.id == party.owner_id).scalar():
+        disabled = User.select(User.disabled).where(User.id == party.owner_id).scalar()
+        if disabled is None or disabled:  # None: the account was deleted
             return None
     return party
 

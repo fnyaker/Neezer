@@ -21,11 +21,10 @@ from flask import (
 from flask import Blueprint
 from functools import wraps
 
-from .. import VERSION, DOWNLOAD_URL
+from .. import VERSION, DOWNLOAD_URL, sessions
 from ..daemon.client import DaemonClient
 from ..daemon.exceptions import DaemonUnavailableError
 from ..db import Artist, Album, Track, User
-from ..managers.user import UserManager
 
 frontend = Blueprint("frontend", __name__)
 
@@ -78,13 +77,18 @@ def login_check():
     should_login = True
     if session.get("userid"):
         try:
-            user = UserManager.get(session.get("userid"))
+            user = sessions.user_of(session, session.get("userid"))
             # A signed cookie can't be revoked, so compare the epoch it was
             # minted with against the user's current one: a password change or
             # a role change bumps it and kills every outstanding session.
-            if session.get("epoch", 0) != (user.session_epoch or 0) or user.disabled:
+            if (
+                user is None  # logged out
+                or session.get("epoch", 0) != (user.session_epoch or 0)
+                or user.disabled
+            ):
                 session.clear()
             else:
+                sessions.keep(session)
                 request.user = user
                 should_login = False
         except (ValueError, User.DoesNotExist):

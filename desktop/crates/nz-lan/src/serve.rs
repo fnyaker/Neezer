@@ -23,7 +23,7 @@
 
 use std::io::SeekFrom;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -36,6 +36,7 @@ use crate::index::Index;
 use crate::proto;
 use crate::scope::Scope;
 use crate::transport::Incoming;
+use crate::turn::{SILENT, step_aside};
 use crate::types::{LanError, Urgency};
 
 /// How long a requester is told to wait when this device serves what it will.
@@ -85,6 +86,10 @@ struct Counts {
     bulk: AtomicUsize,
     /// When a `Play` serve last read its file.
     played_at: Mutex<Option<Instant>>,
+    /// When a `Bulk` serve last read its file.
+    bulk_at: Mutex<Option<Instant>>,
+    /// A `Bulk` serve waits for this device's own person, not for its requester.
+    bulk_waits: AtomicBool,
 }
 
 impl Counts {
@@ -127,6 +132,13 @@ impl Counts {
 
     fn played(&self) {
         *self.played_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    /// Whether a `Bulk` serve still gets somewhere: a chunk read within `last`, or
+    /// one it holds back itself.
+    fn bulk_moves(&self, last: Duration) -> bool {
+        let read = *self.bulk_at.lock().unwrap_or_else(|e| e.into_inner());
+        self.bulk_waits.load(Ordering::Acquire) || read.is_some_and(|at| at.elapsed() < last)
     }
 
     /// When a `Bulk` serve may go on: `None` when no `Play` serve is moving.
@@ -242,12 +254,23 @@ impl Server {
             head,
             body,
             slot,
-            lane,
+            mut lane,
         } = tokio::select! {
             answer = self.answer(scope, &request) => answer,
             () = incoming.abandoned() => return Err(LanError::PeerGone),
         };
-        let written = incoming.respond(head, body).await;
+        let mut sending = std::pin::pin!(incoming.respond(head, body));
+        // A requester that reads nothing keeps its slot, not this device's downloads.
+        let written = loop {
+            if lane.is_none() {
+                break sending.await;
+            }
+            match tokio::time::timeout(SILENT, &mut sending).await {
+                Ok(written) => break written,
+                Err(_) if self.counts.bulk_moves(SILENT) => {}
+                Err(_) => lane = None,
+            }
+        };
         // The permits live until the bytes are written, and not one statement
         // longer: a peer that hangs up frees its slot here too.
         drop(slot);
@@ -437,6 +460,14 @@ struct ServedBody {
     wait: Option<(usize, Throttle)>,
 }
 
+impl Drop for ServedBody {
+    fn drop(&mut self) {
+        if self.gates.is_some() {
+            self.counts.bulk_waits.store(false, Ordering::Release);
+        }
+    }
+}
+
 /// One wait on the Bulk bucket.
 type Throttle = Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
@@ -463,15 +494,23 @@ impl AsyncRead for ServedBody {
                         while let Some(quiet) = counts.quiet_at() {
                             tokio::time::sleep_until(quiet).await;
                         }
+                        step_aside(&gates).await;
                         gates.throttle(want as u64).await;
                     };
                     (want, Box::pin(pay))
                 });
                 if wait.as_mut().poll(cx).is_pending() {
+                    this.counts.bulk_waits.store(true, Ordering::Release);
                     return Poll::Pending;
                 }
                 this.paid = *share;
                 this.wait = None;
+                this.counts.bulk_waits.store(false, Ordering::Release);
+                *this
+                    .counts
+                    .bulk_at
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             }
             want = want.min(this.paid);
         }

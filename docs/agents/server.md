@@ -1370,6 +1370,27 @@ may only name a row that does not exist yet — an artist already there keeps it
 is never a stand-in shared with others: an admin may READ somebody's upload, but choosing it as the
 replacement that goes into every playlist is a 404 (`availability.py`).
 
+**A logout ends ONE session on the server, copies included** (`neezer/sessions.py`). A session is a signed
+cookie: clearing it in the browser left every copy valid for a week, and `session_epoch` ends ALL the account's
+sessions. Each session carries a `sid` (`sessions.start` wherever one is opened), and a logout writes
+`logout:<sid>` in `Meta` for 32 days, more than any cookie lives; expired ones go at the next logout. The
+question is asked inside the statement that reads the account (`sessions.user_of`: 0 statement more, and every
+worker sees it at once). A session older than this has no `sid`: it stays valid and is given one on its next
+request, derived from its `here` device when it has one, so that its older copies end with it. The loan of a
+remote control ends the same way, and gives back only an account session that was not logged out meanwhile.
+A stream already running is left to finish: every body is one title. A YouTube broadcast on air is not one, and
+is refused before its first byte (`youtube._refuse_live`); a deleted host's party answers 404 at the next poll.
+
+**A job is told to the account that started it, and to nobody else** (404, the answer of an unknown id):
+`/replace/status` was the one route that did not check.
+
+**Deleting an account keeps its LAN keys in the revocation list** until each expires (`lan.account_deleted`,
+called by every `UserManager` deletion: `lan_gone:<key>` rows of `Meta`, one INSERT whatever the count, read in
+the list's own statement, purged nightly). The rows of its devices go with the account; the keys must not.
+
+**An import never follows an artist the person dislikes** (`libraryimport._star`, one statement a batch): the
+item is recorded as imported, so taking the dislike back later follows nothing by itself.
+
 **A job thread is counted, and a running job is never forgotten.** A replacement or a single
 deletion is one thread with its own connection outside the request pool: **4 per account**
 (`SINGLE_JOBS_PER_USER`), then 429 + `Retry-After: 2`. The job table (`_JOBS_MAX` 40) evicts

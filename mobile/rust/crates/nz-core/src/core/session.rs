@@ -474,6 +474,8 @@ mod tests {
     /// Logout clears the cookie, online or not: the next restore finds nobody.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn logout_clears_the_jar_even_offline() {
+        // A real logout stops the process's one LAN node: not another test's.
+        let _one = crate::lan::tests::only_one();
         let bench = Bench::start(false);
         let dir = TempDir::new("logout");
         let core = dir.core("test");
@@ -515,6 +517,8 @@ mod tests {
     /// the next person's, and filed their accounts under that person's name.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_answer_still_flying_never_undoes_a_logout() {
+        // A real logout stops the process's one LAN node: not another test's.
+        let _one = crate::lan::tests::only_one();
         let bench = Bench::fake();
         let dir = TempDir::new("late-answer");
         let core = Arc::new(dir.core("test"));
@@ -570,6 +574,8 @@ mod tests {
     /// reads none of it, and the first finds it again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_next_person_reads_nothing_of_the_last_one() {
+        // A real logout stops the process's one LAN node: not another test's.
+        let _one = crate::lan::tests::only_one();
         let bench = Bench::fake();
         let dir = TempDir::new("two-people");
         let core = dir.core("test");

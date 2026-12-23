@@ -49,6 +49,7 @@
   import SourceOrder from "../components/SourceOrder.svelte";
   import MyAccounts from "../components/MyAccounts.svelte";
   import ServicesSettings from "../components/ServicesSettings.svelte";
+  import SpotifyApp from "../components/SpotifyApp.svelte";
   import DiscoverySlider from "../components/DiscoverySlider.svelte";
   import DislikedTracks from "../components/DislikedTracks.svelte";
   import LanSettings from "../components/LanSettings.svelte";
@@ -1508,6 +1509,10 @@
       </div>
     </section>
   {/if}
+{/if}
+
+{#if $user?.admin && CAN_ADMIN}
+  <SpotifyApp />
 {/if}
 
 {/if}

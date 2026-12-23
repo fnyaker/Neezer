@@ -100,7 +100,7 @@ async fn one_episode_s_transcript_exports_in_each_format_on_the_real_server() {
         .export_episode_transcript(&running, "txt", destination.clone(), cancel.clone())
         .await;
     assert!(
-        matches!(&refused, Err(CoreError::Conflict { detail }) if detail.contains("pas encore")),
+        matches!(&refused, Err(CoreError::Conflict { detail, .. }) if detail.contains("pas encore")),
         "{refused:?}"
     );
     assert_eq!(requests(&core) - before, 1, "a refusal is answered once");

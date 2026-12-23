@@ -145,6 +145,13 @@ pub(crate) const KEY_VERSION: &str = "server.version";
 pub(crate) const KEY_ME: &str = "session.me";
 const KEY_PIN_PREFIX: &str = "server.pin.";
 
+/// Whose session something started in ([`Core::session_mark`]).
+pub(crate) struct SessionMark {
+    /// A jar serves one session: signing out starts another (`end_client`).
+    jar: Arc<SessionJar>,
+    who: Option<nz_model::UserId>,
+}
+
 /// The app's core, once.
 pub struct Core {
     config: CoreConfig,
@@ -445,6 +452,29 @@ impl Core {
             .read()
             .unwrap_or_else(|err| err.into_inner())
             .clone()
+    }
+
+    /// Whose session a write belongs to, taken as the person taps: before the
+    /// first `await`. See [`Core::still`].
+    pub(crate) fn session_mark(&self) -> SessionMark {
+        SessionMark {
+            jar: self.jar(),
+            who: self.me().map(|me| me.user.id),
+        }
+    }
+
+    /// `Err(Session)` once the session of `mark` is over. A write that waited (its
+    /// turn, a page read) asks before it is sent, or it would leave with the
+    /// cookie of whoever signed in meanwhile; one that was answered asks before it
+    /// touches anything kept for the person.
+    pub(crate) fn still(&self, mark: &SessionMark) -> Result<(), CoreError> {
+        let same = Arc::ptr_eq(&mark.jar, &self.jar())
+            && (mark.who.is_none() || mark.who == self.me().map(|me| me.user.id));
+        if same {
+            Ok(())
+        } else {
+            Err(CoreError::Session)
+        }
     }
 
     /// `ConnectivityManager.registerDefaultNetworkCallback`'s answer.

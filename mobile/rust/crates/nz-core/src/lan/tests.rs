@@ -36,12 +36,21 @@ use super::{
 /// The longest any single wait may take before the test fails with its reason.
 const DEADLINE: Duration = Duration::from_secs(40);
 
-/// Serialises this file's tests: the thread census is process-wide.
-fn only_one() -> MutexGuard<'static, ()> {
+/// The process's one LAN node, this test's until it ends. Held across awaits on
+/// purpose: a `#[tokio::test]` has its own runtime, so no other task waits for it.
+pub(crate) struct OnlyOne(
+    #[expect(dead_code, reason = "held, never read")] MutexGuard<'static, ()>,
+);
+
+/// Serialises the tests of the process's one LAN node, and every other test that
+/// stops it: a real `logout()`, a second server.
+pub(crate) fn only_one() -> OnlyOne {
     static ONE: OnceLock<Mutex<()>> = OnceLock::new();
-    ONE.get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
+    OnlyOne(
+        ONE.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()),
+    )
 }
 
 /// Waits until `check` answers true, waking on the node's own version channel:

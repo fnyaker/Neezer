@@ -1108,7 +1108,7 @@ class TrackActionsModelTest {
     @Test
     fun a_refused_deletion_names_a_playable_title() {
         val refused = FakeService()
-        refused.failDelete = NzException.Conflict("track is available")
+        refused.failDelete = NzException.Conflict("track is available", null)
         val harness = Harness(service = refused)
         harness.model.openReplace()
         harness.model.deleteTarget()

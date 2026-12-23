@@ -411,7 +411,7 @@ def nightly_tick(app, fired, at_time):
 
     today = at_time.date().isoformat()
     if fired.get("devices") != today:
-        # Not a job (two statements), and due even where the window is off.
+        # Not a job (three statements), and due even where the window is off.
         fired["devices"] = today
         expired = lan.expire_devices()
         if expired:

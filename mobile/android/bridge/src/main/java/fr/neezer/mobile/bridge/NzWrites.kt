@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 
 /**
@@ -20,10 +21,30 @@ import kotlinx.coroutines.launch
  * lands in the frame of the tap; the call itself still goes through
  * `withContext(io)` (UniFFI polls an async call on the calling thread).
  * A test passes its own scope where a model takes one.
+ *
+ * It does not outlive the ACCOUNT: once the person who asked is gone, what is
+ * left of it (a long deletion, an upload, an archive) stops, and nothing of it
+ * is sent, shown or said under the next one's name.
  */
 object NzWrites {
-    /** The process-wide scope a write that must finish runs on. */
+    /** The scope a write that must finish runs on, for as long as its account is signed in. */
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /**
+     * What belongs to nobody (a listener of the core's events) or changes the
+     * account itself (a borrowed session handed back): no account ends it.
+     */
+    val process: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var person: String? = null
+
+    /** The session names [next], or nobody. Signing in ends nothing: only leaving does. */
+    @Synchronized
+    fun accountIs(next: String?) {
+        val left = person != null && person != next
+        person = next
+        if (left) scope.coroutineContext.cancelChildren()
+    }
 
     /** Runs [block] on [scope]: it finishes even if the asking screen is gone. */
     fun launch(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(block = block)

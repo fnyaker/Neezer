@@ -228,7 +228,7 @@ So every "Proven by" below is "none (real server)" plus the fake-server unit tes
 - Web: `ServicesSettings.svelte:66 disconnect` → `unlink` (services.js:40): `DELETE /api/services/<id>` no body, `GET /services`. Native: `settings/mod.rs:517 disconnect_service` `DELETE /services/<id>` body **`{}`** then `GET /services`. Status: DIFFERENT (body).
 
 ### 42. Application Spotify du serveur (admin, client_id)
-- Web: `ServicesSettings.svelte:77 saveClientId` `PUT /api/services/spotify/app {client_id}` then `GET /services`. Native: `settings/mod.rs:530 set_spotify_app` same + `GET /services`. Status: SAME.
+- Web: Réglages → Serveur, administrators only, a card that loads, fails and retries on its own (`SpotifyApp.svelte:44 save`): `PUT /api/services/spotify/app {client_id}` then `GET /services`. Native: `SpotifyAppCard` on the same page, `SettingsModel.saveSpotifyApp` → `settings/mod.rs set_spotify_app` same + `GET /services`. Status: SAME. Proven by: `wire_settings.rs::the_spotify_app_sends_what_the_web_sends`, `SettingsModelTest.the_server_page_loads_the_spotify_app_for_an_administrator_only`, golden `settings-spotify-app-360dp`.
 
 ### 43. Liens partagés (liste, révoquer)
 - Web: `SharedLinks.svelte:25` `GET /api/track-shares`; revoke `DELETE /api/track-shares/<id>` (404 = already gone). Native: Kotlin `SharedLinksSection.kt`/`SettingsModel.kt:627 loadSharedLinks`, `:646 revokeSharedLink` → core `actions/shares.rs` (belongs to the track-actions lane; NOT compared in detail). Status: UNSURE (route likely same; owner is the actions area).
@@ -362,8 +362,8 @@ So every "Proven by" below is "none (real server)" plus the fake-server unit tes
 - Native: `wire.rs:478 post_like` same body (`seen` ≤200), `:502 delete_like` no body ✓. Queue/flush in Kotlin `OnboardingModel.kt` (offline queue semantic UNSURE — not read). Status: SAME (requests). Proven by: `onboarding/mod.rs::a_like_costs_one_request_and_brings_its_neighbours` (fake).
 
 ### 71. Artistes — voisins (related) : suivi d'un « pending »
-- Web: `pollRelated` (:540): `GET /api/onboarding/artists/<id>/related[?seen=<comma list>]` first read 900 ms after the like answered `pending`, then every 1.5 s, ≤5 tries (`RELATED_TRIES`), paused while the tab is hidden; failure → slot "failed" + `retryRelated`.
-- Native: `wire.rs:509 fetch_related` same route (`?seen=<encoded csv>`); Kotlin `OnboardingModel.kt:319-350` 900 ms then 1.5 s, 5 tries. Status: SAME.
+- Web: `pollRelated` (:540): `GET /api/onboarding/artists/<id>/related[?seen=<comma list>]` first read 900 ms after the like answered `pending`, then after 1.8, 3.6, 7.2, 14.4 and 28.8 s (`lib/onboarding.js#RELATED_WAITS`: 6 requests, 56.7 s), paused while the tab is hidden; failure → slot "failed" + `retryRelated`.
+- Native: `wire.rs:509 fetch_related` same route (`?seen=<encoded csv>`); Kotlin `OnboardingModel.kt:319-350` the same six waits (`RELATED_WAITS_MS`). Status: SAME.
 
 ### 72. Artistes — suivi de la construction du flux (feed building)
 - Web: `startBuildPoll` (:319): while the list is empty and `building`: `GET /api/onboarding` every 2 s, ≤15 tries (`BUILD_TRIES`), only while visible; when `feed.state==="ready"` → `loadPage`; give-up → "la sélection n'est pas encore prête".

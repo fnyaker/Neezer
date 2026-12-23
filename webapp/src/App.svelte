@@ -14,7 +14,7 @@
   import LoadFailed from "./components/LoadFailed.svelte";
   import ChunkFailed from "./routes/ChunkFailed.svelte";
   import NotFound from "./routes/NotFound.svelte";
-  import { switchAccount, purgedAtBoot } from "./lib/account.js";
+  import { switchAccount, purgedAtBoot, onSessionEnd } from "./lib/account.js";
   import { cachePurgeOwner } from "./lib/apicache.js";
   import { initConnectivity, online } from "./lib/net.js";
   import { loadOfflineIndex, loadCoverCache, moveDownloadsToApp } from "./lib/offline.js";
@@ -350,9 +350,23 @@
     }, 200);
   }
 
+  // The page the account that left was on (its import, its search) is not the
+  // next person's: they start on the home. A link opened since then, or by a
+  // browser whose session had already expired, is kept.
+  let leftOn = null;
+  let shown = false;
+  $: if ($user) shown = true;
+  onDestroy(onSessionEnd(() => (leftOn = shown ? window.location.hash : null)));
+  // Written straight into the address: the page reloads, nothing mounts first.
+  function leaveScreen() {
+    if (leftOn === window.location.hash) history.replaceState(history.state, "", "#/");
+    leftOn = null;
+  }
+
   function adoptAccount(u) {
     const change = switchAccount(u);
     if (!change || !change.action) return;
+    if (change.purged) leaveScreen();
     if (change.purged)
       purgeRun = Promise.all([purgeRun, cachePurgeOwner(change.purged)]).catch(() => {});
     if (change.action !== "reload") return;

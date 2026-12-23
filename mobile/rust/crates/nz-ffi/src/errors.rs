@@ -40,7 +40,10 @@ pub enum NzError {
     /// `message` collides with `Throwable.message` — the generated file does not
     /// compile ("'message' hides member of supertype 'Throwable'"). Measured on
     /// this machine before the first lot.
-    Conflict { detail: String },
+    ///
+    /// `job` is the one already at work (a deletion of the same person's, from
+    /// another device), when the server names it: follow it, then ask again.
+    Conflict { detail: String, job: Option<String> },
     /// A provider (Deezer, YouTube) refused or failed. Never a verdict about a
     /// track (CLAUDE.md).
     Provider {
@@ -86,7 +89,7 @@ impl From<nz_core::core::CoreError> for NzError {
             Core::RemoteEnded { restored } => NzError::RemoteEnded { restored },
             Core::NotReady { retry_after_s } => NzError::NotReady { retry_after_s },
             Core::QueueFull { retry_after_s } => NzError::QueueFull { retry_after_s },
-            Core::Conflict { detail } => NzError::Conflict { detail },
+            Core::Conflict { detail, job } => NzError::Conflict { detail, job },
             Core::Provider {
                 status,
                 code,
@@ -125,7 +128,7 @@ pub fn nz_error_text(e: &NzError) -> String {
         NzError::QueueFull { retry_after_s } => {
             format!("La file de transcription est pleine. Réessaie dans {retry_after_s} s.")
         }
-        NzError::Conflict { detail } => {
+        NzError::Conflict { detail, .. } => {
             if detail.is_empty() {
                 "Quelqu'un d'autre a modifié la même chose".into()
             } else {
@@ -212,6 +215,7 @@ mod tests {
             NzError::QueueFull { retry_after_s: 60 },
             NzError::Conflict {
                 detail: String::new(),
+                job: None,
             },
             NzError::Provider {
                 status: 500,
@@ -252,6 +256,19 @@ mod tests {
         assert!(nz_error_text(&NzError::NotReady { retry_after_s: 0 }).contains("1 s"));
     }
 
+    /// The job a deletion is behind crosses: the screen follows it.
+    #[test]
+    fn a_conflict_crosses_with_its_job() {
+        let crossed = NzError::from(nz_core::core::CoreError::Conflict {
+            detail: "a deletion is already running".into(),
+            job: Some("4f1c".into()),
+        });
+        assert!(
+            matches!(&crossed, NzError::Conflict { job: Some(job), .. } if job == "4f1c"),
+            "{crossed:?}"
+        );
+    }
+
     /// Every core failure crosses with its OWN variant and its own sentence: a
     /// screen must be able to tell "hors ligne" from "pas encore prêt".
     #[test]
@@ -266,6 +283,7 @@ mod tests {
             Core::QueueFull { retry_after_s: 60 },
             Core::Conflict {
                 detail: "version".into(),
+                job: None,
             },
             Core::Provider {
                 status: 502,

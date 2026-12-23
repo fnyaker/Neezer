@@ -354,13 +354,7 @@ class SearchModel(
         if (term.length < service.minTerm || _state.value.importOffer != null) return
         val current = _state.value
         val already = current.answer?.takeIf { it.term == term && !current.stale }
-        kv {
-            val recent = withContext(io) {
-                runCatching { service.noteSearch(term) }
-                runCatching { service.recentSearches() }.getOrNull()
-            }
-            if (recent != null) _state.update { it.copy(recent = recent) }
-        }
+        remember(term)
         if (already != null) {
             if (current.youtube !is YoutubeUi.Waiting && !already.youtubeAnswered) {
                 armFallback(term, already)
@@ -386,8 +380,17 @@ class SearchModel(
         val state = _state.value
         val searched = state.searchedTerm
         if (searched != null && searched == state.term) {
-            kv { withContext(io) { runCatching { service.noteSearch(searched) } } }
+            remember(searched)
         }
+    }
+
+    /** [term] goes on top of « Récents », on the device and on the screen, which outlives its visits. */
+    private fun remember(term: String) = kv {
+        val recent = withContext(io) {
+            runCatching { service.noteSearch(term) }
+            runCatching { service.recentSearches() }.getOrNull()
+        }
+        if (recent != null) _state.update { it.copy(recent = recent) }
     }
 
     /**

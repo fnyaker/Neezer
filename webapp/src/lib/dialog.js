@@ -11,6 +11,7 @@
 // in App.svelte) renders the head of the queue and settles it.
 
 import { writable } from "svelte/store";
+import { onSessionEnd } from "./account.js";
 
 const queue = [];
 export const dialogRequest = writable(null);
@@ -21,6 +22,12 @@ function show(req) {
     if (queue.length === 1) dialogRequest.set(queue[0]);
   });
 }
+
+// The question was the account's that is leaving: nobody answers it.
+onSessionEnd(() => {
+  queue.length = 0;
+  dialogRequest.set(null);
+});
 
 /** Settle the open request with `value` and show the next one. */
 export function settleDialog(value) {

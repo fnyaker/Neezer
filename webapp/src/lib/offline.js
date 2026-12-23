@@ -13,7 +13,7 @@
 
 import { get } from "svelte/store";
 import { api } from "./api.js";
-import { activeOwner, savedOwner, onOwnerChange } from "./account.js";
+import { activeOwner, savedOwner, onOwnerChange, duringSession, sessionEpoch } from "./account.js";
 import { coverKey } from "./format.js";
 import { blobDecodes } from "./imagebytes.js";
 import { logInfo } from "./log.js";
@@ -694,8 +694,11 @@ function laterOf(e) {
 // `{ later: seconds, cause }` (the server asked to come back).
 // `again` fetches a title that is already here (another quality): the older copy
 // plays until the new one is written over it.
-export async function downloadOnce(track, quality, onProgress = null, again = false) {
+// Its account leaving ends it: no more bytes, and nobody told (duringSession).
+export const downloadOnce = (...args) => duringSession(() => fetchTitle(...args));
+async function fetchTitle(track, quality, onProgress = null, again = false) {
   const id = trackKey(track);
+  const session = sessionEpoch();
   const owner = activeOwner();
   if (!owner) return { ok: false, cause: "no account" };
   if ((isDownloaded(id) && !again) || get(downloading).has(id)) return { ok: true };
@@ -728,9 +731,12 @@ export async function downloadOnce(track, quality, onProgress = null, again = fa
       logInfo("download", `ok ${id} ${(size / 1048576).toFixed(1)} MB in ${Date.now() - t0}ms (app storage)`);
       return { ok: true };
     }
-    const { blob } = await fetchYielding(api.streamUrl(trackRef(track), quality), onProgress, {
+    const got = await fetchYielding(api.streamUrl(trackRef(track), quality), onProgress, {
       headers: DOWNLOAD_HEADERS,
+      stillWanted: () => session === sessionEpoch(),
     });
+    if (!got) return { ok: false, cause: "signed out" };
+    const { blob } = got;
     // An empty body is not a download: it would be listed, and never play.
     if (!blob.size) throw new Error("empty body");
 

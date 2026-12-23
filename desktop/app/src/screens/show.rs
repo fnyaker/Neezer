@@ -4580,6 +4580,7 @@ mod tests {
             message: "cet épisode est déjà en cours de transcription".into(),
             code: code.map(str::to_owned),
             scope: None,
+            job: None,
         };
         let error = conflict(Some("already_running"));
         assert!(conflict_running(&error));

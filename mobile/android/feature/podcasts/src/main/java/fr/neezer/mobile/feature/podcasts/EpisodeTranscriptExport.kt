@@ -46,6 +46,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzDur
@@ -68,7 +69,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -205,7 +205,7 @@ class EpisodeTranscriptExporter(
     }
 }
 
-/** The ONE episode-transcript exporter of the process. */
+/** The ONE episode-transcript exporter: its work ends with the account's ([NzWrites]). */
 object EpisodeTranscriptExports {
     @Volatile
     private var shared: EpisodeTranscriptExporter? = null
@@ -216,7 +216,7 @@ object EpisodeTranscriptExports {
             EpisodeTranscriptExporter(
                 scratch = FileArchiveScratch(File(app.filesDir, "transcript-exports")),
                 destination = ContentArchiveDestination(app.contentResolver),
-                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                scope = NzWrites.scope,
             ).also { shared = it }
         }
     }

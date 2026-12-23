@@ -66,7 +66,7 @@ from datetime import timedelta
 
 from flask import current_app, jsonify, request, session
 
-from .. import jsonbody
+from .. import jsonbody, sessions
 from ..db import RemoteLink, User, now
 from ..ratelimit import RateLimiter
 from ..numparse import read_float
@@ -567,14 +567,20 @@ def _end_remote_session():
     browser was logged into before it claimed one. Returns that account's
     public identity, or None."""
     prev = session.get("rc_prev")
+    replayed = sessions.ended(sessions.sid_of(session))
+    sessions.end(session)
     session.clear()
-    if not isinstance(prev, dict) or not prev.get("uid"):
+    if replayed or not isinstance(prev, dict) or not prev.get("uid"):
+        return None
+    if sessions.ended(prev.get("sid")):
         return None
     user = User.get_or_none(User.id == prev["uid"])
     if user is None or prev.get("epoch", 0) != (user.session_epoch or 0):
         return None
     session["uid"] = str(user.id)
     session["epoch"] = user.session_epoch or 0
+    if prev.get("sid"):
+        session["sid"] = prev["sid"]
     session.permanent = True
     return {"name": user.name, "admin": user.admin}
 
@@ -1179,12 +1185,17 @@ def remote_claim():
     if session.get("rc"):
         prev = session.get("rc_prev")
     elif session.get("uid"):
-        prev = {"uid": session["uid"], "epoch": session.get("epoch", 0)}
+        prev = {
+            "uid": session["uid"],
+            "epoch": session.get("epoch", 0),
+            "sid": sessions.sid_of(session),
+        }
     else:
         prev = None
     session.clear()
     session["uid"] = str(owner.id)
     session["epoch"] = owner.session_epoch or 0
+    sessions.start(session)
     session["rc"] = link.id
     session["rc_cid"] = secrets.token_urlsafe(9)
     if prev:

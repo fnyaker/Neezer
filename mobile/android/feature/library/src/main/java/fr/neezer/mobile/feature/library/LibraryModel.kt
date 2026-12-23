@@ -1462,8 +1462,10 @@ class LibraryModel(
     /**
      * `lib/replace.js#deleteInChunks`: one job at a time, followed to its real
      * end — a lost status read is asked again, never taken for its end, and a
-     * server busy with other deletions is waited for once. The web reads its
-     * `409`'s job; the core does not carry it here, so that chunk says it.
+     * server busy with other deletions is waited for once. The person's own
+     * deletion already running (another device, a tab, or this very chunk whose
+     * answer was lost) is followed to its end, what it settled is not sent again,
+     * then the rest of this chunk goes.
      */
     private suspend fun deleteInChunks(ids: List<String>): Deletion {
         val out = Deletion()
@@ -1474,30 +1476,48 @@ class LibraryModel(
                 repeat(want.size) { out.failed += cause }
                 want.clear()
             }
+            // Another deletion ended without saying what it took: what the server
+            // no longer has, it took.
+            var untold = false
             fun settle(report: uniffi.nz_ffi.MutationReport) {
                 report.deleted.forEach { if (want.remove(it)) out.deleted += it }
                 report.kept.forEach { if (want.remove(it.id)) out.kept += it }
-                report.missing.forEach { if (want.remove(it)) out.failed += "introuvable sur le serveur" }
+                report.missing.forEach {
+                    if (want.remove(it)) if (untold) out.deleted += it else out.failed += "introuvable sur le serveur"
+                }
+            }
+            fun end(report: uniffi.nz_ffi.MutationReport) {
+                settle(report)
                 if (!report.ok) giveUp("erreur du serveur" + (report.error?.let { " : $it" } ?: ""))
             }
             try {
-                val started = startDeletion(part)
-                val job = started.job
+                val started = startDeletion(want) { other ->
+                    when (val last = other?.let { followDeletion(it, base, ids.size) }) {
+                        is JobEnd.Ended -> settle(last.report)
+                        else -> untold = true
+                    }
+                }
+                val job = started?.job
                 if (job == null) {
-                    settle(started)
+                    started?.let(::end)
                     giveUp("erreur du serveur")
                 } else {
-                    when (val end = followDeletion(job, base, ids.size)) {
+                    when (val last = followDeletion(job, base, ids.size)) {
                         is JobEnd.Ended -> {
-                            settle(end.report)
+                            end(last.report)
                             giveUp(deletionCause(null, causeText))
                         }
-                        is JobEnd.Unread -> giveUp(deletionCause(end.cause, causeText))
+                        is JobEnd.Unread -> giveUp(deletionCause(last.cause, causeText))
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (untold && (e as? NzException.Server)?.status?.toInt() == 404) {
+                    // Not one of them is left: the other deletion took them all.
+                    out.deleted += want
+                    want.clear()
+                }
                 giveUp(deletionCause(e, causeText))
             }
             _state.update { it.copy(deadProgress = minOf(ids.size, base + part.size) to ids.size, deadStalled = false) }
@@ -1505,13 +1525,42 @@ class LibraryModel(
         return out
     }
 
-    private suspend fun startDeletion(part: List<String>): uniffi.nz_ffi.MutationReport = try {
-        withContext(io) { service.deleteTracks(part) }
-    } catch (e: NzException) {
-        val busy = e as? NzException.NotReady
-        if (busy == null && (e as? NzException.Server)?.status?.toInt() != 429) throw e
-        kotlinx.coroutines.delay((busy?.retryAfterS?.toLong()?.takeIf { it > 0 } ?: 10L) * 1000L)
-        withContext(io) { service.deleteTracks(part) }
+    /**
+     * The job that deletes [want], or `null` when the one before it left nothing
+     * to delete. [behind] is told of a deletion of the same person's already
+     * running: its job, followed ONCE as the web does, or `null` when the server
+     * does not name it, and the chunk is then asked again ever less often.
+     */
+    private suspend fun startDeletion(
+        want: Set<String>,
+        behind: suspend (String?) -> Unit,
+    ): uniffi.nz_ffi.MutationReport? {
+        var busyOnce = false
+        var followed = false
+        var unnamed = 0
+        while (want.isNotEmpty()) {
+            try {
+                return withContext(io) { service.deleteTracks(want.toList()) }
+            } catch (e: NzException.Conflict) {
+                val other = e.job
+                if (other != null) {
+                    if (followed) throw e
+                    followed = true
+                    behind(other)
+                } else {
+                    if (unnamed >= UNNAMED_DELETION_TRIES) throw e
+                    behind(null)
+                    kotlinx.coroutines.delay(minOf(deletePollMs shl minOf(unnamed, 10), UNNAMED_DELETION_MAX_MS))
+                    unnamed++
+                }
+            } catch (e: NzException) {
+                val busy = e as? NzException.NotReady
+                if (busyOnce || (busy == null && (e as? NzException.Server)?.status?.toInt() != 429)) throw e
+                busyOnce = true
+                kotlinx.coroutines.delay((busy?.retryAfterS?.toLong()?.takeIf { it > 0 } ?: 10L) * 1000L)
+            }
+        }
+        return null
     }
 
     /** The job's last word, the done count folded into the bar as it goes. */
@@ -1657,6 +1706,10 @@ class LibraryModel(
 
         /** The server's cap per `POST /api/tracks/delete`. */
         const val DELETE_CHUNK = 200
+
+        /** `lib/jobpoll.js`'s longest gap; this many of them is about a quarter of an hour. */
+        const val UNNAMED_DELETION_MAX_MS = 15_000L
+        const val UNNAMED_DELETION_TRIES = 60
 
         /** `UnavailableList.svelte#MAX_IN_FLIGHT`: two rows asked at a time. */
         const val SUGGESTIONS_IN_FLIGHT = 2

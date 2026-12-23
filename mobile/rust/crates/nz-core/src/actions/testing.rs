@@ -254,6 +254,7 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<Strin
         ),
         None => answer_for(&method, &route, &path, &body),
     };
+    crate::core::gate::pass(stream, &method, &route);
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\nConnection: close\r\n\r\n",
         answer.len()
@@ -343,6 +344,12 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
         ("POST", "/api/replace") => ok(r#"{"ok":true,"job":"job-replace"}"#),
         ("GET", "/api/replace/status/job-replace") => ok(
             r#"{"kind":"replace","running":false,"ok":true,"playlists":2,"favorites":1,"error":null}"#,
+        ),
+        // One deletion per person: another of theirs is still at work.
+        ("POST", "/api/tracks/delete") if body.contains("9099") => (
+            409,
+            json.to_owned(),
+            br#"{"error":"a deletion is already running","job":"job-delete"}"#.to_vec(),
         ),
         ("POST", "/api/tracks/delete") => ok(r#"{"ok":true,"job":"job-delete","total":2}"#),
         ("GET", "/api/replace/status/job-delete") => ok(

@@ -782,10 +782,18 @@ impl Core {
             .await
     }
 
+    /// `POST /api/settings` with `{deezer_arl}`, its shape checked first (MB4's
+    /// rule) and stored on the SERVER only. The answer is the card's new state:
+    /// nothing is read back.
+    pub async fn replace_deezer_arl(&self, arl: &str) -> Result<ServerSettings, CoreError> {
+        let arl = crate::setup::deezer::checked_arl(arl)?;
+        self.save_server_settings(serde_json::json!({ "deezer_arl": arl }))
+            .await
+    }
+
     /// `POST /api/settings` with `{deezer_arl: ""}` — back to the ARL the
     /// server's own configuration carries (what the SPA's *Revenir à l'ARL du
-    /// serveur* does). A NEW ARL travels through MB4's `save_deezer_arl`, which
-    /// checks its shape and never stores it on this device.
+    /// serveur* does).
     pub async fn clear_deezer_arl(&self) -> Result<ServerSettings, CoreError> {
         self.save_server_settings(serde_json::json!({ "deezer_arl": "" }))
             .await

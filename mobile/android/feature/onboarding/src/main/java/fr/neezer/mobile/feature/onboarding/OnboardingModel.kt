@@ -365,12 +365,12 @@ class OnboardingModel(
     private fun pollRelated(parent: String, attempt: Int) {
         relatedJobs[parent]?.cancel()
         relatedJobs[parent] = track(scope.launch {
-            pollBeat(if (attempt == 0) RELATED_FIRST_MS else RELATED_NEXT_MS)
+            pollBeat(RELATED_WAITS_MS[attempt])
             try {
                 val answer = service.related(parent, seen())
                 when (answer.state) {
                     RelatedState.READY -> fillRelated(parent, answer.items)
-                    RelatedState.PENDING -> if (attempt + 1 < RELATED_TRIES) {
+                    RelatedState.PENDING -> if (attempt + 1 < RELATED_WAITS_MS.size) {
                         pollRelated(parent, attempt + 1)
                     } else {
                         _state.update {
@@ -394,7 +394,8 @@ class OnboardingModel(
     /** The tile's own « Réessayer » under « Les artistes proches n'ont pas pu… ». */
     fun retryRelated(parent: String) {
         _state.update { it.copy(relatedSlots = it.relatedSlots + (parent to RelatedSlot.Pending)) }
-        track(scope.launch {
+        relatedJobs[parent]?.cancel()
+        relatedJobs[parent] = track(scope.launch {
             try {
                 val answer = service.related(parent, seen())
                 when (answer.state) {
@@ -416,12 +417,15 @@ class OnboardingModel(
 
     private fun unlike(id: String) {
         touch(id)
+        // Taken back: a minute of asking for its neighbours would bring them in later.
+        relatedJobs.remove(id)?.cancel()
         val before = _state.value
         _state.update {
             it.copy(
                 likedIds = it.likedIds - id,
                 liked = (it.liked - 1).coerceAtLeast(0),
                 pendingIds = it.pendingIds + id,
+                relatedSlots = it.relatedSlots - id,
             )
         }
         setActive(rules.removeSimilar(activeList(), id, _state.value.likedIds))
@@ -1056,10 +1060,11 @@ class OnboardingModel(
     companion object {
         /** The page's 350 ms debounce. */
         const val SEARCH_DEBOUNCE_MS = 350L
-        /** The page's first wait for a tile's neighbours, then its 1 500 ms. */
-        const val RELATED_FIRST_MS = 900L
-        const val RELATED_NEXT_MS = 1_500L
-        const val RELATED_TRIES = 5
+        /**
+         * `lib/onboarding.js#RELATED_WAITS`: a tile's neighbours are asked again
+         * after these waits, 56.7 s in all. A slow server is given time, not load.
+         */
+        val RELATED_WAITS_MS = longArrayOf(900, 1_800, 3_600, 7_200, 14_400, 28_800)
         /** The feed's build poll: 2 s, at most 15 tries (`BUILD_TRIES`). */
         const val BUILD_POLL_MS = 2_000L
         const val BUILD_TRIES = 15

@@ -67,6 +67,7 @@ async function openServer(ctx) {
   await openSettings(ctx);
   await category(ctx.page, "Serveur").click();
   await ctx.page.locator("input.quota-input").waitFor();
+  await ctx.page.getByLabel("Client ID Spotify").waitFor();
   // The transcription card is its own chunk, its store read once per page.
   await ctx.page.getByRole("slider", { name: "Durée maximale d'un épisode" }).waitFor();
 }
@@ -281,13 +282,14 @@ export const actions = [
     // [42] The server's Spotify application (admin): PUT `{client_id}`, then
     // ONE `GET /services`.
     name: "spotify-app",
-    web: "webapp/src/components/ServicesSettings.svelte:77 saveClientId",
-    setup: openAccount,
+    web: "webapp/src/components/SpotifyApp.svelte:46 save",
+    setup: openServer,
+    ignore: CARD,
     async run({ page }) {
       const sent = answered(page, "PUT", "/api/services/spotify/app");
       const reread = answered(page, "GET", "/api/services");
       await page.getByLabel("Client ID Spotify").fill("0123456789abcdef0123456789abcdef");
-      await page.getByRole("button", { name: "Enregistrer" }).first().click();
+      await page.locator("section", { has: page.getByLabel("Client ID Spotify") }).getByRole("button", { name: "Enregistrer" }).click();
       await sent;
       await reread;
     },

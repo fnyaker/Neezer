@@ -86,6 +86,8 @@ class SettingsModel(
     private val sharedLinks: SharedLinks? = AppSettings.sharedLinks(),
     /** Where a write runs: it must end even if the screen is gone (the app passes `NzWrites.scope`). */
     private val writes: CoroutineScope = scope,
+    /** A test's role; `null` reads the session's (`SettingsEntry`'s `isAdmin`). */
+    private val role: Boolean? = null,
 ) {
     /** One card's four states (rule 3): the copy, the fresh answer, the cause. */
     data class Section<T>(
@@ -189,7 +191,9 @@ class SettingsModel(
 
     /** The device's own settings, before any section asks for anything. */
     fun start() {
-        if (!state.sessionAdmin) {
+        if (role != null) {
+            state = state.copy(sessionAdmin = role)
+        } else if (!state.sessionAdmin) {
             val identity = runCatching { fr.neezer.mobile.feature.admin.AppAdmin.service()?.identity() }
                 .getOrNull()
             state = state.copy(sessionAdmin = identity?.admin == true)
@@ -209,6 +213,7 @@ class SettingsModel(
                     if (admin) {
                         state = state.copy(sessionAdmin = true)
                         if (state.section == "discovery" && state.releases == null) loadReleases()
+                        if (state.section == "server") loadServices()
                     }
                 }
             }
@@ -238,6 +243,8 @@ class SettingsModel(
                 state = state.copy(versions = service.versions())
             }
             LINKS_PAGE -> loadSharedLinks()
+            // « Application Spotify du serveur »; the other cards are AdminSections'.
+            "server" -> if (state.admin) loadServices()
             "discovery" -> {
                 loadDislikes()
                 state = state.copy(discoveryLevel = readDiscoveryLevel())
@@ -766,7 +773,14 @@ class SettingsModel(
     }
 
     fun saveSpotifyApp(clientId: String) = serverWrite {
-        val answered = Section(service.setSpotifyApp(clientId.trim()))
+        val answered = try {
+            Section(service.setSpotifyApp(clientId.trim()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            toast("Application Spotify non enregistrée : ${NzErrors.text(e)}")
+            return@serverWrite
+        }
         state = state.copy(services = answered)
         toast(if (clientId.isBlank()) "Spotify désactivé" else "Application Spotify enregistrée")
     }

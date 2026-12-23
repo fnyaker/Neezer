@@ -283,16 +283,28 @@ class JobTableTestCase(_TwoAccounts):
 
     def test_a_running_job_is_never_evicted(self):
         av = self.av
-        oldest = av._new_job("delete-many")  # still running
-        finished = [av._new_job("replace") for _ in range(av._JOBS_MAX - 1)]
+        oldest = av._new_job("delete-many", self.alice.id)  # still running
+        finished = [av._new_job("replace", self.alice.id) for _ in range(av._JOBS_MAX - 1)]
         for job_id in finished:
             av._finish_job(job_id, ok=True)
-        av._new_job("replace")
+        av._new_job("replace", self.alice.id)
         self.assertIn(oldest, av._jobs, "the running job lost its own progress")
         self.assertEqual(sum(1 for j in finished if j in av._jobs), av._JOBS_MAX - 1 - 10)
         rv = self.client.get(f"/api/replace/status/{oldest}")
         self.assertEqual(rv.status_code, 200)
         self.assertTrue(rv.get_json()["running"])
+
+    def test_a_job_does_not_exist_for_another_account(self):
+        a, b = self.make_track("1", "A"), self.make_track("2", "B")
+        body = {"from": str(a.id), "to": str(b.id)}
+        job = self.client.post("/api/replace", json=body).get_json()["job"]
+        url = f"/api/replace/status/{job}"
+        mine = self.client.get(url)
+        self.assertEqual(mine.status_code, 200)
+        self.assertNotIn("user", mine.get_json())
+        theirs = self.bob_client.get(url)
+        unknown = self.bob_client.get("/api/replace/status/nope")
+        self.assertEqual((theirs.status_code, theirs.data), (404, unknown.data))
 
     def test_single_jobs_are_bounded_per_account(self):
         av = self.av

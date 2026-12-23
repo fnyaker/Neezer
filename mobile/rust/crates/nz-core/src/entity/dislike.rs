@@ -54,6 +54,7 @@ impl Core {
             return ended(HeartState::Refused, !on, Some(cause));
         }
         let ticket = self.write_lanes().ticket(Flag::ArtistDislike, id);
+        let session = self.session_mark();
         ticket.found(self.artist_disliked(&[id]));
         let _edit = self.edits().begin(DISLIKES, "");
         let leaving = Leaving {
@@ -67,7 +68,7 @@ impl Core {
 
         let gate = ticket.gate();
         let turn = gate.lock().await;
-        if !ticket.is_latest() {
+        if !ticket.is_latest() || self.still(&session).is_err() {
             return ended(HeartState::Superseded, on, None);
         }
         let answer = self.send_artist_dislike(id, on, name, follow).await;
@@ -78,7 +79,7 @@ impl Core {
                 if !keys.contains(&own[0]) {
                     keys.push(own[0].clone());
                 }
-                if store::owner(self) == leaving.owner {
+                if self.still(&session).is_ok() {
                     self.artist_dislike_landed(&keys, on, answer.unfollowed || (!on && follow));
                 }
                 ArtistDislikeOutcome {

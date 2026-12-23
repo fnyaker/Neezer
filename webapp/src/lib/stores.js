@@ -2,7 +2,7 @@ import { tellShell } from "./swipe.js";
 import { writable, derived, get } from "svelte/store";
 import { logInfo, flushLog } from "./log.js";
 import { REMOTE } from "./remote/mode.js";
-import { scopedKey, activeOwner, onOwnerChange, onAccountSuspend } from "./account.js";
+import { scopedKey, activeOwner, onOwnerChange, onAccountSuspend, onSessionEnd } from "./account.js";
 import { trackKey, migrateKey } from "./trackkey.js";
 import { clampPreamp, joinNorm, splitNorm } from "./audio/loudness.js";
 
@@ -595,6 +595,7 @@ function createToasts() {
     dismiss(tid) {
       update((list) => list.filter((x) => x.id !== tid));
     },
+    clear: () => update((list) => (list.length ? [] : list)),
   };
 }
 export const toasts = createToasts();
@@ -1814,6 +1815,27 @@ function hydrateAccount(store, key, initial) {
 // The session expired: the queue and the position are written as they are now,
 // for the same account's next sign-in (lib/account.js).
 onAccountSuspend(() => player.flushSession());
+// What is laid OVER the shell (App.svelte mounts it beside the sign-in screen
+// too) is the account's that is leaving: its toasts, its open sheet, its menu.
+onSessionEnd(() => {
+  toasts.clear();
+  for (const sheet of [remoteSheet, devicesSheet, partySheet]) sheet.set(false);
+  for (const sheet of [
+    screenSheet,
+    shareSheet,
+    creditsSheet,
+    replaceSheet,
+    genreBulkSheet,
+    genreTagSheet,
+    exportSheet,
+    transcriptExportSheet,
+    contextMenu,
+    playlistPicker,
+    folderSheet,
+    moveToFolder,
+  ])
+    sheet.set(null);
+});
 onOwnerChange(() => {
   player.resetForAccount();
   hydrateAccount(recent, "recent.tracks", []);

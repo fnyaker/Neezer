@@ -149,8 +149,10 @@
     return !!term && !playlistLink(term) && answered !== term;
   }
   // Don't pop the soft keyboard over a restored screen: you came back to read
-  // the results, not to retype the query.
-  const autofocusBox = !q;
+  // the results, not to retype the query. Nor on a touch screen at all: it hid
+  // the styles and the recents one comes to Explorer for (the native app never
+  // takes the focus either). A mouse has a keyboard beside it: type at once.
+  const autofocusBox = !q && matchMedia("(hover: hover) and (pointer: fine)").matches;
 
   // -- recent searches --------------------------------------------------------
   // The last five terms this device actually searched, newest first, in

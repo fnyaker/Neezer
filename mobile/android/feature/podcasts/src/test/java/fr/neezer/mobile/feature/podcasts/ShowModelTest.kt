@@ -811,7 +811,7 @@ class ShowModelTest {
         service.cardsByIndex = (0 until 3).associateWith { i ->
             episode("ep-$i", published = 2_000L - i)
         }.toMutableMap()
-        service.startFailures = mutableListOf(uniffi.nz_ffi.NzException.Conflict("already_running"))
+        service.startFailures = mutableListOf(uniffi.nz_ffi.NzException.Conflict("already_running", null))
         val model = ShowModel(
             service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope,
             showPollMs = 1_000_000L, waitRetry = {},

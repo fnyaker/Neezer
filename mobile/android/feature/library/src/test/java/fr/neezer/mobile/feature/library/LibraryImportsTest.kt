@@ -258,4 +258,41 @@ class LibraryImportsTest {
             NzForeground.report(true)
         }
     }
+
+    /**
+     * The person signs out mid-upload: no request more, the head no longer says
+     * « Import… » to the next one, nothing is said to them, no copy stays.
+     */
+    @Test
+    fun anAccountThatLeavesTakesItsUploadAlong() = runTest {
+        val toasts = mutableListOf<String>()
+        val account = kotlinx.coroutines.CoroutineScope(StandardTestDispatcher(testScheduler))
+        val imports = LibraryImports(account, StandardTestDispatcher(testScheduler), { toasts += it })
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val asked = mutableListOf<String>()
+        val port = object : ImportPort {
+            override suspend fun uploadFile(path: String, name: String): UploadOutcomeData {
+                asked += name
+                gate.await()
+                error("never answered")
+            }
+
+            override suspend fun deezerSyncStart() = Unit
+            override suspend fun deezerSyncRunning() = true
+        }
+        val staging = FakeStaging()
+        imports.upload(port, staging, listOf("content://a.flac", "content://b.flac"))
+        imports.syncDeezer(port)
+        runCurrent()
+        assertTrue(imports.state.value.busy)
+        toasts.clear()
+
+        account.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.cancel() }
+        advanceUntilIdle()
+        assertFalse(imports.state.value.busy)
+        assertNull(imports.state.value.upload)
+        assertEquals(listOf("a.flac"), asked)
+        assertEquals("the copy goes with it", staging.staged, staging.discarded)
+        assertEquals(emptyList<String>(), toasts)
+    }
 }

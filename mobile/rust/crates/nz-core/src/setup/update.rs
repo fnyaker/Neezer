@@ -24,6 +24,9 @@
 //! - **a non-APK body is a WAIT, not a failure**: it is recognised (a ZIP starts
 //!   with `PK\x03\x04`, the JSON does not) and the fetch retries after the
 //!   server's own wait, bounded to three attempts;
+//! - **a file already here is not fetched again** while the server still offers
+//!   its version: cancelling Android's installer, or a process killed behind it,
+//!   costs one `GET /api/version`;
 //! - **nothing here decides whether the APK may be installed.** Kotlin's
 //!   `Updater.kt` checks package, `versionCode` and signing lineage BEFORE the
 //!   installer, so a different signature is a sentence rather than an installer
@@ -63,6 +66,15 @@ pub struct UpdateFile {
 
 /// The version last announced at startup: said once, never again (`kv`).
 const KEY_ANNOUNCED: &str = "update.announced";
+
+/// The version and the length of the APK left in the update directory (`kv`).
+const KEY_KEPT: &str = "update.kept";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    version: String,
+    bytes: u64,
+}
 
 /// `lib/appversion.js#compareVersions`, as « `a` is newer than `b` »: numeric,
 /// segment by segment ("1.10.2" over "1.4.0"), a missing one counts 0.
@@ -142,7 +154,8 @@ impl Core {
     }
 
     /// Fetches the server's NATIVE APK into `destination` (a directory this app
-    /// owns, `cacheDir/update`), on the `Bulk` lane. `progress` hears each new
+    /// owns, `cacheDir/update`), on the `Bulk` lane, unless the one offered is
+    /// there already. `progress` hears each new
     /// whole percent of the APK, never the server's « en préparation » body.
     pub async fn fetch_update(
         &self,
@@ -154,16 +167,20 @@ impl Core {
         // app, and downloading 10 MB of another package before refusing it is
         // exactly what this check removes. It is also the sentence the person
         // reads, instead of a 404.
-        if self.native_update_version().await?.is_none() {
+        let Some(offered) = self.native_update_version().await? else {
             return Err(CoreError::Invalid {
                 detail: "Mise à jour indisponible : ce serveur ne publie pas l'application Android native"
                     .to_owned(),
             });
-        }
+        };
         std::fs::create_dir_all(destination).map_err(|error| CoreError::Internal {
             detail: format!("{} : {error}", destination.display()),
         })?;
         let path = destination.join("neezer-native.apk");
+        if let Some(bytes) = self.kept_update(&path, &offered) {
+            progress(100);
+            return Ok(UpdateFile { path, bytes });
+        }
         let route = match release_abi() {
             Some(abi) => format!("/android/native-apk?abi={abi}"),
             None => "/android/native-apk".to_owned(),
@@ -225,6 +242,13 @@ impl Core {
             // server's small JSON): never a 200 MB APK in memory for 4 bytes.
             match read_head(&path) {
                 Ok(head) if looks_like_apk(&head) && report.bytes >= MIN_APK_BYTES => {
+                    let kept = Kept {
+                        version: offered,
+                        bytes: report.bytes,
+                    };
+                    if let Err(error) = self.cache().kv().set(KEY_KEPT, &kept) {
+                        tracing::debug!(%error, "the update would be fetched again");
+                    }
                     return Ok(UpdateFile {
                         path,
                         bytes: report.bytes,
@@ -268,6 +292,17 @@ impl Core {
         Err(CoreError::Invalid {
             detail: "Le fichier reçu n'est pas une application valide".to_owned(),
         })
+    }
+}
+
+impl Core {
+    /// The length of the APK at `path`, when it is whole and `offered`'s.
+    fn kept_update(&self, path: &Path, offered: &str) -> Option<u64> {
+        let kept = self.cache().kv().get::<Kept>(KEY_KEPT)?;
+        let whole = kept.version == offered
+            && std::fs::metadata(path).is_ok_and(|file| file.len() == kept.bytes)
+            && read_head(path).is_ok_and(|head| looks_like_apk(&head));
+        whole.then_some(kept.bytes)
     }
 }
 
@@ -513,6 +548,61 @@ mod tests {
         let _version = seen.recv().expect("the set_server version answer");
         let _channel = seen.recv().expect("the update-channel version answer");
         assert_eq!(seen.recv().expect("the APK answer"), 80 * 1024);
+        server.join().expect("the server thread");
+    }
+
+    /// The person cancelled Android's installer, or the process died behind it:
+    /// the file is still there, and another try costs one version check. Another
+    /// version, a file cut short or purged by the system is fetched.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_apk_already_here_is_fetched_again_only_for_another_version() {
+        let next = || Hop {
+            body: br#"{"version":"0.1.0","android":{"native":{"version":"99.0.0","apk":true}}}"#
+                .to_vec(),
+            ..version()
+        };
+        let (first, second) = (80 * 1024, 90 * 1024);
+        let (base, seen, server) = server(vec![
+            version(),
+            version(),
+            apk(first),
+            version(),
+            next(),
+            apk(second),
+            next(),
+            apk(second),
+            next(),
+            apk(second),
+        ]);
+        let dir = TempDir::new("update-kept");
+        let update = dir.path().join("update");
+        let core = dir.core("test");
+        core.set_server(&base).await.expect("the version probe");
+        core.fetch_update(&update, |_| {}).await.expect("the APK");
+        core.shutdown();
+        drop(core);
+
+        let core = dir.core("test");
+        let said = std::sync::Mutex::new(Vec::new());
+        let again = core
+            .fetch_update(&update, |percent| said.lock().unwrap().push(percent))
+            .await
+            .expect("the same APK");
+        assert_eq!(again.bytes, first as u64);
+        assert_eq!(said.into_inner().unwrap(), [100]);
+        assert_eq!(seen.try_iter().count(), 4, "one APK, then a version check");
+
+        let fresh = core.fetch_update(&update, |_| {}).await.expect("the next");
+        assert_eq!(
+            fresh.bytes, second as u64,
+            "another version is another file"
+        );
+        std::fs::write(&fresh.path, b"PK\x03\x04").expect("cut short");
+        let whole = core.fetch_update(&update, |_| {}).await.expect("whole");
+        assert_eq!(whole.bytes, second as u64);
+        std::fs::remove_file(&whole.path).expect("purged");
+        let back = core.fetch_update(&update, |_| {}).await.expect("back");
+        assert!(back.path.exists());
         server.join().expect("the server thread");
     }
 

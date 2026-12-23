@@ -270,7 +270,13 @@ impl Core {
         let body = serde_json::json!({
             "id": asked.id, "place": asked.place, "position": asked.t, "age": age,
         });
-        match wire::put_resume(self, id, &body).await {
+        let session = self.session_mark();
+        let answer = wire::put_resume(self, id, &body).await;
+        // The marks are the next person's by now: this answer is not about them.
+        if self.still(&session).is_err() {
+            return;
+        }
+        match answer {
             Ok(resume) => self.playlist_heard_of_quietly(id, resume),
             Err(cause) => {
                 self.edit_marks(|kept| match cause {

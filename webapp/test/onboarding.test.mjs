@@ -399,3 +399,11 @@ test("an answer older than a tap changes neither its heart nor the others", () =
   assert.deepEqual([...O.likedAfter(new Set(["b"]), items, (id) => id === "a")], ["b", "c"]);
   assert.deepEqual([...O.likedAfter(new Set(), null)], []);
 });
+
+test("an artist's neighbours are waited for about a minute, in six requests, less and less often", async () => {
+  const { RELATED_WAITS } = await import("../src/lib/onboarding.js");
+  assert.equal(RELATED_WAITS.length, 6, "as many as the 8.4 s it used to last");
+  const total = RELATED_WAITS.reduce((a, b) => a + b, 0);
+  assert.ok(total >= 50_000 && total <= 60_000, `${total} ms`);
+  assert.ok(RELATED_WAITS.every((ms, i) => !i || ms > RELATED_WAITS[i - 1]));
+});

@@ -270,10 +270,10 @@ def create_application(config=None):
     app.config["SESSION_COOKIE_SECURE"] = bool(
         app.config["WEBAPP"].get("session_cookie_secure", False)
     )
-    # Signed cookies can't be revoked server-side, so a stolen one stays valid
-    # for its whole lifetime. Flask's default is 31 days; cut it to a week (and
-    # see User.session_epoch in db.py, which does make sessions revocable on a
-    # password change or a role downgrade).
+    # A stolen signed cookie stays valid for its whole lifetime unless its session
+    # is ended: by its logout (sessions.py), or with all the account's by a new
+    # password or a role downgrade (User.session_epoch in db.py). Flask's default
+    # lifetime is 31 days; cut it to a week.
     try:
         session_days = int(app.config["WEBAPP"].get("session_lifetime_days") or 7)
     except (TypeError, ValueError):

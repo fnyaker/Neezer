@@ -173,7 +173,7 @@ class SettingsGoldenTest {
     }
 
     /**
-     * « Application Spotify du serveur » for an administrator: the redirect
+     * Réglages → Serveur → « Application Spotify du serveur »: the redirect
      * address with its copy button, both warnings (the server moved since the app
      * was saved; a plain address that is not the loopback), the 32-character id.
      */
@@ -191,10 +191,9 @@ class SettingsGoldenTest {
                 },
             )
         }
-        render(section = "account", service = service)
-        awaitText("Application Spotify du serveur")
+        render(section = "server", service = service, isAdmin = true)
+        awaitText("Spotify exige https.")
         val c = rule.composeRule
-        c.onNodeWithText("Formats de liste", substring = true).assertDoesNotExist()
         c.onNodeWithText("Adresse non enregistrée : enregistre à nouveau.").assertExists()
         c.onNodeWithText("Spotify exige https.").assertExists()
         c.onNodeWithContentDescription("Copier l'URI").performScrollTo()
@@ -209,6 +208,16 @@ class SettingsGoldenTest {
         c.onNodeWithContentDescription("Client ID Spotify").performImeAction()
         c.waitForIdle()
         assertEquals(saves + 1, service.calls.count { it == "setSpotifyApp" })
+    }
+
+    /** « Compte » keeps the services, and no longer the server's application. */
+    @Test
+    fun theSpotifyAppIsNotOnTheAccountPage() {
+        render(section = "account", isAdmin = true)
+        awaitText("YouTube Music")
+        val c = rule.composeRule
+        c.onNodeWithText("Formats de liste", substring = true).assertDoesNotExist()
+        c.onNodeWithText("Application Spotify du serveur").assertDoesNotExist()
     }
 
     /** « Relier » on YouTube Music opens the web's three steps and the headers field. */
@@ -369,11 +378,11 @@ class SettingsGoldenTest {
         }
     }
 
-    private fun render(section: String?, fontScale: Float = 1f, service: FakeSettingsService = FakeSettingsService()) {
+    private fun render(section: String?, fontScale: Float = 1f, service: FakeSettingsService = FakeSettingsService(), isAdmin: Boolean? = null) {
         rule.setContent(fontScale) {
             NzTheme(kind = NzThemeKind.Encre, accent = null, motion = NzMotionLevel.Full) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
-                    SettingsEntry(section = section, nav = nav, service = service)
+                    SettingsEntry(section = section, nav = nav, service = service, isAdmin = isAdmin)
                 }
             }
         }

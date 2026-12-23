@@ -28,7 +28,7 @@ from datetime import datetime
 
 from flask import Blueprint, current_app, jsonify, request, session
 
-from .. import audit, invites, jsonbody
+from .. import audit, invites, jsonbody, sessions
 from ..db import Invite, User, db, now
 from ..managers.user import (
     InvalidUserName,
@@ -394,6 +394,7 @@ def _session_response(user, status):
     session.clear()
     session["uid"] = str(user.id)
     session["epoch"] = user.session_epoch or 0
+    sessions.start(session)
     session.permanent = True
     resp = jsonify(
         {

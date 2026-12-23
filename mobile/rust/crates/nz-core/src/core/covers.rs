@@ -356,6 +356,8 @@ mod tests {
     /// nothing else — including a private address that would probe the LAN.
     #[tokio::test]
     async fn the_allow_list_refuses_everything_else() {
+        // A real logout stops the process's one LAN node: not another test's.
+        let _one = crate::lan::tests::only_one();
         let bench = Bench::start(false);
         let dir = TempDir::new("covers-allow");
         let core = dir.core("test");

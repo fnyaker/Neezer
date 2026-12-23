@@ -1082,13 +1082,11 @@ impl SettingsApi {
     /// storing it, so a refusal leaves the previous one in place; an empty
     /// string goes back to the ARL of the server's own configuration.
     pub async fn save_deezer_arl(&self, arl: String) -> Result<ServerSettingsData, NzError> {
-        // MB4's rule, reused: the shape is checked before the request, and the
-        // value is stored on the SERVER only — never in this device's store.
-        self.core
-            .save_deezer_arl(&arl)
+        let settings = self
+            .core
+            .replace_deezer_arl(&arl)
             .await
             .map_err(NzError::from)?;
-        let settings = self.core.settings_server().await.map_err(NzError::from)?;
         Ok(ServerSettingsData::from(
             core_settings::server_settings_view(&settings),
         ))
@@ -1259,5 +1257,74 @@ mod tests {
         assert_eq!(data.running_done, 0);
         assert!(data.last_added.is_empty());
         assert_eq!(data.last_at, None);
+    }
+
+    /// Saving the ARL is ONE request: its answer already carries the card's new
+    /// state (the SPA adopts it, `applyArl`).
+    #[tokio::test]
+    async fn a_saved_arl_is_not_read_back() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let first = request.lines().next().unwrap_or_default();
+                let route = first.rsplit_once(' ').map_or(first, |(route, _)| route);
+                let body = match route {
+                    "GET /api/version" => r#"{"version":"1.9.9"}"#,
+                    "POST /api/login" => r#"{"user":{"id":"u1","name":"Nadia","admin":true}}"#,
+                    _ => {
+                        r#"{"ok":true,"upload_quota_gb":12.5,"deezer":{"enabled":true,"arl_set":true,"arl_source":"database","arl_hint":"…aaaa","archive_dir_set":true}}"#
+                    }
+                };
+                log.lock().expect("the log").push(route.to_owned());
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: session=abc123; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/nz-ffi-settings-tests")
+            .join(std::process::id().to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let core = crate::core::NzCore::new(crate::core::CoreConfig {
+            data_dir: dir.join("data").display().to_string(),
+            cache_dir: dir.join("cache").display().to_string(),
+            app_version: "0.0.0-test".to_owned(),
+            version_code: 1,
+            sdk_int: 35,
+            device_name: "test".to_owned(),
+        })
+        .expect("a core");
+        core.set_server(base).await.expect("server");
+        core.login("nadia".into(), "secret".into())
+            .await
+            .expect("login");
+        asked.lock().expect("the log").clear();
+
+        let settings = core.settings();
+        let refused = settings.save_deezer_arl("pas un jeton".to_owned()).await;
+        assert!(refused.is_err(), "its shape is checked here");
+        let saved = settings
+            .save_deezer_arl("a".repeat(64))
+            .await
+            .expect("saved");
+        assert_eq!(saved.deezer.arl_hint.as_deref(), Some("…aaaa"));
+        assert_eq!(saved.upload_quota_gb, 12.5);
+        assert_eq!(
+            *asked.lock().expect("the log"),
+            ["POST /api/settings"],
+            "the answer is the new state"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

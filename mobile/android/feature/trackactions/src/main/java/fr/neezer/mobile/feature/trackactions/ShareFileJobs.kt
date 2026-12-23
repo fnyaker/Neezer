@@ -6,12 +6,12 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -186,14 +186,14 @@ class AndroidShareFileSystem(context: Context) : ShareFileSystem {
     }
 }
 
-/** The process's one [ShareFileJobs] (the sheet comes and goes). */
+/** The one [ShareFileJobs] (the sheet comes and goes), its jobs the account's ([NzWrites]). */
 object ShareFiles {
     @Volatile
     private var shared: ShareFileJobs? = null
 
     fun get(context: Context): ShareFileJobs = shared ?: synchronized(this) {
         shared ?: ShareFileJobs(
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            scope = NzWrites.scope,
             fs = AndroidShareFileSystem(context),
         ).also { shared = it }
     }

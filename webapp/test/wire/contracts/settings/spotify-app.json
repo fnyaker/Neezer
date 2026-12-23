@@ -1,6 +1,6 @@
 {
   "action": "settings/spotify-app",
-  "web": "webapp/src/components/ServicesSettings.svelte:77 saveClientId",
+  "web": "webapp/src/components/SpotifyApp.svelte:46 save",
   "seed": [
     "--tracks",
     "12",
@@ -11,7 +11,9 @@
     "--big-playlist",
     "6"
   ],
-  "ignore": [],
+  "ignore": [
+    "/api/storage"
+  ],
   "requests": [
     {
       "m": "PUT",

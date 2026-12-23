@@ -307,6 +307,138 @@ const cases = {
     await ctx.close();
   },
 
+  // One person leaves, another signs in on the same page (lib/account.js#duringSession).
+  async account() {
+    const { ctx, page, go, hold, shot, toast } = await open();
+    const other = { id: "00000000-0000-4000-8000-0000000000b0", name: "autre" };
+    const signInAsOther = async () => {
+      // The bench has one account: the server's answer is given another name.
+      const renamed = async (r) => {
+        const res = await r.fetch();
+        const body = await res.json().catch(() => null);
+        if (body?.user) Object.assign(body.user, other);
+        await r.fulfill({ response: res, json: body });
+      };
+      await page.route(pathOn("/api/login"), renamed);
+      await page.route((u) => u.pathname === "/api/me", renamed);
+      await page.locator("input[autocomplete=username]").fill("bench");
+      await page.locator("input[type=password]").fill("Bench1");
+      const loaded = page.waitForEvent("load", { timeout: 30000 });
+      await page.locator("button[type=submit]").click();
+      await loaded;
+      await page.waitForSelector(".sidebar", { state: "attached", timeout: 30000 });
+    };
+    const signedOut = () => page.waitForSelector("input[type=password]", { timeout: 30000 });
+
+    // A heart on its way, then « Déconnexion ».
+    await go("/library/favorites");
+    const hearts = await hold("POST", (p) => p === "/api/favorite");
+    const heart = page.locator("main .row").nth(1).locator("button.fav");
+    await heart.click();
+    await hearts.arrived();
+    await page.evaluate(() => sessionStorage.setItem("nsOnboarding.import", "{}"));
+    await page.locator("button[aria-label='Se déconnecter']").first().click();
+    await signedOut();
+    await hearts.answer(0, { error: "refusé" }, 500);
+    await page.waitForTimeout(600);
+    await shot("account-left");
+    check((await toast()) === "", "account: the answer of a heart left behind says nothing on the sign-in screen", await toast());
+    check((await page.evaluate(() => sessionStorage.getItem("nsOnboarding.import"))) === null, "account: the onboarding under way leaves with its account");
+
+    // An import followed when the session expires; its address starts one by itself.
+    await signInAsOther();
+    let started = 0;
+    let over = false;
+    await page.route(
+      (u) => u.pathname.startsWith("/api/import/playlist"),
+      (r) => {
+        if (r.request().method() === "POST") return started++, r.fulfill(J({ id: "job1" }));
+        return over ? r.fulfill(J({ error: "unauthorized" }, 401)) : r.fulfill(J({ state: "matching", done: 1, total: 9 }));
+      }
+    );
+    await go("/import/" + encodeURIComponent("https://www.deezer.com/playlist/123"));
+    for (let i = 0; i < 200 && !started; i++) await page.waitForTimeout(50);
+    check(started === 1, "account: the address of an import starts it", `${started}`);
+    over = true;
+    await signedOut();
+    other.id = "00000000-0000-4000-8000-0000000000b1";
+    other.name = "encore";
+    await signInAsOther();
+    await page.waitForTimeout(1000);
+    check(started === 1, "account: the next person does not start the import of the one before", `${started} started`);
+    check((await page.evaluate(() => location.hash)) === "#/", "account: they start on the home", await page.evaluate(() => location.hash));
+    await shot("account-next");
+    await ctx.close();
+  },
+
+  // Explorer opened from the menu: a mouse types at once, a phone keeps its keyboard down.
+  async explorer() {
+    for (const vp of [DESKTOP, PHONE]) {
+      const { ctx, page, go, shot } = await open(vp);
+      await go("/search");
+      await page.locator("input[type=search]").waitFor();
+      await page.waitForTimeout(300);
+      const typing = await page.evaluate(() => document.activeElement?.type === "search");
+      check(typing === (vp === DESKTOP), `explorer: ${vp === PHONE ? "a phone is shown the landing, not its keyboard" : "a mouse finds the box focused"}`, `focused: ${typing}`);
+      await shot("explorer");
+      await ctx.close();
+    }
+  },
+
+  // The server is slow to find an artist's neighbours: six requests over 57 s.
+  async onboardingNeighbours() {
+    const { ctx, page, go, shot } = await open(PHONE);
+    const items = Array.from({ length: 12 }, (_, i) => ({ id: "a" + i, deezer_id: "a" + i, name: "Artiste " + i, genres: [], liked: false }));
+    const near = [0, 1].map((i) => ({ id: "n" + i, deezer_id: "n" + i, name: "Voisin " + i, genres: [], liked: false }));
+    const me = await page.evaluate(() => fetch("/api/me").then((r) => r.json()));
+    await page.route((u) => u.pathname === "/api/me", (r) => r.fulfill(J({ ...me, user: { ...me.user, onboarding: "artists" } })));
+    await page.route((u) => u.pathname === "/api/onboarding", (r) => r.fulfill(J({ step: "artists", liked: 0, feed: { state: "ready", building: false, ready: true } })));
+    await page.route((u) => u.pathname === "/api/onboarding/artists", (r) => r.fulfill(J({ items, next: null, state: "ready", building: false })));
+    let asked = 0;
+    let other = 0;
+    let found = false;
+    await page.route((u) => /^\/api\/onboarding\/artists\/.+/.test(u.pathname), (r) => {
+      if (r.request().method() !== "GET") return r.fulfill(J({ liked: true, related: { state: "pending", items: [] } }));
+      if (!r.request().url().includes("/a0/")) other++;
+      else asked++;
+      return r.fulfill(J(found ? { state: "ready", items: near } : { state: "pending", items: [] }));
+    });
+    await go("/onboarding/artists");
+    await page.reload();
+    await page.locator('[data-index="0"]').waitFor();
+    await page.clock.install();
+    await page.locator('[data-index="0"]').click();
+    const pass = async (seconds) => {
+      for (let i = 0; i < seconds; i++) {
+        await page.clock.runFor(1000);
+        await page.waitForTimeout(15);
+      }
+    };
+    await pass(5);
+    await page.locator('[data-index="1"]').click();
+    check((await page.locator('[data-index="1"]').getAttribute("aria-pressed")) === "true", "onboarding: the screen answers while it waits");
+    // Two seconds on: its poll is armed, and the tap back ends it.
+    await pass(2);
+    await page.locator('[data-index="1"]').click();
+    const others = other;
+    await pass(18);
+    check(other === others, "onboarding: an artist taken back is not asked about any more", `${other - others} more`);
+    found = true;
+    const before = asked;
+    await pass(35);
+    check(await page.getByText("Voisin 0").count(), "onboarding: neighbours found after 30 s still come in", `${asked} requests`);
+    check(before <= 6, "onboarding: waiting longer asks no more", `${before} requests in 25 s`);
+    await shot("onboarding-neighbours");
+    found = false;
+    await page.getByRole("button", { name: /Artiste 4/ }).click();
+    await pass(62);
+    const retry = page.getByRole("button", { name: "Réessayer" });
+    check((await retry.count()) === 1, "onboarding: nothing after a minute is said, with « Réessayer »", `${await retry.count()} shown`);
+    await retry.first().scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+    await shot("onboarding-gave-up");
+    await ctx.close();
+  },
+
   async show() {
     const { ctx, page, go, hold, toast } = await open();
     const a = ids.podcast.show;

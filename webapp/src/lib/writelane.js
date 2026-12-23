@@ -4,7 +4,12 @@
 // requests at once; on a mobile link they could land in either order and leave
 // the server liked under an empty heart.
 
+import { onSessionEnd, sessionEpoch, unanswered } from "./account.js";
+
 const lanes = new Map();
+// A tap still waiting for its turn when its account leaves is never sent: it
+// would go out with the next person's session.
+onSessionEnd(() => lanes.clear());
 
 // Runs `write` after every earlier write of `key`. Resolves
 // `{ sent, latest }`: `sent` false when a newer tap overtook this one before it
@@ -18,9 +23,11 @@ export function laneWrite(key, write) {
     lanes.set(key, lane);
   }
   const number = ++lane.latest;
+  const session = sessionEpoch();
   lane.pending += 1;
   const isLatest = () => lane.latest === number;
   const run = lane.tail.then(async () => {
+    if (session !== sessionEpoch()) return unanswered();
     if (!isLatest()) return { sent: false, latest: false };
     try {
       await write();

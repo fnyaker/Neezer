@@ -53,6 +53,7 @@ class SettingsModelTest {
         discovery: DiscoveryPrefs? = null,
         releases: ReleasesAdmin? = null,
         links: SharedLinks? = null,
+        role: Boolean? = null,
     ): SettingsModel {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         // A child of `backgroundScope`: a job poll still running when the test
@@ -70,6 +71,7 @@ class SettingsModelTest {
             discovery = discovery,
             releasesAdmin = releases,
             sharedLinks = links,
+            role = role,
         )
     }
 
@@ -757,6 +759,34 @@ class SettingsModelTest {
         model.open(null)
         advanceTimeBy(10 * SettingsModel.RELEASES_POLL_MS)
         assertEquals(listOf("check"), releases.calls)
+    }
+
+    // --- Application Spotify du serveur ---------------------------------------
+
+    /** « Serveur » reads the services for its administrator, and says why it could not. */
+    @Test
+    fun the_server_page_loads_the_spotify_app_for_an_administrator_only() = runTest {
+        val service = FakeSettingsService().apply { failures["services"] = IllegalStateException("coupé") }
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts, role = true)
+        model.start()
+        model.open("server")
+        assertNotNull(model.state.services.failure)
+        service.failures.clear()
+        model.retry("server")
+        assertNull(model.state.services.failure)
+        assertEquals(2, service.calls.count { it == "services" })
+
+        service.failures["setSpotifyApp"] = IllegalStateException("coupé")
+        model.saveSpotifyApp("0123456789abcdef0123456789abcdef")
+        assertTrue("$toasts", toasts.single().startsWith("Application Spotify non enregistrée : "))
+
+        val member = FakeSettingsService()
+        model(member, role = false).run {
+            start()
+            open("server")
+        }
+        assertTrue("services" !in member.calls)
     }
 
     // --- Liens partagés -------------------------------------------------------

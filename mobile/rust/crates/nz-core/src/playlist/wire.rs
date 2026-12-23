@@ -1536,6 +1536,7 @@ mod tests {
             message: "conflict".into(),
             code: None,
             scope: Some("members".into()),
+            job: None,
         });
         assert_eq!(failure.conflict, Some(ConflictScope::Members));
         assert!(matches!(failure.cause, CoreError::Conflict { .. }));

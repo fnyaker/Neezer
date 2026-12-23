@@ -73,8 +73,8 @@ from ..numparse import read_float, read_int
 from ..providers.errors import ProviderError
 from ..ratelimit import auth_limiter
 from .. import (
-    access, archiver, archiveroot, dislikes, jsonbody, native, playlist_access as placcess, radio, similar,
-    sources,
+    access, archiver, archiveroot, dislikes, jsonbody, native, playlist_access as placcess, radio, sessions,
+    similar, sources,
 )
 from . import refs, uploadquota
 from ..utils import like_term
@@ -524,11 +524,13 @@ def login_required(f):
         if not uid:
             return jsonify({"error": "unauthorized"}), 401
         try:
-            user = User[uid]
+            user = sessions.user_of(session, uid)
         except (User.DoesNotExist, ValueError):
+            user = None
+        if user is None:  # no such account, or this session was logged out
             session.clear()
             return jsonify({"error": "unauthorized"}), 401
-        # Signed cookies aren't revocable; the epoch is. A password change or a
+        # The epoch ends every session of the account. A password change or a
         # role change bumps it, which invalidates every cookie minted before.
         if session.get("epoch", 0) != (user.session_epoch or 0):
             session.clear()
@@ -536,6 +538,7 @@ def login_required(f):
         if user.disabled:
             session.clear()
             return jsonify({"error": "unauthorized"}), 401
+        sessions.keep(session)
         request.webuser = user
         return f(*args, **kwargs)
 
@@ -2103,6 +2106,7 @@ def login():
     session.clear()
     session["uid"] = str(user.id)
     session["epoch"] = user.session_epoch or 0
+    sessions.start(session)
     session.permanent = True
     from .accessapi import me_access
     from .sourcesapi import sources_brief
@@ -2134,6 +2138,7 @@ def logout():
         from . import devices
 
         devices.forget(session["uid"], session["here"])  # no longer a player of it
+    sessions.end(session)  # and its copies, wherever they are
     session.clear()
     return jsonify({"ok": True})
 

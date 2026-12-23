@@ -791,11 +791,12 @@ class DeleteCostTestCase(LanRouteCase):
     the engine's own ``ON DELETE CASCADE`` removes that relation's rows. The
     LAN lot adds four such relations, which moved `tests/test_admin_users.py`'s
     pinned 58 to 65 — but the number must be the same for an account with no
-    device and one with twenty, or an admin deleting a person who enrolled
+    device and one with twenty (but ONE insert that keeps their keys in the
+    revocation list), or an admin deleting a person who enrolled
     twenty devices would pay twenty statements.
 
-    Measured (SQLite, 2026-11-18): **60 statements either way** — 4 SELECT,
-    10 UPDATE, 46 DELETE, with 20 devices as with none. The four relations cost
+    Measured (SQLite, 2026-12-23): **69 statements with 20 devices, 68 with
+    none** — 6 SELECT, 10 UPDATE, 52 DELETE. The four relations cost
     their one DELETE each, and the engine's CASCADE removes the rows.
     """
 
@@ -821,7 +822,9 @@ class DeleteCostTestCase(LanRouteCase):
             UserManager.delete_guarded(self.bob.id, self.alice)
         with count_statements() as none:
             UserManager.delete_guarded(carol.id, self.alice)
-        self.assertEqual(sum(many.values()), sum(none.values()), (dict(many), dict(none)))
+        # One INSERT more, for all twenty: the keys peers must go on refusing.
+        self.assertEqual(many["INSERT"], none["INSERT"] + 1)
+        self.assertEqual(sum(many.values()), sum(none.values()) + 1, (dict(many), dict(none)))
         # The rows really went, through the engine's cascade.
         self.assertEqual(
             LanDevice.select().where(LanDevice.user == self.bob).count(), 0

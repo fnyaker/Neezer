@@ -64,6 +64,7 @@ impl Core {
         let ticket = self
             .write_lanes()
             .ticket(Flag::Entity, &format!("{kind}:{id}"));
+        let session = self.session_mark();
         ticket.found(self.star_of(body, id));
         let _edit = self.edits().begin(body, id);
         let visit = self.pending_hearts().visit();
@@ -78,7 +79,7 @@ impl Core {
 
         let gate = ticket.gate();
         let turn = gate.lock().await;
-        if !ticket.is_latest() {
+        if !ticket.is_latest() || self.still(&session).is_err() {
             return HeartAnswer {
                 state: HeartState::Superseded,
                 on,
@@ -86,7 +87,10 @@ impl Core {
             };
         }
         let answer = self.send_favorite(kind, id, on, &meta).await;
-        if let Ok(answer) = &answer {
+        // The next person's pages, artists and pending imports are not this heart's.
+        if let Ok(answer) = &answer
+            && self.still(&session).is_ok()
+        {
             ticket.landed(on);
             // Following takes « Je n'aime pas » back, and the server says of whom.
             self.mark_artist_disliked(&answer.undisliked, false);

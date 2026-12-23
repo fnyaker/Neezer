@@ -7,6 +7,7 @@ import fr.neezer.mobile.bridge.heart
 import fr.neezer.mobile.bridge.said
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import uniffi.nz_ffi.HeartState
 
 /** Says how a pending heart ended, whatever page is open (`pendinghearts.js`). */
@@ -15,7 +16,7 @@ object HeartToasts {
 
     /** Once per process. */
     fun install() {
-        NzWrites.launch { NzHearts.ended.collect(::say) }
+        NzWrites.process.launch { NzHearts.ended.collect(::say) }
     }
 
     private fun say(end: NzHearts.Ended) {

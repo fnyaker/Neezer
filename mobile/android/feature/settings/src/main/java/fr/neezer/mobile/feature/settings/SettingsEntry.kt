@@ -86,7 +86,7 @@ fun SettingsEntry(
     playback: PlaybackAudio? = androidx.compose.runtime.remember { AppSettings.playback() },
 ) {
     val scope = rememberCoroutineScope()
-    val model = remember(service, playback) { service?.let { SettingsModel(it, scope, playback = playback, writes = NzWrites.scope) } }
+    val model = remember(service, playback) { service?.let { SettingsModel(it, scope, playback = playback, writes = NzWrites.scope, role = isAdmin) } }
 
     // The section comes from the ROUTE (a tap navigates, back pops): one source
     // of truth, so a deep link and a tap land on the same page.
@@ -444,7 +444,11 @@ private fun SettingsPane(
                     // and it hands the page ITS OWN id: `AdminSections()` with no
                     // argument drew the same page for both categories (MB17's
                     // PR declares the one-word edit as outside its file list).
-                    "users", "server" -> AdminSections(section)
+                    "users" -> AdminSections(section)
+                    "server" -> {
+                        AdminSections(section)
+                        SpotifyAppCard(model, state)
+                    }
                     else -> Text(
                         text = "Cette page arrive avec son lot.",
                         style = Sillon.type.body,

@@ -216,3 +216,15 @@ test("the slice's failure toasts carry failureCause, not e.message or a bare « 
     assert.doesNotMatch(src, /ne répond pas, réessa(yez|ie)/, `${f}: a cause-less verdict`);
   }
 });
+
+test("the server's Spotify application is in « Serveur », not in the personal « Compte »", () => {
+  const page = read("routes/Settings.svelte");
+  const at = (tab) => page.indexOf(`{#if tab === "${tab}"}`);
+  const card = page.indexOf("<SpotifyApp");
+  const block = page.lastIndexOf('{#if tab === "', card);
+  assert.ok(card > 0);
+  assert.equal(block, page.lastIndexOf('{#if tab === "server"}', card));
+  assert.ok(at("account") >= 0);
+  assert.match(page, /\{#if \$user\?\.admin && CAN_ADMIN\}\s*<SpotifyApp/);
+  assert.doesNotMatch(read("components/ServicesSettings.svelte"), /client_id|setSpotifyApp/);
+});
