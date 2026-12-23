@@ -13,6 +13,7 @@ import coil3.key.Keyer
 import coil3.request.Options
 import okio.FileSystem
 import okio.Path.Companion.toPath
+import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.Screens
 
 /**
@@ -46,7 +47,22 @@ data class NzCoverRequest(
     val url: String,
     /** The size the view draws it at, in pixels. */
     val sizePx: Int,
+    /** Which try this is: another number is another request for the same picture. */
+    val attempt: Int = 0,
 )
+
+/**
+ * How long before a picture that failed is asked again, or null: never again by
+ * itself. A failure is no verdict (`Cover.svelte`), so three tries, further and
+ * further apart; an address refused or a session gone will not change, and
+ * without a link it is the link's return that asks.
+ */
+fun nzCoverRetryMs(error: Throwable, attempt: Int): Long? = when (error) {
+    is NzException.Invalid, is NzException.Session, is NzException.Offline -> null
+    else -> COVER_RETRY_MS.getOrNull(attempt)
+}
+
+private val COVER_RETRY_MS = listOf(3_000L, 15_000L, 60_000L)
 
 /** The Coil cache key: the URL and the size it is drawn at. */
 class NzCoverKeyer : Keyer<NzCoverRequest> {

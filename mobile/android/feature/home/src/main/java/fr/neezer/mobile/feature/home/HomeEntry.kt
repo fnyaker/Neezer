@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
+import fr.neezer.mobile.designsystem.NzBackHandler
 import fr.neezer.mobile.feature.trackactions.EntityActions
 import fr.neezer.mobile.feature.trackactions.EntityTarget
 import fr.neezer.mobile.feature.trackactions.TrackActions
@@ -116,6 +117,10 @@ fun HomeEntry(
         withFrameNanos { }
         activity.reportFullyDrawn()
     }
+
+    // The system's back folds « Découverte » before it leaves the page (the
+    // Flow's picker is a sheet: its own back).
+    NzBackHandler(enabled = state.tuneOpen) { model.tune(false) }
 
     val scroll = rememberScrollState()
     // « Accueil » tapped again: back to the greeting (`lib/retap.js` on the web).

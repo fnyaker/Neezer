@@ -46,6 +46,7 @@ import threading
 import time
 import uuid
 
+from .. import archiveroot
 from ..db import Album, Artist, Meta, Playlist, PodcastChannel, PodcastEpisode, Track
 from ..libjob import LibraryJob
 from . import ids, library
@@ -319,7 +320,7 @@ def fetch_for(provider, kind, row, eid=None) -> bytes | None:
         info = getattr(row, "deezer_id", None) or (
             str(eid) if eid is not None and str(eid).isdigit() else None
         )
-        if info:
+        if info and not said_no_art(f"track:{info}"):
             try:
                 payload = provider.get_track_info(info) or {}
             except Exception:  # a provider failure says nothing about this track
@@ -327,6 +328,9 @@ def fetch_for(provider, kind, row, eid=None) -> bytes | None:
                 payload = {}
             if isinstance(payload, dict):
                 md5 = payload.get("ALB_PICTURE")
+                if payload and not str(md5 or "").strip("0 "):
+                    md5 = None
+                    remember_no_art(f"track:{info}")
         return provider.fetch_cover(md5) if md5 else None
     return None
 
@@ -544,7 +548,7 @@ def start(app, force=False):
         if _job is not None and _job.snapshot()["running"]:
             return False
         provider = getattr(app, "deezer", None)
-        archive_dir = _archive_root(provider)
+        archive_dir = _archive_root(provider) or archiveroot.of(app)
         if not archive_dir:
             return False
         _job = make_job(force)

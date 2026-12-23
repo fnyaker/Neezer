@@ -616,6 +616,7 @@ fn player_command(command: core_player::Command) -> PlayerCommand {
         core_player::Command::Remove { index, key } => PlayerCommand::Remove { index, key },
         core_player::Command::Move { from, to } => PlayerCommand::Move { from, to },
         core_player::Command::ClearUpcoming => PlayerCommand::ClearUpcoming,
+        core_player::Command::UndoClear => PlayerCommand::UndoClear,
         core_player::Command::SetShuffle { on } => PlayerCommand::SetShuffle { on },
         core_player::Command::CycleRepeat => PlayerCommand::CycleRepeat,
         core_player::Command::SetVolume { v } => PlayerCommand::SetVolume { v },

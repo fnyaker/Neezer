@@ -94,6 +94,10 @@ pub struct Entry {
         deserialize_with = "loose_rate"
     )]
     pub bitrate: Option<u32>,
+    /// Appended by a top-up, not by the person (`stores.js#extend`): « Je n'aime
+    /// pas » on its artist takes it out of any queue. Never sent to a peer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
 }
 
 /// `{"id", "deezer_id", "name"}`: a row's performer.
@@ -153,6 +157,14 @@ where
         .as_f64()
         .filter(|rate| rate.is_finite() && *rate >= 0.0)
         .map(|rate| rate.min(f64::from(u32::MAX)).round() as u32))
+}
+
+/// What a top-up brought, told apart from what the person queued.
+fn picked(mut tracks: Vec<Entry>) -> Vec<Entry> {
+    for track in &mut tracks {
+        track.picked = true;
+    }
+    tracks
 }
 
 impl Entry {
@@ -349,7 +361,20 @@ pub struct PlayerState {
     preloaded: Option<String>,
     /// The key of the row a `NeedMore` was already asked for.
     asked_more: Option<String>,
+    /// What the last « Vider la file » dropped, for its « Annuler ».
+    cleared: Option<Cleared>,
     rng: Rng,
+}
+
+/// The queue as « Vider la file » found it. Pointers to the rows, never copies.
+struct Cleared {
+    rows: Vec<Arc<Entry>>,
+    orig: Option<Vec<Arc<Entry>>>,
+    autoplay: bool,
+    /// The row that was playing, and the queue right after the clearing.
+    playing: Option<Arc<Entry>>,
+    index: i64,
+    version: u64,
 }
 
 impl Default for PlayerState {
@@ -378,6 +403,7 @@ impl PlayerState {
             ledger: ListenLedger::default(),
             preloaded: None,
             asked_more: None,
+            cleared: None,
             rng: Rng::from_entropy(),
         }
     }
@@ -421,6 +447,7 @@ impl PlayerState {
             ledger: ListenLedger::default(),
             preloaded: None,
             asked_more: None,
+            cleared: None,
             rng: Rng::from_entropy(),
         };
         let key = state.current_arc().map(|e| e.key().to_owned());
@@ -671,7 +698,7 @@ impl PlayerState {
     /// radio that answers with the same rows must not spin.
     pub fn extend(&mut self, tracks: Vec<Entry>, now_ms: u64) -> (usize, Vec<Effect>) {
         self.ledger.close(now_ms);
-        let extra = Self::clean(tracks, MAX_ADD);
+        let extra = Self::clean(picked(tracks), MAX_ADD);
         let have: Vec<&str> = self.queue.iter().map(|e| e.key()).collect();
         let add: Vec<Arc<Entry>> = extra
             .into_iter()
@@ -719,11 +746,51 @@ impl PlayerState {
         self.finish(before, None, now_ms)
     }
 
+    /// The toast's « Annuler » of « Vider la file » (`stores.js#clearUpcoming`'s
+    /// returned function): while nothing touched the queue since, exactly what was
+    /// there comes back (rows, the shuffle's own order, the continuation); once it
+    /// was edited, the rows come back after it without duplicates and the edit
+    /// stands; another queue since, nothing. Once: a second call does nothing.
+    pub fn undo_clear(&mut self, now_ms: u64) -> Vec<Effect> {
+        let Some(cleared) = self.cleared.take() else {
+            return Vec::new();
+        };
+        let untouched = self.version == cleared.version && self.index == cleared.index;
+        let same_list = match (self.current_arc(), &cleared.playing) {
+            (Some(now), Some(then)) => Arc::ptr_eq(now, then),
+            _ => false,
+        };
+        if !untouched && !same_list {
+            return Vec::new();
+        }
+        self.ledger.close(now_ms);
+        let before = self.before();
+        if untouched {
+            self.queue.extend(cleared.rows);
+            self.orig = cleared.orig;
+        } else {
+            let have: std::collections::HashSet<String> =
+                self.queue.iter().map(|e| e.key().to_owned()).collect();
+            let back: Vec<Arc<Entry>> = cleared
+                .rows
+                .into_iter()
+                .filter(|e| !have.contains(e.key()))
+                .collect();
+            self.queue.extend(back.iter().cloned());
+            if let Some(orig) = self.orig.as_mut() {
+                orig.extend(back);
+            }
+        }
+        self.autoplay = cleared.autoplay;
+        self.version += 1;
+        self.finish(before, None, now_ms)
+    }
+
     /// Appends and advances at once: what a Flow or radio top-up answers
     /// [`Effect::NeedMore`] with (`stores.js#autoExtend`). The rows play even
     /// when the queue had run out.
     pub fn auto_extend(&mut self, tracks: Vec<Entry>, now_ms: u64) -> Vec<Effect> {
-        let extra: Vec<Arc<Entry>> = Self::clean(tracks, MAX_ADD)
+        let extra: Vec<Arc<Entry>> = Self::clean(picked(tracks), MAX_ADD)
             .into_iter()
             .map(Arc::new)
             .collect();
@@ -877,11 +944,19 @@ impl PlayerState {
         } else {
             (self.index + 1) as usize
         };
+        let orig = self.orig.take();
         if keep < self.queue.len() {
-            self.queue.truncate(keep);
+            let rows = self.queue.split_off(keep);
             self.version += 1;
+            self.cleared = Some(Cleared {
+                rows,
+                orig,
+                autoplay: self.autoplay,
+                playing: self.current_arc().cloned(),
+                index: self.index,
+                version: self.version,
+            });
         }
-        self.orig = None;
         self.autoplay = false;
     }
 

@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import requests
 from peewee import fn
 
-from .. import access
+from .. import access, dislikes
 from ..db import Artist, ArtistLink, Meta, ProviderAccount, Track, now
 from ..deezer import workload
 from ..deezer import youtube as yt
@@ -1308,6 +1308,8 @@ def similar_payload(app, user, card, count=4, seen=()) -> dict:
     links, fresh, stale = related_links(app, card.ref)
     if links:
         excluded = {card.api_id, card.ref, *[str(value) for value in seen]}
+        no = dislikes.artist_identity(user)
+        links = [c for c in links if not no.holds(c.provider, c.ref, c.entity_id, c.name)]
         picked = pick_similar(links, exclude_refs=excluded, count=count)
         items = [
             item.as_item(via="related", parent=card.ref) for item in picked

@@ -90,6 +90,20 @@ fun filterCategories(
 fun categoryOf(id: String?): SettingCategory? =
     (SETTING_CATEGORIES + ADMIN_CATEGORIES).firstOrNull { it.id == id }
 
+/**
+ * « Titres téléchargés », a page UNDER « Téléchargements » (`Settings.svelte`'s
+ * `sub`). It is a route of its own because it is a lazy list: the pane of a
+ * category scrolls its whole content, which gives a lazy list no height.
+ */
+const val DOWNLOADED_PAGE = "downloaded"
+
+/** The category the menu highlights for [section]: a page under it is still in it. */
+internal fun menuSection(section: String?): String? = if (section == DOWNLOADED_PAGE) "downloads" else section
+
+/** The heading of [section]'s page. */
+internal fun sectionTitle(section: String?): String =
+    if (section == DOWNLOADED_PAGE) "Titres téléchargés" else categoryOf(section)?.label ?: "Réglages"
+
 // -- the sources ---------------------------------------------------------------
 
 /** The SPA's `placeLabel`: what a source's place is called. */

@@ -34,6 +34,7 @@ class ArtistDislikeWriter(
         writes.launch {
             // Skipped before the request, like a disliked title.
             var skipped = on && dropped(listOf(id))
+            NzHearts.mute(listOf(id), on)
             val answer = try {
                 withContext(io) { write(id, on, name, follow) }
             } catch (e: CancellationException) {
@@ -44,6 +45,7 @@ class ArtistDislikeWriter(
             when (answer.state) {
                 HeartState.SUPERSEDED -> return@launch
                 HeartState.REFUSED -> {
+                    NzHearts.mute(listOf(id), !on)
                     val what = if (on) "L'artiste n'a pas pu être écarté" else "L'artiste n'a pas pu être rétabli"
                     toast("$what : ${answer.cause.orEmpty()}.", "Réessayer") { send(id, name, on, quiet, follow) }
                     return@launch
@@ -52,6 +54,7 @@ class ArtistDislikeWriter(
             }
             // The queue may name them by another of their ids.
             if (on && dropped(answer.keys)) skipped = true
+            NzHearts.mute(answer.keys, on)
             NzLibrary.changed(NzShelf.Dislikes)
             if (answer.unfollowed || (!on && follow)) {
                 NzLibrary.favoriteChanged("artist")

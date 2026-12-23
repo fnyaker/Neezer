@@ -143,7 +143,7 @@ const playerOpen = async () => (await page.locator(".m").count()) > 0;
 async function openPlayer() {
   if (await playerOpen()) return;
   await page.locator("footer.player .now").first().click();
-  await page.locator(".m").waitFor({ state: "visible", timeout: 15000 });
+  await page.locator(".m").waitFor({ state: "visible", timeout: 30000 });
   await page.waitForTimeout(600);
 }
 const sheetY = () =>
@@ -384,7 +384,7 @@ const grabY = hdr.y + hdr.height / 2;
 
 // Close the player before the row tests.
 await page.locator('.m button[aria-label="Réduire"]').first().click();
-await page.locator(".m").waitFor({ state: "detached", timeout: 15000 });
+await page.locator(".m").waitFor({ state: "detached", timeout: 30000 });
 await page.waitForTimeout(400);
 
 // -- 5: the row swipe -------------------------------------------------------

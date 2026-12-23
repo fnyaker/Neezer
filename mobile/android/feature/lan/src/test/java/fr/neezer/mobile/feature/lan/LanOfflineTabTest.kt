@@ -60,7 +60,7 @@ class LanOfflineTabTest {
                 val density = LocalDensity.current
                 CompositionLocalProvider(LocalDensity provides Density(density.density, 1f)) {
                     Box(Modifier.fillMaxSize().background(Sillon.colors.bg).padding(NzSpacing.pageX)) {
-                        OfflineSettingsSection(peerSets = { PeerSetsSection(model = sets) })
+                        OfflineSettingsSection(onOpenDownloads = {}, peerSets = { PeerSetsSection(model = sets) })
                     }
                 }
             }
@@ -84,7 +84,7 @@ class LanOfflineTabTest {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, accent = null, motion = NzMotionLevel.Full) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
-                    OfflineSettingsSection()
+                    OfflineSettingsSection(onOpenDownloads = {})
                 }
             }
         }

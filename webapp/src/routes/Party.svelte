@@ -172,7 +172,7 @@
         <span class="big-ic"><Icon name="party" size={30} /></span>
         <h1>{phase === "ended" ? "La soirée est terminée" : "Cette soirée n'existe plus"}</h1>
         <p class="muted">
-          {phase === "ended" ? "L'hôte l'a arrêtée." : "Lien expiré ou party arrêtée."}
+          {phase === "ended" ? "L'hôte l'a arrêtée." : "Lien expiré ou soirée terminée."}
         </p>
       </div>
     {:else if phase === "failed"}

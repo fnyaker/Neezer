@@ -332,7 +332,6 @@
                   aria-pressed={newRole === "viewer"}
                   on:click={() => (newRole = "viewer")}>Lecture seule</button>
               </div>
-              <p class="hint">Compte existant requis.</p>
               <button
                 type="submit"
                 class="btn btn-primary invitebtn"

@@ -5,6 +5,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import uniffi.nz_ffi.NetworkState
 import uniffi.nz_ffi.NzCore
 
@@ -27,6 +30,16 @@ internal object NetworkWatcher {
     private var manager: ConnectivityManager? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var answered = false
+    private var lost = false
+
+    /** How many times the link came back: what failed without it asks again. */
+    private val _returns = MutableStateFlow(0)
+    val returns: StateFlow<Int> = _returns
+
+    private fun back() {
+        if (lost) _returns.update { it + 1 }
+        lost = false
+    }
 
     fun start(context: Context, core: NzCore) {
         if (callback != null) return
@@ -38,6 +51,7 @@ internal object NetworkWatcher {
         val watcher = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 read(core, network)
+                back()
             }
 
             override fun onCapabilitiesChanged(
@@ -49,11 +63,13 @@ internal object NetworkWatcher {
             }
 
             override fun onLost(network: Network) {
+                lost = true
                 core.setNetwork(NetworkState.None)
                 answered = true
             }
 
             override fun onUnavailable() {
+                lost = true
                 core.setNetwork(NetworkState.None)
                 answered = true
             }

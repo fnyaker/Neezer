@@ -650,38 +650,31 @@ private fun ShowBody(
     }
 }
 
-/** A description that unfolds on a tap (`Show.svelte#toggleExpand`). */
+/**
+ * Three lines, as `Show.svelte`'s `.desc`; a tap on a longer one unfolds it, as
+ * an episode's does. « Lire la suite » took a 48 dp row over the actions, under a
+ * one-line description too.
+ */
 @Composable
 private fun ExpandableText(text: String) {
-    val colors = Sillon.colors
     var open by remember(text) { mutableStateOf(false) }
-    Column {
-        Text(
-            text = text,
-            style = Sillon.type.bodySmall,
-            color = colors.dim,
-            maxLines = if (open) Int.MAX_VALUE else 3,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(
-            modifier = Modifier
-                .heightIn(min = NzMinTouchTarget)
-                .clickable(role = Role.Button) { open = !open }
-                .semantics { contentDescription = if (open) "Réduire la description" else "Lire la suite" },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (open) "Réduire" else "Lire la suite",
-                style = Sillon.type.label,
-                color = colors.btn,
-            )
-            Icon(
-                glyph = if (open) NzGlyph.ChevronUp else NzGlyph.ChevronDown,
-                size = 15.dp,
-                tint = colors.btn,
-            )
-        }
-    }
+    var longer by remember(text) { mutableStateOf(false) }
+    Text(
+        text = text,
+        style = Sillon.type.bodySmall,
+        color = Sillon.colors.dim,
+        maxLines = if (open) Int.MAX_VALUE else 3,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (!open) longer = it.hasVisualOverflow },
+        modifier = if (!longer) {
+            Modifier
+        } else {
+            Modifier.clickable(
+                role = Role.Button,
+                onClickLabel = if (open) "Réduire la description" else "Lire la suite",
+            ) { open = !open }
+        },
+    )
 }
 
 /** The search field and its states (`runShowSearch`). */

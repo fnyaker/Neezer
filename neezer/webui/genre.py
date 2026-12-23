@@ -491,7 +491,7 @@ def _candidate_row(track, emb, gen, cache):
         # needs no training, so it is the only one with something to say while a
         # genre is still one or two examples old — see deezer/genre.py.
         extra = _extras(track, _served_bpm(track)) if gen.reads_extras() else None
-        hit = (gen.predict(vec, extra), gen.prototype_scores(vec))
+        hit = (gen.predict(vec, extra), gen.prototype_scores(vec, wait=False))
         if len(cache) < _PRED_CACHE_MAX:
             cache[track.id] = hit
     guess, protos = hit
@@ -1366,7 +1366,7 @@ def genre_track(ident):
             if gen.reads_extras():
                 served = TrackAnalysis.get_or_none(TrackAnalysis.track == track)
                 extra = _extras(track, served.bpm if served is not None else None)
-            scores = _scores_json(gen.predict(vec, extra), gen.prototype_scores(vec))
+            scores = _scores_json(gen.predict(vec, extra), gen.prototype_scores(vec, wait=False))
     except Exception:
         # The ranking is a convenience; the sheet still tags without it.
         logger.debug("genre: could not rank %s", track.id, exc_info=True)

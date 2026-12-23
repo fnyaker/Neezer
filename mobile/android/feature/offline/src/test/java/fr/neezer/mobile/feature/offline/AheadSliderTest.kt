@@ -69,7 +69,7 @@ class AheadSliderTest {
                         .fillMaxSize()
                         .background(Sillon.colors.bg)
                         .verticalScroll(rememberScrollState()),
-                ) { OfflineSettingsSection() }
+                ) { OfflineSettingsSection(onOpenDownloads = {}) }
             }
         }
         rule.waitForIdle()

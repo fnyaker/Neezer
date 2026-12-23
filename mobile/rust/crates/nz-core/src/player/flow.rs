@@ -282,11 +282,12 @@ pub fn entries(tracks: Vec<nz_model::Track>) -> Vec<nz_player::Entry> {
             let archived = track.is_archived();
             let deezer_id = track.deezer_id.to_string();
             let id = row_id.clone().unwrap_or_else(|| deezer_id.clone());
+            let cover = crate::core::covers::sleeve(&track);
             nz_player::Entry {
                 id,
                 deezer_id: Some(deezer_id.clone())
                     .filter(|other| Some(other.clone()) != row_id.clone()),
-                cover: crate::core::covers::sleeve(&track),
+                cover: cover.clone(),
                 title: track.title,
                 duration: track.duration,
                 explicit: Some(track.explicit),
@@ -316,7 +317,7 @@ pub fn entries(tracks: Vec<nz_model::Track>) -> Vec<nz_player::Entry> {
                     id: None,
                     deezer_id: Some(track.album.deezer_id.to_string()).filter(|id| !id.is_empty()),
                     title: track.album.title.clone(),
-                    cover: track.album.cover.clone(),
+                    cover: cover.clone(),
                 }),
                 ..Default::default()
             }

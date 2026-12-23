@@ -435,6 +435,37 @@ mod tests {
         player.shutdown();
     }
 
+    /// The same, made certain: « a » was asked at 30 s, « b » is chosen, and
+    /// only THEN does the open of « a » write where it starts. The test above
+    /// met that order once in 216 618 reads.
+    #[test]
+    fn an_open_left_behind_never_moves_the_title_chosen_since() {
+        use crate::player::{Command, TrackRef};
+        use std::sync::Arc;
+        let (core, _dir) = crate::party::tests::TempCore::new("party-host-aim").take();
+        let player = Player::open(Arc::new(core)).expect("the player starts");
+        let row = |id: &str| TrackRef {
+            key: id.to_owned(),
+            id: id.to_owned(),
+            title: id.to_owned(),
+            duration_s: 300,
+            ..TrackRef::default()
+        };
+        let tracks = vec![row("a"), row("b")];
+        let play = |start| Command::PlayQueue {
+            tracks: tracks.clone(),
+            start,
+            context: None,
+        };
+        player.command(play(0), 0);
+        let left = player.load_generation();
+        player.command(play(1), 0);
+        player.aim(left, 30.0);
+        let line = snapshot(&player, &player.party(), &Gaps::default()).expect("a line");
+        assert_eq!((line.id.as_str(), line.heard < 5.0), ("b", true));
+        player.shutdown();
+    }
+
     /// MOBILERS04-05: the queue's rows are rebuilt only when the queue CHANGES
     /// (`Player::queue_version`), not on every tick. The tick used to build the
     /// whole `Vec<Row>` under the player's lock 4 to 25 times a second to read

@@ -22,8 +22,8 @@ below is about calling YouTube as little as possible:
   creates the row from what the search already said — no second request.
 - **The audio is fetched once, on the first play, and archived for good**
   (``ensure_archived``: one yt-dlp extraction + one download, ~2 s for a
-  five-minute track). Nothing prefetches it, nothing bulk-archives it, and the
-  cleanup never deletes it (it only ever considers rows with a ``deezer_id``),
+  five-minute track). While it is a fallback nothing prefetches it and nothing
+  archives it on its own (``archiver.automatic``); the cleanup never deletes it (it only ever considers rows with a ``deezer_id``),
   so YouTube is never asked about the same track twice.
 - **The original stream is KEPT, not converted.** YouTube has no lossless
   audio: its best is Opus at ~130-160 kbit/s (format 251). It is remuxed into an
@@ -41,6 +41,7 @@ play.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import logging
 import os
@@ -1059,13 +1060,24 @@ def _ensure_archived(track, archive_dir, hit, produced) -> Track:
 # Titles waiting at once: a playlist of 4 000 YouTube titles asks one by one and
 # never fills this; past it the answer is « plus tard », not a growing queue.
 BULK_QUEUE_MAX = 512
-_bulk_jobs: "queue.Queue[tuple[Track, str, dict | None]]" = queue.Queue()
-_bulk_pending: "set[str]" = set()
+# Smallest priority first (``workload.Priority``: the next title goes before a
+# playlist's five hundred), first come first served between equals.
+_bulk_jobs: "queue.PriorityQueue[tuple]" = queue.PriorityQueue()
+_bulk_seq = itertools.count()
+_bulk_pending: "dict[str, int]" = {}  # video -> the priority it waits at
 _bulk_cond = threading.Condition()
 _bulk_thread: "threading.Thread | None" = None
 
 
-def queue_archive(track: Track, archive_dir: str, hit: dict | None = None) -> bool:
+def bulk_pending() -> int:
+    """Titles waiting in the background queue, the one downloading included."""
+    with _bulk_cond:
+        return len(_bulk_pending)
+
+
+def queue_archive(
+    track: Track, archive_dir: str, hit: dict | None = None, priority: int | None = None
+) -> bool:
     """Archive this row's video in the background, behind every person's play.
 
     ``True`` when it is queued or already running (one download per video, whoever
@@ -1073,16 +1085,22 @@ def queue_archive(track: Track, archive_dir: str, hit: dict | None = None) -> bo
     must ask again later.
     """
     global _bulk_thread
+    from . import workload
+
     vid = track.youtube_id
     if not valid_video_id(vid):
         raise YoutubeError("not a YouTube track")
+    order = workload.Priority.BULK if priority is None else int(priority)
     with _bulk_cond:
-        if vid in _bulk_pending:
+        waiting = _bulk_pending.get(vid)
+        if waiting is not None and waiting <= order:
             return True
-        if len(_bulk_pending) >= BULK_QUEUE_MAX:
+        if waiting is None and len(_bulk_pending) >= BULK_QUEUE_MAX:
             return False
-        _bulk_pending.add(vid)
-        _bulk_jobs.put((track, archive_dir, hit))
+        # Asked again, sooner (the next title of a list being downloaded): a
+        # second entry in front, and the first one finds nothing left to do.
+        _bulk_pending[vid] = order
+        _bulk_jobs.put((order, next(_bulk_seq), track, archive_dir, hit))
         if _bulk_thread is None or not _bulk_thread.is_alive():
             _bulk_thread = threading.Thread(target=_bulk_run, name="youtube-bulk", daemon=True)
             _bulk_thread.start()
@@ -1102,7 +1120,7 @@ def _bulk_run() -> None:
     workload.renice()
     while True:
         try:
-            track, archive_dir, hit = _bulk_jobs.get(timeout=60)
+            _order, _n, track, archive_dir, hit = _bulk_jobs.get(timeout=60)
         except queue.Empty:
             with _bulk_cond:
                 # A job queued between the timeout and this lock is not lost.
@@ -1111,6 +1129,9 @@ def _bulk_run() -> None:
                     return
             continue
         vid = track.youtube_id
+        with _bulk_cond:
+            if vid not in _bulk_pending:
+                continue
         try:
             # The person in front of the app comes first: wait out their play.
             workload.quiet_wait()
@@ -1131,7 +1152,7 @@ def _bulk_run() -> None:
             except Exception:  # nosec B110 - the thread goes on either way  # pragma: no cover
                 pass
             with _bulk_cond:
-                _bulk_pending.discard(vid)
+                _bulk_pending.pop(vid, None)
                 _bulk_cond.notify_all()
 
 

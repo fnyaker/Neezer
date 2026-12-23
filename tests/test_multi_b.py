@@ -362,7 +362,8 @@ class YoutubeAdapterTestCase(unittest.TestCase):
         with mock.patch.object(yt, "search", return_value=[self.raw_hit()]) as search:
             result = self.adapter.search("song", limit=7)
             self.adapter.search("song", kinds=("album",))
-        search.assert_called_once_with("song", limit=7)
+        # The store is the app's when another test left one, none otherwise.
+        search.assert_called_once_with("song", limit=7, store=mock.ANY)
         track = result["tracks"][0]
         self.assertEqual((track["ref"], track["title"], track["duration"]), (self.VID, "Song", 215))
         self.assertEqual(track["artists"], [{"ref": "UC1", "name": "Artist"}])

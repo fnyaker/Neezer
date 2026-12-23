@@ -67,9 +67,16 @@ def _parse_at(at, default=(4, 0)):
 
 
 def maybe_start(app):
-    """Start the auto-sync thread when Deezer is configured. Returns it or None."""
+    """Start the nightly thread. Returns it or None.
+
+    Without Deezer it still has the archive to look after (the scan of dropped
+    files, the sweep of the main source). With Deezer it needs the ``sync_user``
+    the podcasts belong to: none set means the admin wants no nightly run."""
     cfg = app.config["DEEZER"]
-    if getattr(app, "deezer", None) is None or not cfg.get("sync_user"):
+    if getattr(app, "deezer", None) is None:
+        if not cfg.get("archive_dir"):
+            return None
+    elif not cfg.get("sync_user"):
         return None
 
     try:
@@ -141,6 +148,13 @@ def _run_sync(app, scan_local=True) -> bool:
                     logger.info("Local scan: %s", out)
             except Exception as exc:
                 logger.warning("Local scan failed: %s", exc)
+        if getattr(app, "deezer", None) is None:
+            # Not an outage to wait out: there is no account, and what is left
+            # to do needs none.
+            _sweep(app, cfg)
+            return True
+        if not cfg.get("sync_user"):
+            return True  # an ARL saved on a running server: see maybe_start
         if not _reachable(app):
             # The refresh and the downloads below both need Deezer: postpone
             # them (see _run_when_reachable). The local scan already ran.
@@ -154,18 +168,7 @@ def _run_sync(app, scan_local=True) -> bool:
         # Then make the archive match what the library holds: favourites,
         # playlists and subscribed podcasts that have no file yet (database rows
         # only; nothing is read from the account). Adds only; never deletes.
-        if cfg.get("archive_library", True):
-            try:
-                from ..db import User
-                from . import backfill
-
-                user = User.get_or_none(User.name == cfg["sync_user"])
-                if user is not None:
-                    stats = backfill.sweep_for(app.deezer, user)
-                    if stats.get("total"):
-                        logger.info("Archive sweep: %s", stats)
-            except Exception as exc:
-                logger.warning("Archive sweep failed: %s", exc)
+        _sweep(app, cfg)
     except Exception as exc:
         logger.warning("Deezer sync failed: %s", exc)
     finally:
@@ -175,6 +178,31 @@ def _run_sync(app, scan_local=True) -> bool:
             pass
         _sync_lock.release()
     return True
+
+
+def _sweep_owner(cfg):
+    """Whose library the sweep walks: the ``sync_user``, else the first admin
+    (an admin's covers every playlist)."""
+    from ..db import User
+
+    if cfg.get("sync_user"):
+        return User.get_or_none(User.name == cfg["sync_user"])
+    return User.select().where(User.admin == True).order_by(User.name).first()  # noqa: E712
+
+
+def _sweep(app, cfg) -> None:
+    if not cfg.get("archive_library", True):
+        return
+    try:
+        from . import backfill
+
+        user = _sweep_owner(cfg)
+        if user is not None:
+            stats = backfill.sweep_for(app.deezer, user, app=app)
+            if stats.get("total"):
+                logger.info("Archive sweep: %s", stats)
+    except Exception as exc:
+        logger.warning("Archive sweep failed: %s", exc)
 
 
 def _run_when_reachable(app) -> None:

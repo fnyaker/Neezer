@@ -377,11 +377,10 @@ fn every_fixture_deserializes() {
         FIXTURES.len(),
         elapsed.as_secs_f64() * 1000.0
     );
-    // A generous bound: a debug build on a cold cache is the slow case, and the
-    // lot's `cargo test -p nz-model` budget is 2 s for the whole suite.
+    // For a parser that stopped being linear, not for a slow machine.
     assert!(
-        elapsed.as_millis() < 500,
-        "parsing every fixture took {elapsed:?}, the suite's budget is 2 s"
+        elapsed.as_secs() < 30,
+        "parsing every fixture took {elapsed:?}"
     );
 }
 

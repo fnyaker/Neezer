@@ -47,7 +47,7 @@
 
 {#if rows.length}
   <dl class="credits" in:fadeIn>
-    {#each rows as c (c.role)}
+    {#each rows as c, i (c.role + ":" + i)}
       <div class="crow">
         <dt>{c.label}</dt>
         <dd>

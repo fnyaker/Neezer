@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -74,7 +76,8 @@ import uniffi.nz_ffi.SetProgress
  * Réglages → Téléchargements (lot MB15), `Settings.svelte`'s `downloads` section
  * PORTED: the quality a new download takes, what the device holds, the
  * "only downloaded" switch, the play cache's gauge and caps, and the per-title
- * list on its own page (a 4 000-row list has no business between two cards).
+ * list on its own page ([DownloadedTracksPage]: a 4 000-row list has no business
+ * between two cards, and a lazy list cannot live in the section's scrolling column).
  *
  * **MB16 hosts this**: its `downloads` section composes
  * `OfflineSettingsSection()`, and this file owns every pixel and every call
@@ -88,6 +91,8 @@ import uniffi.nz_ffi.SetProgress
  */
 @Composable
 fun OfflineSettingsSection(
+    /** « Titres téléchargés »: the caller's route to [DownloadedTracksPage]. */
+    onOpenDownloads: () -> Unit,
     modifier: Modifier = Modifier,
     /**
      * The offline page's SECOND tab, when the caller has one (LN14's « Sur vos
@@ -103,22 +108,21 @@ fun OfflineSettingsSection(
     val state by model.state.collectAsState()
     LaunchedEffect(model) { model.start() }
 
-    var downloadsOpen by rememberSaveable { mutableStateOf(false) }
     // 0 = « Téléchargements », 1 = the caller's second tab.
     var tab by rememberSaveable { mutableStateOf(0) }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(NzSpacing.l)) {
-        if (peerSets != null && !downloadsOpen) {
+        if (peerSets != null) {
             NzSegmented(
                 options = listOf("Téléchargements", "Sur tes appareils"),
                 selectedIndex = tab,
                 onSelect = { tab = it },
             )
         }
-        // The section's own phases replace in place (M7): a cause, the per-title
-        // page, the peers' tab, the settings cards.
+        // The section's own phases replace in place (M7): a cause, the peers' tab,
+        // the settings cards.
         NzSwap(
-            targetState = offlinePhase(state.failure, state.version, downloadsOpen, tab, peerSets != null),
+            targetState = offlinePhase(state.failure, state.version, tab, peerSets != null),
             label = "telechargements",
         ) { phase ->
             when (phase) {
@@ -126,11 +130,6 @@ fun OfflineSettingsSection(
                     cause = state.failure.orEmpty(),
                     onRetry = { model.start(); model.refresh() },
                     title = "Téléchargements indisponibles",
-                )
-
-                OFFLINE_DOWNLOADS -> DownloadsPage(
-                    model = model,
-                    onBack = { downloadsOpen = false },
                 )
 
                 OFFLINE_PEERS -> peerSets?.invoke()
@@ -141,7 +140,7 @@ fun OfflineSettingsSection(
                     LowerCopyCard(model, state)
                     StorageCard(model, state)
                     PlayCacheCard(model, state)
-                    DownloadsRow(state) { downloadsOpen = true }
+                    DownloadsRow(state, onOpenDownloads)
                 }
             }
         }
@@ -150,19 +149,16 @@ fun OfflineSettingsSection(
 
 /** « Téléchargements »' own phases, as the [NzSwap] target. */
 internal const val OFFLINE_FAILED = "echec"
-internal const val OFFLINE_DOWNLOADS = "telecharges"
 internal const val OFFLINE_PEERS = "pairs"
 internal const val OFFLINE_SETTINGS = "reglages"
 
 internal fun offlinePhase(
     failure: String?,
     version: ULong,
-    downloadsOpen: Boolean,
     tab: Int,
     hasPeers: Boolean,
 ): String = when {
     failure != null && version == 0uL && tab == 0 -> OFFLINE_FAILED
-    downloadsOpen -> OFFLINE_DOWNLOADS
     tab == 1 && hasPeers -> OFFLINE_PEERS
     else -> OFFLINE_SETTINGS
 }
@@ -607,29 +603,23 @@ private fun DownloadsRow(state: DownloadsModel.State, onOpen: () -> Unit) {
  * « Titres téléchargés » — the SPA's own page, windowed (rule 4): a 4 000-download
  * device pages 64 rows at a time through the shared `ListWindow`, keys on every
  * item, and asks the store for the quality and the size of the rows it SHOWS.
+ *
+ * **It scrolls by itself: give it a BOUNDED height.** It was once a phase of the
+ * section, inside Réglages' scrolling column: the list was measured with an
+ * infinite height and the app died on the first downloaded title (v1.6.31,
+ * `DownloadedTracksDoorTest`). The caller draws the title and « Retour ».
  */
 @Composable
-internal fun DownloadsPage(model: DownloadsModel, onBack: () -> Unit) {
+fun DownloadedTracksPage(modifier: Modifier = Modifier, model: DownloadsModel = remember { OfflineHost.model() }) {
     val colors = Sillon.colors
     val state by model.state.collectAsState()
-    LaunchedEffect(Unit) { model.openDownloads() }
+    LaunchedEffect(model) {
+        model.start()
+        model.openDownloads()
+    }
     val handle = state.handle
 
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            NzIconButton(
-                glyph = NzGlyph.ChevronLeft,
-                contentDescription = "Retour aux réglages",
-                onClick = onBack,
-            )
-            Spacer(Modifier.width(NzSpacing.xs))
-            Text(
-                "Titres téléchargés",
-                style = Sillon.type.titleSmall,
-                color = colors.tx,
-                modifier = Modifier.weight(1f),
-            )
-        }
+    Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
         // `Settings.svelte` (`.dl-head`): what is here, and « Tout effacer ».
         // A second tap within 4 s confirms (« Tout supprimer ? »), as « Délier ? »
         // and the groups' bin do — the web's own dialog asks the same question.
@@ -665,7 +655,11 @@ internal fun DownloadsPage(model: DownloadsModel, onBack: () -> Unit) {
             }
         }
 
-        NzSwap(targetState = downloadsPagePhase(state.failure ?: state.listFailure, handle), label = "liste-telecharges") { phase ->
+        NzSwap(
+            targetState = downloadsPagePhase(state.failure ?: state.listFailure, handle),
+            modifier = Modifier.weight(1f),
+            label = "liste-telecharges",
+        ) { phase ->
             when (phase) {
                 OFFLINE_DOWNLOADS_LOADING -> fr.neezer.mobile.designsystem.Skeleton(
                     kind = fr.neezer.mobile.designsystem.NzSkeletonKind.List,
@@ -729,7 +723,11 @@ private fun DownloadsList(model: DownloadsModel, state: DownloadsModel.State, ha
     }
 
     val specs = Sillon.motion.itemSpecs()
-    LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = NzSpacing.pageBottom),
+    ) {
         // The title's identity, never the index: a « Retirer » then closes its row
         // and the rows below MOVE up (`animateItem`), instead of every row under it
         // being redrawn with its neighbour's title.

@@ -6,7 +6,7 @@
   // nothing to rename, reorder, add or remove here.
   import { onDestroy, onMount } from "svelte";
   import { readSort, saveSort } from "../lib/listsort.js";
-  import { player } from "../lib/stores.js";
+  import { dislikedArtists, player, wanted } from "../lib/stores.js";
   import { counted, span } from "../lib/format.js";
   import { SORTS, createProjector } from "../lib/tracklist.js";
   import {
@@ -47,7 +47,7 @@
 
   $: shelves = feed ? buildReleaseShelves(feed) : null;
   $: view = shelves?.[key] || { tracks: [], releases: [] };
-  $: tracks = view.tracks;
+  $: tracks = wanted($dislikedArtists, view.tracks);
   $: releases = view.releases;
   $: total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
   // The sleeve and the title already carry the band; on a phone the `wide` ones

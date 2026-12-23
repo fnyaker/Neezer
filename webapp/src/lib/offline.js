@@ -650,10 +650,10 @@ async function linkBack(ms, stillWanted) {
 // A download just recorded for `owner` joins what the screen lists — unless the
 // account changed while it was being fetched: the record is the old account's,
 // and the stores now show the new one's, which never downloaded this.
-function shown(owner, id, size) {
+function shown(owner, id, size, before = 0) {
   if (activeOwner() !== owner) return;
   downloads.update((s) => new Set(s).add(id));
-  downloadsSize.update((n) => n + size);
+  downloadsSize.update((n) => Math.max(0, n + size - before));
 }
 
 // What a device download tells the SERVER (CLAUDE.md rule 1): nobody is
@@ -692,11 +692,13 @@ function laterOf(e) {
 
 // ONE attempt at a title: `{ ok: true }`, `{ ok: false, cause }` or
 // `{ later: seconds, cause }` (the server asked to come back).
-export async function downloadOnce(track, quality, onProgress = null) {
+// `again` fetches a title that is already here (another quality): the older copy
+// plays until the new one is written over it.
+export async function downloadOnce(track, quality, onProgress = null, again = false) {
   const id = trackKey(track);
   const owner = activeOwner();
   if (!owner) return { ok: false, cause: "no account" };
-  if (isDownloaded(id) || get(downloading).has(id)) return { ok: true };
+  if ((isDownloaded(id) && !again) || get(downloading).has(id)) return { ok: true };
   setDownloading(id, true);
   const t0 = Date.now();
   logInfo("download", `start ${id} "${track.title || ""}" q=${quality || "default"}`);
@@ -704,6 +706,7 @@ export async function downloadOnce(track, quality, onProgress = null) {
     // What is playing has the link: a download starts once it is free
     // (lib/netyield.js). The app's own downloads also wait on their side.
     await whenClear();
+    const before = again ? (await getMeta(id))?.size || 0 : 0;
     if (nativeOfflineAvailable()) {
       const { size } = await nativeDownload(id, api.streamUrl(trackRef(track), quality), onProgress);
       await primeGain(track).catch(() => {});
@@ -720,7 +723,7 @@ export async function downloadOnce(track, quality, onProgress = null) {
         lastPlayedAt: Date.now(),
       });
       await done(t);
-      shown(owner, id, size);
+      shown(owner, id, size, before);
       await cacheCover(track.album?.cover, trackRef(track), true);
       logInfo("download", `ok ${id} ${(size / 1048576).toFixed(1)} MB in ${Date.now() - t0}ms (app storage)`);
       return { ok: true };
@@ -751,7 +754,7 @@ export async function downloadOnce(track, quality, onProgress = null) {
     });
     await done(t);
 
-    shown(owner, id, blob.size);
+    shown(owner, id, blob.size, before);
     // Also cache the archived cover so the pochette shows offline — in the
     // background too: it belongs to the download, not to a screen.
     await cacheCover(track.album?.cover, trackRef(track), true);
@@ -811,6 +814,38 @@ export async function removeTrack(key) {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Several titles off the device in one write; how many went. */
+export async function removeMany(keys) {
+  const ids = [...new Set(keys.map(String))];
+  try {
+    const db = await openDB();
+    const owner = activeOwner();
+    const byId = new Map((await reqp(tx(db, "meta", "readonly").objectStore("meta").getAll())).map((m) => [String(m.id), m]));
+    const mine = ids.filter((id) => (byId.get(String(diskId(id)))?.owner ?? owner) === owner);
+    const t = tx(db, ["meta", "audio"], "readwrite");
+    for (const id of mine) {
+      t.objectStore("meta").delete(diskId(id));
+      t.objectStore("audio").delete(diskId(id));
+    }
+    await done(t);
+    const metas = mine.map((id) => byId.get(String(diskId(id)))).filter(Boolean);
+    for (const id of mine) {
+      nativeRemove(id);
+      storedAs.delete(id);
+    }
+    downloads.update((s) => {
+      const n = new Set(s);
+      for (const id of mine) n.delete(id);
+      return n;
+    });
+    downloadsSize.update((n) => Math.max(0, n - metas.reduce((sum, m) => sum + (m.size || 0), 0)));
+    await gcCovers(metas.map((m) => m.track?.album?.cover));
+    return mine.length;
+  } catch {
+    return 0;
   }
 }
 

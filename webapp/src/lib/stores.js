@@ -737,6 +737,12 @@ export const disliked = createFavorites();
 // The artists, by every id a client may hold for each (its row, its Deezer id).
 export const dislikedArtists = createFavorites();
 export const isArtistDisliked = (set, a) => !!a && (set.has(String(a.id || "")) || set.has(String(a.deezer_id || "")));
+// What a shelf of suggestions still shows once an artist was disliked (the
+// server filters its next answer): titles by their main artist, or artists.
+export const wanted = (set, tracks) =>
+  set.size ? (tracks || []).filter((t) => !isArtistDisliked(set, t?.artist)) : tracks || [];
+export const wantedArtists = (set, artists) =>
+  set.size ? (artists || []).filter((a) => !isArtistDisliked(set, a)) : artists || [];
 
 // Asked by player.next() at the end of the queue: a track to append and play,
 // or null (lib/flow.js holds the Flow's reserve title there).
@@ -1338,7 +1344,8 @@ function createPlayer() {
       // main thread and makes the whole UI stop responding.
       const s = get({ subscribe });
       const have = new Set(s.queue.map(trackKey));
-      const add = extra.filter((t) => !have.has(trackKey(t)));
+      // `picked`: brought by the app, not by the person (actions.js#dropArtistAhead).
+      const add = extra.filter((t) => !have.has(trackKey(t))).map((t) => ({ ...t, picked: true }));
       if (!add.length) return 0;
       update((cur) => ({
         ...cur,
@@ -1366,7 +1373,7 @@ function createPlayer() {
     // Append + advance silently (used by autoplay/radio continuation). A pause
     // pressed while the refill travelled stands.
     autoExtend(tracks) {
-      const extra = clean(tracks);
+      const extra = clean(tracks).map((t) => ({ ...t, picked: true }));
       if (!extra.length) return;
       update((s) => ({
         ...s,

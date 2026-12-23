@@ -20,7 +20,7 @@
   // LISTENS to, as parents of the genre tree — never a terminal leaf, whose
   // label alone says nothing about the shelf behind it. A tap opens one
   // style's discovery: a 1–5 breadth slider ("Prudent" → "Large"), server-side
-  // discovery on Deezer, then playlists whose titles were checked against the
+  // discovery, then playlists whose titles were checked against the
   // style. The search box above keeps doing what it alone does: titles,
   // artists, albums, podcasts. A style is no longer a search term.
   //
@@ -33,7 +33,9 @@
   //
   // Requests, in order: ONE for the styles when the landing paints (kept on the
   // device and painted from there first), nothing at all until "Découvrir", the
-  // discovery POST, then one GET every 2 s while the server works. The answers
+  // discovery POST, then one GET a second while the server works. The POST
+  // already answers what the server knows of the style (playable at once), each
+  // poll adds the playlists as their titles are verified. The answers
   // are kept for the session, per style and level: reopening a panel paints
   // what was found instead of asking again. The all-stations sheet paints its
   // kept copy first and asks `/api/flow/styles` ONCE per open — never per tile.
@@ -41,7 +43,7 @@
   import { api, failureCause } from "../lib/api.js";
   import { filterField } from "../lib/fieldkeys.js";
   import { scopedKey } from "../lib/account.js";
-  import { player, toasts } from "../lib/stores.js";
+  import { dislikedArtists, player, toasts, wanted } from "../lib/stores.js";
   import { playEntity } from "../lib/actions.js";
   import { grooveBackground } from "../lib/sillon.js";
   import { filterStyles, stationContext, stationTracks, stylesOf } from "../lib/genrestation.js";
@@ -50,8 +52,8 @@
   import Icon from "./Icon.svelte";
 
   // The discovery's breadth, in five notches: the number the server takes, the
-  // words the person reads. "Prudent" stays inside the style; "Large" asks for
-  // everything Deezer relates to it.
+  // words the person reads. "Prudent" stays inside the style; "Large" takes
+  // everything close to it.
   const LEVELS = [
     { n: 1, name: "Prudent" },
     { n: 2, name: "Mesuré" },
@@ -62,11 +64,11 @@
   const LEVEL_KEY = "explorer.discover.level";
   const STYLES_KEY = "explorer.styles.v1";
   const STATIONS_KEY = "explorer.stations.v1";
-  const POLL_MS = 2000;
-  // Two minutes of polling covers a real Deezer sweep on a slow link; past it
+  const POLL_MS = 1000;
+  // Two minutes of polling covers a real sweep on a slow link; past it
   // the panel stops asking on its own and hands the person a way out rather
   // than an endless skeleton (rule 3).
-  const MAX_POLLS = 60;
+  const MAX_POLLS = 120;
   const TILES_MAX = 10;
 
 
@@ -196,6 +198,8 @@
     if (e?.status === 413) return "Le serveur a refusé la demande (trop volumineuse).";
     if (e?.timeout) return "Le serveur n'a pas répondu à temps.";
     if (e?.status === 0) return "Le serveur ne répond pas (réseau).";
+    if (e === "provider") return "Le catalogue est injoignable depuis le serveur.";
+    if (e === "failed") return "La découverte n'a pas abouti.";
     const msg = typeof e === "string" ? e : e?.message;
     return typeof msg === "string" && msg && msg !== "network" ? msg : failureCause(e) || "La découverte n'a pas abouti.";
   }
@@ -282,6 +286,7 @@
   // not a server that failed.
   let phase = "idle";
   let playlists = [];
+  let progress = { done: 0, total: 0 }; // previews listened to, out of how many
   let errText = "";
   let busyCause = "";
   let retryAfter = 0; // seconds the server asked for (0: it did not say)
@@ -318,6 +323,13 @@
   $: aim = LEVELS[level - 1] || LEVELS[2];
   $: pending = phase === "pending";
   $: busy = phase === "busy";
+  // An artist disliked meanwhile leaves the rows on screen too.
+  $: shownLists = playlists
+    .map((p) => {
+      const kept = wanted($dislikedArtists, p.tracks);
+      return kept.length === p.tracks.length ? p : { ...p, tracks: kept, matched: kept.length };
+    })
+    .filter((p) => p.tracks.length || !pending);
   $: busyWait = retryLeft > 0 ? `Réessaie dans ${retryLeft} s.` : retryAfter ? "Tu peux réessayer." : "Réessaie dans un moment.";
   // What is already on the device, when the network could not confirm it.
   $: stale = loaded && loadFailed && styles.length > 0;
@@ -522,6 +534,8 @@
       return;
     }
     phase = "pending";
+    playlists = (Array.isArray(r?.playlists) ? r.playlists : []).map(playlistOf);
+    progress = { done: Number(r?.progress?.done) || 0, total: Number(r?.progress?.total) || 0 };
     busyCause = "";
     retryAfter = 0;
     retryLeft = 0;
@@ -557,6 +571,7 @@
     const mine = ++seq;
     phase = "pending";
     playlists = [];
+    progress = { done: 0, total: 0 };
     errText = "";
     busyCause = "";
     retryAfter = 0;
@@ -570,6 +585,20 @@
     } catch (e) {
       fail(e, mine, "post");
     }
+  }
+
+  // « Annuler »: the panel is free at once and keeps what was found; the server
+  // stops if nobody else waits for this style.
+  function cancel() {
+    if (!picked || !pending) return;
+    stopPoll();
+    seq++;
+    phase = playlists.some((p) => p.tracks.length) ? "ready" : "idle";
+    results.delete(`${picked.name}|${level}`);
+    fetch(`/api/explorer/discover?style=${encodeURIComponent(picked.name)}&level=${level}`, {
+      method: "DELETE",
+      credentials: "include",
+    }).catch(() => {}); // the sweep ends by itself
   }
 
   // "Réessayer" honours what failed: never a second POST for a job the server
@@ -593,7 +622,7 @@
   }
 
   // A ready sweep with nothing in it is not a failure: the style may be too
-  // narrow for Deezer's playlists. Offer the one move that can find something.
+  // narrow for the playlists found. Offer the one move that can find something.
   function widen() {
     if (level >= 5) return;
     setLevel(level + 1);
@@ -606,7 +635,7 @@
     if (tracks.length) {
       // The checked titles are already here: no second request, and what plays
       // is exactly what the panel counted.
-      player.playQueue(tracks, 0, { kind: "playlist", id: p.id });
+      player.playQueue(tracks, 0, { kind: "discover", id: p.id, title: p.title });
     } else {
       playEntity("playlist", p.id);
     }
@@ -861,34 +890,35 @@
         <div class="ends"><span>Prudent</span><span>Large</span></div>
       </div>
 
-      <button
-        type="button"
-        class="btn btn-primary go"
-        on:click={discover}
-        disabled={pending || busy}
-        aria-busy={pending}
-      >
+      <div class="act">
         {#if pending}
-          <span class="spin" aria-hidden="true" data-motion="status"></span> Recherche…
+          <div class="run" in:fadeIn>
+            <div class="runhead">
+              <span role="status">
+                {progress.total ? `${progress.done} titre${progress.done > 1 ? "s" : ""} écouté${progress.done > 1 ? "s" : ""} sur ${progress.total}` : "Recherche des playlists…"}
+              </span>
+              <button type="button" class="btn btn-ghost btn-sm" on:click={cancel}>Annuler</button>
+            </div>
+            <div
+              class="track"
+              role="progressbar"
+              aria-label={`Découverte de ${picked.name}`}
+              aria-valuemin="0"
+              aria-valuemax={progress.total || 1}
+              aria-valuenow={progress.done}
+            >
+              <span style={`--at:${progress.total ? 0.08 + (0.92 * progress.done) / progress.total : 0.04}`}></span>
+            </div>
+          </div>
         {:else}
-          <Icon name="search" size={15} /> Découvrir
+          <button type="button" class="btn btn-primary go" on:click={discover} disabled={busy} in:fadeIn>
+            <Icon name="search" size={15} /> Découvrir
+          </button>
         {/if}
-      </button>
+      </div>
 
       <div class="out" aria-live="polite">
-        {#if pending}
-          <div class="rows" aria-hidden="true">
-            {#each Array(3) as _}
-              <div class="row sk">
-                <span class="thumb"></span>
-                <span class="meta"><span class="sk-line"></span><span class="sk-line short"></span></span>
-              </div>
-            {/each}
-          </div>
-          <p class="state pending-note">
-            Recherche pour {picked.name}…
-          </p>
-        {:else if phase === "busy"}
+        {#if phase === "busy"}
           <div class="state fail" role="alert">
             <p>{busyCause} <span class="wait">{busyWait}</span></p>
             <button type="button" class="btn btn-ghost" on:click={retry}>Réessayer</button>
@@ -900,15 +930,16 @@
           </div>
         {:else if phase === "empty"}
           <div class="state">
-            <p>Aucune playlist Deezer ne correspond à {picked.name} à ce niveau.</p>
+            <p>Aucune playlist ne correspond à {picked.name} à ce niveau.</p>
             {#if level < 5}
               <button type="button" class="btn btn-ghost" on:click={widen}>Essayer un niveau plus large</button>
             {/if}
           </div>
-        {:else if phase === "ready"}
-          <div class="rows" in:fadeIn>
-            {#each playlists as p (p.id)}
-              <div class="row">
+        {/if}
+        {#if shownLists.length && phase !== "empty"}
+          <div class="rows">
+            {#each shownLists as p (p.id)}
+              <div class="row" in:fadeIn>
                 <span class="thumb">
                   <Cover src={p.cover} alt={p.title} size={52} kind="playlist" />
                 </span>
@@ -924,6 +955,15 @@
                 >
                   <Icon name="play" size={13} /> Lire
                 </button>
+              </div>
+            {/each}
+          </div>
+        {:else if pending}
+          <div class="rows" aria-hidden="true">
+            {#each Array(3) as _}
+              <div class="row sk">
+                <span class="thumb"></span>
+                <span class="meta"><span class="sk-line"></span><span class="sk-line short"></span></span>
               </div>
             {/each}
           </div>
@@ -1416,10 +1456,46 @@
     font-size: 12px;
     color: var(--dim);
   }
+  /* The button and the progress it becomes share one box: nothing under them
+     moves when one takes the other's place. */
+  .act {
+    flex: none;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+  }
   .go {
     width: 100%;
     height: 44px;
-    flex: none;
+  }
+  .run {
+    flex: 1;
+    min-width: 0;
+  }
+  .runhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .track {
+    height: 3px;
+    margin-top: 4px;
+    border-radius: 999px;
+    background: var(--ln);
+    overflow: hidden;
+  }
+  .track span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--ac);
+    transform-origin: left;
+    transform: scaleX(var(--at));
+    transition: transform var(--dur-sheet) var(--ease-enter);
   }
   .spin {
     width: 13px;
@@ -1452,11 +1528,6 @@
     font-size: 12px;
     color: var(--dim);
     white-space: nowrap;
-  }
-  .pending-note {
-    margin: 2px 0 0;
-    text-align: center;
-    font-size: 13px;
   }
   .rows {
     display: flex;

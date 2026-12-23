@@ -556,6 +556,10 @@ pub struct DiscoverData {
     pub retry_after_s: u32,
     /// Why the sweep failed ([`DiscoverPhase::Error`]), empty otherwise.
     pub cause: String,
+    /// Titles listened to while [`DiscoverPhase::Pending`], out of `to_check`
+    /// (0: not known yet, or an older server).
+    pub checked: u32,
+    pub to_check: u32,
 }
 
 impl DiscoverData {
@@ -1112,6 +1116,20 @@ impl Core {
             }
         }
         .await;
+        self.note_discovery_traffic(&api, before);
+        answer
+    }
+
+    /// « Annuler »: the server stops the sweep if nobody else waits for it. What
+    /// it said so far stays on screen; a failure costs nothing (it ends alone).
+    pub async fn explorer_cancel(&self, style: &str, level: u32) -> Result<(), CoreError> {
+        let style = style.trim();
+        if style.is_empty() {
+            return Ok(());
+        }
+        let api = wire::tagged(self)?;
+        let before = wire::totals(&api);
+        let answer = wire::cancel_explorer_discover(&api, style, clamp_level(level)).await;
         self.note_discovery_traffic(&api, before);
         answer
     }
@@ -1816,7 +1834,7 @@ fn slide(payload: &nz_model::Recap, id: &str) -> RecapSlide {
                     title: row.track.title.clone(),
                     subtitle: artist_line(&row.track),
                     value: count(row.listens, "écoute", "écoutes"),
-                    cover: row.track.album.cover.clone(),
+                    cover: crate::core::covers::sleeve(&row.track),
                     share: 0.0,
                 })
                 .collect();
@@ -1892,7 +1910,7 @@ fn slide(payload: &nz_model::Recap, id: &str) -> RecapSlide {
                         .as_deref()
                         .map(|at| format!("le {}", day_month_iso(at)))
                         .unwrap_or_default(),
-                    cover: first.track.album.cover.clone(),
+                    cover: crate::core::covers::sleeve(&first.track),
                     share: 0.0,
                 });
             }
@@ -1910,7 +1928,7 @@ fn slide(payload: &nz_model::Recap, id: &str) -> RecapSlide {
                         .as_deref()
                         .map(|at| format!("le {}", day_month_iso(at)))
                         .unwrap_or_default(),
-                    cover: last.track.album.cover.clone(),
+                    cover: crate::core::covers::sleeve(&last.track),
                     share: 0.0,
                 });
             }
@@ -2013,7 +2031,7 @@ impl DiscoverData {
                 style: style.to_owned(),
                 level,
                 cause: if error == "provider" {
-                    "Deezer est injoignable depuis le serveur.".to_owned()
+                    "Le catalogue est injoignable depuis le serveur.".to_owned()
                 } else {
                     "La découverte n'a pas abouti.".to_owned()
                 },
@@ -2062,6 +2080,8 @@ impl DiscoverData {
             busy_status: 0,
             retry_after_s: 0,
             cause: String::new(),
+            checked: answer.progress.unwrap_or_default().done,
+            to_check: answer.progress.unwrap_or_default().total,
         }
     }
 }
@@ -2723,6 +2743,12 @@ mod lot_tests {
             vec!["POST /api/explorer/discover".to_owned()]
         );
         assert_eq!(started.phase, Some(DiscoverPhase::Pending));
+        assert_eq!((started.checked, started.to_check), (3, 8), "how far it is");
+        assert_eq!(
+            started.playlists[0].tracks.len(),
+            1,
+            "what the server knew already is playable before the end"
+        );
         let body: serde_json::Value =
             serde_json::from_str(&server.last_body("/api/explorer/discover").expect("body"))
                 .expect("JSON");
@@ -2746,6 +2772,14 @@ mod lot_tests {
         );
         assert_eq!(polled.playlists[0].tracks.len(), 1);
 
+        // « Annuler » tells the server, which stops if nobody else waits.
+        server.forget();
+        core.explorer_cancel("Techno", 3).await.expect("cancelled");
+        assert_eq!(
+            server.routes(),
+            vec!["DELETE /api/explorer/discover".to_owned()]
+        );
+
         // A busy server: 503 + its own wait, never a failure with a status.
         let (server, _dir, core) = testing::configured().await;
         server.break_route("/api/explorer/discover", 503);
@@ -2762,7 +2796,10 @@ mod lot_tests {
     #[test]
     fn a_failed_sweep_names_its_cause() {
         for (error, cause) in [
-            ("provider", "Deezer est injoignable depuis le serveur."),
+            (
+                "provider",
+                "Le catalogue est injoignable depuis le serveur.",
+            ),
             ("failed", "La découverte n'a pas abouti."),
         ] {
             let answer: wire::DiscoverAnswer = serde_json::from_str(&format!(

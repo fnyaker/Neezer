@@ -58,6 +58,7 @@ from datetime import timedelta
 
 from peewee import fn
 
+from . import archiveroot
 from .db import (
     Album,
     Artist,
@@ -234,7 +235,7 @@ def _decrypt(blob):
 
 
 def _archive_dir(app):
-    return (app.config.get("DEEZER") or {}).get("archive_dir")
+    return archiveroot.of(app)
 
 
 def _deezer_client(app, row):

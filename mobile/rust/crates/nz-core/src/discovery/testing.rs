@@ -410,7 +410,13 @@ const DISCOVER_READY: &str = r#"{"state":"ready","style":"Techno","level":3,"pla
              "album":{"deezer_id":"601","title":"Deep","cover":"/api/cover/601"}}]},
  {"id":"p2","title":"Detroit","cover":null,"nb_tracks":40,"matched":0,"tracks":[]}]}"#;
 
-const DISCOVER_PENDING: &str = r#"{"state":"pending","style":"Techno","level":3,"playlists":[]}"#;
+/// What the server already knows comes with the first answer, and how far it is.
+const DISCOVER_PENDING: &str = r#"{"state":"pending","style":"Techno","level":3,
+ "progress":{"done":3,"total":8},"playlists":[
+ {"id":"found","title":"Techno : déjà repérés","cover":null,"nb_tracks":1,"matched":1,"known":true,
+  "tracks":[{"deezer_id":"9008","title":"Déjà là","duration":180,
+             "artist":{"deezer_id":"42","name":"Ascenseur"},
+             "album":{"deezer_id":"601","title":"Deep","cover":"/api/cover/601"}}]}]}"#;
 
 const STYLES: &str = r#"{"styles":[
  {"name":"Techno","parent":null,"tracks":10,"branch":12},
@@ -456,6 +462,9 @@ fn answer_for(method: &str, route: &str, _body: &str) -> (u16, String, Vec<u8>) 
         ("GET", "/api/explorer/styles") => ok(EXPLORER_STYLES),
         ("POST", "/api/explorer/discover") => ok(DISCOVER_PENDING),
         ("GET", "/api/explorer/discover") => ok(DISCOVER_READY),
+        ("DELETE", "/api/explorer/discover") => {
+            ok(r#"{"state":"idle","style":"Techno","level":3,"playlists":[]}"#)
+        }
         ("GET", "/api/flow/styles") => ok(STYLES),
         ("GET", route) if route.starts_with("/api/radio/genre/") => ok(STATION),
         ("POST", "/api/discover/mute") => ok(r#"{"ok":true,"muted":1}"#),

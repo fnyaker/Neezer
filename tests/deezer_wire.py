@@ -100,6 +100,9 @@ class Wire:
         self.dead_tracks = set()  # ids with no source left
         self.formats = {"FLAC", "MP3_320", "MP3_128"}
         self.no_art = set()  # album ids with no picture
+        # Album ids announced but not out yet: the public API leaves the picture's
+        # addresses out (``cover: ""``, four nulls) and names its hash alone.
+        self.announced = set()
         self.favourites = {"tracks": [], "albums": [], "artists": [], "playlists": []}
         self.others = []  # requests to anybody else (never answered)
 
@@ -298,11 +301,14 @@ class Wire:
         sid = int(sid)
         alb = self.album_of(sid)
         art = f"https://e-cdns-images.dzcdn.net/images/cover/{alb:032x}/500x500-000000-80-0-0.jpg"
+        covers = {"cover_medium": art, "cover_big": art, "cover_xl": art}
+        if alb in self.announced:
+            covers = {"cover": "", "cover_small": None, **dict.fromkeys(covers)}
         return {"id": sid, "title": f"Title {sid}", "duration": 200, "type": "track", "bpm": 120.0,
+                "md5_image": f"{alb:032x}",
                 "preview": f"https://cdnt-preview.dzcdn.net/preview/{sid}.mp3", "readable": True,
                 "artist": {"id": alb // 100, "name": f"Artist {alb // 100}"},
-                "album": {"id": alb, "title": f"Album {alb}", "cover_medium": art, "cover_big": art,
-                          "cover_xl": art}}
+                "album": {"id": alb, "title": f"Album {alb}", "md5_image": f"{alb:032x}", **covers}}
 
     def api_artist(self, art):
         art = int(art)
@@ -354,6 +360,8 @@ class Wire:
             return {"data": rows, "total": len(rows)}
         if parts[0] == "album":
             tracks = [self.api_track(i) for i in self.album_tracks(ident)]
+            for t in tracks:
+                del t["album"]  # an album's own tracklist does not name it
             return {"data": tracks} if sub == "tracks" else {**self.api_album(ident), "tracks": {"data": tracks}}
         if parts[0] == "playlist":
             tracks = [self.api_track(i) for i in self.album_tracks(int(ident) * 10)]

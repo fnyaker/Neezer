@@ -90,7 +90,7 @@ export function artists(track) {
   return artistLine(track);
 }
 
-// Human-readable byte size, e.g. 1536 -> "1.5 Ko", 4e9 -> "3.7 Go".
+// Human-readable byte size, e.g. 1536 -> « 1,5 Ko », 2 ** 30 -> « 1 Go ».
 
 export function bytes(n) {
   n = Number(n) || 0;
@@ -100,7 +100,8 @@ export function bytes(n) {
     n /= 1024;
     i++;
   }
-  return `${n < 10 && i > 0 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+  const shown = n < 10 && i > 0 ? n.toFixed(1).replace(".0", "").replace(".", ",") : Math.round(n);
+  return `${shown}\u00a0${units[i]}`;
 }
 
 // Deezer CDN covers embed their dimensions in the path, e.g.

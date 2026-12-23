@@ -21,7 +21,7 @@ from .test_deezer_stream import gw_info
 from .testbase import TestBase
 
 
-def _wait(cond, timeout=10.0):
+def _wait(cond, timeout=60.0):
     end = time.monotonic() + timeout
     while not cond():
         if time.monotonic() > end:
@@ -36,10 +36,12 @@ class QueueTestCase(unittest.TestCase):
         self.done = []
 
         def slow(track, provider=None):
-            self.gate.wait(10)
+            self.gate.wait(60)
             self.done.append(track.id)
 
-        for target, value in (("analyze_track", slow), ("ffmpeg_available", lambda: True)):
+        for target, value in (("analyze_track", slow), ("ffmpeg_available", lambda: True),
+                              # An app another test left behind would refuse the queue.
+                              ("_under_test", lambda: False)):
             p = mock.patch.object(ana, target, value)
             p.start()
             self.addCleanup(p.stop)

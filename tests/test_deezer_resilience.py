@@ -720,13 +720,15 @@ class PodcastDnsTestCase(unittest.TestCase):
         self.gate = threading.Event()
         self.addCleanup(self.gate.set)  # never leave a worker blocked
         self.lookups = []
+        self.answered = []  # lookups the resolver ended up answering
 
     def stall(self, forever=True):
         """Make every lookup block until the test lets it through."""
 
         def getaddrinfo(host, port, *a, **kw):
             self.lookups.append(host)
-            self.gate.wait(10 if forever else 0)
+            self.gate.wait(60 if forever else 0)
+            self.answered.append(host)
             return [(2, 1, 6, "", ("93.184.216.34", port))]
 
         original = socket.getaddrinfo
@@ -735,21 +737,23 @@ class PodcastDnsTestCase(unittest.TestCase):
 
     def test_a_stalled_resolver_does_not_park_the_caller(self):
         self.stall()
-        started = time.monotonic()
         with self.assertRaises(DeezerError):
             self.mod.check_public_url("https://stalled.example/ep.mp3")
-        # Bounded by RESOLVE_TIMEOUT, not by the system resolver's 20s+.
-        self.assertLess(time.monotonic() - started, 2.0)
+        # Bounded by RESOLVE_TIMEOUT, not by the system resolver's 20s+: the
+        # caller is back and the resolver is still stuck.
+        self.assertEqual(self.lookups, ["stalled.example"])
+        self.assertEqual(self.answered, [])
 
     def test_the_next_caller_does_not_pay_the_same_timeout_again(self):
         self.stall()
         with self.assertRaises(DeezerError):
             self.mod.check_public_url("https://stalled.example/ep.mp3")
-        started = time.monotonic()
+        # Paying it again would now take longer than the gate holds the resolver.
+        self.mod.RESOLVE_TIMEOUT = 120
         for _ in range(5):
             with self.assertRaises(DeezerError):
                 self.mod.check_public_url("https://stalled.example/other.mp3")
-        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(self.answered, [], "a caller waited for the resolver")
         self.assertEqual(len(self.lookups), 1)  # remembered, not re-asked
 
     def test_a_redirect_chain_resolves_each_host_once(self):
@@ -783,10 +787,10 @@ class PodcastDnsTestCase(unittest.TestCase):
             w.join(5)
 
         # ...and a further caller is refused rather than joining the pile-up.
-        started = time.monotonic()
         with self.assertRaises(DeezerError):
             self.mod.resolve_addresses("waiting.example", 443)
-        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertNotIn("waiting.example", self.lookups)
+        self.assertEqual(self.answered, [], "the caller waited for a slot to come back")
 
         # Once the stuck lookups finally end, their slots come back: no leak.
         self.gate.set()

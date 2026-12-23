@@ -17,9 +17,9 @@
 //! into a probe of the person's own network. A refused URL opens **no socket**
 //! and says so in French (`Invalid`), which is what the cover acceptance counts.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use nz_api::{Api, Lane};
 
@@ -53,19 +53,34 @@ const COVER_STALL: Duration = Duration::from_secs(5);
 static TITLE_OF: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 const TITLES_KEPT: usize = 4_096;
 
-/// The sleeve of a track's row, with what replaces it noted ([`TITLE_OF`]).
+/// The fetch of one picture under way: how the last one failed, and when.
+pub(super) type Flight = tokio::sync::Mutex<Option<(Instant, CoreError)>>;
+pub(super) type Flights = Mutex<HashMap<String, Weak<Flight>>>;
+
+fn title_of(url: &str) -> Option<String> {
+    TITLE_OF
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(url)
+        .cloned()
+}
+
+/// The sleeve of a track's row, with what replaces it noted ([`TITLE_OF`]). A row
+/// that names none still has a title, and the server finds its album's picture.
 pub(crate) fn sleeve(track: &nz_model::Track) -> Option<String> {
-    let url = track.album.cover.clone()?;
+    let title = track
+        .id
+        .as_ref()
+        .map_or_else(|| track.deezer_id.to_string(), ToString::to_string);
+    let Some(url) = track.album.cover.clone().filter(|url| !url.is_empty()) else {
+        return (!title.is_empty()).then(|| format!("/api/cover/{title}"));
+    };
     if url.starts_with("https://") {
         let mut titles = TITLE_OF.lock().unwrap_or_else(|err| err.into_inner());
         if !titles.contains_key(&url) {
             if titles.len() >= TITLES_KEPT {
                 titles.clear();
             }
-            let title = track
-                .id
-                .as_ref()
-                .map_or_else(|| track.deezer_id.to_string(), ToString::to_string);
             titles.insert(url.clone(), title);
         }
     }
@@ -105,11 +120,55 @@ impl Core {
             return Ok(path.display().to_string());
         }
 
-        let route = self.cover_route(url)?;
+        // An address the allow-list refuses is never asked; the title it stands
+        // for has the server's own copy.
+        let route = match (self.cover_route(url), title_of(url)) {
+            (Ok(route), _) => route,
+            (Err(_), Some(title)) => CoverRoute::Api(format!("/cover/{title}")),
+            (Err(error), None) => return Err(error),
+        };
+        // An album's rows all ask for ONE picture: one of them fetches it, the
+        // others wait for what it got, its failure included.
+        let asked = Instant::now();
+        let only = self.cover_flight(url);
+        let mut failed = only.lock().await;
+        if let Some((at, error)) = failed.as_ref()
+            && *at >= asked
+        {
+            return Err(error.clone());
+        }
+        let got = self.fetch_cover(url, size_px, route).await;
+        *failed = got
+            .as_ref()
+            .err()
+            .map(|error| (Instant::now(), error.clone()));
+        got
+    }
+
+    /// The one flight of `url`, shared by whoever asks while it lasts.
+    fn cover_flight(&self, url: &str) -> Arc<Flight> {
+        let mut flights = self
+            .cover_flights
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        flights.retain(|_, flight| flight.strong_count() > 0);
+        if let Some(flight) = flights.get(url).and_then(Weak::upgrade) {
+            return flight;
+        }
+        let flight = Arc::<Flight>::default();
+        flights.insert(url.to_owned(), Arc::downgrade(&flight));
+        flight
+    }
+
+    async fn fetch_cover(
+        &self,
+        url: &str,
+        size_px: u32,
+        route: CoverRoute,
+    ) -> Result<String, CoreError> {
         // Never closed, so never refused; held until the bytes are on the disk.
         let _turn = self.cover_turns.acquire().await.ok();
-        // The same sleeve may have landed while this one waited its turn (an
-        // album's rows all ask for one picture).
+        // The same sleeve may have landed while this one waited.
         if let Some(path) = self.cache().covers().get(url) {
             return Ok(path.display().to_string());
         }
@@ -213,11 +272,7 @@ impl Core {
     /// The provider's sleeve, or the server's copy of it when the provider fails
     /// (after `nz-api`'s own tries) or has not answered within `stall`.
     async fn fetch_beside(&self, url: &str, stall: Duration) -> Result<Vec<u8>, CoreError> {
-        let title = TITLE_OF
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .get(url)
-            .cloned();
+        let title = title_of(url);
         let theirs = self.fetch_external(url);
         let Some(title) = title else {
             return theirs.await;
@@ -609,6 +664,50 @@ mod tests {
         for cover in grid {
             cover.await.expect("the task").expect("every sleeve lands");
         }
+    }
+
+    /// A new album whose titles name no picture (`cover: null`), or one the phone
+    /// refuses: the server's copy of the title is what is drawn. Twelve rows asking
+    /// for one picture together cost one request. Before: no picture at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_title_without_a_picture_gets_the_servers_one_once() {
+        let bench = Bench::start(true);
+        let dir = TempDir::new("covers-none");
+        let core = Arc::new(dir.core("test"));
+        core.set_server(&bench.base()).await.expect("server");
+        core.login("bench", "Bench1").await.expect("login");
+        let (absolute, sent_bytes) = bench.cover().await;
+        let title = absolute.rsplit('/').next().expect("an id").to_owned();
+        let row = |cover: Option<&str>| -> nz_model::Track {
+            serde_json::from_value(serde_json::json!({
+                "id": title, "deezer_id": "", "title": "T", "artist": {"name": "A"},
+                "album": {"title": "B", "cover": cover},
+            }))
+            .expect("a title")
+        };
+        let none = sleeve(&row(None)).expect("a sleeve without an address");
+        let asks: Vec<_> = (0..12)
+            .map(|_| {
+                let (core, none) = (Arc::clone(&core), none.clone());
+                tokio::spawn(async move { core.cover_path(&none, 128).await })
+            })
+            .collect();
+        for ask in asks {
+            let path = ask.await.expect("the task").expect("a picture");
+            assert_eq!(std::fs::read(path).expect("the file").len(), sent_bytes);
+        }
+        let requests = core
+            .stats()
+            .into_iter()
+            .find(|stats| stats.tag == TAG_COVER)
+            .map_or(0, |stats| stats.requests);
+        assert_eq!(requests, 1, "one picture, one request");
+
+        let refused = "https://api.deezer.com/album/1154760871/image";
+        let url = sleeve(&row(Some(refused))).expect("an address");
+        assert_eq!(url, refused);
+        let path = core.cover_path(&url, 128).await.expect("the server's copy");
+        assert_eq!(std::fs::read(path).expect("the file").len(), sent_bytes);
     }
 
     fn again_path(dir: &TempDir, url: &str) -> Option<String> {

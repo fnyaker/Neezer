@@ -262,7 +262,7 @@ class StyleDiscoveryTestCase(_Library):
                  "picture_xl": f"https://x/{pid}.jpg"} for pid in lists]
         return lists, rows
 
-    def _run(self, verdicts, level=5, gate=None, fetch=None):
+    def _run(self, verdicts, level=5, gate=None, fetch=None, report=None):
         lists, rows = self._playlists()
         api = self.Api(rows, lists)
         provider = type("P", (), {"dz": type("D", (), {"api": api})()})()
@@ -274,8 +274,7 @@ class StyleDiscoveryTestCase(_Library):
 
         got = X.discover_style(
             provider, "Frenchcore", level, gate=gate, rng=random.Random(1),
-            analyze=analyze, fetch=fetch or (lambda url, dest: True),
-            pause=lambda s: None,
+            analyze=analyze, fetch=fetch or (lambda url, dest: True), report=report,
         )
         return got, api
 
@@ -295,10 +294,25 @@ class StyleDiscoveryTestCase(_Library):
             self.assertAlmostEqual(t["confidence"], 0.8)
             self.assertTrue(t["title"].startswith("T"))
         self.assertEqual(sum(1 for c in api.calls if c[0] == "tracks"), 2)
-        # the same verdicts at level 1: a sibling is out of reach
-        got1, api1 = self._run(verdicts, level=1)
+        # asked again: the eight are known, eight others are heard (4 left at
+        # most), and the first three are in the answer without being measured
+        got2, api2 = self._run([{"style": "jazz", "conf": 0.9}] * 8, level=5)
+        self.assertEqual(api2.analyses, 4)
+        self.assertEqual(sum(p["matched"] for p in got2), 3)
+        # the same titles at level 1: a sibling is out of reach, nothing measured
+        got1, api1 = self._run([], level=1)
         self.assertEqual(sum(p["matched"] for p in got1), 0)
-        self.assertEqual(api1.analyses, 8)
+        self.assertEqual(api1.analyses, 0)
+        # the Flow's own pool never took them
+        self.assertEqual({d.state for d in Discovery.select()}, {X.HEARD})
+        self.assertEqual(X._pool_rows(50), [])
+
+    def test_the_sweep_tells_what_it_has_at_every_step(self):
+        steps = []
+        self._run([{"style": "hardcore", "conf": 0.8}] * 8,
+                  report=lambda lists, done, total: steps.append(
+                      (done, total, len(lists), sum(p["matched"] for p in lists))))
+        self.assertEqual(steps, [(i, 8, 2, i) for i in range(9)])
 
     def test_a_preview_that_cannot_be_fetched_is_not_a_verdict(self):
         calls = []
@@ -315,16 +329,19 @@ class StyleDiscoveryTestCase(_Library):
 
     def test_the_gate_stops_the_previews_and_nothing_else_is_asked(self):
         got, api = self._run([{"style": "hardcore", "conf": 0.8}] * 8,
-                             level=5, gate=_Gate(3))
-        self.assertLessEqual(sum(len(p["tracks"]) for p in got), 2)
-        self.assertEqual(sum(1 for c in api.calls if c[0] == "tracks"), 1)
+                             level=5, gate=_Gate(5))
+        # one search, two playlists, then two previews
+        self.assertEqual(sum(len(p["tracks"]) for p in got), 2)
+        self.assertEqual(api.analyses, 2)
+        _got, api = self._run([], level=5, gate=_Gate(0))
+        self.assertEqual(api.calls, [])
 
     def test_the_known_id_lookup_is_bounded(self):
         verdicts = [{"style": "hardcore", "conf": 0.8}] * 8
         n = count_statements(lambda: self._run(verdicts, level=5))
-        # one Track + one Discovery query per playlist that answers, plus the
-        # 30 s tree version check (a warm process spends 0 there)
-        self.assertLessEqual(n, 6)
+        # one Track + one Discovery query per playlist that answers, one insert
+        # per title heard, plus the 30 s tree version check
+        self.assertLessEqual(n, 6 + 8)
 
 
 class DiscoveryRoutesTestCase(_Library):
@@ -338,6 +355,7 @@ class DiscoveryRoutesTestCase(_Library):
         super().setUp()
         W._inflight.clear()
         W._budget.clear()
+        W._jobs.clear()
         for key in list(Meta.select().where(Meta.key.startswith(W.CACHE_PREFIX))):
             key.delete_instance()
 
@@ -346,8 +364,19 @@ class DiscoveryRoutesTestCase(_Library):
             "id": "42", "title": "A playlist", "cover": "https://x/c.jpg",
             "nb_tracks": 30, "matched": 1,
             "tracks": [{"deezer_id": "1", "title": "T", "style": style or "Frenchcore",
-                        "confidence": conf}],
+                        "confidence": conf, "artist": "Art", "artist_ref": "50", "album": "Al",
+                        "album_ref": "5", "cover": "u", "duration": 200}],
         }]
+
+    def _served(self, body):
+        """The sweep's own playlists of an answer (what was already known apart),
+        checked for the shape every player reads."""
+        for p in body["playlists"]:
+            for t in p["tracks"]:
+                self.assertTrue(t["artist"]["name"], t)
+                self.assertIsInstance(t["album"], dict)
+        return [(p["id"], p["matched"], [t["deezer_id"] for t in p["tracks"]])
+                for p in body["playlists"] if not p.get("known")]
 
     def test_pending_then_ready_and_the_second_poll_asks_nobody(self):
         started, release = threading.Event(), threading.Event()
@@ -355,26 +384,32 @@ class DiscoveryRoutesTestCase(_Library):
 
         def fake(provider, style, level, gate, **_kw):
             calls.append((style, level))
-            self.assertEqual(gate.duty, W.STYLE_DUTY)
-            self.assertEqual(gate.listen_quiet, W.STYLE_LISTEN_QUIET)
+            self.assertTrue(gate.wait())  # though music plays (below)
+            _kw["report"](self._ready(), 3, 8)
             started.set()
             release.wait(10)
             return self._ready()
 
         provider = type("P", (), {"available": lambda self: True})()
+        from neezer.deezer import workload
+
         with mock.patch.object(X, "discover_style", fake), \
+                mock.patch.object(workload, "listening_for", lambda: 0.0), \
+                mock.patch.object(workload, "streams_active", lambda: 1), \
+                mock.patch.object(workload, "load_per_core", lambda: 9.0), \
                 mock.patch.object(W, "_dz_live", lambda: provider):
             first = self.client.post(
                 "/api/explorer/discover", json={"style": self.STYLE, "level": self.LEVEL}
             )
             self.assertEqual(first.status_code, 200)
             self.assertEqual(first.json["state"], "pending")
-            self.assertEqual(first.json["playlists"], [])
             self.assertTrue(started.wait(10))
             polling = self.client.get(
                 f"/api/explorer/discover?style={self.STYLE}&level={self.LEVEL}"
             )
             self.assertEqual(polling.json["state"], "pending")  # a worker really runs
+            self.assertEqual(polling.json["progress"], {"done": 3, "total": 8})
+            self.assertEqual(self._served(polling.json), [("42", 1, ["1"])])  # what it has so far
             self.assertEqual(len(W._budget), 1)
             thread = W._inflight.get((self.STYLE, self.LEVEL))
             self.assertIsNotNone(thread)
@@ -387,7 +422,7 @@ class DiscoveryRoutesTestCase(_Library):
         self.assertEqual(second.json["state"], "ready")
         self.assertEqual(second.json["level"], self.LEVEL)
         self.assertEqual(second.json["style"], self.STYLE)
-        self.assertEqual(second.json["playlists"], self._ready())
+        self.assertEqual(self._served(second.json), [("42", 1, ["1"])])
         self.assertNotIn("error", second.json)
         self.assertEqual(calls, [(self.STYLE, self.LEVEL)])  # the cache answered the poll
 
@@ -419,6 +454,64 @@ class DiscoveryRoutesTestCase(_Library):
         self.assertEqual(r.json["playlists"], [])
         self.assertEqual(r.json["error"], "provider")
         self.assertNotIn((self.STYLE, self.LEVEL), W._inflight)
+
+    def test_with_the_provider_away_what_is_known_is_the_answer(self):
+        """Heard before in the style first, then the library's own this person
+        never played; bounded reads, however many titles."""
+        TrackAnalysis.update(style="Frenchcore", style_confidence=0.9).execute()
+        for i in range(3):
+            X._record({"id": 700000 + i}, "Frenchcore", X.HEARD, "Frenchcore", 0.9, 190.0,
+                      X.info_of(_track(i)))
+        X._record({"id": 700009}, "Frenchcore", X.HEARD, "Jazz / acoustique", 0.9, 90.0,
+                  X.info_of(_track(9)))
+
+        def ask():
+            return self.client.post(
+                "/api/explorer/discover", json={"style": self.STYLE, "level": self.LEVEL}).json
+
+        with mock.patch.object(W, "_dz_live", lambda: None):
+            body = ask()
+            n = count_statements(ask)
+        self.assertEqual((body["state"], body.get("error"), body["offline"]), ("ready", None, True))
+        self._served(body)
+        found, library = body["playlists"]
+        self.assertEqual([t["deezer_id"] for t in found["tracks"]], ["700002", "700001", "700000"])
+        played = {str(t.id) for t in self.tracks["Fav"][:4]}
+        self.assertEqual(library["matched"], 20)  # KNOWN_MAX of the 32 unplayed
+        self.assertFalse(played & {t["id"] for t in library["tracks"]})
+        self.assertLessEqual(n, 16)
+        self.assertIsNone(W._cache_read(self.STYLE, self.LEVEL))  # an outage is not the day's answer
+
+    def test_cancelling_stops_the_sweep_when_nobody_waits_any_more(self):
+        from neezer.managers.user import UserManager
+
+        UserManager.add("bob", "B0bpass", admin=False)
+        bob = self.app.test_client()
+        bob.post("/api/login", json={"username": "bob", "password": "B0bpass"})
+        body = {"style": self.STYLE, "level": self.LEVEL}
+        url = f"/api/explorer/discover?style={self.STYLE}&level={self.LEVEL}"
+        going, seen = threading.Event(), []
+
+        def fake(provider, style, level, gate, **_kw):
+            going.wait(20)
+            seen.append(gate.wait())
+            return self._ready()
+
+        provider = type("P", (), {"available": lambda self: True})()
+        with mock.patch.object(X, "discover_style", fake), \
+                mock.patch.object(W, "_dz_live", lambda: provider):
+            self.client.post("/api/explorer/discover", json=body)
+            bob.post("/api/explorer/discover", json=body)
+            thread = W._inflight[(self.STYLE, self.LEVEL)]
+            self.assertEqual(self.client.delete(url).json["state"], "idle")
+            self.assertEqual(bob.get(url).json["state"], "pending")  # bob still waits
+            bob.delete(url)
+            self.assertEqual(bob.get(url).json["state"], "idle")
+            going.set()
+            thread.join(20)
+        self.assertEqual(seen, [False])
+        self.assertIsNone(W._cache_read(self.STYLE, self.LEVEL))  # half a sweep is nobody's answer
+        self.assertEqual((W._inflight, W._jobs), ({}, {}))
 
     def test_a_worker_outage_is_cached_for_a_minute_not_a_day(self):
         provider = type("P", (), {"available": lambda self: False})()
@@ -466,10 +559,7 @@ class DiscoveryRoutesTestCase(_Library):
 
         with mock.patch.object(W, "_dz_live", lambda: provider), \
                 mock.patch.object(X, "fetch_preview", lambda p, u, d: True), \
-                mock.patch.object(X, "CALL_PAUSE", 0), \
-                mock.patch.object(workload, "listening_for", lambda: float("inf")), \
-                mock.patch.object(workload, "foreground_busy", lambda: False), \
-                mock.patch.object(workload, "load_per_core", lambda: 0.0), \
+                mock.patch.object(workload, "quiet_wait", lambda timeout: None), \
                 mock.patch.object(ana, "analyze_file", lambda path: verdict):
             self.client.post(
                 "/api/explorer/discover", json={"style": self.STYLE, "level": self.LEVEL}
@@ -482,6 +572,7 @@ class DiscoveryRoutesTestCase(_Library):
                 f"/api/explorer/discover?style={self.STYLE}&level={self.LEVEL}"
             ).json
         self.assertEqual(ready["state"], "ready")
+        self.assertEqual(len(self._served(ready)), 1)  # and nothing twice under it
         self.assertEqual(len(ready["playlists"]), 1)
         self.assertEqual(ready["playlists"][0]["matched"], 6)
         self.assertEqual(len(ready["playlists"][0]["tracks"]), 6)
@@ -538,7 +629,7 @@ class DiscoveryRoutesTestCase(_Library):
             "/api/explorer/discover", json={"style": self.STYLE, "level": self.LEVEL}
         )
         self.assertEqual(r.json["state"], "ready")
-        self.assertEqual(r.json["playlists"], self._ready())
+        self.assertEqual(self._served(r.json), [("42", 1, ["1"])])
         self.assertEqual(W._budget, {})
         self.assertEqual(W._inflight, {})
 

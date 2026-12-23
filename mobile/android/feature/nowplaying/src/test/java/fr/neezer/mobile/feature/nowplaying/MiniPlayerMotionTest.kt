@@ -64,11 +64,6 @@ import uniffi.nz_ffi.PlayerSnapshot
  * system's exact spec, held by `TransitionTest`; this file holds the WIRING of
  * the bar — which nodes exist at a given clock time — and nothing here claims to
  * see a fade. No clock sleep: `mainClock` is advanced explicitly.
- *
- * The golden `nowplaying-mini-vide-360dp-f1.0.png` is the empty bar at 360 dp
- * (the plan's Paparazzi step). `mobile/android/screenshots` is the repository's
- * ONE golden root (T3), and this lot's own copy under
- * `docs/agents/screenshots/mobile/X2/` is the same picture.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -248,36 +243,36 @@ class MiniPlayerMotionTest {
         rule.composeRule.waitForIdle()
     }
 
+    /** W19: an empty card took 76 dp of every screen until the first title. */
     @Test
-    fun theRoomIsReservedBeforeAnythingPlays() {
+    fun nothingPlayingTakesNoRoomAndTheFirstTitleTakesItAtOnce() {
         reset(empty())
-        setBar(NzMotionLevel.Off)
-
-        rule.composeRule.onNodeWithText("Rien en lecture").assertExists()
-        // `.player.empty .controls { display: none }`: no transport that would do nothing.
-        rule.composeRule.onNodeWithContentDescription("Lecture", useUnmergedTree = true).assertDoesNotExist()
-        rule.composeRule.onNodeWithContentDescription("Suivant", useUnmergedTree = true).assertDoesNotExist()
-        assertEquals("the empty bar is 64 + 4 + 8 dp", barHeightDp, heightOf(MINI_BAR_TAG), 1f)
-        val emptyTop = rule.composeRule.onNodeWithTag(MINI_BAR_TAG).getUnclippedBoundsInRoot().top.value
+        setBar(NzMotionLevel.Full)
+        rule.composeRule.onNodeWithTag(MINI_BAR_TAG).assertDoesNotExist()
+        rule.composeRule.onNodeWithContentDescription("Ouvrir le lecteur plein écran").assertDoesNotExist()
         val aboveBottom = rule.composeRule.onNodeWithTag(ABOVE_TAG).getUnclippedBoundsInRoot().bottom.value
-        rule.capture("nowplaying-mini-vide-360dp-f1.0.png")
 
+        rule.composeRule.mainClock.autoAdvance = false
         reset(playing())
         rule.composeRule.waitForIdle()
-
-        assertEquals("the playing bar keeps the same height", barHeightDp, heightOf(MINI_BAR_TAG), 1f)
+        rule.composeRule.mainClock.advanceTimeBy(48)
+        assertEquals("the whole room from the first frames", barHeightDp, heightOf(MINI_BAR_TAG), 1f)
         assertEquals(
-            "the first play moves nothing above the bar",
-            emptyTop,
-            rule.composeRule.onNodeWithTag(MINI_BAR_TAG).getUnclippedBoundsInRoot().top.value,
-            0.5f,
-        )
-        assertEquals(
-            "the content above keeps its bottom",
+            "the content above keeps its place",
             aboveBottom,
             rule.composeRule.onNodeWithTag(ABOVE_TAG).getUnclippedBoundsInRoot().bottom.value,
             0.5f,
         )
+
+        // Emptied: the title leaves with the card, never a card without words.
+        rule.composeRule.mainClock.advanceTimeBy(400)
+        reset(empty())
+        rule.composeRule.waitForIdle()
+        rule.composeRule.mainClock.advanceTimeBy(48)
+        rule.composeRule.onNodeWithText("Premier titre").assertExists()
+        rule.composeRule.mainClock.advanceTimeBy(400)
+        rule.composeRule.onNodeWithTag(MINI_BAR_TAG).assertDoesNotExist()
+        rule.composeRule.mainClock.autoAdvance = true
     }
 
     /**
@@ -291,7 +286,7 @@ class MiniPlayerMotionTest {
         setBar(NzMotionLevel.Off)
 
         rule.composeRule.onNodeWithText("Le lecteur d'avant").assertDoesNotExist()
-        rule.composeRule.onNodeWithText("Rien en lecture").assertExists()
+        rule.composeRule.onNodeWithTag(MINI_BAR_TAG).assertDoesNotExist()
     }
 
     /**
@@ -330,12 +325,11 @@ class MiniPlayerMotionTest {
     fun aTrackArrivesInTheSameFrameAtEcoAndKeepsTheSleeveNode() {
         reset(empty())
         setBar(NzMotionLevel.Off)
-        rule.composeRule.onAllNodesWithTag(MINI_COVER_TAG, useUnmergedTree = true).assertCountEquals(1)
+        rule.composeRule.onAllNodesWithTag(MINI_COVER_TAG, useUnmergedTree = true).assertCountEquals(0)
 
         reset(playing(title = "Le chant des sirènes"))
         rule.composeRule.waitForIdle()
 
-        rule.composeRule.onNodeWithText("Rien en lecture").assertDoesNotExist()
         rule.composeRule.onNodeWithText("Le chant des sirènes").assertExists()
         // The sleeve is OUTSIDE the swap: one node before and after (P1).
         rule.composeRule.onAllNodesWithTag(MINI_COVER_TAG, useUnmergedTree = true).assertCountEquals(1)
@@ -404,7 +398,7 @@ class MiniPlayerMotionTest {
             }
         }
         rule.composeRule.waitForIdle()
-        assertEquals("the empty card draws the groove, not a sleeve", 0, covers.urls.size)
+        assertEquals("nothing playing asks for no sleeve", 0, covers.urls.size)
 
         reset(playing(cover = "/api/cover/1"))
         rule.composeRule.waitForIdle()

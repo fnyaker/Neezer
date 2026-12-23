@@ -3,6 +3,7 @@
   import { filterField } from "../lib/fieldkeys.js";
   import { trackKey, trackRef } from "../lib/trackkey.js";
   import { onDestroy, onMount, tick } from "svelte";
+  import { entityRef } from "../lib/entity.js";
   import { push, replace } from "svelte-spa-router";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
   import {
@@ -28,6 +29,8 @@
     loadUploadUsage,
     runDeezerSync,
     archiveTracks,
+    downloadTracks,
+    setDownloadMenu,
     upsertPlaylistLocal,
     deleteFolder,
     reorderFolders,
@@ -37,14 +40,15 @@
     isSharedPlaylist,
     favTracksError,
     playlistsError,
+    watchEntityHeart,
   } from "../lib/actions.js";
   import { listDownloads } from "../lib/offline.js";
+  import { setDownloads, setKey, setState } from "../lib/setdownload.js";
   import { api, failureCause } from "../lib/api.js";
   import { whenClear } from "../lib/netyield.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
   import { animate, fadeIn, DUR, EASE_CSS } from "../lib/motion.js";
   import { bytes as fmtBytes, counted, isLocalId } from "../lib/format.js";
-  import { isMobile, onMobileChange } from "../lib/viewport.js";
   import { groupPlaylists, idsOf, moveItem } from "../lib/playlistfolders.js";
   import Card from "../components/Card.svelte";
   import Cover from "../components/Cover.svelte";
@@ -348,11 +352,33 @@
     albumsAsked = true;
     albumsError = null;
     try {
-      await api.swr("/me/albums", (d) => (albums = d.albums || []));
+      await api.swr("/me/albums", (d) => (albums = (d.albums || []).map((a) => ({ ...a, starred: a.starred || true }))));
     } catch (e) {
       if (albums === null) albumsError = e;
     }
   }
+  // What a card's menu lets go leaves its list at once, and is back in its place
+  // when the server refuses.
+  const letGo = new Map();
+  onDestroy(
+    watchEntityHeart((kind, id, on) => {
+      const list = kind === "artist" ? artists : kind === "album" ? albums : null;
+      if (!list) return;
+      const key = `${kind}:${id}`;
+      const at = list.findIndex((x) => entityRef(x) === String(id));
+      let next = null;
+      if (!on && at >= 0) {
+        letGo.set(key, { item: list[at], at });
+        next = [...list.slice(0, at), ...list.slice(at + 1)];
+      } else if (on && at < 0 && letGo.has(key)) {
+        const was = letGo.get(key);
+        letGo.delete(key);
+        next = [...list.slice(0, was.at), was.item, ...list.slice(was.at)];
+      }
+      if (next && kind === "artist") artists = next;
+      else if (next) albums = next;
+    })
+  );
   function retryArtists() {
     artists = null;
     loadArtists();
@@ -578,8 +604,9 @@
   const projectFavorites = createProjector();
   onDestroy(() => projectFavorites.free());
   $: shownFavorites = projectFavorites(favorites || [], fSort, fDir, fQuery);
-  let phone = isMobile();
-  onDestroy(onMobileChange((m) => (phone = m)));
+  // The favourites are a set like a playlist: the same button, the same menu.
+  const FAV_SET = setKey("favorites", "me");
+  $: favDl = setState($setDownloads[FAV_SET], favorites, $downloads);
   let dlBusy = false;
   async function archiveFavorites() {
     if (dlBusy) return;
@@ -791,7 +818,16 @@
       <CollectionActions
         play={{ context: { kind: "favorites" }, action: playFavorites, label: "Tout lire" }}
         second={{ label: "Mélanger", icon: "shuffle", action: shuffleFavorites }}
-        download={phone ? { state: { phase: "idle" }, action: archiveFavorites, name: "Télécharger la liste", disabled: dlBusy } : null}
+        download={REMOTE
+          ? null
+          : {
+              state: favDl,
+              action: () => downloadTracks(favorites, null, { set: FAV_SET }),
+              menu: setDownloadMenu(favDl, FAV_SET, favorites),
+              name: "Télécharger les favoris",
+              done: "Téléchargés",
+              title: "Télécharger sur l'appareil (hors ligne)",
+            }}
         extras={[
           {
             label: "Exporter",
@@ -799,19 +835,11 @@
             title: "Exporter : vers un service, en ZIP ou en liste",
             action: () => openExport("favorites", "me", "Favoris"),
           },
+          { label: "Archiver sur le serveur", icon: "server", disabled: dlBusy, action: archiveFavorites },
         ]}
       />
       <span class="spacer"></span>
-      <ListTools bind:query={fQuery} bind:sort={fSort} bind:dir={fDir} sorts={SORTS}>
-        {#if !phone}
-          <button
-            class="btn btn-icon"
-            on:click={archiveFavorites}
-            disabled={dlBusy}
-            aria-label="Télécharger la liste"
-            title="Télécharger (archiver) toute la liste"><Icon name="download" size={17} /></button>
-        {/if}
-      </ListTools>
+      <ListTools bind:query={fQuery} bind:sort={fSort} bind:dir={fDir} sorts={SORTS} />
     </div>
     {#if fQuery.trim() && !shownFavorites.length}
       <p class="muted hint">Aucun titre ne correspond à « {fQuery} ».</p>

@@ -2,9 +2,13 @@ package fr.neezer.mobile.bridge
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import java.util.concurrent.ConcurrentHashMap
 
 /** A part of the person's library that a screen shows and another screen can change. */
@@ -66,6 +70,9 @@ object NzLibrary {
 
     /** How many times [shelf] changed in this process. */
     fun version(shelf: NzShelf): Long = counters[shelf] ?: 0L
+
+    /** Each later change of [shelf], for a screen of the app's own picks that drops a row at once. */
+    fun changes(shelf: NzShelf): Flow<Long> = _total.map { version(shelf) }.distinctUntilChanged().drop(1)
 
     private val playlists = ConcurrentHashMap<String, Long>()
 

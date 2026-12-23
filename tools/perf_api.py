@@ -1896,6 +1896,9 @@ def main():
             f"{'gzip':>7s}  status/304"
         )
         for url in urls:
+            # The settings a page reads are remembered for a while: on a slow
+            # machine that ran out here and read as two statements of the route.
+            client.get(url)
             recap_mod.invalidate()
             rv1, body1, cold, st1 = probe(url)
             etag = rv1.headers.get("ETag", "")

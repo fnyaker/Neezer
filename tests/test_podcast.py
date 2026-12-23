@@ -507,9 +507,11 @@ class SlowShowProvider(MockProvider):
         super().__init__(archive_dir, shows)
         self.delay = delay
         self.pages = []
+        self.askers = set()  # the threads that asked
 
     def get_show_page(self, show_id, nb=40, start=0):
         self.pages.append(str(show_id))
+        self.askers.add(threading.get_ident())
         time.sleep(self.delay)
         return super().get_show_page(show_id, nb=nb, start=start)
 
@@ -521,6 +523,7 @@ class GatedEpisodeProvider(MockProvider):
         super().__init__(archive_dir, shows)
         self.gate = threading.Event()
         self.started = threading.Event()
+        self.expired = False
         self.downloads = 0
 
     def download_episode_to(self, url, dest):
@@ -530,6 +533,7 @@ class GatedEpisodeProvider(MockProvider):
     def iter_episode(self, url):
         self.started.set()
         if not self.gate.wait(30):
+            self.expired = True
             raise RuntimeError("the test never opened the episode gate")
         for _ in range(4):
             yield b"ID3" + b"x" * (2 << 20)
@@ -555,15 +559,9 @@ class PodcastBackgroundTestCase(PodcastApiTestCase):
                 "createPodcastChannel", {"url": f"https://www.deezer.com/show/{sid}"}
             )
         provider.pages.clear()
+        provider.askers.clear()
 
-        started = time.monotonic()
         self._make_request("refreshPodcasts")  # a GET and a POST, as clients do
-        elapsed = time.monotonic() - started
-        self.assertLess(
-            elapsed, 0.25,
-            f"the request waited {elapsed:.3f}s on the shows; ONE show costs "
-            f"{provider.delay:.2f}s",
-        )
         # The worker is the one asking, and it is still asking: 5 shows > 1.5 s.
         self.assertIsNotNone(podcast.refresh_thread())
         self.assertFalse(podcast.wait_refresh(0.01))
@@ -571,6 +569,9 @@ class PodcastBackgroundTestCase(PodcastApiTestCase):
         self._make_request("refreshPodcasts")
         self.assertTrue(podcast.wait_refresh(30), "the refresh worker never ended")
         self.assertEqual(len(provider.pages), 5)
+        # The test client answers in this very thread: a request that asked
+        # Deezer for one show itself would be in there.
+        self.assertNotIn(threading.get_ident(), provider.askers)
 
     def test_download_podcast_episode_answers_before_the_body_is_fetched(self):
         from neezer.api import podcast
@@ -585,12 +586,10 @@ class PodcastBackgroundTestCase(PodcastApiTestCase):
         self._create_channel()
         eid = str(ids.episode_uuid("1"))
 
-        started = time.monotonic()
         self._make_request("downloadPodcastEpisode", {"id": eid})
-        elapsed = time.monotonic() - started
-        self.assertLess(
-            elapsed, 0.25, f"the request waited {elapsed:.3f}s on the episode body"
-        )
+        # Answered with the gate still shut: a request that waited on the body
+        # would have run into the gate's 30 s and failed the episode.
+        self.assertFalse(provider.expired, "the request waited on the episode body")
         self.assertTrue(provider.started.wait(10), "the download worker never started")
         # The second press is the same episode, already in flight: nothing queued.
         self._make_request("downloadPodcastEpisode", {"id": eid})

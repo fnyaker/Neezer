@@ -110,7 +110,8 @@ Set them in `.env` (read by Docker Compose) or with `-e`. Every one is annotated
 | --- | --- | --- |
 | `NEEZER_ADMIN_USER` | `admin` | Admin account, created on first boot. |
 | `NEEZER_ADMIN_PASSWORD` | `changeme` | **Change it.** |
-| `DEEZER_ARL` | *(empty)* | Your Deezer `arl` cookie. Empty runs without Deezer: everything already on disk still plays. |
+| `DEEZER_ARL` | *(empty)* | Your Deezer `arl` cookie. Empty runs without Deezer: everything already on disk still plays, and YouTube becomes the main source. |
+| `NEEZER_ARCHIVE_DIR` | `/data/archive` | Folder where the music is kept, whatever the source. `DEEZER_ARCHIVE_DIR` is still read. |
 | `DEEZER_QUALITY` | `FLAC` | What is archived. Keep `FLAC`; lower qualities are transcoded from it. |
 | `DEEZER_SYNC_AT` | `04:00` | Daily maintenance time (podcast refresh, scan of the archive for dropped files). |
 | `DATABASE_URI` | *(bundled PostgreSQL)* | Point at an external PostgreSQL or MySQL, or at SQLite. |

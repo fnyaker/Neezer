@@ -16,10 +16,11 @@
   // host follows the finger and the EXIT starts from it (`fromY`), so a swipe
   // down continues into the closing slide instead of jumping to 0 first (P1).
   // The snap-back after a cancelled drag is the host's own CSS transition.
-  import { onMount } from "svelte";
-  import { immersiveOpen, immersiveShown, current, contextMenu } from "../lib/stores.js";
+  import { onMount, tick } from "svelte";
+  import { immersiveOpen, immersiveShown, current, contextMenu, toasts } from "../lib/stores.js";
   import { cancelDragIfAny } from "../lib/gesture.js";
   import { screen } from "../lib/motion.js";
+  import { CAN_BROWSE } from "../lib/remote/mode.js";
   import MobileNowPlaying from "./MobileNowPlaying.svelte";
   import DesktopNowPlaying from "./DesktopNowPlaying.svelte";
 
@@ -51,6 +52,35 @@
       wasOpen = true;
     }
   } else wasOpen = false;
+
+  // An exception while the player is built or updated must not take its door
+  // with it. Uncaught, it aborted the opening half-way: nothing on screen, the
+  // flag left on `true`, and every later tap set `true` again, which a store
+  // does not announce (transitions.md, *The player's door*; test/door/run.mjs).
+  // The view is rebuilt once per opening; a second failure closes it cleanly.
+  let rebuilt = false;
+  $: if (!$immersiveOpen) rebuilt = false;
+  async function onBroken(error, reset) {
+    console.error("[player] the full-screen view failed", error);
+    dragY = 0;
+    dragV = 0;
+    dragging = false;
+    settling = false;
+    const again = !rebuilt;
+    rebuilt = true;
+    // `reset` may not be called from inside the handler itself.
+    await tick();
+    if (again) {
+      if ($immersiveOpen) reset();
+      return;
+    }
+    toasts.push("Le lecteur plein écran n'a pas pu s'afficher.", "error");
+    // A queue-only remote control has no page behind the player: App.svelte
+    // would reopen it at once, for ever.
+    if (!CAN_BROWSE) return;
+    immersiveOpen.set(false);
+    immersiveShown.set(false);
+  }
 
   function onKey(e) {
     // Escape first belongs to whatever is on top: with a contextual menu open
@@ -85,11 +115,13 @@
     on:introend={() => immersiveShown.set(true)}
     on:outrostart={() => immersiveShown.set(false)}
   >
-    {#if mobile}
-      <MobileNowPlaying bind:dragY bind:dragging bind:settling bind:dragV />
-    {:else}
-      <DesktopNowPlaying />
-    {/if}
+    <svelte:boundary onerror={onBroken}>
+      {#if mobile}
+        <MobileNowPlaying bind:dragY bind:dragging bind:settling bind:dragV />
+      {:else}
+        <DesktopNowPlaying />
+      {/if}
+    </svelte:boundary>
   </div>
 {/if}
 

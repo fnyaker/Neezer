@@ -122,7 +122,7 @@ jobs:
   arch:
     name: Arch package
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     container:
       image: archlinux:latest
     defaults:
@@ -340,7 +340,7 @@ jobs:
   binaries:
     name: Desktop binaries (shared by the four packages)
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: desktop
@@ -380,31 +380,15 @@ jobs:
           ln -sf "$(ldconfig -p | awk '/libvulkan\.so\.1 /{print $NF; exit}')" \
             "$RUNNER_TEMP/vk/lib/libvulkan.so"
           echo "VULKAN_SDK=$RUNNER_TEMP/vk" >> "$GITHUB_ENV"
-      # ggml is compiled with `-march=native` (its `GGML_NATIVE` default), so the
-      # objects in `target/` belong to the CPU that produced them — and this cache
-      # never looked at the CPU: run 44240162634 restored (`full match: false`, a
-      # partial restore) an object built on a runner with AVX-512, and the engine
-      # child died with `SIGILL (signal 4)` on the runner that got it. The
-      # fingerprint is the model and the flags line, hashed: another runner model is
-      # another cache, never a binary that traps.
-      - name: The runner's CPU, as a cache key
-        id: cpu
-        run: |
-          model="$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//')"
-          flags="$(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2 | tr -s ' ' | sed 's/^ *//')"
-          fingerprint="$(printf '%s|%s' "$model" "$flags" | sha256sum | cut -c1-16)"
-          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-          echo "CPU: $model (empreinte $fingerprint)"
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
-          # IN THE PREFIX, not in `key:`: on an exact miss rust-cache falls back to a
-          # broader prefix, and a `key:`-only name would still restore another CPU's —
-          # or another ISA floor's — objects through that fallback. Both identities are
-          # here: the runner's CPU (#329's fingerprint) and the floors the engine
-          # children are built for (docs/agents/desktop.md, *The CPU floor*).
-          prefix-key: v0-rust-cpu-${{ steps.cpu.outputs.fingerprint }}-ggml-x86-64-v2-v3-v4
+          # The entry `desktop.yaml`'s `release binaries` job writes on master. No
+          # CPU in it: `.cargo/config.toml` pins ggml's instruction set, and the
+          # floor check below reads this very build.
+          prefix-key: v1-rust-ggml-x86-64-v2-v3-v4
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           # THE SAME ENTRY AS `desktop.yaml`'s `build` job, which compiles exactly
           # this graph (same workspace, same `--release`, same two engine
           # children) and kept a second 1.35 GB copy of it. This is a cache-BUDGET

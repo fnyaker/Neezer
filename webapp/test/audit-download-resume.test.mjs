@@ -168,9 +168,13 @@ test("01: a failure before the first byte is still immediate (a refusal fails fa
   globalThis.fetch = async () => {
     throw new TypeError("Failed to fetch");
   };
-  const t0 = Date.now();
-  await assert.rejects(fetchYielding("/api/stream/1"), /Failed to fetch/);
-  assert.ok(Date.now() - t0 < 500, "no back-off when nothing was received");
+  // The clock stands still: a back-off would never end, and fail the test.
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: 2_000_000 });
+  try {
+    await assert.rejects(fetchYielding("/api/stream/1"), /Failed to fetch/);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test("01: a flaky link that keeps making progress is not out of resumes after three drops", async () => {

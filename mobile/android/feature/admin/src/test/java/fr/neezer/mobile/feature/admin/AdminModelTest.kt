@@ -436,6 +436,26 @@ class AdminModelTest {
         assertEquals("and nothing ticks for a finished job", 2, service.calls.count { it == "analysis" })
     }
 
+    /**
+     * La toute première mesure de l'archive : la carte est là tout de suite avec
+     * ce qui est compté, elle suit la mesure jusqu'au bout, et pas une fois de plus.
+     */
+    @Test
+    fun the_archives_first_measure_is_followed_to_its_end() = runTest {
+        val service = FakeAdminService()
+        val whole = service.storage
+        service.storage = whole.copy(archiveBytes = 4_096uL, measuredAt = 0uL, measuring = true, measuringFiles = 3uL)
+        val model = model(service)
+        model.open(AdminModel.SECTION_SERVER)
+        assertEquals(4_096uL, model.state.storage.data?.archiveBytes)
+
+        service.storage = whole
+        advanceTimeBy(2_100)
+        assertEquals(whole.archiveBytes, model.state.storage.data?.archiveBytes)
+        advanceTimeBy(20_000)
+        assertEquals("the page's read and one more", 2, service.calls.count { it == "storage" })
+    }
+
     /** Une règle = UNE décision = une requête, et le serveur la relit. */
     @Test
     fun one_rule_is_one_decision() = runTest {

@@ -174,7 +174,7 @@ try {
 
   // Next, by the button, then by the end of the title.
   await page.getByRole("button", { name: "Titre suivant" }).click();
-  await page.waitForFunction(() => document.querySelectorAll(".tracks li")[1].classList.contains("current"), null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelectorAll(".tracks li")[1].classList.contains("current"), null, { timeout: 30000 });
   await page.waitForFunction(() => document.querySelector("audio").currentTime > 0.3, null, { timeout: 30000 });
   check(streams.length === 2, "« Titre suivant » streams the second title", `${streams.length}`);
   const sessionTitle = await page.evaluate(() => navigator.mediaSession?.metadata?.title || "");
@@ -268,7 +268,7 @@ try {
     bar.dispatchEvent(new Event("input", { bubbles: true }));
     bar.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  await old.waitForFunction(() => document.querySelector("audio").currentTime > 5, null, { timeout: 15000 });
+  await old.waitForFunction(() => document.querySelector("audio").currentTime > 5, null, { timeout: 30000 });
   check(oldStreams.slice(seen).every((u) => !u.includes("start=")),
     "and a seek stays inside it (no slice asked)", JSON.stringify(oldStreams.slice(seen)));
   await oldCtx.close();

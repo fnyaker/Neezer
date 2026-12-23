@@ -130,7 +130,7 @@ fun SettingsEntry(
                     SettingsMenu(
                         model = model,
                         state = state,
-                        selected = shown,
+                        selected = menuSection(shown),
                         onOpen = go,
                         showChevron = false,
                         modifier = Modifier.verticalScroll(rememberScrollState()).padding(NzSpacing.l),
@@ -141,7 +141,8 @@ fun SettingsEntry(
                         model = model,
                         state = state,
                         section = shown,
-                        onBack = null,
+                        // Beside the menu a category needs no way back; a page under one does.
+                        onBack = if (shown == DOWNLOADED_PAGE) ({ nav.back() }) else null,
                         // MB21's door: « Réglages → Animations » opens the full-screen
                         // visualiser, exactly as `VisualizerSettings.svelte#openScreen`
                         // opens the SPA's projector. One line, declared out of MB21's
@@ -152,7 +153,7 @@ fun SettingsEntry(
                         onGenres = { nav.openGenres() },
                         // M2's two doors out of « Compte » and « Serveur ».
                         nav = nav,
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        modifier = paneScroll(shown),
                     )
                 }
             }
@@ -175,11 +176,20 @@ fun SettingsEntry(
                 isAdmin = admin,
                 onGenres = { nav.openGenres() },
                 nav = nav,
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxSize().then(paneScroll(section)),
             )
         }
     }
 }
+
+/**
+ * How a page scrolls: a category is a column that scrolls whole; the page that
+ * holds a lazy list keeps the screen's height and lets the list scroll (a lazy list
+ * in a scrolling column has no height to fill, and Compose throws).
+ */
+@Composable
+private fun paneScroll(section: String?): Modifier =
+    if (section == DOWNLOADED_PAGE) Modifier else Modifier.verticalScroll(rememberScrollState())
 
 /** The list: the title, the filter, then the groups of categories. */
 @Composable
@@ -372,7 +382,8 @@ private fun SettingsPane(
 ) {
     val colors = Sillon.colors
     Column(
-        modifier = modifier.fillMaxWidth().padding(bottom = NzSpacing.pageY),
+        // The list of downloads ends under the bar with its own padding.
+        modifier = modifier.fillMaxWidth().padding(bottom = if (section == DOWNLOADED_PAGE) 0.dp else NzSpacing.pageY),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
         Row(
@@ -399,11 +410,17 @@ private fun SettingsPane(
                 )
             }
             Text(
-                text = categoryOf(section)?.label ?: "Réglages",
+                text = sectionTitle(section),
                 style = Sillon.type.displaySmall,
                 color = colors.tx,
                 modifier = Modifier.semantics { heading() },
             )
+        }
+        if (section == DOWNLOADED_PAGE) {
+            fr.neezer.mobile.feature.offline.DownloadedTracksPage(
+                modifier = Modifier.weight(1f).padding(horizontal = NzSpacing.pageX),
+            )
+            return@Column
         }
         Box(Modifier.padding(horizontal = NzSpacing.pageX)) {
             Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
@@ -411,7 +428,7 @@ private fun SettingsPane(
                     "playback" -> PlaybackSection(model, state)
                     "appearance" -> AppearanceSection(model, state)
                     "viz" -> VizSection(model, state, onOpenViz, isAdmin = isAdmin, onGenres = onGenres)
-                    "downloads" -> DownloadsSection(model, state)
+                    "downloads" -> DownloadsSection { nav?.go(AppLink.Settings(section = DOWNLOADED_PAGE)) }
                     "discovery" -> DiscoverySection(model, state)
                     // LN14's own screen, hosted (MB16's extension point).
                     "lan" -> fr.neezer.mobile.feature.lan.LanSettingsSection()
@@ -458,7 +475,7 @@ internal fun SettingsSection(
                 "playback" -> PlaybackSection(model, model.state)
                 "appearance" -> AppearanceSection(model, model.state)
                 "viz" -> VizSection(model, model.state)
-                "downloads" -> DownloadsSection(model, model.state)
+                "downloads" -> DownloadsSection { nav?.go(AppLink.Settings(section = DOWNLOADED_PAGE)) }
                 "discovery" -> DiscoverySection(model, model.state)
                 "lan" -> fr.neezer.mobile.feature.lan.LanSettingsSection()
                 "sources" -> SourcesSection(model, model.state)

@@ -618,7 +618,7 @@ allocate, work that must be identical everywhere.
   the finished track, whose late `play` event (`onElPlay` → `player.play()`) undid the sleep timer's
   `advancePaused` — « À la fin du titre » then played the next title. `endPending()` holds the restart until
   `onEnded` has run for that track (`endSeenFor`); after it, a press on play at the queue's end restarts as
-  before. Measured: `test/player/run.mjs` 23/24 → 24/24 (red on master, now in `webapp.yaml` phone-benches).
+  before. Measured: `test/player/run.mjs` 23/24 → 24/24 (red on master, now in `webapp.yaml` benches).
 - **A sleep timer that stopped the music comes back on the next play**, for 5 min (`SLEEP_REARM_MS`; Pocket Casts'
   « Auto Restart Sleep Timer »). The first play spends the offer; any choice, « Désactiver » included, clears it.
   One rule in two places: `sleep.js#offerRearm` and `Machine::rearm_sleep`, inside the command's ONE lock.

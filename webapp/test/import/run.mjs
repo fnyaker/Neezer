@@ -85,19 +85,19 @@ await page.waitForTimeout(1000);
 // The way in most people will take: pasting the link into the search box.
 await page.goto(base + "/app/#/search");
 await page.locator(".bar input").fill(LINK);
-await page.waitForSelector("a.shared", { timeout: 5000 });
+await page.waitForSelector("a.shared", { timeout: 30000 });
 check(await page.locator("a.shared", { hasText: "Spotify" }).count() === 1, "a pasted Spotify link offers the import");
 check(await page.locator(".tabs").count() === 0, "and is not searched as words");
 if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, PHONE ? "import-search-phone.png" : "import-search-desktop.png") });
 await page.locator("a.shared").click();
 
-await page.waitForSelector(".working", { timeout: 8000 });
+await page.waitForSelector(".working", { timeout: 30000 });
 check(true, "the screen shows the work while the server reads the list");
-await page.waitForSelector(".working h1:has-text('Today')", { timeout: 8000 });
+await page.waitForSelector(".working h1:has-text('Today')", { timeout: 30000 });
 if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, PHONE ? "import-working-phone.png" : "import-working-desktop.png") });
 
-await page.waitForSelector("h1:has-text(\"Today's Top Hits\")", { timeout: 8000 });
-await page.waitForSelector(".row.track", { timeout: 8000 });
+await page.waitForSelector("h1:has-text(\"Today's Top Hits\")", { timeout: 30000 });
+await page.waitForSelector(".row.track", { timeout: 30000 });
 check(await page.locator(".chip", { hasText: "4 dans ta bibliothèque" }).count() === 1, "it says where the titles were found");
 check(await page.locator(".chip.warn", { hasText: "2 introuvables" }).count() === 1, "and how many were not");
 check(polls >= 4, "it polled until the job was done", `${polls} polls`);
@@ -151,7 +151,7 @@ check(await page.locator("footer.player .info .t", { hasText: "Un titre assez lo
 await page.locator(".actions .ghost", { hasText: "Enregistrer" }).click();
 await page.locator("form.keep input").fill("Mes hits");
 await page.locator("form.keep button[type=submit]").click();
-await page.waitForSelector(".actions .ghost:has-text('Ouvrir la playlist')", { timeout: 8000 });
+await page.waitForSelector(".actions .ghost:has-text('Ouvrir la playlist')", { timeout: 30000 });
 check(savingPolls === 2, "the save was polled while it ran", savingPolls);
 check(await page.locator(".row.track").count() > 0, "and the list stayed on screen through it");
 check(saved && saved.title === "Mes hits", "it is saved under the name typed", JSON.stringify(saved));
@@ -159,7 +159,7 @@ check(await page.locator(".kind", { hasText: "Playlist enregistrée" }).count() 
 
 // The other way in: the library's own button, which must fit beside the others.
 await page.goto(base + "/app/#/library");
-await page.waitForSelector(".head-actions a[href='#/import']", { timeout: 8000 });
+await page.waitForSelector(".head-actions a[href='#/import']", { timeout: 30000 });
 const heads = await page.evaluate(() =>
   [...document.querySelectorAll(".head-actions > *")].map((e) => e.getBoundingClientRect().right)
 );

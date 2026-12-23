@@ -55,9 +55,11 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzArtistLine
+import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.designsystem.nzIsPlaying
 import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import fr.neezer.mobile.feature.trackactions.ListContext
 import fr.neezer.mobile.feature.trackactions.NzPlayAllButton
@@ -509,8 +511,8 @@ private fun ReleaseGroupCard(
                                 modifier = Modifier.width(20.dp),
                             )
                             Column(Modifier.weight(1f)) {
-                                Text(row.title, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                NzArtistLine(row = row, style = type.label, color = colors.dim)
+                                NzRowTitle(row = row, playing = nzIsPlaying(row.key))
+                                NzArtistLine(row = row, style = type.rowSub, color = colors.dim)
                             }
                             Text(nzDuration(row.durationS.toInt()), style = type.mono, color = colors.dim)
                         }

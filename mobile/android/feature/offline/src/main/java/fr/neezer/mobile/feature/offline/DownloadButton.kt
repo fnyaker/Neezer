@@ -67,7 +67,7 @@ import uniffi.nz_ffi.SetProgress
  * | nothing queued | « Télécharger » | queues the set (optimistic) |
  * | queued or running | « 12 / 200 » | opens the sheet: « Annuler le téléchargement » |
  * | every title here | « Téléchargé » | opens the sheet: « Retélécharger en… », « Retirer » |
- * | some titles failed | « Réessayer » | retries the failures |
+ * | some titles failed | « Réessayer » | opens the same sheet, « Réessayer » first |
  * | the core said no | « Télécharger » | tries again |
  *
  * A failure's CAUSE is never hidden in a disabled button: it is toasted when it
@@ -130,6 +130,10 @@ fun DownloadButton(
             set = set,
             running = running,
             onDismiss = { sheet = false },
+            onRetry = {
+                sheet = false
+                model.retry(set.context)
+            },
             onRemove = {
                 sheet = false
                 model.removeSet(set.context)
@@ -167,14 +171,13 @@ fun DownloadButton(
                     total > 0 -> "Téléchargement en cours, ${nzCount(done, "titre")} sur $total"
                     else -> "Téléchargement en file"
                 }
-                DiscPhase.Failed -> "Réessayer le téléchargement : ${set?.let(::causeOf)}"
+                DiscPhase.Failed -> "Téléchargement incomplet : ${set?.let(::causeOf)}. Options du téléchargement"
                 DiscPhase.Done -> "Téléchargé : ${set?.title.orEmpty().ifEmpty { context }} est sur cet appareil. Options du téléchargement"
                 DiscPhase.Idle -> label
             },
             enabled = phase != DiscPhase.Busy || set != null,
             onClick = {
                 when (phase) {
-                    DiscPhase.Failed -> set?.let { model.retry(it.context) }
                     DiscPhase.Idle -> queue()
                     else -> sheet = true
                 }
@@ -202,9 +205,9 @@ fun DownloadButton(
 
         set != null && failed > 0 -> NzButton(
             text = "Réessayer",
-            onClick = { model.retry(set.context) },
+            onClick = { sheet = true },
             modifier = modifier.semantics {
-                contentDescription = "Réessayer le téléchargement : ${causeOf(set)}"
+                contentDescription = "Réessayer le téléchargement : ${causeOf(set)}. Options du téléchargement"
             },
             kind = NzButtonKind.Secondary,
             glyph = NzGlyph.Refresh,
@@ -321,7 +324,8 @@ internal fun DownloadDisc(
 /**
  * A set's download actions: while it runs, « Annuler le téléchargement »;
  * once it is here, « Retélécharger en » one of the rungs, and « Retirer des
- * téléchargements ». Removing takes the set's files back (`remove_set`); a
+ * téléchargements ». A title that failed (one of a long list of favourites
+ * always is gone from its source) adds « Réessayer » and hides none of them. Removing takes the set's files back (`remove_set`); a
  * re-download keeps every title playable from its older copy until the new
  * file lands.
  */
@@ -332,6 +336,7 @@ private fun DownloadSetSheet(
     set: SetProgress,
     running: Boolean,
     onDismiss: () -> Unit,
+    onRetry: () -> Unit,
     onRemove: () -> Unit,
     onRequalify: (String) -> Unit,
 ) {
@@ -343,6 +348,15 @@ private fun DownloadSetSheet(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+        if (!running && set.failed > 0u) {
+            NzButton(
+                text = "Réessayer · " + nzCount(set.failed.toInt(), "titre"),
+                onClick = onRetry,
+                modifier = Modifier.fillMaxWidth(),
+                kind = NzButtonKind.Secondary,
+                glyph = NzGlyph.Refresh,
+            )
+        }
         if (!running) {
             Text("Retélécharger en", style = Sillon.type.label, color = Sillon.colors.dim)
             FlowRow(

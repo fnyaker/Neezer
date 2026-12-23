@@ -5,6 +5,7 @@ useDefault = true
 id = "generic-api-key"
 [rules.allowlist]
 # Quiet9-Meadow: a readable password in an older test fixture, not a credential.
+# Zx9-corbeau-lune: the password of the throw-away server of tests/test_one_source.py.
 # 4e5a4c43…: the PUBLIC LAN-credential test vector of docs/agents/lan-nodes.md
 # (signed by the published seed 00 01 … 1f, reproduced by tests on both sides);
 # it authenticates nothing on any real server.
@@ -15,4 +16,4 @@ id = "generic-api-key"
 # unit tests, a made-up string of the token SHAPE, handed to no server (they prove a token is redacted).
 description = "Test fixtures and published test vectors, not credentials"
 regexTarget = "match"
-regexes = ['''Quiet9-Meadow''', '''4e5a4c430156475aa75463474c''', '''0123456789abcdef0123456789abcdef''', '''genre\.measure\.verdicts\.v1''', '''AbCdEf0123456789xyz''']
+regexes = ['''Quiet9-Meadow''', '''Zx9-corbeau-lune''', '''4e5a4c430156475aa75463474c''', '''0123456789abcdef0123456789abcdef''', '''genre\.measure\.verdicts\.v1''', '''AbCdEf0123456789xyz''']

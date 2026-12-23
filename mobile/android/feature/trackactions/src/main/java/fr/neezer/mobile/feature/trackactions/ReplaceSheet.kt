@@ -100,10 +100,12 @@ fun ReplaceSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = REPLACE_MARKER, style = Sillon.type.titleSmall, color = colors.tx)
                     Text(
-                        text = "« ${state.row.title} » n'est plus lisible.",
+                        // Any title can be replaced from its menu, one being heard
+                        // included: what it is, never « n'est plus lisible ».
+                        text = listOf(state.row.title, state.row.artists).filter { it.isNotBlank() }.joinToString(" · "),
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
-                        maxLines = 3,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

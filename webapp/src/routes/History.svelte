@@ -294,10 +294,10 @@
     return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", hour12: false });
   }
   const OUTCOME = {
-    listen: { icon: "check", label: "Écouté", title: "Au moins la moitié du titre (ou 4 min)" },
     skip: { icon: "next", label: "Passé", title: "Moins de 30 secondes" },
     neutral: { icon: "minus", label: "Partiel", title: "Écoute partielle, ni comptée ni sautée" },
   };
+  $: heard = !!summary && summary.listens + summary.skips > 0;
   function verdict(ev) {
     return ev.outcome > 0 ? "listen" : ev.outcome < 0 ? "skip" : "neutral";
   }
@@ -318,9 +318,12 @@
   {#if summary && !emptyHistory}
     <section class="summary card" aria-labelledby="sum-title" in:fadeIn>
       <div class="sum-head">
-        <h2 class="section-title" id="sum-title">{summary.days} derniers jours</h2>
+        <h2 class="section-title" id="sum-title">
+          {heard ? `${summary.days} derniers jours` : `Rien depuis ${summary.days} jours`}
+        </h2>
         <a class="btn btn-ghost btn-sm" href="#/recap">Mon récap</a>
       </div>
+      {#if heard}
       <div class="stats">
         <div class="stat">
           <strong>{formatCount(summary.listens)}</strong>
@@ -335,6 +338,7 @@
           <span>minute{summary.minutes > 1 ? "s" : ""}</span>
         </div>
       </div>
+      {/if}
       {#if summary.top_artists.length || summary.top_tracks.length}
         <div class="tops">
           {#if summary.top_artists.length}
@@ -461,10 +465,13 @@
                   {when(row.ev)} · {row.ev.listened > 0 ? `${fmtDuration(row.ev.listened)} écoutés` : "Pas écouté"}
                 </span>
               </div>
-              <span class={`verdict ${verdict(row.ev)}`} title={OUTCOME[verdict(row.ev)].title}>
-                <Icon name={OUTCOME[verdict(row.ev)].icon} size={14} />
-                <span>{OUTCOME[verdict(row.ev)].label}</span>
-              </span>
+              <!-- A listen is what a history is made of: only the exceptions are said. -->
+              {#if OUTCOME[verdict(row.ev)]}
+                <span class={`verdict ${verdict(row.ev)}`} title={OUTCOME[verdict(row.ev)].title}>
+                  <Icon name={OUTCOME[verdict(row.ev)].icon} size={14} />
+                  <span>{OUTCOME[verdict(row.ev)].label}</span>
+                </span>
+              {/if}
             </div>
           {/if}
         {/each}
@@ -820,9 +827,6 @@
     font-size: 11px;
     font-weight: 700;
     white-space: nowrap;
-  }
-  .verdict.listen {
-    color: var(--tx);
   }
   .verdict.skip {
     color: var(--tx);

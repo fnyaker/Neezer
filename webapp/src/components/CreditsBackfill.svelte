@@ -80,6 +80,7 @@
       <span>{job.done + job.failed}/{job.total || "?"} titres</span>
       {#if c.deezer}<span class="sep">·</span><span>{c.deezer} par Deezer</span>{/if}
       {#if c.local}<span class="sep">·</span><span>{c.local} depuis les fichiers</span>{/if}
+      {#if c.waiting}<span class="sep">·</span><span>{c.waiting} en attente de Deezer</span>{/if}
       {#if job.failed}<span class="sep">·</span><span class="bad">{job.failed} en échec</span>{/if}
     </div>
   {:else}
@@ -91,7 +92,7 @@
       Tout recommencer
     </label>
     <span class="muted small said">
-      {#if job?.tracks}{counted(job.tracks, "titre")} avec crédits{/if}
+      {#if job?.tracks}{counted(job.tracks, "titre")} avec crédits{/if}{#if c.waiting}<span class="sep"> · </span>{c.waiting} en attente de Deezer{/if}
     </span>
   {/if}
 </div>

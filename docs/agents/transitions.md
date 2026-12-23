@@ -754,6 +754,22 @@ inherited flakes honest. What it found, and what it changed:
   remaining distance ÷ speed, clamped to [120 ms, the exit token]. `MobileNowPlaying` binds
   `dragV` to the host so the `screen` transition knows it.
 
+### The player's door (2026-12-22)
+
+An exception while the full-screen player is being BUILT used to kill its door: the `{#if
+$immersiveOpen && $current}` block was abandoned half-way, nothing was on screen, `immersiveOpen`
+stayed `true`, and every later tap set `true` again, which a store does not announce. A phone
+has no Escape to put the flag back. Three rules, held by
+`test/door/run.mjs`:
+
+- **The view sits in a `<svelte:boundary>`** (`ImmersivePlayer.svelte`): it is rebuilt once per
+  opening, then closed with a clean state, a notice and the error in the console. A secondary panel
+  has its own (`NowPlayingMore.svelte`): it fails alone, the player around it stays.
+- **A tap never trusts the flag.** `PlayerBar.svelte#openFull` looks for `.player-host`: flag
+  `true` and no host means `false` first, a flush, then `true`.
+- **A keyed `{#each}` over a server's list carries the index in its key.** A duplicate key throws in
+  production too (`each_key_duplicate`): an artist's similar artists holding one twice did.
+
 ## Lots
 
 Every lot: branch from `master` as a sibling of the session branch; read this file + the area notes of the

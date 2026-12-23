@@ -25,6 +25,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
@@ -91,6 +93,55 @@ class ResumePlaceTest {
         host()
         rule.mainClock.advanceTimeBy(5_000)
         assertEquals(1, reads)
+    }
+
+    /**
+     * W18: nothing to resume, no card (`HomeHero.svelte#resume`); a title started
+     * from the page does not bring one under the finger, the next visit does.
+     */
+    @Test
+    fun theCardIsThereOnlyWithSomethingToResumeAndNeverArrivesUnderTheFinger() {
+        val card = HomeFixtures.home().resume
+        var home by mutableStateOf(HomeFixtures.home().copy(resume = null))
+        var turn by mutableStateOf<Any?>(null)
+        rule.setContent {
+            NzTheme(motion = NzMotionLevel.Off) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    HomeScreen(
+                        state = HomeModel.State(screen = ScreenState.Ready(home), flow = HomeFixtures.flow()),
+                        actions = HomeActions(),
+                        place = ResumePlace(live = live, turn = turn, read = { PositionInfo(second, 210.0, 210.0, playing) }),
+                    )
+                }
+            }
+        }
+        rule.mainClock.autoAdvance = false
+        fun beat() {
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeBy(200)
+            rule.waitForIdle()
+        }
+        beat()
+        rule.onNodeWithTag(HOME_RESUME_TAG).assertDoesNotExist()
+        val before = rule.onNodeWithText("Par style").getUnclippedBoundsInRoot().top
+
+        turn = "a title"
+        home = home.copy(resume = card)
+        beat()
+        rule.onNodeWithTag(HOME_RESUME_TAG).assertDoesNotExist()
+        assertEquals(before, rule.onNodeWithText("Par style").getUnclippedBoundsInRoot().top)
+
+        live = false
+        beat()
+        live = true
+        beat()
+        rule.onNodeWithTag(HOME_RESUME_TAG).assertExists()
+        println("MEASURE w18: « Par style » à $before sans carte, ${rule.onNodeWithText("Par style").getUnclippedBoundsInRoot().top} avec")
+
+        // Emptied while the page is open: the last words stay, the page does not jump.
+        home = home.copy(resume = null)
+        beat()
+        rule.onNodeWithTag(HOME_RESUME_TAG).assertExists()
     }
 
     /** N17: at 200 % the « Découverte » chip was a 12 dp sliver with half a letter. */

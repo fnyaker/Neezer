@@ -115,7 +115,7 @@ General proof state: since lot z8 the party and remote-lend rows are recorded in
 
 | # | Action | Web | Native | Status | Proven by |
 |---|---|---|---|---|---|
-| X1 | Explorer discover | `ExplorerStyles.svelte:142-146` `POST /api/explorer/discover` + GET poll | `nz-ffi/src/discovery.rs:847/882` | SAME: 2 s poll, 60 polls, then a way out | `ExplorerPollTest` |
+| X1 | Explorer discover | `ExplorerStyles.svelte:142-146` `POST /api/explorer/discover` + GET poll | `nz-ffi/src/discovery.rs:847/882` | SAME: 1 s poll, 120 polls, partial rows, progress and `DELETE` on « Annuler » | `ExplorerPollTest` |
 | X2 | Version check | `lib/appversion.js:252` `GET /api/version` | `nz-core setup/update.rs` `update_notice`, `:app` `UpdateNotice.kt` | SAME: once per launch, after the first screen, on the lane that yields, the web's sentence and « Installer », which opens Réglages → Assistance. Said once per version (the web says it at every launch) | `a_new_version_is_announced_once`, `UpdateNoticeTest` |
 | X3 | Connectivity probe | `lib/net.js:39` `GET /api/me` every 2 s ×1.6 up to 30 s while offline | platform-fed `Api::set_online`, no probe | SAME in effect (2026-12-21, party/remote lot) `core/reach.rs`: an unreachable server is asked again (`GET /me`, at most every 2 s) when a screen wants something. Deliberate: no timer, nothing wakes a phone in a pocket | `core::reach::tests::a_server_that_came_back_is_noticed_by_the_next_screen` |
 | X4 | LAN | `lib/lan.js` direct fetch `/api/lan/*` | `nz-lan` + settings (native `GET /api/flow`, `/api/lan/roster`) | NATIVE-ONLY for the peer exchange; the settings screen uses the same `/api/lan/*` routes | `nz-lan` tests |

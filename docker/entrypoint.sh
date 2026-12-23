@@ -22,6 +22,10 @@ umask 077
 [ -n "${SUPYSONIC_SESSION_COOKIE_SECURE:-}" ] && [ -z "${NEEZER_SESSION_COOKIE_SECURE:-}" ] \
     && NEEZER_SESSION_COOKIE_SECURE="$SUPYSONIC_SESSION_COOKIE_SECURE"
 
+# Where the music goes when no configuration names a folder: the volume, never
+# the container's own disk (read by neezer/archiveroot.py, last of all).
+export NEEZER_DEFAULT_ARCHIVE_DIR="${NEEZER_DEFAULT_ARCHIVE_DIR:-/data/archive}"
+
 mkdir -p /data/db /data/cache /data/archive 2>/dev/null || true
 
 # Rendered per CONTAINER, not on the shared /data volume, and pointed at with
@@ -57,12 +61,16 @@ render_config() {
         || [ -n "$NEEZER_PROXY_HOPS" ] || [ -n "$NEEZER_SESSION_COOKIE_SECURE" ] \
         || [ -n "$ANDROID_VERSION" ] || [ -n "$ANDROID_NATIVE_VERSION" ] \
         || [ -n "$ANDROID_DOWNLOAD_URL" ] \
+        || [ -n "$NEEZER_ARCHIVE_DIR" ] || [ -n "$DEEZER_ARCHIVE_DIR" ] \
+        || [ -n "$DEEZER_SCAN_LOCAL" ] || [ -n "$DEEZER_SYNC_AT" ] \
         || return 0
 
     {
-        if [ -n "$DATABASE_URI" ]; then
+        if [ -n "$DATABASE_URI" ] || [ -n "$NEEZER_ARCHIVE_DIR" ]; then
             printf '[base]\n'
-            printf 'database_uri = %s\n\n' "$DATABASE_URI"
+            [ -n "$DATABASE_URI" ] && printf 'database_uri = %s\n' "$DATABASE_URI"
+            [ -n "$NEEZER_ARCHIVE_DIR" ] && printf 'archive_dir = %s\n' "$NEEZER_ARCHIVE_DIR"
+            printf '\n'
         fi
         # Reverse-proxy / TLS hardening (off unless explicitly set).
         if [ -n "$NEEZER_PROXY_HOPS" ] || [ -n "$NEEZER_SESSION_COOKIE_SECURE" ] \
@@ -85,6 +93,14 @@ render_config() {
             printf 'sync_user = %s\n' "${DEEZER_SYNC_USER:-${NEEZER_ADMIN_USER:-admin}}"
             printf 'scan_local = %s\n' "${DEEZER_SCAN_LOCAL:-yes}"
             printf 'preload = %s\n' "${DEEZER_PRELOAD:-yes}"
+            [ -n "$DEEZER_SYNC_AT" ] && printf 'sync_at = %s\n' "$DEEZER_SYNC_AT"
+            printf '\n'
+        elif [ -n "$DEEZER_ARCHIVE_DIR" ] || [ -n "$DEEZER_SCAN_LOCAL" ] || [ -n "$DEEZER_SYNC_AT" ]; then
+            # No ARL: these are about the archive, not about the account. Only
+            # what was SET is written, so a mounted file keeps its own values.
+            printf '[deezer]\n'
+            [ -n "$DEEZER_ARCHIVE_DIR" ] && printf 'archive_dir = %s\n' "$DEEZER_ARCHIVE_DIR"
+            [ -n "$DEEZER_SCAN_LOCAL" ] && printf 'scan_local = %s\n' "$DEEZER_SCAN_LOCAL"
             [ -n "$DEEZER_SYNC_AT" ] && printf 'sync_at = %s\n' "$DEEZER_SYNC_AT"
             printf '\n'
         fi

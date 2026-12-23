@@ -87,7 +87,7 @@ def fake_flac(size: int, seed: int = 0) -> bytes:
     return b"fLaC" + random.Random(seed).randbytes(size - 4)
 
 
-def wait_until(predicate, timeout=15.0, step=0.02) -> bool:
+def wait_until(predicate, timeout=60.0, step=0.02) -> bool:
     """Bounded poll of an observable state, the way a client waits for it."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -231,7 +231,7 @@ class Cdn:
                 head, rest = (body[:head_size], body[head_size:]) if mode == "gated" else (body, b"")
                 self._pieces(head, chunked)
                 if mode == "gated":
-                    cdn.gate.wait(5)
+                    cdn.gate.wait(60)
                     cdn.rest_sent.set()
                     self._pieces(rest, chunked)
                 if chunked and not truncated:
@@ -254,6 +254,8 @@ class Cdn:
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def serve(self, name: str, body: bytes, mode: str = "length", head: int = 6144) -> str:
+        if mode == "gated":
+            self.gate.clear()  # one gate for the class: the last test left it open
         path = "/" + name.replace(" ", "-")
         self.bodies[path] = (body, mode, head)
         return self.base + path
@@ -547,6 +549,13 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
     def _open(self):
         return archive.open_live_stream(self.provider, self.track, self._on_abort)
 
+    def _heard_live(self, stream):
+        """All of a "gated" track, by a listener there before its end: one who
+        comes after the publication is given the tagged file, other bytes."""
+        first = next(stream)
+        self.cdn.gate.set()
+        return first + b"".join(stream)
+
     def _leftovers(self):
         return [f for f in self._files(self.archive_dir) if ".part" in f]
 
@@ -612,17 +621,17 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         # Deezer substitutes another version (FALLBACK.SNG_ID) for a track it
         # cannot serve; the stream is encrypted for THAT id.
         self._resolve_to(
-            self.cdn.serve("live-fallback", encrypt_like_deezer(FLAC, "916424")), used_id="916424"
+            self.cdn.serve("live-fallback", encrypt_like_deezer(FLAC, "916424"), "gated"), used_id="916424"
         )
         _mimetype, stream = self._open()
-        self.assertEqual(b"".join(stream), FLAC)
+        self.assertEqual(self._heard_live(stream), FLAC)
         self.assertEqual(mutagen.flac.FLAC(self.track.path).info.total_samples, 214272)
 
     def test_an_mp3_when_there_is_no_flac(self):
-        self._resolve_to(self.cdn.serve("live-mp3", encrypt_like_deezer(MP3, self.SID)), fmt="MP3_320")
+        self._resolve_to(self.cdn.serve("live-mp3", encrypt_like_deezer(MP3, self.SID), "gated"), fmt="MP3_320")
         mimetype, stream = self._open()
         self.assertEqual(mimetype, "audio/mpeg")
-        self.assertEqual(b"".join(stream), MP3)
+        self.assertEqual(self._heard_live(stream), MP3)
         self.assertTrue(self.track.path.endswith(".mp3"))
         tags = mutagen.id3.ID3(self.track.path)
         self.assertEqual(tags["TIT2"].text, ["Harder (Live)"])
@@ -643,7 +652,7 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         audio = mutagen.flac.FLAC(self.track.path)
         original = mutagen.flac.FLAC(ASSETS / "formats" / "silence.flac")
         self.assertEqual(audio.info.md5_signature, original.info.md5_signature)
-        self.assertTrue(wait_until(lambda: not self._leftovers(), timeout=5))
+        self.assertTrue(wait_until(lambda: not self._leftovers()))
         self.assertTrue(
             wait_until(lambda: Track[ids.track_uuid(self.SID)].last_modification > 0)
         )
@@ -670,7 +679,7 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         # The listener reads NOTHING more from here on (a full buffer, a paused
         # tab): the archive must still complete on its own.
         self.assertTrue(
-            wait_until(lambda: os.path.exists(self.track.path), timeout=25),
+            wait_until(lambda: os.path.exists(self.track.path)),
             "the download was paced by the listener",
         )
         self.assertTrue(
@@ -683,8 +692,8 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         self.assertEqual(self.aborted, 0)
         # The .part is the stalled listener's copy: it goes when that listener does.
         stream.close()
-        self.assertTrue(wait_until(lambda: not self._leftovers(), timeout=5))
-        self.assertTrue(wait_until(lambda: not live_threads(), timeout=5))
+        self.assertTrue(wait_until(lambda: not self._leftovers()))
+        self.assertTrue(wait_until(lambda: not live_threads()))
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_a_reload_during_the_reuse_window_reuses_the_same_download(self):
@@ -693,13 +702,19 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         music = self._music_flac()
         opened = []
         resolved = []
+        rejoined = threading.Event()
+        self.addCleanup(rejoined.set)
 
         def slow(url, tid):
             opened.append(url)
             step = max(1, len(music) // 40)
-            for offset in range(0, len(music), step):
+            for n, offset in enumerate(range(0, len(music), step)):
+                if n == 20:  # the rest only once the reload has its first bytes
+                    held.append(rejoined.wait(60))
                 yield music[offset : offset + step]
                 time.sleep(0.03)
+
+        held = []
 
         self.provider.iter_decrypted = slow
         self.provider.resolve = lambda sng_id, quality=None: (
@@ -709,19 +724,18 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         self.assertTrue(next(first))
         first.close()  # the chase reload drops the response...
         time.sleep(0.4)  # ...and the player asks again a moment later
-        started = time.monotonic()
         _mimetype, second = self._open()
         head = next(second)
-        elapsed = time.monotonic() - started
+        rejoined.set()
         # Measured: first byte in 0.2 ms with the download 400 ms old, one
         # producer, one Deezer resolve (a fresh download would pay the resolve
         # plus the CDN's first bytes).
-        self.assertLess(elapsed, 0.5, f"a reload paid {elapsed * 1000:.0f} ms to rejoin")
         self.assertEqual(head + b"".join(second), music)
+        self.assertEqual(held, [True], "the reload waited for the download to end")
         self.assertEqual(len(opened), 1, "the reload started a second download")
         self.assertEqual(len(resolved), 1, "the reload asked Deezer for the stream again")
         self.assertTrue(wait_until(lambda: os.path.exists(self.track.path)))
-        self.assertTrue(wait_until(lambda: not live_threads(), timeout=5))
+        self.assertTrue(wait_until(lambda: not live_threads()))
         self.assertEqual(self.aborted, 0)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
@@ -742,14 +756,14 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
             stream.close()  # the person skipped to something else
             held = self._part_bytes()
             self.assertTrue(
-                wait_until(lambda: self._part_bytes() > held, timeout=5),
+                wait_until(lambda: self._part_bytes() > held),
                 "the download stopped with the listener instead of finishing the reuse window",
             )
             self.assertTrue(
-                wait_until(lambda: not self._leftovers(), timeout=20),
+                wait_until(lambda: not self._leftovers()),
                 "the orphaned download never stopped",
             )
-            self.assertTrue(wait_until(lambda: not live_threads(), timeout=5))
+            self.assertTrue(wait_until(lambda: not live_threads()))
         self.assertEqual(self.aborted, 1)
         self.assertFalse(os.path.exists(self.track.path))
         self.assertEqual(Track[ids.track_uuid(self.SID)].last_modification, 0)
@@ -770,7 +784,7 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         next(stream)
         with mock.patch.object(archive, "LIVE_REUSE_SECONDS", 0.2):
             stream.close()
-            self.assertTrue(wait_until(lambda: not live_threads(), timeout=20))
+            self.assertTrue(wait_until(lambda: not live_threads()))
         self.assertLess(
             len(served),
             40,
@@ -798,12 +812,12 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         self._resolve_to(self.cdn.serve("live-slow", encrypt_like_deezer(music, self.SID), "chunked"))
         _mimetype, stream = self._open()
         heard = bytearray(next(stream))
-        self.assertTrue(wait_until(lambda: os.path.exists(self.track.path), timeout=15))
+        self.assertTrue(wait_until(lambda: os.path.exists(self.track.path)))
         for chunk in stream:
             heard += chunk
         self.assertEqual(bytes(heard), music)
         self.assertEqual(mutagen.flac.FLAC(self.track.path).info.total_samples, 441000)
-        self.assertTrue(wait_until(lambda: not live_threads(), timeout=5))
+        self.assertTrue(wait_until(lambda: not live_threads()))
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_a_download_that_has_decided_to_stop_is_not_joined(self):
@@ -828,7 +842,7 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         finally:
             with mock.patch.object(archive, "LIVE_REUSE_SECONDS", 0.2):
                 stream.close()
-                self.assertTrue(wait_until(lambda: not live_threads(), timeout=20))
+                self.assertTrue(wait_until(lambda: not live_threads()))
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_a_stalled_source_fails_the_response_instead_of_hanging_it(self):
@@ -836,8 +850,11 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
 
         def stuck(url, tid):
             yield music[:65536]
-            time.sleep(5)
+            gate.wait(60)
+            ended.set()
 
+        gate, ended = threading.Event(), threading.Event()
+        self.addCleanup(gate.set)
         self.provider.iter_decrypted = stuck
         self._resolve_to("http://127.0.0.1:1/never-read")
         _mimetype, stream = self._open()
@@ -845,12 +862,12 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         with mock.patch.object(archive, "LIVE_STALL_SECONDS", 0.2), mock.patch.object(
             archive, "LIVE_REUSE_SECONDS", 0.2
         ):
-            started = time.monotonic()
             with self.assertRaises(DeezerError):
                 next(stream)
-            self.assertLess(time.monotonic() - started, 3)
+            self.assertFalse(ended.is_set(), "the response hung as long as its source")
+            gate.set()
             stream.close()
-            self.assertTrue(wait_until(lambda: not live_threads(), timeout=10))
+            self.assertTrue(wait_until(lambda: not live_threads()))
 
     # -- the same live download, transcoded to Opus as it arrives -------------
     # The Opus path used to archive the WHOLE FLAC before its first byte went
@@ -919,6 +936,10 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         )
         opus, _aborted = self._opus()
         next(opus)
+        # The second a producer goes on without anyone is not what is held here.
+        reuse = mock.patch.object(archive, "LIVE_REUSE_SECONDS", 60.0)
+        reuse.start()
+        self.addCleanup(reuse.stop)
         opus.close()  # the client hangs up: ffmpeg is killed, its feeder stops
         self.cdn.gate.set()
         self.assertTrue(
@@ -926,7 +947,7 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
             "the FLAC download stopped with the Opus listener",
         )
         self.assertEqual(mutagen.flac.FLAC(self.track.path).info.total_samples, 441000)
-        self.assertTrue(wait_until(lambda: not self._leftovers(), timeout=5))
+        self.assertTrue(wait_until(lambda: not self._leftovers()))
         self.assertEqual(self.aborted, 0)
         self.assertGreater(Track[ids.track_uuid(self.SID)].last_modification, 0)
 
@@ -1029,11 +1050,11 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         self.assertEqual(self.analysed, [])
 
     def test_a_failure_while_finalizing_does_not_cut_the_music(self):
-        self._resolve_to(self.cdn.serve("live-finalize", encrypt_like_deezer(FLAC, self.SID)))
+        self._resolve_to(self.cdn.serve("live-finalize", encrypt_like_deezer(FLAC, self.SID), "gated"))
         _mimetype, stream = self._open()
         with mock.patch.object(library, "refresh_track_metadata", side_effect=RuntimeError("db gone")), \
                 self.assertLogs("neezer.deezer.archive", "WARNING"):
-            self.assertEqual(b"".join(stream), FLAC)
+            self.assertEqual(self._heard_live(stream), FLAC)
 
 
 class EpisodeFetchTestCase(_CdnMixin, unittest.TestCase):
@@ -1224,8 +1245,11 @@ class StreamRouteTestCase(_CdnMixin, unittest.TestCase):
         self.provider.resolve = lambda sng_id, quality=None: (url, "FLAC", gw_info(self.SID), self.SID)
 
     def test_a_first_play_streams_the_audio_and_the_next_one_is_served_from_disk(self):
-        self._resolve_to(self.cdn.serve("route-ok", encrypt_like_deezer(FLAC, self.SID), "chunked"))
-        rv = self.client.get(f"/api/stream/{self.SID}")
+        self._resolve_to(self.cdn.serve("route-ok", encrypt_like_deezer(FLAC, self.SID), "gated"))
+        # Its end is held until the response is there: a download that is over
+        # before is played from the tagged file, which is not these bytes.
+        rv = self.client.get(f"/api/stream/{self.SID}", buffered=False)
+        self.cdn.gate.set()
         self.assertEqual(rv.status_code, 200)
         self.assertEqual(rv.mimetype, "audio/flac")
         self.assertEqual(rv.data, FLAC)
@@ -1280,7 +1304,11 @@ class StreamRouteTestCase(_CdnMixin, unittest.TestCase):
         self.assertEqual(log, ["closed"])
 
     def test_a_listener_who_leaves_mid_stream_does_not_queue_a_second_download(self):
-        self._resolve_to(self.cdn.serve("route-leave", encrypt_like_deezer(FLAC, self.SID)))
+        self._resolve_to(self.cdn.serve("route-leave", encrypt_like_deezer(FLAC, self.SID), "gated"))
+        # The second a producer goes on without anyone is not what is held here.
+        reuse = mock.patch.object(archive, "LIVE_REUSE_SECONDS", 60.0)
+        reuse.start()
+        self.addCleanup(reuse.stop)
         rv = self.client.get(f"/api/stream/{self.SID}", buffered=False)
         self.assertEqual(rv.status_code, 200)
         # The reader tails the `.part` with read1(), so the FIRST block is however much the
@@ -1294,6 +1322,7 @@ class StreamRouteTestCase(_CdnMixin, unittest.TestCase):
             f"the first block is not a prefix of the stream ({len(first)} bytes)",
         )
         rv.close()  # the WSGI server, when the client hangs up
+        self.cdn.gate.set()
         self.assertTrue(
             wait_until(lambda: os.path.exists(self.track.path)),
             "the archive stopped with the listener",
@@ -1345,20 +1374,20 @@ class StreamRouteTestCase(_CdnMixin, unittest.TestCase):
             lives[sid] = archive._live_downloads[key]
             rv.close()  # the person skips to the next track
 
-        # Each abandoned producer stops within the bound (1.5 s, the reuse
-        # window is 1 s) and its `.part` is gone: nothing keeps taking the link.
+        # Each abandoned producer stops after its reuse window (1 s, held as a
+        # constant) and its `.part` is gone: nothing keeps taking the link. The
+        # wait below only has to be shorter than the 10 s grace of before.
         # Measured: five skipped cold tracks, all five producers gone 1.02 s
         # after the last skip (they used to run a 10 s grace, then re-queue at
         # PREFETCH, five of them ahead of the track being heard).
-        stopped = time.monotonic()
+        self.assertLessEqual(archive.LIVE_REUSE_SECONDS, 1.0)
         self.assertTrue(
             wait_until(
                 lambda: all(live.finished and not live.running for live in lives.values()),
-                timeout=1.5,
+                timeout=7,
             ),
             "an orphaned producer outlived its reuse window",
         )
-        self.assertLess(time.monotonic() - stopped, 1.5)
         # Nobody is waiting for these bytes any more: each is given back to the
         # background queue BEHIND everything (BULK), never at PREFETCH.
         self.assertEqual(
@@ -1367,15 +1396,14 @@ class StreamRouteTestCase(_CdnMixin, unittest.TestCase):
             "a skipped track was re-queued ahead of the one being played",
         )
         # The `.part` goes in the producer's last step, after `finished` is
-        # set: waited on (same 1.5 s bound), not sampled the instant after.
+        # set: waited on, not sampled the instant after.
         self.assertTrue(
             wait_until(
                 lambda: not [f for f in self._files(self.archive_dir) if ".part" in f],
-                timeout=1.5,
+                timeout=7,
             ),
             "an orphaned download left a .part behind",
         )
-        self.assertLess(time.monotonic() - stopped, 1.5)
         for sid in skipped:
             self.assertFalse(os.path.exists(Track[ids.track_uuid(sid)].path))
 
@@ -1432,11 +1460,14 @@ class StreamRouteTestCase(_CdnMixin, unittest.TestCase):
         self._resolve_to(self.cdn.serve(name, encrypt_like_deezer(body, self.SID), "length"))
         rv = self.client.get(f"/api/stream/{self.SID}")
         self.assertEqual(rv.status_code, 200)
+        # Heard to its end: a listener who leaves hands the rest to the background
+        # queue after LIVE_REUSE_SECONDS, and there is none here.
+        self.assertTrue(rv.get_data())
         rv.close()
         # The live producer publishes (tagged, atomically renamed) right after the
         # body ends, so the file's presence is the event, not a sleep.
         self.assertTrue(
-            wait_until(lambda: os.path.isfile(self.track.path), timeout=15),
+            wait_until(lambda: os.path.isfile(self.track.path)),
             "the FLAC archive was never published",
         )
 

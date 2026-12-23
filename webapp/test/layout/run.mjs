@@ -154,10 +154,10 @@ console.log("\n-- an album being downloaded says how far, then that it is here")
     });
     const button = page.locator('main .actions button[aria-label^="Télécharger l\'album"]');
     await button.click();
-    await page.locator(`main .actions button[aria-label$="1 sur ${total}"]`).waitFor({ timeout: 10000 });
+    await page.locator(`main .actions button[aria-label$="1 sur ${total}"]`).waitFor({ timeout: 30000 });
     check((await button.innerText()).trim() === `1/${total}`, `the button counts (« ${(await button.innerText()).trim()} »)`);
     release();
-    await page.locator("main .actions .dl.done").waitFor({ timeout: 15000 });
+    await page.locator("main .actions .dl.done").waitFor({ timeout: 30000 });
     check(true, "then says it is downloaded");
   });
   await ctx.close();

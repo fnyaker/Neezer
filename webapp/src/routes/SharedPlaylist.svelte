@@ -516,7 +516,7 @@
   {:else if phase === "missing"}
     <div class="center msg" in:fadeIn>
       <span class="mark dead"></span>
-      <h1>Ce lien n’est plus valide.</h1>
+      <h1>Ce lien n’est plus valide</h1>
       <p class="muted">Révoqué ou expiré.</p>
     </div>
   {:else if phase === "failed"}

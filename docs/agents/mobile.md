@@ -9014,19 +9014,15 @@ réduite au même titre et l'index de file inchangé). Le budget de frame du gli
 **Hors portée.** Les gestes des panneaux, la feuille du SPA (W1), un « glisser vers le haut » pour
 ouvrir la file, le lecteur large.
 
-### X2 — Le lecteur : une barre qui a toujours sa place, un glyphe qui se retourne (delivered 2026-11-26)
+### X2 — Le lecteur : une barre qui n'est là qu'avec un titre, un glyphe qui se retourne (delivered 2026-11-26)
 
-**La règle.** La barre du mini-lecteur réserve sa hauteur **dès la première frame** (`PlayerBar.svelte`'s
-`--mini-h`, le lot X2 de `plan-mobile-addendum.md`), son contenu se remplace sur la **clef de la piste**
+**La règle.** Rien en lecture : aucune barre et aucune place (`.player.empty`, `--mini-room: 0` ; la
+carte vide prenait **76 dp** à chaque écran jusqu'au premier titre). Son contenu se remplace sur la **clef de la piste**
 et le glyphe lecture↔pause se retourne en un swap. Le lecteur plein écran reste **P2's** : son hôte et
 son geste de fermeture ne bougent pas.
 
-- **Une barre vide est la même barre.** La carte de 64 dp, ses marges 4/8 dp, la rainure en guise de
-  pochette (`CoverImage(url = null, seed = null, sizeDp = 44.dp)`), « Rien en lecture » et un transport
-  **désactivé** (le puits de `NzIconButton`, pas une surface transparente). Le premier « Lire » ne
-  déplace donc plus rien au-dessus de la barre : l'ancien `return` qui laissait la place libre faisait
-  sauter l'écran de **76 dp** sous le doigt (le plan, risque 1, l'a tranché contre le commentaire
-  « jamais avant un titre »).
+- **Elle arrive avec le titre** : sa place d'un coup (la page est au-dessus, son haut ne bouge pas),
+  la carte en 200 ms (fondu, 8 dp de montée ; rien à `Off`). Elle part avec ses derniers mots.
 - **Le contenu se remplace sur la clef, jamais la pochette.** `NzSwap(targetState = now?.key ?: "",
   label = "mini-player")` n'enveloppe que les **deux lignes de texte**. La pochette reste dehors : son
   `AsyncImage` garde le peintre précédent jusqu'à ce que la nouvelle soit prête (la règle P1), et
@@ -9047,19 +9043,20 @@ son geste de fermeture ne bougent pas.
 **Mesuré** (`MiniPlayerMotionTest`, Robolectric 360 dp, horloge Compose explicite, aucune lecture
 d'horloge murale) :
 
-- la barre fait **76 dp** (64 + 4 + 8) avec **0** titre et avec un titre — écart **0 dp** ; le contenu
-  au-dessus garde son `bottom` à **0,5 dp** près au premier « Lire » ;
-- à `Off`, « Rien en lecture » disparaît et le titre arrive **dans la même frame**, et la pochette
-  reste **1 nœud** avant et après (hors du swap) ;
+- la barre fait **0 dp** sans titre, **76 dp** (64 + 4 + 8) dès les premières frames avec un titre ; le
+  contenu au-dessus garde son `bottom` à **0,5 dp** près ;
+- à `Off`, le titre arrive **dans la même frame**, la pochette est **1 nœud** (hors du swap) ;
 - à `Full`, **2** nœuds « Lecture » 30 ms après `toggle()` (le sortant tient sa sortie de 90 ms),
   **1** après 120 ms ; à `Off`, **1** dès la première frame ;
 - une ré-émission avec la même clef : **1** copie du titre, aucun nouveau nœud (M6) ;
-- la carte vide ne demande **aucune** pochette (`url = null` → la rainure, 0 requête), et le golden
-  `nowplaying-mini-vide-360dp-f1.0.png` (racine unique `mobile/android/screenshots`, T3) est la même
-  image que `docs/agents/screenshots/mobile/X2/x2-mini-vide-360dp.png`.
+- sans titre, **0** requête de pochette.
 
-**Tests.** `MiniPlayerMotionTest` (6 cas), et `NowPlayingDeviceTest.aColdStartWithNothingPlayingDrawsTheEmptyBar`
-(démarrage à froid sans titre : le nœud « Rien en lecture » attendu comme un ÉVÉNEMENT, pas un délai).
+**Toasts et « Annuler ».** Une même phrase déjà à l'écran est la même pastille relancée, quatre au plus
+et un « Annuler » n'est jamais chassé (`NzToasts`, port de `createToasts`). « File vidée » s'annule dans
+le cœur (`PlayerState::undo_clear`) : une commande, 0 ligne à travers la FFI pour 4 000 titres.
+
+**Tests.** `MiniPlayerMotionTest`, et `NowPlayingDeviceTest.aColdStartWithNothingPlayingDrawsNoBar`
+(démarrage à froid sans titre : aucune barre).
 Le budget de frame du premier « Lire » (`FrameTimingMetric`, p95 ≤ 16,7 ms) reste **dû sur un appareil** :
 ce worker n'a pas `/dev/kvm`, la preuve émulateur vient du job `emulator` de `mobile.yaml` (et la capture
 de la coquille vide, demandée par le plan, n'est donc pas produite ici).
@@ -10904,7 +10901,11 @@ la page, le toast du troisième titre et « Retirer » dans Réglages : les règ
   tous (`keys`), et la file (`Player::drop_artist`), la page ouverte (`NzHearts.artists`) et la liste gardée
   comparent à tous.
 - **Écarter arrête le suivi** : « Annuler » renvoie `follow: true` si la réponse disait `unfollowed`.
-- `Player::drop_artist` ne touche que les files GÉNÉRÉES, et pas la radio lancée sur cet artiste.
+- `Player::drop_artist` touche les files GÉNÉRÉES (radios, Flow, station, ambiance, nouveautés, « Découvrir »)
+  et, dans une file choisie, les seuls titres que l'app a ajoutés au bout (`Entry.picked`) ; jamais la radio
+  lancée sur cet artiste, ni un titre que la personne a mis elle-même.
+- **Ce qui est à l'écran part au geste** : `NzHearts.muted` tient tous les ids écartés depuis le lancement, l'accueil,
+  les Nouveautés et « Découvrir » filtrent dessus (`List<TrackRow>.wanted`), sans requête ; « Annuler » les rend.
 
 Preuve : `tests/wire_trackactions.rs` (contrats `trackactions/artist-dislike*`) et `tests/real_dislikes.rs`.
 
@@ -11313,3 +11314,26 @@ The web's `podcastProgress.js#whereToStart` is the same rule: change both. `epis
 
 - **The playing row, a page's place, the drag and what stands above a list each have ONE source**: `NzPlayingRow` (fed by `PlayingList`, read by the row and never by the list, so a new title recomposes two rows), `rememberEntryModel` (a page's model lives as long as its back stack entry, the last 8 only; tab and scroll are saved for the older ones), `NzRowDrag` (queue AND playlist, scrolls at the edges; the window holds the page of the row in the hand, or that row turns into a skeleton and the gesture dies with it), `NzActionLine` + `NzListTools` (one line of actions, then search + sort disc; the rare acts go behind « … »).
 - **A row scrolled sideways uses `nzSideScroll`** (it leaves by the screen's edge, not by the margin), a choice sheet has no « Fermer » and a deciding sheet ends with `NzSheetActions` (« Annuler » first, the act last), text never sits in a fixed `height`, and the native copy says « tu ».
+
+## A section of Réglages is never a `LazyColumn` (2026-12-22)
+
+- **The pane of Réglages scrolls (`verticalScroll`), so a lazy list inside it has an infinite height and
+  Compose throws**: « Titres téléchargés » was drawn as a phase of the section, and the app closed for
+  whoever had one downloaded title or more. A list of a person's data is a PAGE of its own
+  (`DOWNLOADED_PAGE`, reached by `AppLink.Settings`), and `paneScroll(section)` leaves the scroll to it.
+- **Its test opens it through the real screen** (`DownloadedTracksDoorTest`: `SettingsEntry`, a tap on the
+  row, 85 then 4 000 titles). The page alone, or the section with no download, passed all along.
+
+## A sleeve that is missing is asked for, a set that failed keeps its menu (2026-12-22)
+
+- **`covers::sleeve` always gives an address when the row has an id**: a title whose album names no
+  picture gets `/api/cover/<id>`; an address the allow-list refuses still opens no socket, and the
+  server's copy of that title is asked instead. Every wire uses it, never `track.album.cover`.
+- **One flight per picture** (`cover_flight`): the rows of an album ask for the same one; twelve asks
+  together cost one request, and share its failure.
+- **`CoilCovers.Image` asks again** 3, 15 and 60 s after a failure while the row is there, and at once
+  when the link comes back (`NetworkWatcher.returns`). It used to keep the groove until the row was
+  drawn anew. Four requests at most (`CoverRetryTest`).
+- **The download button of a set with a failed title opens the set's sheet**, « Réessayer » first. It
+  only retried: Favoris nearly always holds a title gone from its source, so it never offered to fetch
+  the list in another quality nor to remove it (`DownloadMenuTest`).

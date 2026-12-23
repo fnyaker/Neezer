@@ -1046,7 +1046,7 @@ async fn the_control_channel_stops_a_running_job() {
     assert_eq!(outcome, Outcome::Idle);
     eprintln!("MEASURE stop -> worker idle: {:?}", stop_sent.elapsed());
     assert!(
-        stop_sent.elapsed() < Duration::from_secs(5),
+        stop_sent.elapsed() < FIXTURE_GUARD,
         "the stop reached the running job ({:?})",
         stop_sent.elapsed()
     );
@@ -1132,7 +1132,8 @@ async fn a_stop_command_ends_an_idle_worker() {
     let started = Instant::now();
     let outcome = run.supervisor.run_worker(Some(receiver)).await;
     assert_eq!(outcome, Outcome::Idle);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Half of the minute an idle worker would sleep for.
+    assert!(started.elapsed() < Duration::from_secs(30));
     assert!(
         run.sink.tags().contains(&"idle".to_owned()),
         "an empty queue says so: {:?}",

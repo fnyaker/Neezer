@@ -29,6 +29,7 @@ import uniffi.nz_ffi.SleepTimer
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class NowPlayingModelTest {
+    private val undos = mutableListOf<() -> Unit>()
 
     private fun model(
         player: FakePlayerPort = FakePlayerPort(),
@@ -42,6 +43,7 @@ class NowPlayingModelTest {
             scope = scope,
             io = StandardTestDispatcher(scope.testScheduler),
             toast = { toasts += it },
+            undoable = { text, undo -> toasts += text; undos += undo },
         )
         return model to toasts
     }
@@ -207,6 +209,10 @@ class NowPlayingModelTest {
         model.clearUpcoming()
         assertEquals(1, player.commands.size)
         assertEquals(1, toasts.size)
+
+        // « Annuler »: one command, the rows never left the core.
+        undos.single()()
+        assertEquals(listOf(PlayerCommand.ClearUpcoming, PlayerCommand.UndoClear), player.commands)
     }
 
     /**

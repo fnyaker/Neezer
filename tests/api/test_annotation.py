@@ -56,7 +56,7 @@ class AnnotationTestCase(ApiTestBase):
         queued = []
 
         class Prefetch:
-            def download_ids(self, ids):
+            def download_ids(self, ids, priority=None):
                 ids = list(ids)
                 queued.extend(ids)
                 return len(ids)

@@ -38,12 +38,16 @@ class RemoteQueueEditTest {
 
     private val titles = listOf("Alpha", "Bravo", "Charlie", "Delta", "Echo")
 
+    private val undos = mutableListOf<Pair<String, () -> Unit>>()
+
     private fun host(level: String) {
         val model = RemoteModel(
             service = service,
             scope = CoroutineScope(Dispatchers.Unconfined),
             io = Dispatchers.Unconfined,
             toast = { _, _ -> },
+            writes = CoroutineScope(Dispatchers.Unconfined),
+            undoable = { text, undo -> undos += text to undo },
         )
         val rows = titles.mapIndexed { i, t ->
             FakeRemoteService.nowOf(title = t).track!!.copy(key = "k$i", id = "k$i", position = i.toUInt())
@@ -80,6 +84,11 @@ class RemoteQueueEditTest {
         c.onNodeWithContentDescription("Vider la file").performClick()
         c.waitForIdle()
         assertEquals(listOf(RemoteCommand.Remove(3u), RemoteCommand.Clear), service.sent)
+        // « Annuler »: the owner's player gets its upcoming titles back.
+        val (said, undo) = undos.single()
+        assertEquals("File vidée", said)
+        undo()
+        assertEquals(listOf("k2", "k3", "k4"), (service.sent.last() as RemoteCommand.Add).tracks.map { it.key })
     }
 
     @Test

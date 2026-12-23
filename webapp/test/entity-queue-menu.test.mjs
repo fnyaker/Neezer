@@ -54,3 +54,18 @@ test("a menu bound without the operation does not offer it (no dead entry)", () 
   const bare = createTrackMenus({ playEntity() {} });
   assert.ok(!labels(bare.entity("album", { id: "1" }, () => {})).includes("Lire ensuite"));
 });
+
+test("a kept album or followed artist can be let go from its card, and the entry says which", () => {
+  const asked = [];
+  const kept = createTrackMenus({
+    entityHeart: (_kind, _id, server) => !!server,
+    toggleEntityFavorite: (kind, id, on) => asked.push([kind, id, on]),
+  });
+  const album = { id: "9", deezer_id: "302127", title: "Discovery" };
+  const artist = { id: "7", name: "Daft Punk" };
+  assert.ok(labels(kept.entity("album", album, () => {})).includes("Ajouter aux favoris"));
+  assert.ok(labels(kept.entity("artist", artist, () => {})).includes("Suivre"));
+  pick(kept.entity("album", { ...album, starred: "2026-01-01" }, () => {}), "Retirer des favoris").action();
+  pick(kept.entity("artist", { ...artist, starred: "2026-01-01" }, () => {}), "Ne plus suivre").action();
+  assert.deepEqual(asked.map((x) => x[2]), [false, false]);
+});

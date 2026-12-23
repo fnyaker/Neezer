@@ -9,6 +9,7 @@ carries the documented placeholder password must keep booting when its admin
 account already exists; only a brand-new database refuses it.
 """
 
+import configparser
 import os
 import shutil
 import stat
@@ -58,7 +59,7 @@ class EntrypointAdminTestCase(unittest.TestCase):
             f.write("#!/bin/sh\necho SERVER-STARTED\n")
         os.chmod(gun, os.stat(gun).st_mode | stat.S_IXUSR)
 
-    def run_entrypoint(self, password, users="", list_fails=False):
+    def run_entrypoint(self, password, users="", list_fails=False, **more):
         env = {
             "PATH": self.tmp + os.pathsep + os.environ["PATH"],
             "FAKE_LOG": self.log,
@@ -66,6 +67,7 @@ class EntrypointAdminTestCase(unittest.TestCase):
             "NEEZER_ADMIN_USER": "admin",
             "NEEZER_ADMIN_PASSWORD": password,
             "NEEZER_CONFIG": os.path.join(self.tmp, "neezer.conf"),
+            **more,
         }
         if list_fails:
             env["FAKE_LIST_FAILS"] = "1"
@@ -103,6 +105,32 @@ class EntrypointAdminTestCase(unittest.TestCase):
         proc, _ = self.run_entrypoint("changeme", users="", list_fails=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("SERVER-STARTED", proc.stdout)
+
+    def rendered(self, **env):
+        """The configuration the server reads, and the default folder it is told."""
+        gun = os.path.join(self.tmp, "gunicorn")
+        with open(gun, "w") as f:
+            f.write('#!/bin/sh\necho "default=$NEEZER_DEFAULT_ARCHIVE_DIR"\n')
+        proc, _ = self.run_entrypoint("a-real-secret-9", users="admin", **env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("default=/data/archive", proc.stdout)
+        conf = configparser.RawConfigParser()
+        conf.read(os.path.join(self.tmp, "neezer.conf"))
+        return {name: dict(conf[name]) for name in conf.sections()}
+
+    def test_the_archive_folder_does_not_need_an_arl(self):
+        """DEEZER_ARCHIVE_DIR was read only inside the ARL's branch: without one
+        the server had no archive at all."""
+        conf = self.rendered(DEEZER_ARCHIVE_DIR="/music", DEEZER_SCAN_LOCAL="no", DEEZER_SYNC_USER="admin")
+        self.assertEqual(conf["deezer"], {"archive_dir": "/music", "scan_local": "no"})
+        conf = self.rendered(NEEZER_ARCHIVE_DIR="/music")
+        self.assertEqual(conf, {"base": {"archive_dir": "/music"}})
+
+    def test_the_environment_of_a_server_with_an_arl_renders_as_before(self):
+        conf = self.rendered(DEEZER_ARL="x" * 192, DEEZER_SYNC_USER="admin")
+        self.assertEqual(conf["deezer"]["archive_dir"], "/data/archive")
+        self.assertEqual(conf["deezer"]["sync_user"], "admin")
+        self.assertNotIn("base", conf)
 
 
 if __name__ == "__main__":

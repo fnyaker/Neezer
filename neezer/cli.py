@@ -11,6 +11,7 @@ import time
 
 from click.exceptions import ClickException
 
+from . import archiveroot
 from .config import IniConfig
 from .daemon.client import DaemonClient
 from .daemon.exceptions import DaemonUnavailableError
@@ -972,7 +973,7 @@ def deezer_scan_local(config):
     cfg = config.DEEZER
     archive = cfg.get("archive_dir")
     if not archive:
-        raise ClickException("Set 'archive_dir' in the [deezer] config.")
+        raise ClickException("Set 'archive_dir' in the [base] config.")
     from .deezer import local
 
     out = local.scan_local(archive)
@@ -1320,6 +1321,7 @@ def main():
         cli.main(obj=config)
         return
     init_database(config.BASE["database_uri"])
+    archiveroot.settle(config)
     try:
         cli.main(obj=config)
     finally:

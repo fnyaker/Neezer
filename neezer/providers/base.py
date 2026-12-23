@@ -160,6 +160,11 @@ class Provider:
     # The best the provider can deliver (an ``OfferDict``, quality.py): what
     # Réglages → Sources shows, and what orders the sources nobody ordered.
     ceiling = {}
+    # A fallback that may still stand as the main source while no source made to
+    # lead (``role = MAIN``) is on: a server with this one alone is a whole
+    # server. The registry applies the rule (``Registry.main``); nothing else
+    # asks which provider it is.
+    leads_alone = False
     # Whether the on/off switch in Réglages decides anything. A provider the
     # code reaches whenever it is configured (Deezer, the catalogue) has none:
     # a switch that changes nothing would lie.
@@ -225,6 +230,31 @@ class Provider:
 
     def fetch_cover(self, ref, size=1000) -> bytes:
         self._missing("fetch_cover")
+
+    # AUDIO, kept: how a title of this provider joins the archive. A provider
+    # overrides them when it has a path of its own; ``keep.py`` does it from
+    # ``offers`` and ``fetch`` for the others.
+    def archive(self, app, track, ref) -> None:
+        """Bring the row's file on disk now (background work: the caller has
+        already waited its turn). Idempotent; ``Gone`` when the provider
+        answered that it no longer has it, any other error is no verdict."""
+        from . import keep
+
+        keep.archive(app, self, track, ref)
+
+    def queue_archive(self, app, refs, priority) -> int:
+        """Queue these refs for archiving behind whoever is listening: how many
+        were accepted, always the first ones (the queue is bounded). Raises
+        ``ProviderUnavailable`` when nothing can be queued at all."""
+        from . import keep
+
+        return keep.enqueue(app, self, refs, priority)
+
+    def archive_pending(self, app) -> int:
+        """Titles of this provider still waiting in its queue."""
+        from . import keep
+
+        return keep.pending(self.id)
 
     # CATALOG
     def get_track(self, ref) -> TrackHit:

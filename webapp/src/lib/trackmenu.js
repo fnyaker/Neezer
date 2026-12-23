@@ -346,18 +346,17 @@ export function createTrackMenus(ops) {
     // link that may change what is kept can make one.
     if (CAN_KEEP) {
       const meta = entityMeta(kind, item);
-      if ((kind === "album" || kind === "playlist") && item.deezer_id)
+      // `starred` is the server's date on the lists of what the person keeps.
+      const kept = ops.entityHeart?.(kind, routeId, item.starred) ?? !!item.starred;
+      const heart = (add, remove) =>
         items.push({
-          label: "Ajouter aux favoris",
-          icon: "heart",
-          action: () => ops.toggleEntityFavorite(kind, routeId, true, meta),
+          label: kept ? remove : add,
+          icon: kept ? "heartFilled" : "heart",
+          action: () => ops.toggleEntityFavorite(kind, routeId, !kept, meta),
         });
-      if (kind === "artist" && routeId)
-        items.push({
-          label: "Suivre",
-          icon: "heart",
-          action: () => ops.toggleEntityFavorite("artist", routeId, true, meta),
-        });
+      if ((kind === "album" || kind === "playlist") && (item.deezer_id || kept))
+        heart("Ajouter aux favoris", "Retirer des favoris");
+      if (kind === "artist" && routeId) heart("Suivre", "Ne plus suivre");
       if (kind === "artist" && routeId) items.push(artistDislikeItem(item, ops.toggleArtistDislike));
     }
     return items;

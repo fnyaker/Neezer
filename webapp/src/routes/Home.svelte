@@ -14,7 +14,7 @@
   import { api, failureCause } from "../lib/api.js";
   import LoadFailed from "../components/LoadFailed.svelte";
   import { entityRef, trackEntityRef } from "../lib/entity.js";
-  import { player, recent, toasts } from "../lib/stores.js";
+  import { dislikedArtists, player, recent, toasts, wanted } from "../lib/stores.js";
   import { buildEntityMenu } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
   import Card from "../components/Card.svelte";
@@ -40,11 +40,12 @@
   const ARTISTS_SHOWN = 12;
 
   // -- new releases: their TITLES --------------------------------------------
-  let newTracks = [];
+  let releaseTracks = [];
+  $: newTracks = wanted($dislikedArtists, releaseTracks);
   let unseen = 0;
   let releasesLoaded = false;
   function takeReleases(d) {
-    newTracks = d.tracks || [];
+    releaseTracks = d.tracks || [];
     unseen = d.unseen || 0;
     releasesLoaded = true;
   }
@@ -84,6 +85,7 @@
   let reco = null;
   let recoLoaded = false;
   let recoLoading = false;
+  $: recoTracks = wanted($dislikedArtists, reco?.tracks);
   async function loadReco(level, seed = "") {
     recoLoading = true;
     try {
@@ -227,7 +229,7 @@
     everythingLoaded &&
     !newShown.length &&
     !artists.length &&
-    !reco?.tracks?.length &&
+    !recoTracks.length &&
     !recentAlbums.length &&
     !readyMoods.length;
   // Failed AND nothing on screen for it (a section painted from the device's
@@ -236,7 +238,7 @@
     everythingLoaded &&
     ((failed.releases && !newShown.length) ||
       (failed.artists && !artists.length) ||
-      (failed.reco && !reco?.tracks?.length) ||
+      (failed.reco && !recoTracks.length) ||
       (failed.moods && !readyMoods.length));
 
   function artistMenu(e, artist) {
@@ -332,7 +334,7 @@
     </section>
   {/if}
 
-  {#if reco?.tracks?.length}
+  {#if recoTracks.length}
     <section in:fadeIn>
       <div class="section-head">
         <h2 class="section-title">Pour toi</h2>
@@ -346,7 +348,7 @@
         </button>
       </div>
       <div class="reco" class:dim={recoLoading}>
-        <TrackList tracks={reco.tracks.slice(0, RECO_ROWS)} radio context={{ kind: "reco" }} />
+        <TrackList tracks={recoTracks.slice(0, RECO_ROWS)} radio context={{ kind: "reco" }} />
       </div>
     </section>
   {:else if !recoLoaded}

@@ -321,10 +321,15 @@ FALLBACK_SEARCH = {"youtube": _youtube_closest}
 
 
 def _fallbacks():
-    """The fallback sources switched on, in the admin's order (Réglages →
-    Sources), that can be searched for a stand-in."""
+    """The sources switched on, in the admin's order (Réglages → Sources), that
+    can be searched for a stand-in once Deezer had nothing: the fallbacks, and
+    the one that leads alone when there is no Deezer to have asked."""
     reg = getattr(current_app, "providers", None)
-    ordered = [p.id for p in reg.fallbacks() if p.id in FALLBACK_SEARCH] if reg is not None else []
+    ordered = []
+    if reg is not None:
+        lead = reg.main()
+        asked = ([lead] if lead is not None else []) + reg.fallbacks()
+        ordered = [p.id for p in asked if p.id in FALLBACK_SEARCH]
     # One the registry does not know at all (a registry without the built-ins,
     # as under test) is asked after them, as before the order: its own switch
     # decides.

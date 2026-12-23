@@ -78,7 +78,18 @@
     </div>
   </div>
 {:else if missing}
-  <p class="muted">{notFound}</p>
+  {#if verdict && !inline}
+    <!-- A page that does not exist: the « Page introuvable » screen's face, with a way out. -->
+    <div class="failed" role="status">
+      <span class="icon"><Icon name="search" size={28} /></span>
+      <div class="body">
+        <h2>{notFound.replace(/\.$/, "")}</h2>
+        <a class="pill ghost" href="#/"><Icon name="home" size={16} /> Accueil</a>
+      </div>
+    </div>
+  {:else}
+    <p class="muted">{notFound}</p>
+  {/if}
 {:else if offline}
   {#if verdict}
     <div class="failed" class:inline role="alert">

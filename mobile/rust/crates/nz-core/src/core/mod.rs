@@ -207,6 +207,7 @@ pub struct Core {
     /// The turn a sleeve waits for before it asks for its bytes
     /// ([`covers::COVERS_IN_FLIGHT`]).
     cover_turns: tokio::sync::Semaphore,
+    cover_flights: covers::Flights,
     /// The loudness kept with the downloads, by stream and row id
     /// (`offline/keep.rs`): what the player applies with no network.
     kept_gains: RwLock<std::collections::HashMap<String, f32>>,
@@ -300,6 +301,7 @@ impl Core {
             positions_pulled: Mutex::new(None),
             accounts: Mutex::new(Vec::new()),
             cover_turns: tokio::sync::Semaphore::new(covers::COVERS_IN_FLIGHT),
+            cover_flights: covers::Flights::default(),
             kept_gains: RwLock::default(),
         };
         core.claim_kept();

@@ -2,8 +2,10 @@ package fr.neezer.mobile.feature.home
 
 import fr.neezer.mobile.bridge.LateStart
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzHearts
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
+import fr.neezer.mobile.bridge.wanted
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -72,9 +74,11 @@ class HomeModel(
         val moodBusy: String? = null,
         /** « Autres suggestions » is in flight. */
         val recoBusy: Boolean = false,
+        /** The artists disliked while the page is up: their titles leave it at the tap. */
+        val muted: Set<String> = emptySet(),
     ) {
         /** The answer, when there is one to draw. */
-        val data: HomeData? get() = (screen as? ScreenState.Ready)?.data
+        val data: HomeData? = (screen as? ScreenState.Ready)?.data?.without(muted)
 
         /** What is drawn came from the device and the refresh failed. */
         val stale: Boolean get() = (screen as? ScreenState.Ready)?.stale == true
@@ -121,6 +125,10 @@ class HomeModel(
 
     private var loading: Job? = null
     private var stylesJob: Job? = null
+
+    init {
+        scope.launch { NzHearts.muted.collect { muted -> _state.update { it.copy(muted = muted) } } }
+    }
 
     /** Reads the home: the device's copy first, then the SPA's seven requests. */
     fun load() {
@@ -404,7 +412,7 @@ class HomeModel(
             try {
                 val rows = withContext(io) { service.moreSuggestions() }
                 _state.update { state ->
-                    val data = state.data
+                    val data = (state.screen as? ScreenState.Ready)?.data
                     if (data == null || rows.isEmpty()) state else state.copy(screen = ScreenState.Ready(data.copy(reco = rows), state.stale))
                 }
             } catch (e: CancellationException) {
@@ -429,7 +437,7 @@ class HomeModel(
                 return@launch
             }
             _state.update { state ->
-                val data = state.data
+                val data = (state.screen as? ScreenState.Ready)?.data
                 if (data == null || rows.isEmpty()) state else state.copy(screen = ScreenState.Ready(data.copy(reco = rows), state.stale))
             }
         }
@@ -554,4 +562,21 @@ class HomeModel(
         const val CONTEXT_RADIO = "radio"
         const val CONTEXT_MOOD = "mood"
     }
+}
+
+/** The suggestions without the artists disliked since they were read; a sleeve goes with its first title. */
+private fun HomeData.without(muted: Set<String>): HomeData {
+    if (muted.isEmpty()) return this
+    val shelf = releases
+    val kept = shelf?.tracks?.wanted(muted)
+    if (shelf == null || kept == null || kept.size == shelf.tracks.size) return copy(reco = reco.wanted(muted))
+    val at = kept.withIndex().associate { (index, row) -> row.key to index }
+    val sleeves = shelf.releases.mapNotNull { card ->
+        val first = shelf.tracks.getOrNull(card.trackIndex.toInt()) ?: return@mapNotNull null
+        at[first.key]?.let { card.copy(trackIndex = it.toUInt()) }
+    }
+    return copy(
+        reco = reco.wanted(muted),
+        releases = shelf.copy(count = kept.size.toUInt(), tracks = kept, releases = sleeves),
+    )
 }

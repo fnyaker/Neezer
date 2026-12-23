@@ -945,6 +945,7 @@ private fun ConfirmSheet(model: AdminModel, state: AdminModel.State, sheet: Admi
                         }
                     }
                 },
+                kind = NzButtonKind.Danger,
                 glyph = NzGlyph.Trash,
                 enabled = !state.busy && (sheet.action == ConfirmAction.Revoke || typed.trim() == sheet.user.name.trim()),
             )
@@ -1358,7 +1359,11 @@ private fun StorageCard(model: AdminModel, state: AdminModel.State) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.l),
             ) {
-                AdminStat(AdminCopy.bytes(store.archiveBytes), "Archive")
+                AdminStat(
+                    AdminCopy.bytes(store.archiveBytes),
+                    // The first measure of all: the size it has counted so far, rising.
+                    if (store.measuring && store.measuredAt == 0uL) "Archive, mesure…" else "Archive",
+                )
                 AdminStat("${store.tracksArchived} / ${store.tracksTotal}", "Titres archivés")
             }
             Row(

@@ -75,6 +75,21 @@ class ReleasesModelTest {
         assertFalse(state.stale)
     }
 
+    /** « Je n'aime pas » accepted: the feed is read again behind what is drawn, once. */
+    @Test
+    fun aDislikeReadsTheFeedAgain() = runTest {
+        val (model, service, _) = harness()
+        model.load()
+        advanceUntilIdle()
+        fr.neezer.mobile.bridge.NzLibrary.changed(fr.neezer.mobile.bridge.NzShelf.Dislikes)
+        advanceUntilIdle()
+        assertEquals(2, service.feedReads)
+        assertTrue(model.state.value.screen is fr.neezer.mobile.bridge.ScreenState.Ready)
+        fr.neezer.mobile.bridge.NzLibrary.changed(fr.neezer.mobile.bridge.NzShelf.Playlists)
+        advanceUntilIdle()
+        assertEquals("only the dislikes", 2, service.feedReads)
+    }
+
     /** A dead link keeps what was painted and says it is the kept copy. */
     @Test
     fun aDeadLinkKeepsTheKeptFeedAndFlagsIt() = runTest {

@@ -84,7 +84,7 @@ class DownloadsRemovalTest {
             val rows = state.handle as? Rows
             SideEffect { rows?.let { atApply.getOrPut(it) { it.windows } } }
             NzTheme(motion = NzMotionLevel.Full) {
-                Box(Modifier.fillMaxSize()) { DownloadsPage(model, onBack = {}) }
+                Box(Modifier.fillMaxSize()) { DownloadedTracksPage(model = model) }
             }
         }
         rule.waitForIdle()

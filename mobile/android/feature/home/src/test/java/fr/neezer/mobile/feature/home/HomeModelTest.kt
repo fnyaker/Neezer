@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.home
 
+import fr.neezer.mobile.bridge.NzHearts
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import uniffi.nz_ffi.FlowStartData
 import uniffi.nz_ffi.FlowStateData
 import uniffi.nz_ffi.FlowStyleData
 import uniffi.nz_ffi.HomeData
+import uniffi.nz_ffi.MenuPerson
 import uniffi.nz_ffi.TrackRow
 
 /**
@@ -689,5 +691,36 @@ class HomeModelTest {
         model.revisit()
         val screen = model.state.value.screen as fr.neezer.mobile.bridge.ScreenState.Ready
         assertTrue("the page stays, said to be the kept copy", screen.stale)
+    }
+
+    /**
+     * An artist disliked while the home is up leaves its suggestions and its
+     * releases at the tap, and « Annuler » brings them back, with no request.
+     */
+    @Test
+    fun aDislikedArtistLeavesTheSuggestionsAndTheReleasesAtTheTap() {
+        val gone = listOf(MenuPerson(id = "artist-gone", name = "Ascenseur"))
+        val kept = listOf(MenuPerson(id = "artist-kept", name = "June"))
+        val home = HomeFixtures.home()
+        val shelf = home.releases!!
+        val service = FakeService(cached = null, fresh = {
+            home.copy(
+                reco = home.reco.mapIndexed { i, row -> row.copy(artistRefs = if (i == 1) kept else gone) },
+                releases = shelf.copy(tracks = shelf.tracks.mapIndexed { i, row -> row.copy(artistRefs = if (i == 2) kept else gone) }),
+            )
+        })
+        val model = Harness(service).loaded()
+        assertEquals(3, model.state.value.data?.reco?.size)
+        try {
+            NzHearts.mute(listOf("artist-gone"), true)
+            val data = model.state.value.data!!
+            assertEquals(listOf("Pour toi 2"), data.reco.map { it.title })
+            assertEquals(listOf("Single"), data.releases!!.tracks.map { it.title })
+            assertEquals("the sleeve left opens its own title", listOf("502" to 0u), data.releases!!.releases.map { it.key to it.trackIndex })
+        } finally {
+            NzHearts.mute(listOf("artist-gone"), false)
+        }
+        assertEquals(3, model.state.value.data?.reco?.size)
+        assertEquals(1, service.freshCalls)
     }
 }

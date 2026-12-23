@@ -59,6 +59,23 @@ class ArtistDislikeWriterTest {
         listening.cancel()
     }
 
+    /** What is on screen drops them at the tap, by every id; an undo and a refusal give them back. */
+    @Test
+    fun theScreensHearOfItAtTheTap() {
+        NzHearts.mute(NzHearts.muted.value.toList(), on = false)
+        var atTap = emptySet<String>()
+        val normal = answer
+        answer = { on -> atTap = NzHearts.muted.value; normal(on) }
+        writer.set("42", "Ascenseur", on = true)
+        assertEquals("before the answer", setOf("42"), atTap)
+        assertEquals(setOf("42", "row"), NzHearts.muted.value)
+        toasts.last().run?.invoke()
+        assertEquals(emptySet<String>(), NzHearts.muted.value)
+        answer = { on -> ArtistDislikeOutcome(HeartState.REFUSED, !on, false, emptyList(), "hors ligne") }
+        writer.set("42", "Ascenseur", on = true)
+        assertEquals(emptySet<String>(), NzHearts.muted.value)
+    }
+
     @Test
     fun aTitleOfTheirsPlayingIsSkippedAndSaid() {
         playing = "42"

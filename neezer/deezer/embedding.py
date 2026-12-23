@@ -891,6 +891,9 @@ def save_embedding(track, vec) -> bool:
         # float16 halves the file for a precision nothing downstream can see.
         with open(p, "wb") as fp:
             fp.write(_pack_f16(vec))
+        from . import prototypes
+
+        prototypes.touched(track.id)
         return True
     except Exception:
         logger.warning("embedding: could not write %s", p, exc_info=True)

@@ -29,6 +29,7 @@ import uuid as uuidlib
 
 from flask import current_app, has_app_context, jsonify, request
 
+from .. import archiveroot
 from ..db import Meta, Track, now
 from ..deezer import audiomatch
 from ..deezer import automatch as am
@@ -71,6 +72,10 @@ def _youtube_enabled() -> bool:
         return False
 
 
+#: Why nothing could be compared on a server without Deezer (AutomatchPanel).
+NO_DEEZER = "the Deezer proxy is off"
+
+
 # -- one track -----------------------------------------------------------------------
 
 def _cause_label(exc) -> str:
@@ -94,7 +99,7 @@ def _target_row(app, provider, c: am.Candidate):
         return archive.find_local_track(c.id) or archive.import_track(provider, c.id)
     from ..deezer import youtube as yt
 
-    archive_dir = provider.archive_dir
+    archive_dir = archiveroot.of(app)
     row = yt.find_track(c.id) or yt.upsert_track(c.hit, archive_dir)
     try:
         # It was downloaded to be heard: archived from that file, no second fetch.
@@ -133,7 +138,10 @@ def process(app, track_id) -> dict:
         return {"status": "skipped", "reason": "archived: it plays"}
     provider = getattr(app, "deezer", None)
     if provider is None:
-        return {"status": "error", "reason": "the Deezer proxy is off", "track": _track_brief(track)}
+        # What is listened to is Deezer's own excerpt of the dead title: without
+        # Deezer there is nothing to compare anything with. Said title by title,
+        # as « Deezer serves no preview » is, and no verdict on any of them.
+        return {"status": "no_reference", "reason": NO_DEEZER, "track": _track_brief(track)}
     dead = {
         str(t.deezer_id)
         for t in Track.select(Track.deezer_id).where(
@@ -362,8 +370,6 @@ def automatch_run():
     global _job
     if not available():
         return jsonify({"error": "numpy and ffmpeg are needed to compare audio"}), 503
-    if getattr(current_app, "deezer", None) is None:
-        return jsonify({"error": "the Deezer proxy is off"}), 503
     with _state_lock:
         if _job is not None:
             return jsonify({"error": "already running", "job": _snapshot(_job)}), 409

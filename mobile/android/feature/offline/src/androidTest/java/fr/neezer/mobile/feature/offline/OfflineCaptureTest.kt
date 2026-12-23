@@ -158,14 +158,14 @@ class OfflineCaptureTest {
 
     @Test
     fun the_downloads_section_renders_on_the_device() {
-        capture("downloads-encre.png", NzThemeKind.Encre) { OfflineSettingsSection() }
+        capture("downloads-encre.png", NzThemeKind.Encre) { OfflineSettingsSection(onOpenDownloads = {}) }
         rule.onNodeWithTag("capture").assertExists()
     }
 
     @Test
     fun the_downloads_section_renders_in_papier_at_200_percent() {
         capture("downloads-papier-200.png", NzThemeKind.Papier, fontScale = 2f) {
-            OfflineSettingsSection()
+            OfflineSettingsSection(onOpenDownloads = {})
         }
         rule.onNodeWithTag("capture").assertExists()
     }

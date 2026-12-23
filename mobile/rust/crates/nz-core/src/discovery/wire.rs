@@ -186,9 +186,37 @@ pub struct DiscoverAnswer {
     pub level: u32,
     #[serde(default)]
     pub playlists: Vec<DiscoverPlaylist>,
+    /// While `pending`; absent on an older server.
+    #[serde(default)]
+    pub progress: Option<DiscoverProgress>,
     /// `provider` or `failed`: the sweep is over and the cause is the provider.
     #[serde(default)]
     pub error: Option<String>,
+}
+
+/// How far a running sweep is: previews listened to, out of how many.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoverProgress {
+    #[serde(default)]
+    pub done: u32,
+    #[serde(default)]
+    pub total: u32,
+}
+
+/// `DELETE /api/explorer/discover?style=&level=` — « Annuler »: the server stops
+/// a sweep nobody waits for any more.
+pub(super) async fn cancel_explorer_discover(
+    api: &Api,
+    style: &str,
+    level: u32,
+) -> Result<(), CoreError> {
+    let path = format!(
+        "/explorer/discover?style={}&level={level}",
+        encode_component(style)
+    );
+    api.send::<serde_json::Value, serde_json::Value>(Lane::User, Method::DELETE, &path, None)
+        .await?;
+    Ok(())
 }
 
 /// `POST /api/explorer/discover` — starts ONE sweep and answers `pending`, or a

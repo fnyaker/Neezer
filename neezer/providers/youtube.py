@@ -3,7 +3,9 @@
 #
 # Distributed under terms of the GNU AGPLv3 license.
 
-"""YouTube behind the provider interface: the FALLBACK, never a second catalogue.
+"""YouTube behind the provider interface: the FALLBACK, never a second catalogue
+beside a source made to lead; the main source of a server that has no other
+(``leads_alone``).
 
 Nothing here adds a request. ``search`` is the one YouTube Music request
 ``deezer.youtube.search`` already makes (kept a day, empty answers too),
@@ -24,6 +26,9 @@ import tempfile
 import time
 from urllib.parse import parse_qs, urlsplit
 
+from flask import current_app, has_app_context
+
+from .. import archiveroot
 from ..deezer import youtube as yt
 from . import base, quality
 from .errors import Gone, ProviderAuth, ProviderError, ProviderHeld, ProviderUnavailable
@@ -79,6 +84,7 @@ class YoutubeAdapter(base.Provider):
     id = ID
     name = "YouTube"
     role = base.FALLBACK
+    leads_alone = True
     capabilities = frozenset({base.SEARCH, base.AUDIO, base.LINKS, base.LIBRARY})
     requires_credentials = True  # needs the optional extra to be installed
     features = {
@@ -188,7 +194,10 @@ class YoutubeAdapter(base.Provider):
         if "track" not in kinds:
             return out
         try:
-            hits = yt.search(query, limit=limit)
+            # The answer is kept in the server's cache, so a hit can still be
+            # played after a restart.
+            store = getattr(current_app, "cache", None) if has_app_context() else None
+            hits = yt.search(query, limit=limit, store=store)
         except yt.YoutubeError as exc:
             raise self._error(exc) from exc
         out["tracks"] = [hit_from_youtube(h) for h in hits]
@@ -337,6 +346,37 @@ class YoutubeAdapter(base.Provider):
         if not data:
             raise ProviderError(f"no cover for {ref}", provider=ID)
         return data
+
+    # -- the archive: its own queue, one video at a time ------------------------
+
+    def _root(self, app):
+        root = archiveroot.of(app)
+        if self.switch() is False or not root:
+            raise ProviderUnavailable("YouTube is off, or there is no archive folder", provider=ID)
+        return root
+
+    def archive(self, app, track, ref):
+        root = self._root(app)
+        hit = yt.recall(track.id, getattr(app, "cache", None))
+        try:
+            yt.ensure_archived(track, root, hit, background=True)
+        except yt.YoutubeError as exc:
+            raise self._error(exc, ref) from exc
+
+    def queue_archive(self, app, refs, priority):
+        root = self._root(app)
+        store = getattr(app, "cache", None)
+        accepted = 0
+        for ref in refs:
+            track = yt.find_track(ref)
+            if track is not None and not os.path.isfile(track.path):
+                if not yt.queue_archive(track, root, yt.recall(track.id, store), priority=priority):
+                    break
+            accepted += 1
+        return accepted
+
+    def archive_pending(self, app):
+        return yt.bulk_pending()
 
     # -- LINKS ------------------------------------------------------------------
 

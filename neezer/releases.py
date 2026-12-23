@@ -570,12 +570,18 @@ def _store_releases(provider_id, ref, name, releases, since) -> int:
         )
     if not rows:
         return 0
-    known = {
-        x[0]
-        for x in ArtistRelease.select(ArtistRelease.ref)
+    known = dict(
+        ArtistRelease.select(ArtistRelease.ref, ArtistRelease.cover)
         .where((ArtistRelease.provider == provider_id) & ArtistRelease.ref.in_([r["ref"] for r in rows]))
         .tuples()
-    }
+    )
+    # A picture that came, or changed, since the release was found: an album is
+    # announced weeks before it is out, often without its final picture.
+    for r in rows:
+        if r["ref"] in known and r["cover"] and r["cover"] != known[r["ref"]]:
+            ArtistRelease.update(cover=r["cover"]).where(
+                (ArtistRelease.provider == provider_id) & (ArtistRelease.ref == r["ref"])
+            ).execute()
     fresh = [r for r in rows if r["ref"] not in known]
     if fresh:
         ArtistRelease.insert_many(fresh).on_conflict_ignore().execute()

@@ -5,12 +5,14 @@
 
 """The suite's own shortcuts must not change what the suite is testing.
 
-``tests/__init__.py`` makes the run fast in two ways that reach into
-libraries: cheap argon2 parameters (pinned as test-only by
-``tests.managers.test_manager_user``) and one compiled werkzeug URL builder per
-rule shape instead of one per rule per app. This module pins the second: for
+``tests/__init__.py`` makes the run fast in ways that reach into libraries:
+cheap argon2 parameters (pinned as test-only by
+``tests.managers.test_manager_user``), one compiled werkzeug URL builder per
+rule shape instead of one per rule per app, one parse per rule string, and one
+reading of the installed entry points. This module pins the werkzeug two: for
 every rule the fully mounted app registers, a URL built through a shared
-builder is byte for byte the URL werkzeug's own compilation produces.
+builder is byte for byte the URL werkzeug's own compilation produces, and the
+parts its matcher reads are the ones werkzeug's own parse gives.
 """
 
 import os
@@ -88,6 +90,30 @@ class SharedUrlBuildersTestCase(unittest.TestCase):
                 self.assertEqual(
                     rule._build_unknown(**extra), fresh_unknown(**extra)
                 )
+
+    def test_every_rule_is_cut_as_werkzeug_cuts_it(self):
+        self._app()  # so that the second app reads every rule from the memo
+        app = self._app()
+        original = Rule._parse_rule._original
+        rules = list(app.url_map.iter_rules())
+        self.assertGreater(len(rules), 200)
+        for rule in rules:
+            with self.subTest(rule=rule.rule):
+                fresh = rule.empty()
+                fresh.bind(app.url_map, rebind=True)
+                fresh._trace, fresh._converters = [], {}
+                fresh.arguments = set(fresh.defaults or ())
+                parts = list(original(fresh, rule.rule))
+                own = rule._parts[-len(parts):]
+                self.assertEqual(own, parts)
+                self.assertEqual(rule._trace[-len(fresh._trace):], fresh._trace)
+                self.assertEqual(rule.arguments, fresh.arguments)
+                self.assertEqual(
+                    {n: (type(c), vars(c)) for n, c in rule._converters.items()},
+                    {n: (type(c), vars(c)) for n, c in fresh._converters.items()},
+                )
+                for conv in rule._converters.values():
+                    self.assertIs(conv.map, app.url_map)
 
     def test_url_for_matches_an_app_built_without_the_shortcut(self):
         shared_app = self._app()

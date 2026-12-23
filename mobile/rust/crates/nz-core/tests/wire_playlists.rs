@@ -835,21 +835,30 @@ async fn leaving_the_library_sends_the_armed_order_at_once() {
     open_library(&core).await;
     core.create_folder("Premier").await.expect("created");
     let tree = core.create_folder("Second").await.expect("created");
-    let down = vec![folder_id(&tree, "Second"), folder_id(&tree, "Premier")];
+    let mut order = vec![folder_id(&tree, "Second"), folder_id(&tree, "Premier")];
 
-    let mark = bench.wire_mark();
-    let started = std::time::Instant::now();
-    let (answer, ()) = tokio::join!(core.reorder_folders(&down), async {
-        tokio::task::yield_now().await;
-        core.flush_folder_orders();
-    });
-    answer.expect("sent");
+    // Waiting for the debounce costs its 400 ms EVERY time, a loaded machine
+    // only sometimes: one gesture faster than the delay proves the flush.
+    let mut fastest = std::time::Duration::MAX;
+    for _ in 0..8 {
+        let mark = bench.wire_mark();
+        let started = std::time::Instant::now();
+        let (answer, ()) = tokio::join!(core.reorder_folders(&order), async {
+            tokio::task::yield_now().await;
+            core.flush_folder_orders();
+        });
+        fastest = fastest.min(started.elapsed());
+        answer.expect("sent");
+        bench.assert_wire(mark, "playlists/folder-reorder-burst");
+        if fastest < nz_core::library::ORDER_DELAY {
+            break;
+        }
+        order.reverse();
+    }
     assert!(
-        started.elapsed() < nz_core::library::ORDER_DELAY,
-        "the flush did not wait for the debounce ({:?})",
-        started.elapsed()
+        fastest < nz_core::library::ORDER_DELAY,
+        "the flush waited for the debounce ({fastest:?} at best)"
     );
-    bench.assert_wire(mark, "playlists/folder-reorder-burst");
     done(core, dir);
 }
 

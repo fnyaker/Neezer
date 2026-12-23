@@ -20,6 +20,7 @@ import fr.neezer.mobile.designsystem.NzThemeKind
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.testkit.ScreenGoldenRule
 import org.junit.Rule
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -158,6 +159,12 @@ class SettingsGoldenTest {
         rule.composeRule.onNodeWithText("Nouveau groupe").performScrollTo()
         rule.composeRule.waitForIdle()
         rule.capture("settings-groupes-360dp-f1.0.png")
+        // The system's back folds the members, the page stays.
+        rule.composeRule.runOnUiThread { rule.composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.composeRule.waitForIdle()
+        rule.composeRule.onNodeWithText("Fermer").assertDoesNotExist()
+        rule.composeRule.onNodeWithText("Nouveau groupe").assertExists()
+        assertFalse(rule.composeRule.activity.isFinishing)
         // The second tap deletes, the first only armed it.
         assertTrue("deleteGroup" !in service.calls)
         rule.composeRule.onNodeWithText("Supprimer ?").performScrollTo().performClick()
@@ -221,6 +228,12 @@ class SettingsGoldenTest {
         c.onNodeWithText("Relier YouTube Music").performScrollTo()
         c.waitForIdle()
         rule.capture("settings-youtube-relier-360dp-f1.0.png")
+        // The system's back folds the form, the page stays.
+        rule.composeRule.runOnUiThread { rule.composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.composeRule.waitForIdle()
+        c.onNodeWithText("Relier YouTube Music").assertDoesNotExist()
+        c.onNodeWithText("YouTube Music").assertExists()
+        assertFalse(c.activity.isFinishing)
     }
 
     /** « Choisir les artistes… » opens the account's listing: tabs, « Filtrer », the count, the boxes. */

@@ -282,6 +282,9 @@ export function createRadioLauncher({
   toast = () => {},
   state = () => DEFAULT_STATE,
   starting = () => ({ signal: undefined, current: () => true, play }),
+  // « Je n'aime pas » on an artist: their titles do not open a radio, unless
+  // the search is about them.
+  unwanted = () => false,
   target = RADIO_TARGET,
   deferShortQueueToPlayer = false,
 } = {}) {
@@ -295,8 +298,10 @@ export function createRadioLauncher({
       toast("Tape une recherche avant de lancer la radio.", "error");
       return { ok: false, reason: "empty-query", queue: [], requests: 0 };
     }
-    const tracks = relevantTracks(term, results, youtube);
-    const seed = radioSeed(term, results, tracks);
+    const found = relevantTracks(term, results, youtube);
+    const seed = radioSeed(term, results, found);
+    const about = trackEntityRef(found[0], "artist", found[0]?.artist);
+    const tracks = found.filter((t, i) => !i || !unwanted(t) || trackEntityRef(t, "artist", t.artist) === about);
     if (!seed) {
       toast("La radio n'a rien à jouer pour cette recherche.", "error");
       return { ok: false, reason: "no-seed", queue: [], requests: 0 };

@@ -672,11 +672,21 @@
 
   // -- storage (admin) -------------------------------------------------------
   let store = null;
+  let storeTimer = null;
+  function followStorage() {
+    if (alive && tab === "server") loadStorage();
+  }
+  onDestroy(() => clearTimeout(storeTimer));
   let flushing = false;
   async function loadStorage() {
     if (!$user?.admin || !CAN_ADMIN) return;
     try {
       store = await api.storage();
+      // The server measures the archive behind its answer: follow it to its end.
+      if (store.measuring && alive) {
+        clearTimeout(storeTimer);
+        storeTimer = setTimeout(followStorage, 2000);
+      }
     } catch (e) {
       store = null;
       serverError = serverError || e;
@@ -920,7 +930,6 @@
 
   <div class="gauge-txt">
     <span><strong>{fmtBytes($downloadsSize)}</strong> utilisés sur cet appareil</span>
-    <span class="muted">{titresLabel(items.length)}</span>
   </div>
 
   <button class="toggle" role="switch" aria-checked={$offlineOnlyDownloaded} on:click={() => offlineOnlyDownloaded.set(!$offlineOnlyDownloaded)}>
@@ -996,9 +1005,7 @@
 <button class="subnav" on:click={() => (sub = "downloads")}>
   <span class="sub-txt">
     <span class="sub-title">Titres téléchargés</span>
-    <span class="sub-hint muted">
-      {titresLabel(items.length)} · {fmtBytes($downloadsSize)} sur cet appareil
-    </span>
+    <span class="sub-hint muted">{titresLabel(items.length)}</span>
   </span>
   <Icon name="chevronRight" size={20} />
 </button>
@@ -1139,11 +1146,13 @@
     {/each}
   </div>
 
-  <h3>Artiste mis en favori</h3>
-  <div class="row">
+  <!-- What an artist's heart archives: nothing to choose while it archives nothing. -->
+  {#if rules.on_fav_artist}
+  <h3 in:fadeIn>Artiste mis en favori</h3>
+  <div class="row" in:fadeIn>
     <select
       value={rules.artist_scope}
-      disabled={rulesSaving || !rules.on_fav_artist}
+      disabled={rulesSaving}
       on:change={(e) => saveRule("artist_scope", e.currentTarget.value)}
     >
       {#each rulesMeta?.artist_scopes || [] as scope}
@@ -1158,12 +1167,13 @@
           min="1"
           max="1000"
           value={rules.artist_limit}
-          disabled={rulesSaving || !rules.on_fav_artist}
+          disabled={rulesSaving}
           on:change={(e) => saveRule("artist_limit", e.currentTarget.value)}
         />
       </label>
     {/if}
   </div>
+  {/if}
 
   <h3>Chapitres des épisodes</h3>
   <div class="rules">
@@ -1333,7 +1343,7 @@
     <div class="stats">
       <div class="stat">
         <span class="sv">{fmtBytes(store.archive_bytes)}</span>
-        <span class="sl muted">Archive</span>
+        <span class="sl muted">Archive{store.measuring && !store.measured_at ? ", mesure…" : ""}</span>
       </div>
       <div class="stat">
         <span class="sv">{store.tracks_archived} / {store.tracks_total}</span>
@@ -1410,7 +1420,7 @@
         <Icon name="refresh" size={16} /> {rel.running ? "Vérification…" : "Vérifier maintenant"}
       </button>
       <span class="muted hint">
-        {rel.watched} artistes suivis (dont {rel.favourites} favoris) · {rel.releases} sorties connues
+        {counted(rel.watched, "artiste suivi", "artistes suivis")}{#if rel.favourites && rel.favourites <= rel.watched}, dont {counted(rel.favourites, "favori")}{/if} · {counted(rel.releases, "sortie connue", "sorties connues")}
         {#if rel.last_run}<br />Dernière vérification {new Date(rel.last_run).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}{/if}
       </span>
     </div>
@@ -1849,14 +1859,12 @@
        one baseline. The 18 px margin under .back (it aligns the button with a
        title set at 44) pulled the circle 9 px above the 32 px title. */
     .sub-head {
-      gap: 8px;
-      margin-bottom: 14px;
-    }
-    .sub-head {
+      gap: 4px;
       margin-bottom: 14px;
     }
     .sub-head .back {
-      margin-bottom: 0;
+      /* The glyph stands on the page's margin, not its 44 px target. */
+      margin: 0 0 0 -11px;
     }
     .sub-head h1 {
       margin: 0;

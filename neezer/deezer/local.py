@@ -28,7 +28,7 @@ from datetime import datetime
 
 import mediafile
 
-from .. import trackcredits
+from .. import archiver, trackcredits
 from ..db import Album, Artist, PodcastEpisode, Track, User
 from ..filetags import read_file_facts
 from . import ids, library
@@ -259,17 +259,18 @@ def scan_local(archive_dir: str) -> dict:
             )
         tracked = {}
     inside = _norm(archive_dir).rstrip(os.sep) + os.sep
-    for path, track in tracked.items():
-        if not _norm(os.path.abspath(path)).startswith(inside):
-            continue
-        # A YouTube row with no file is simply not archived yet, like a Deezer
-        # one: only an upload whose file vanished is gone.
-        if (
-            track.deezer_id is None
-            and track.youtube_id is None
-            and path not in seen
-            and not os.path.isfile(path)
-        ):
+    lost = [
+        track
+        for path, track in tracked.items()
+        if path not in seen
+        and _norm(os.path.abspath(path)).startswith(inside)
+        and not os.path.isfile(path)
+    ]
+    # A title some source delivers and that has no file is simply not archived
+    # yet, whichever the source: only an upload whose file vanished is gone.
+    delivered = archiver.owners(lost) if lost else {}
+    for track in lost:
+        if track.id not in delivered:
             track.delete_instance(recursive=True)
             removed += 1
 

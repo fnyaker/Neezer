@@ -112,6 +112,9 @@ data class DiscoverResult(
     val busyStatus: Int,
     val retryAfterS: Int,
     val busyCause: String,
+    /** Titles listened to so far, out of how many (0: not known yet). */
+    val checked: Int = 0,
+    val toCheck: Int = 0,
 )
 
 /** One year in review, with its top titles windowed. */
@@ -267,6 +270,9 @@ interface DiscoveryService {
 
     suspend fun explorerPoll(style: String, level: Int): DiscoverResult
 
+    /** « Annuler »: the server stops if nobody else waits for this answer. */
+    suspend fun explorerCancel(style: String, level: Int)
+
     fun explorerSettings(): ExplorerSettingsData
 
     fun cachedStationStyles(): List<StationRowData>?
@@ -351,6 +357,8 @@ class NzDiscoveryService(private val screens: Screens) : DiscoveryService {
 
     override suspend fun explorerPoll(style: String, level: Int): DiscoverResult =
         screens.explorerPoll(style, level.toUInt()).toResult()
+
+    override suspend fun explorerCancel(style: String, level: Int) = screens.explorerCancel(style, level.toUInt())
 
     override fun explorerSettings(): ExplorerSettingsData = screens.explorerSettings()
 
@@ -529,6 +537,8 @@ private fun ExplorerDiscoverData.toResult(): DiscoverResult = DiscoverResult(
     busyStatus = busyStatus.toInt(),
     retryAfterS = retryAfterS.toInt(),
     busyCause = busyCause,
+    checked = checked.toInt(),
+    toCheck = toCheck.toInt(),
 )
 
 /**

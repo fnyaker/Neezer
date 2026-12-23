@@ -13,6 +13,7 @@ from signal import signal, SIGTERM, SIGINT
 from .client import DaemonClient
 from .server import Daemon
 
+from .. import archiveroot
 from ..config import IniConfig
 from ..db import init_database, release_database
 
@@ -62,5 +63,6 @@ def main():
     signal(SIGINT, __terminate)
 
     init_database(config.BASE["database_uri"])
+    archiveroot.settle(config)
     daemon = Daemon(config)
     daemon.run()

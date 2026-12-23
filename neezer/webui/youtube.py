@@ -22,7 +22,7 @@ import uuid
 
 from flask import current_app, has_request_context, jsonify, request, send_file
 
-from .. import access, linkimport
+from .. import access, archiveroot, linkimport
 from ..db import Album, Artist, Meta, Track
 from ..deezer import youtube as yt
 from ..ratelimit import WindowLimiter
@@ -58,7 +58,7 @@ def enabled() -> bool:
 
 
 def _archive_dir():
-    return (current_app.config.get("DEEZER") or {}).get("archive_dir")
+    return archiveroot.of(current_app)
 
 
 def _store():

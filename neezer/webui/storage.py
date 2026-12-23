@@ -30,6 +30,7 @@ import threading
 
 from flask import current_app, jsonify, request
 
+from .. import archiver, archiveroot, storagemeter
 from ..db import Track
 from ..deezer import backfill
 from . import _deezer_disabled, _json_object, admin_required, login_required, webapi
@@ -85,8 +86,7 @@ def archive_backfill():
     if scope not in backfill.SCOPES:
         return jsonify({"error": "invalid scope"}), 400
 
-    provider = getattr(current_app, "deezer", None)
-    if provider is None:
+    if not _something_to_ask():
         # The shared refusal: French sentence, `deezer-disabled` code and the
         # X-NS-Error header, so the SPA shows the cause instead of retrying a
         # bare 503 and toasting an English body.
@@ -116,6 +116,17 @@ def archive_backfill():
     return jsonify({"ok": True, "running": True})
 
 
+def _something_to_ask():
+    """Is there a source an automatic pass may fetch from? Deezer, or the one
+    that leads alone (``archiver.automatic``)."""
+    app = current_app._get_current_object()
+    if getattr(app, "deezer", None) is not None:
+        return True
+    registry = getattr(app, "providers", None)
+    lead = registry.main() if registry is not None else None
+    return bool(archiveroot.of(app)) and lead is not None and archiver.automatic(app, lead.id)
+
+
 def _run_backfill(app, scope, user_id):
     from ..db import User, close_connection, open_connection
     from ..deezer import workload
@@ -139,6 +150,7 @@ def _run_backfill(app, scope, user_id):
                 scope,
                 on_event=_bump,
                 on_total=lambda n: _set("total", n),
+                app=app,
             )
             if stats.get("skipped"):
                 with _job_lock:
@@ -170,31 +182,25 @@ def _set(field, value):
 # -- storage ----------------------------------------------------------------
 
 
-def _dir_size(path: str) -> int:
-    total = 0
-    for dirpath, _dirs, files in os.walk(path):
-        for name in files:
-            try:
-                total += os.path.getsize(os.path.join(dirpath, name))
-            except OSError:
-                pass
-    return total
-
-
 @webapi.route("/storage")
 @login_required
 @admin_required
 def storage():
     """What the archive is costing, and how much room is left for it.
 
-    Walking the archive tree is the only honest way to size it (files land there
-    from several paths), so it is done once per request — admin-only, and not on
-    any hot path.
+    Nothing here walks a folder: the archive's size is the last one measured
+    behind the screens (``storagemeter``), which this request refreshes when it
+    is old. ``measured_at`` 0 means the first measure is still running, and
+    ``archive_bytes`` is then what it has counted so far.
     """
-    archive_dir = current_app.config["DEEZER"].get("archive_dir")
+    archive_dir = archiveroot.of(current_app)
     out = {
         "archive_dir": archive_dir,
         "archive_bytes": 0,
+        "archive_files": 0,
+        "measured_at": 0,
+        "measuring": False,
+        "measuring_files": 0,
         "disk_total": 0,
         "disk_free": 0,
         "cache_bytes": 0,
@@ -211,7 +217,7 @@ def storage():
             out["disk_free"] = usage.free
         except OSError:
             pass
-        out["archive_bytes"] = _dir_size(archive_dir)
+        out.update(storagemeter.read(archive_dir))
 
     cache = getattr(current_app, "cache", None)
     transcode = getattr(current_app, "transcode_cache", None)
@@ -222,18 +228,20 @@ def storage():
         out["transcode_bytes"] = transcode.size
         out["transcode_limit"] = transcode.max_size
 
-    out["tracks_total"] = Track.select().where(Track.deezer_id.is_null(False)).count()
-    # NOTE the parentheses. Python binds `&` TIGHTER than `>`, so the obvious
-    # spelling builds `(deezer_id IS NOT NULL AND last_modification) > 0` —
-    # which SQLite happily evaluates and Postgres rejects outright ("argument of
-    # AND must be type boolean"). That is a 500 that only ever shows up in
-    # production. `last_modification` is 0 until _finalize_archive stamps it, so
-    # this counts what is actually on disk without a stat() per row.
-    out["tracks_archived"] = (
-        Track.select()
-        .where(Track.deezer_id.is_null(False) & (Track.last_modification > 0))
-        .count()
-    )
+    # The titles of the sources that stand first, whichever they are: counting
+    # Deezer's ids alone said "0 archivé" on a server that lives on YouTube.
+    sourced = archiver.sourced_clause(current_app._get_current_object())
+    if sourced is not None:
+        out["tracks_total"] = Track.select().where(sourced).count()
+        # NOTE the parentheses. Python binds `&` TIGHTER than `>`, so the
+        # obvious spelling builds `(sourced AND last_modification) > 0` — which
+        # SQLite happily evaluates and Postgres rejects outright ("argument of
+        # AND must be type boolean"). That is a 500 that only ever shows up in
+        # production. `last_modification` is 0 until the archiver stamps it, so
+        # this counts what is actually on disk without a stat() per row.
+        out["tracks_archived"] = (
+            Track.select().where((sourced) & (Track.last_modification > 0)).count()
+        )
     return jsonify(out)
 
 
@@ -326,6 +334,8 @@ def cleanup_run():
 
     app = current_app._get_current_object()
     stats = cleanup.run(app, force=True)
+    if stats.get("deleted"):
+        storagemeter.refresh(archiveroot.of(app))
     if stats.get("skipped"):
         return jsonify({"ok": False, "error": "cleanup disabled or already running", **stats}), 409
     logger.info(

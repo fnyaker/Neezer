@@ -54,7 +54,116 @@ async function open(vp = DESKTOP) {
 
 const song = (id) => ({ id, title: "Titre " + id, artist: "A", album: "B", duration: 200, scores: [] });
 
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=", "base64");
+
 const cases = {
+  // Titles whose album names no picture (one just announced): the server is asked
+  // for theirs, and what it could not give is asked again, twice, then left alone.
+  async covers() {
+    const { ctx, page, go, shot } = await open();
+    const asked = new Map();
+    const plain = new Map(); // without the ones asked AGAIN, whose 15 s a slow machine reaches
+    const titles = new Set();
+    let up = false;
+    await page.route(
+      (u) => u.pathname === "/api/me/favorites",
+      async (r) => {
+        const res = await r.fetch();
+        const body = await res.json();
+        for (const t of body.tracks) {
+          t.album.cover = null;
+          titles.add(`/api/cover/${t.id}`);
+        }
+        await r.fulfill({ response: res, json: body });
+      }
+    );
+    await page.route(
+      (u) => u.pathname.startsWith("/api/cover/"),
+      (r) => {
+        const path = new URL(r.request().url()).pathname;
+        asked.set(path, (asked.get(path) || 0) + 1);
+        if (!new URL(r.request().url()).searchParams.has("r")) plain.set(path, (plain.get(path) || 0) + 1);
+        return up ? r.fulfill({ contentType: "image/png", body: PNG }) : r.fulfill({ status: 404 });
+      }
+    );
+    await page.clock.install();
+    await page.reload();
+    await go("/library/favorites");
+    await page.locator("main .row .thumb").first().waitFor();
+    const first = page.locator("main .row .thumb").first();
+    await first.locator(".ph").waitFor({ timeout: 15000 }).catch(() => {});
+    const once = asked.size;
+    check(once > 0, "covers: a title without an address asks the server for its picture", `${once} asked`);
+    check([...plain.values()].every((n) => n === 1), "covers: once each", `at most ${Math.max(0, ...plain.values())}`);
+    await shot("covers-none");
+    up = true;
+    await page.clock.runFor(16000);
+    await first.locator("img.loaded").waitFor({ timeout: 15000 }).catch(() => {});
+    check(await first.locator("img.loaded").count(), "covers: a picture that failed is asked again and shown");
+    up = false;
+    asked.clear();
+    await page.reload();
+    await page.locator("main .row .thumb").first().waitFor();
+    for (let i = 0; i < 12; i++) {
+      await page.clock.runFor(20000);
+      await page.waitForTimeout(100);
+    }
+    const most = Math.max(0, ...[...asked].filter(([path]) => titles.has(path)).map(([, n]) => n));
+    check(most === 3, "covers: four minutes without a picture cost three requests, no more", `${most}`);
+    await ctx.close();
+  },
+
+  // Favoris is a set like a playlist: the same button, the same menu.
+  async sets() {
+    for (const vp of [DESKTOP, PHONE]) {
+      const { ctx, page, go, shot } = await open(vp);
+      const where = vp === PHONE ? "phone" : "desktop";
+      const streams = [];
+      page.on("request", (r) => r.url().includes("/api/stream/") && streams.push(r.url()));
+      const button = page.locator("main .actions .dl");
+      const menu = () => page.getByRole("menuitem").allTextContents().then((all) => all.map((x) => x.trim()));
+      const done = () => page.locator("main .actions .dl.done").waitFor({ timeout: 60000 });
+      const menus = [];
+      for (const hash of ["/library/favorites", "/playlist/" + ids.small]) {
+        await go(hash);
+        await page.locator("main .row").first().waitFor();
+        await button.click();
+        // A playlist with a favourite in it is already here in part: its menu opens.
+        const rest = page.getByRole("menuitem", { name: "Télécharger le reste" });
+        await page.waitForTimeout(300);
+        if (await rest.count()) await rest.click();
+        await done();
+        await page.waitForTimeout(400);
+        await button.click();
+        await page.getByRole("menuitem").first().waitFor();
+        await page.waitForTimeout(300);
+        menus.push(await menu());
+        await shot("sets-" + (menus.length === 1 ? "favorites" : "playlist"));
+        if (menus.length < 2) await page.keyboard.press("Escape");
+      }
+      check(
+        menus[0].join() === menus[1].join() && menus[0].length === 7,
+        `sets (${where}): the favourites have the menu of a playlist`,
+        menus[0].join(" | ")
+      );
+      streams.length = 0;
+      await page.getByRole("menuitem", { name: "Retélécharger en Opus 128" }).click();
+      const total = await page.evaluate((id) => fetch("/api/playlist/" + id).then((x) => x.json()).then((x) => x.tracks.length), ids.small);
+      for (let i = 0; i < 200 && streams.length < total; i++) await page.waitForTimeout(50);
+      check(
+        streams.length === total && streams.every((u) => u.includes("OPUS_128")),
+        `sets (${where}): every title is fetched again in the quality chosen`,
+        `${streams.length} of ${total}, ${streams[0]}`
+      );
+      await done();
+      await button.click();
+      await page.getByRole("menuitem", { name: "Retirer des téléchargements" }).click();
+      await page.locator("main .actions .dl:not(.done)").waitFor();
+      check(true, `sets (${where}): removed, the button downloads again`);
+      await ctx.close();
+    }
+  },
+
   async replace() {
     const { ctx, page, go, hold, toast } = await open();
     const open1 = async (i) => {
@@ -129,7 +238,7 @@ const cases = {
       await page.locator("input[autocomplete=username]").fill("bench");
       await page.locator("input[type=password]").fill("Bench1");
       await page.locator("button[type=submit]").click();
-      await page.waitForSelector(".sidebar", { state: "attached", timeout: 15000 });
+      await page.waitForSelector(".sidebar", { state: "attached", timeout: 30000 });
       await page.waitForTimeout(1000);
     };
     // The server forgets the session: the next request is a 401.
@@ -140,14 +249,14 @@ const cases = {
     await ctx.clearCookies();
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await page.reload();
-    await page.waitForSelector("input[type=password]", { timeout: 15000 });
+    await page.waitForSelector("input[type=password]", { timeout: 30000 });
     check(!(await page.locator(".np, .player .title, .miniplayer").count()), "session: nothing of the account on the sign-in screen");
     await signIn();
     check((await kept()) === before && before === "60@3", "session: an expiry gives the queue back to the same account", `${before} -> ${await kept()}`);
     // « Déconnexion » without a network.
     await page.route(pathOn("/api/"), dead);
     await page.locator("button[aria-label='Se déconnecter']").first().click();
-    await page.waitForSelector("input[type=password]", { timeout: 15000 });
+    await page.waitForSelector("input[type=password]", { timeout: 30000 });
     check((await kept()) === null, "session: « Déconnexion » clears the queue, offline too");
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await page.reload();
@@ -282,7 +391,7 @@ const cases = {
       await page.waitForTimeout(300);
       check((await lit()) === "true" && taps.length === 2 && taps[1].title === "Liste de Deezer", `pending ${w}: « Réessayer » puts it again`);
       rows = [];
-      await page.getByText("est dans tes favoris").waitFor({ timeout: 10000 });
+      await page.getByText("est dans tes favoris").waitFor({ timeout: 30000 });
       check((await lit()) === "true", `pending ${w}: imported, it stays lit`);
       await ctx.close();
     }
@@ -404,7 +513,7 @@ const cases = {
     await page.locator("button.tab", { hasText: "Bibliothèque" }).click();
     await page.locator("button.st-btn.primary").first().click();
     let ended = false;
-    for (let i = 0; i < 60 && !ended; i++) {
+    for (let i = 0; i < 240 && !ended; i++) {
       await page.waitForTimeout(250);
       ended = (await page.getByText("Mesure impossible sur ce navigateur").count()) > 0;
     }

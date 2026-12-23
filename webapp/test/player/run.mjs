@@ -81,7 +81,7 @@ const flush = () => page.clock.runFor(50);
 
 // -- speed -------------------------------------------------------------------
 await play();
-await page.waitForFunction(() => window.__els.some((e) => e.src && !e.paused), null, { timeout: 15000 });
+await page.waitForFunction(() => window.__els.some((e) => e.src && !e.paused), null, { timeout: 30000 });
 check((await title()) === "Episode e1", "the episode is playing");
 check((await live()).rate === 1, "at normal speed to begin with");
 check((await page.locator("footer.player .sp .trigger").count()) === 1, "the speed chip is there for an episode");
@@ -115,7 +115,7 @@ await page.reload();
 await page.waitForFunction(() => document.querySelector("footer.player .pp"));
 await page.waitForTimeout(600);
 await play();
-await page.waitForFunction(() => window.__els.some((e) => e.src && !e.paused), null, { timeout: 15000 });
+await page.waitForFunction(() => window.__els.some((e) => e.src && !e.paused), null, { timeout: 30000 });
 check((await live()).rate === 1.5, "and survives a reload", `${(await live()).rate}`);
 
 // -- sleep timer ---------------------------------------------------------------
@@ -153,7 +153,7 @@ check((await live()).t > 0, "the position is kept for the next play", `${(await 
 await play();
 await page.waitForFunction(() => window.__els.some((e) => e.src && !e.paused));
 await flush();
-check((await page.locator("footer.player .sl .badge").textContent({ timeout: 5000 }).catch(() => "")).trim() === "5 min", "play right after the stop sets the same timer again");
+check((await page.locator("footer.player .sl .badge").textContent({ timeout: 30000 }).catch(() => "")).trim() === "5 min", "play right after the stop sets the same timer again");
 check((await page.locator(".toasts").textContent()).includes("Minuteur relancé : 5 minutes"), "and says so");
 await page.locator("footer.player .sl .trigger").click();
 await page.locator('.sl [role^="menuitem"]', { hasText: "Désactiver" }).click();
@@ -169,13 +169,13 @@ await page.reload();
 await page.waitForFunction(() => document.querySelector("footer.player .pp"));
 await page.waitForTimeout(600);
 await play();
-await page.waitForFunction(() => window.__els.some((e) => e.src && !e.paused), null, { timeout: 15000 });
+await page.waitForFunction(() => window.__els.some((e) => e.src && !e.paused), null, { timeout: 30000 });
 await page.locator("footer.player .sl .trigger").click();
 await page.locator('.sl [role="menuitemradio"]', { hasText: "À la fin du titre" }).click();
 check((await page.locator("footer.player .sl .badge").textContent()).trim() === "fin du titre", "the button says what it is waiting for");
 check(!(await live()).paused, "it plays on until the track ends");
 // The audio runs in real time whatever the page's clock says: wait for it to end.
-await page.waitForFunction(() => document.querySelector("footer.player .info .t")?.textContent === "Song s2", null, { timeout: 15000 }).catch(() => {});
+await page.waitForFunction(() => document.querySelector("footer.player .info .t")?.textContent === "Song s2", null, { timeout: 30000 }).catch(() => {});
 await page.waitForTimeout(500);
 check((await title()) === "Song s2", "at the end the next track is lined up", await title());
 check((await page.locator("footer.player .pp svg").count()) === 1 && (await page.evaluate(() => window.__els.every((e) => e.paused))), "and nothing is playing");

@@ -79,6 +79,11 @@ class _WireCase(_AppCase):
         self.app.deezer_prefetch = DeezerPrefetcher(self.provider, app=self.app)
         self.app.providers.register(DeezerAdapter(lambda: self.app.deezer))
 
+    def tearDown(self):
+        # What this one set off must not ask Deezer in the next one's count.
+        self.drain()
+        super().tearDown()
+
     # -- helpers ---------------------------------------------------------------
 
     def drain(self):
@@ -88,7 +93,7 @@ class _WireCase(_AppCase):
             self.app.deezer_prefetch._dl_queue.join()
             for t in threading.enumerate():
                 if t.name.startswith(WORKERS):
-                    t.join(30)
+                    t.join(300)
 
     def spend(self, name, action, budget):
         """Run ``action`` and hold what left for Deezer to ``budget``."""

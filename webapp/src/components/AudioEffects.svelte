@@ -59,7 +59,7 @@
     faultHolds,
     clearNativeFault,
   } from "../lib/audio/nativeplayer.js";
-  import { fade } from "../lib/motion.js";
+  import { fade, fadeIn } from "../lib/motion.js";
   import Icon from "./Icon.svelte";
 
   // -- where the sound goes (lib/audio/output.js) ------------------------------
@@ -899,7 +899,8 @@
         {/each}
       </div>
     </div>
-    <div class="pgroup">
+    {#if mine.length}
+    <div class="pgroup" in:fadeIn>
       <div class="pgroup-head">
         <span class="pgroup-title">Mes préréglages</span>
         <span class="pcount mono">{mine.length}</span>
@@ -907,7 +908,6 @@
           <Icon name="plus" size={16} />
         </button>
       </div>
-      {#if mine.length}
         <div class="plist" role="group" aria-label="Mes préréglages" bind:this={mineList}>
           {#each mine as p (p.id)}
             <button
@@ -926,10 +926,8 @@
             </button>
           {/each}
         </div>
-      {:else}
-        <p class="pempty muted">Aucun préréglage enregistré.</p>
-      {/if}
     </div>
+    {/if}
   </div>
 
   <p class="pstate" aria-live="polite">
@@ -1380,57 +1378,6 @@
   .vbtn:hover {
     color: var(--text);
   }
-  .slider-row input[type="range"] {
-    -webkit-appearance: none;
-    appearance: none;
-    box-sizing: content-box;
-    height: 6px;
-    padding: 19px 0;
-    background: transparent;
-    flex: 1;
-    min-width: 0;
-    cursor: pointer;
-    touch-action: pan-y;
-  }
-  .slider-row input[type="range"]::-webkit-slider-runnable-track {
-    height: 6px;
-    border-radius: 3px;
-    background: linear-gradient(
-      to right,
-      var(--accent) 0 var(--p, 0%),
-      var(--bg) var(--p, 0%)
-    );
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx) 12%, transparent);
-  }
-  .slider-row input[type="range"]::-moz-range-track {
-    height: 6px;
-    border-radius: 3px;
-    background: linear-gradient(
-      to right,
-      var(--accent) 0 var(--p, 0%),
-      var(--bg) var(--p, 0%)
-    );
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx) 12%, transparent);
-  }
-  .slider-row input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 20px;
-    height: 20px;
-    margin-top: -7px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
-    cursor: pointer;
-  }
-  .slider-row input[type="range"]::-moz-range-thumb {
-    width: 20px;
-    height: 20px;
-    border: none;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
-    cursor: pointer;
-  }
   .vol {
     position: relative;
     flex: 1;
@@ -1626,12 +1573,6 @@
     flex: none;
     display: flex;
     color: var(--ac-text);
-  }
-  .pempty {
-    font-size: 0.8rem;
-    line-height: 1.4;
-    margin: 0;
-    padding: 10px 0;
   }
   .pstate {
     min-height: 1.3em;

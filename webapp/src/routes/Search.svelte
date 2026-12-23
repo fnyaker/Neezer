@@ -13,7 +13,7 @@
   import { onDestroy, onMount } from "svelte";
   import { get } from "svelte/store";
   import { api } from "../lib/api.js";
-  import { isAdmin, player, toasts, seekTo, immersiveOpen } from "../lib/stores.js";
+  import { dislikedArtists, isAdmin, isArtistDisliked, player, toasts, seekTo, immersiveOpen } from "../lib/stores.js";
   import { openMenuAt, menuKey, keepNativeMenu } from "../lib/trackmenu.js";
   import { withoutTerm } from "../lib/recents.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
@@ -249,7 +249,10 @@
   // A YouTube video link in the box is not words to search for: the video it
   // names is the answer (ONE /api/youtube/video, free when already known).
   const LINKERS = { youtube: (term) => api.youtubeVideo(term).then((r) => ({ tracks: [r.track] })) };
-  $: fb = $fallbackSources.find((f) => SEARCHERS[f.id] && $access.can(f.id, "search")) || null;
+  // A source with a searcher that LEADS (a server with YouTube alone) is asked
+  // the same way: the library answers at once, its hits come after.
+  $: fb =
+    [$mainSource, ...$fallbackSources].find((f) => f && SEARCHERS[f.id] && $access.can(f.id, "search")) || null;
   $: ytAvailable = !!fb;
   $: ytTerm = q.trim();
   $: ytErrorHere = !!ytError && ytErrorFor === ytTerm;
@@ -600,7 +603,7 @@
     loading = true;
     loadError = null;
     try {
-      const r = await api.search(term);
+      const r = await api.search(term, { lead: !SEARCHERS[$mainSource?.id] });
       if (mine !== seq) return; // a newer query already started
       results = { ...EMPTY, ...r };
       resultsFor = term;
@@ -729,6 +732,7 @@
     radioNext: (seed, opts, request) => api.radioNext(seed, opts, request),
     starting: () => player.starting(),
     toast: (message, kind) => toasts.push(message, kind),
+    unwanted: (t) => isArtistDisliked(get(dislikedArtists), t.artist),
     state: () => {
       const s = get(player);
       return { context: s.context, queue: s.queue, autoplay: s.autoplay };

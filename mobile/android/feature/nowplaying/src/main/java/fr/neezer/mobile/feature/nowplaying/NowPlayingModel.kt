@@ -65,6 +65,8 @@ class NowPlayingModel(
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val toast: (String) -> Unit = { NzToasts.show(it) },
+    /** A toast with « Annuler ». */
+    private val undoable: (String, () -> Unit) -> Unit = { text, undo -> NzToasts.show(text, "Annuler", undo) },
 ) {
     data class State(
         /** What Rust last pushed (or asked once, for the first frame). */
@@ -351,11 +353,15 @@ class NowPlayingModel(
         player.command(PlayerCommand.Remove(index.toUInt(), key))
     }
 
-    /** « Vider la file »: everything after the playhead, and the person is told. */
+    /**
+     * « Vider la file »: everything after the playhead, in one tap with no
+     * confirmation, so the toast takes it back. The rows stay in the core: the
+     * undo of a 4 000-title queue sends one command and no row.
+     */
     fun clearUpcoming() {
         if (_state.value.upcoming <= 0) return
         player.command(PlayerCommand.ClearUpcoming)
-        toast("File vidée")
+        undoable("File vidée") { player.command(PlayerCommand.UndoClear) }
     }
 
     /**

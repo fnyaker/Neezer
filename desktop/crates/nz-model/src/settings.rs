@@ -383,6 +383,14 @@ pub struct Storage {
     pub tracks_archived: u32,
     #[serde(default)]
     pub tracks_total: u32,
+    /// When the archive was last measured to the end (epoch s). 0 while
+    /// `measuring`: `archive_bytes` is what the FIRST measure has counted so far.
+    #[serde(default)]
+    pub measured_at: u64,
+    #[serde(default)]
+    pub measuring: bool,
+    #[serde(default)]
+    pub measuring_files: u64,
 }
 
 /// `/api/deezer/status` — whether the account credential still works.

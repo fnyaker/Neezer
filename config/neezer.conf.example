@@ -15,6 +15,9 @@
 ; the identity of an existing PostgreSQL volume, not the brand.
 database_uri = postgresql://supysonic:supysonic@db:5432/supysonic
 
+; Folder where the music is kept, whatever the source.
+archive_dir = /data/archive
+
 [webapp]
 cache_dir = /data/cache
 cache_size = 512
@@ -59,7 +62,6 @@ enabled = yes
 ; Your Deezer ARL cookie (deezer.com -> cookies -> "arl"). Treat it like a
 ; password: it grants full access to your account.
 arl = PUT-YOUR-ARL-HERE
-archive_dir = /data/archive
 default_quality = FLAC
 ; neezer username that owns imported playlists/favorites (create it with
 ; `neezer-cli user add <name>`).

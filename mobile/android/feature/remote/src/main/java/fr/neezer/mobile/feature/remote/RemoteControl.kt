@@ -519,7 +519,7 @@ private fun OwnerQueue(
             pick = { index, _ -> model.send(RemoteCommand.Jump(index.toUInt())) },
             remove = { index, _ -> model.removeAt(index) },
             move = model::moveRow,
-            clear = model::clearUpcoming,
+            clear = { model.clearUpcoming(rows.source, control?.index ?: -1) },
         ),
         editable = (state.grant ?: state.status?.grant)?.level?.let { it != "queue" } ?: false,
         modifier = modifier,

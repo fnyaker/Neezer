@@ -116,3 +116,11 @@ strip = true
 # output stops matching the debug build.
 [profile.release.package.gpui-pre-macros]
 debug-assertions = true
+
+# Line numbers in backtraces, nothing more: full debug info was most of the target
+# directory (13 GB here, 15 GB for desktop/) and filled the disk. Dependencies carry none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

@@ -13,12 +13,12 @@
   import ShowSettings from "../components/ShowSettings.svelte";
   import { episodeMarkers, loadShowMarkers, removeMarker } from "../lib/markers.js";
   import { chaptersByEpisode, loadChapters, chapterAt, chapterCountLabel } from "../lib/chapters.js";
-  import { buildTrackMenu } from "../lib/actions.js";
+  import { buildTrackMenu, removeTracks } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
   import { downloadTrack } from "../lib/offline.js";
   import { isMobile } from "../lib/viewport.js";
   import { counted, duration as fmtDuration } from "../lib/format.js";
-  import { endSet, publishSet, setDownloads, setKey, setState } from "../lib/setdownload.js";
+  import { cancelSet, endSet, isCancelled, publishSet, setDownloads, setKey, setMenu, setState } from "../lib/setdownload.js";
   import { onMount, onDestroy, tick } from "svelte";
   import { animate, fadeIn, DUR, EASE_CSS } from "../lib/motion.js";
   import {
@@ -680,6 +680,10 @@
     publishSet(key, 0, total);
     try {
       for (let i = 0; i < list.length; i++) {
+        if (isCancelled(key)) {
+          toasts.push("Téléchargement annulé");
+          return;
+        }
         try {
           await downloadTrack(list[i], null);
         } catch {
@@ -826,7 +830,7 @@
       <CollectionActions
         bind:this={actions}
         play={{ context: { kind: "podcast", id }, action: () => playFrom(start.index), label: start.resumes ? "Reprendre" : "Lire", disabled: !episodes.length }}
-        download={{ state: dl, action: downloadAll, name: "Tout télécharger", label: "Tout télécharger", done: "Téléchargé", title: "Télécharger tous les épisodes sur cet appareil", disabled: !episodes.length }}
+        download={{ state: dl, action: downloadAll, menu: setMenu(dl, { download: downloadAll, remove: () => removeTracks(episodes), cancel: () => cancelSet(setKey("podcast", data.id)) }), name: "Tout télécharger", label: "Tout télécharger", done: "Téléchargé", title: "Télécharger tous les épisodes sur cet appareil", disabled: !episodes.length }}
         extras={[
           CAN_KEEP && { label: "Exporter", icon: "archive", action: () => openExport("podcast", data.id || id, data.title), title: "Exporter en ZIP (clé USB, autre lecteur…)", disabled: !episodes.length },
         ]}

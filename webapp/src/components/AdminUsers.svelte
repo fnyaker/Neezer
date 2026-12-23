@@ -813,7 +813,7 @@
         <div class="head-copy">
           <p class="count label-mono" role="status" aria-live="polite">
             {countLine}
-            {#if loadedAt}<span class="fresh">· Actualisé à {clockTime(new Date(loadedAt).toISOString())}</span>{/if}
+            {#if loadedAt}<span class="fresh">Actualisé à {clockTime(new Date(loadedAt).toISOString())}</span>{/if}
           </p>
         </div>
         <div class="head-actions">
@@ -1089,12 +1089,17 @@
                         {#if row.admin}<Icon name="shield" size={13} />{/if}
                         {roleLabel(row)}
                       </span>
-                      <span class="state {stateKey(row)}">
-                        <Icon name={stateIcon(row)} size={14} />
-                        {stateLabel(row)}
-                      </span>
+                      {#if stateKey(row) !== "active"}
+                        <span class="state {stateKey(row)}">
+                          <Icon name={stateIcon(row)} size={14} />
+                          {stateLabel(row)}
+                        </span>
+                      {/if}
                     </span>
-                    <span class="card-sub" title={rowSeenTitle(row)}>{rowSeen(row)}</span>
+                    <!-- An account from before the server noted it has no date: nothing to say. -->
+                    {#if row.last_login}
+                      <span class="card-sub" title={rowSeenTitle(row)}>{rowSeen(row)}</span>
+                    {/if}
                   </span>
                 </button>
               {/each}
@@ -1112,10 +1117,12 @@
                       </span>
                       <span class="card-mid">
                         <span class="role invite-role">Membre</span>
-                        <span class="state {stateKey(row)}">
-                          <Icon name={stateIcon(row)} size={14} />
-                          {stateLabel(row)}
-                        </span>
+                        {#if stateKey(row) !== "invite"}
+                          <span class="state {stateKey(row)}">
+                            <Icon name={stateIcon(row)} size={14} />
+                            {stateLabel(row)}
+                          </span>
+                        {/if}
                       </span>
                       <span class="card-sub" title={rowSeenTitle(row)}>{rowSeen(row)}</span>
                     </span>
@@ -1244,10 +1251,12 @@
         </div>
       {:else}
         <dl class="facts">
-          <div>
-            <dt>Dernière connexion</dt>
-            <dd>{absoluteTime(detail.last_login)} <span class="muted">({relativeTime(detail.last_login)})</span></dd>
-          </div>
+          {#if detail.last_login}
+            <div>
+              <dt>Dernière connexion</dt>
+              <dd>{absoluteTime(detail.last_login)} <span class="muted">({relativeTime(detail.last_login)})</span></dd>
+            </div>
+          {/if}
           <div>
             <dt>Adresse e-mail</dt>
             <dd>{detail.mail || "—"}</dd>
@@ -1455,6 +1464,9 @@
     min-width: 0;
   }
   .count {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 14px;
     margin: 0;
     color: var(--dim);
     line-height: 1.5;
@@ -1863,7 +1875,7 @@
   }
   .row-card {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 12px;
     width: 100%;
     min-height: 88px;

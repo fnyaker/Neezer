@@ -1,0 +1,57 @@
+name: A runner ready for the SPA's browser benches
+description: >-
+  Everything `webapp/test/**/run.mjs` needs beside the checkout: the SPA built
+  once by the `build` job, the bench server's Python, Playwright and the image's
+  own ffmpeg. The caller checks out first, and `needs:` the job that built.
+
+runs:
+  using: composite
+  steps:
+    # Built once a run, by the `build` job: six jobs used to build the same SPA
+    # (45 s) and the same measures core (12 s) each.
+    - name: The SPA the `build` job made
+      uses: actions/download-artifact@v4
+      with:
+        name: spa
+
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+        cache: npm
+        cache-dependency-path: webapp/package-lock.json
+
+    # Some benches start a Vite server on the sources for a page of their own.
+    - name: Install
+      shell: bash
+      working-directory: webapp
+      run: npm ci --no-audit --no-fund
+
+    # test/harness.mjs runs `tools/perf_api.py` itself, with the repo's own
+    # python3: what that script imports is the server's runtime.
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+        cache: pip
+        cache-dependency-path: |
+          setup.cfg
+          ci-requirements.txt
+
+    - name: Install the server's runtime
+      shell: bash
+      run: pip install -r ci-requirements.txt
+
+    # test/harness.mjs resolves Playwright through `npm root -g` (the app does
+    # not depend on it), so the browser driver is installed globally here
+    # instead of joining the lockfile.
+    - name: Install Playwright
+      shell: bash
+      run: |
+        npm install --global playwright
+        npx playwright install --with-deps chromium
+
+    # The benches TRANSCODE (Opus, seeks) and write their own audio: without
+    # ffmpeg the wire run stopped at `spawnSync ffmpeg ENOENT` (run 50833831573).
+    - name: ffmpeg and ffprobe
+      uses: ./.github/actions/image-ffmpeg

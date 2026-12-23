@@ -29,7 +29,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * Réglages → Téléchargements change de phase en fondu (lot X6) : la section
- * (les cartes, la page des titres, l'onglet des pairs) et la page des titres
+ * (les cartes, l'onglet des pairs) et la page des titres
  * (échec, vide, liste) se remplacent **dans la même image** en éco.
  *
  * The port fails where the plan's case needs it: an EMPTY state (version 0) then
@@ -73,7 +73,7 @@ class OfflinePhaseTest {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
-                    OfflineSettingsSection()
+                    OfflineSettingsSection(onOpenDownloads = {})
                 }
             }
         }
@@ -107,7 +107,7 @@ class OfflinePhaseTest {
             causeText = { it.message ?: "erreur" },
         )
         OfflineHost.install(model)
-        rule.setContent { NzTheme(motion = NzMotionLevel.Off) { OfflineSettingsSection() } }
+        rule.setContent { NzTheme(motion = NzMotionLevel.Off) { OfflineSettingsSection(onOpenDownloads = {}) } }
         rule.waitForIdle()
     }
 
@@ -127,11 +127,10 @@ class OfflinePhaseTest {
     }
 
     @Test
-    fun theTwoPhaseFunctionsReadTheFourStates() {
-        assertEquals(OFFLINE_FAILED, offlinePhase("illisible", 0uL, downloadsOpen = false, tab = 0, hasPeers = false))
-        assertEquals(OFFLINE_DOWNLOADS, offlinePhase(null, 3uL, downloadsOpen = true, tab = 0, hasPeers = false))
-        assertEquals(OFFLINE_PEERS, offlinePhase(null, 3uL, downloadsOpen = false, tab = 1, hasPeers = true))
-        assertEquals(OFFLINE_SETTINGS, offlinePhase(null, 3uL, downloadsOpen = false, tab = 0, hasPeers = true))
+    fun theTwoPhaseFunctionsReadTheirStates() {
+        assertEquals(OFFLINE_FAILED, offlinePhase("illisible", 0uL, tab = 0, hasPeers = false))
+        assertEquals(OFFLINE_PEERS, offlinePhase(null, 3uL, tab = 1, hasPeers = true))
+        assertEquals(OFFLINE_SETTINGS, offlinePhase(null, 3uL, tab = 0, hasPeers = true))
 
         assertEquals(OFFLINE_DOWNLOADS_FAILED, downloadsPagePhase("illisible", null))
         assertEquals("not opened yet is not empty", OFFLINE_DOWNLOADS_LOADING, downloadsPagePhase(null, null))

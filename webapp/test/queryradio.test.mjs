@@ -370,3 +370,21 @@ test("a failed top-up says so and keeps the titles that did start", async () => 
   assert.equal(calls.toast[0].kind, "error");
   assert.match(calls.toast[0].message, /démarré/);
 });
+
+test("a disliked artist does not open the radio of a search about somebody else", async () => {
+  const guest = (i) => dz(i, { artist: { deezer_id: "7", name: "Autre" }, display_artist: "Patrick Sébastien, Autre" });
+  const run = async (tracks, out) => {
+    let played = [];
+    const launcher = createRadioLauncher({
+      play: (list) => (played = list), extend: () => {}, radioNext: async () => ({ tracks: [] }),
+      unwanted: (x) => x.artist.deezer_id === out,
+    });
+    await launcher.launch(Q, { tracks }, []);
+    return played.map((x) => x.deezer_id).sort();
+  };
+  const found = [dz(1), dz(2), guest(3), guest(4)];
+  assert.deepEqual(await run(found, null), ["dz-1", "dz-2", "dz-3", "dz-4"]);
+  assert.deepEqual(await run(found, "7"), ["dz-1", "dz-2"]);
+  // Searching the disliked artist by name is asking for them.
+  assert.deepEqual(await run(found, "42"), ["dz-1", "dz-2", "dz-3", "dz-4"]);
+});

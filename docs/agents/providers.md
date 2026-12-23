@@ -36,7 +36,7 @@ what exists; `/stream` now goes through them (lot E).
   four calls). `offers` come from the gateway's `FILESIZE_*` and the licence. Reads: `[deezer] arl`, `DEEZER_ARL` and the
   server ARL encrypted (AES-GCM, prefix `server-arl:`) in `ProviderAccount.secret` on the
   `mode=server` row; the old plaintext `Meta.deezer_arl` is read once, re-encrypted and deleted.
-- `YoutubeAdapter` (role `fallback`) adds no request: `search` is `youtube.search`, `offers` asks nobody (Opus ~133k),
+- `YoutubeAdapter` (role `fallback`, `leads_alone`) adds no request: `search` is `youtube.search`, `offers` asks nobody (Opus ~133k),
   `fetch` / `open_stream` download on a play (`download_audio`), a hold becomes `ProviderHeld`. Only
   `YoutubeUnavailable` is `Gone`. `LocalProvider` is AUDIO only, ref = the Track's UUID, path read from the database.
 - **`Provider.configured()` is not `available()`**: "has what it needs" versus "reachable now". A provider nobody ever
@@ -135,9 +135,22 @@ no account the album, playlist and discography pages are built from the public A
 `next`); what needs the gateway is a 403 `deezer-denied`, never an outage. Deezer switched off on the server is no
 public API either. `tests/test_multi_p3.py`.
 
+**Archiving goes through the provider** (`Provider.archive` / `queue_archive` / `archive_pending`, dispatched by
+`neezer/archiver.py`). A like, a playlist add, the sweep, « Télécharger » and the archive counts name ROWS; the
+archiver finds each row's source (legacy columns, else `track_source`, one statement per 500) and calls it. A provider
+with only AUDIO writes nothing: `providers/keep.py` does it from `offers` + `fetch` (staged, checked to be audio,
+then published; bounded at 512, next title before bulk, behind `quiet_wait`). Deezer and YouTube override with their
+own pools. **What nobody asked for is asked of the source that leads only** (`archiver.automatic`): a like never makes
+a server with Deezer download from YouTube, `/api/download` without `why=prefetch` does. `tests/test_archiver.py`.
+**A walk on one source** (`tests/test_one_source.py`: a real process, no Deezer, search to replay after a restart)
+runs on YouTube and on `fake.py`; what the fake cannot do yet is asserted there, so the lot that gives it shows.
+`/api/search` asks the source that leads when that is not Deezer; `lead=0` is a page that asks it itself.
+
 **Order of the sources: main, then fallbacks** (`registry.sound/main/fallbacks/by_quality/set_sources`,
 `webui/sourcesapi.py`, `webapp/src/lib/sources.js`, `SourceOrder.svelte`). The main source is the first one ON that
-can lead (`role == main`: a whole catalogue); the others ON are the fallbacks, asked in order, ONE at a time, the next
+can lead (`role == main`: a whole catalogue). **With none ON, the first that declares `leads_alone = True` leads**
+(the owner's rule: YouTube with no Deezer runs the whole app). It is a declaration read by `Registry.main` /
+`can_lead` / `stands_first`, never an `if youtube`; with Deezer on nothing moves. The others ON are the fallbacks, asked in order, ONE at a time, the next
 only when the one before had nothing (`availability._fallback_closest`, `FALLBACK_SEARCH` maps a source to how it is
 searched: a source without an entry is not asked). Nobody ordered: those that can lead first, then the best
 `ceiling` (the best offer a provider can deliver, `quality.py`). Between two equally safe matches the better quality

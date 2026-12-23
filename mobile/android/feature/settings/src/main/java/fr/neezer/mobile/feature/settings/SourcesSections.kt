@@ -474,7 +474,7 @@ private fun AccountBlock(model: SettingsModel, state: SettingsModel.State, accou
                             confirmUnlink = true
                         }
                     },
-                    kind = NzButtonKind.Ghost,
+                    kind = if (confirmUnlink) NzButtonKind.Danger else NzButtonKind.Ghost,
                 )
             }
         }
@@ -783,6 +783,7 @@ private fun GroupsCard(model: SettingsModel, access: uniffi.nz_ffi.AccessData) {
             confirming = null
         }
     }
+    fr.neezer.mobile.designsystem.NzBackHandler(enabled = editing != null) { editing = null }
     SettingsCard(title = "Groupes") {
         access.groups.forEachIndexed { index, group ->
             if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
@@ -1041,6 +1042,7 @@ private fun ServicesCard(model: SettingsModel, state: SettingsModel.State) {
                         }
                     }
                     if (service.id == "youtube" && !service.linked) {
+                        fr.neezer.mobile.designsystem.NzBackHandler(enabled = state.youtubeOpen, onBack = model::toggleYoutube)
                         NzAppear(visible = state.youtubeOpen) { YoutubeConnectForm(model, state) }
                     }
                 }

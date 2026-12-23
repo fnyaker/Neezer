@@ -134,7 +134,7 @@
   // own; this page only reads it, and opening it marks it seen.
   import { onMount } from "svelte";
   import { push } from "svelte-spa-router";
-  import { player } from "../lib/stores.js";
+  import { dislikedArtists, player, wanted } from "../lib/stores.js";
   import { toggleEntityFavorite, entityMeta, buildEntityMenu } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
   import { CAN_KEEP } from "../lib/remote/mode.js";
@@ -151,7 +151,8 @@
   import { fadeIn } from "../lib/motion.js";
 
   let items = [];
-  let tracks = [];
+  let sent = [];
+  $: tracks = wanted($dislikedArtists, sent);
   let pending = 0;
   let newCount = 0;
   let loading = true;
@@ -269,7 +270,7 @@
 
   function take(d) {
     items = d.releases || [];
-    tracks = d.tracks || [];
+    sent = d.tracks || [];
     pending = d.pending || 0;
     // The count this visit can announce. The shared feed's own `unseen` is
     // cleared once /releases/seen has been posted, so coming back here does

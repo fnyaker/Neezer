@@ -5,7 +5,7 @@
   import { api } from "../lib/api.js";
   import { player, toasts, isAdmin, openExport, openGenreBulk, downloads } from "../lib/stores.js";
   import { setDownloads, setKey, setState } from "../lib/setdownload.js";
-  import { toggleEntityFavorite, entityHeart, entityMeta, downloadTracks } from "../lib/actions.js";
+  import { toggleEntityFavorite, entityHeart, entityMeta, downloadTracks, setDownloadMenu } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu } from "../lib/trackmenu.js";
   import { counted, span } from "../lib/format.js";
   import FactLine from "../components/FactLine.svelte";
@@ -146,7 +146,7 @@
       <CollectionActions
         play={{ context: { kind: "album", id }, action: playAll }}
         second={{ label: "Mélanger", icon: "shuffle", action: shufflePlay }}
-        download={REMOTE ? null : { state: dl, action: downloadAll, name: "Télécharger l'album", done: "Téléchargé", title: "Télécharger sur l'appareil (hors ligne)" }}
+        download={REMOTE ? null : { state: dl, action: downloadAll, menu: setDownloadMenu(dl, setKey("album", id), data?.tracks), name: "Télécharger l'album", done: "Téléchargé", title: "Télécharger sur l'appareil (hors ligne)" }}
         heart={CAN_KEEP ? { on: fav, action: toggleFav, name: "Favori" } : null}
         extras={[
           CAN_KEEP && { label: "Exporter", name: "Exporter", icon: "archive", action: () => openExport("album", id, data.album.title), title: "Exporter : vers Spotify, YouTube Music…, en ZIP ou en liste" },

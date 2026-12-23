@@ -895,7 +895,10 @@ class AdminModel(
     private fun refreshStorage() {
         scope.launch {
             withContext(io) { runCatching { service.storage() } }
-                .onSuccess { state = state.copy(storage = Section(it)) }
+                .onSuccess {
+                    state = state.copy(storage = Section(it))
+                    pollIfRunning()
+                }
                 .onFailure { state = state.copy(storage = state.storage.copy(loading = false, failure = AdminCopy.guardMessage(it))) }
         }
     }
@@ -1190,6 +1193,7 @@ class AdminModel(
         if (state.credits.data?.running == true && !state.credits.stale) poll(JOB_CREDITS)
         if (state.similar.data?.running == true && !state.similar.stale) poll(JOB_SIMILAR)
         if (state.automatch.data?.running == true && !state.automatch.stale) poll(JOB_AUTOMATCH)
+        if (state.storage.data?.measuring == true && !state.storage.stale) poll(JOB_STORAGE)
     }
 
     /**
@@ -1229,6 +1233,7 @@ class AdminModel(
             JOB_CREDITS -> state.copy(credits = state.credits.copy(loading = false, failure = cause))
             JOB_SIMILAR -> state.copy(similar = state.similar.copy(loading = false, failure = cause))
             JOB_AUTOMATCH -> state.copy(automatch = state.automatch.copy(loading = false, failure = cause))
+            JOB_STORAGE -> state.copy(storage = state.storage.copy(loading = false, failure = cause))
             else -> state
         }
     }
@@ -1242,6 +1247,7 @@ class AdminModel(
         JOB_CREDITS -> service.credits()
         JOB_SIMILAR -> service.similar()
         JOB_AUTOMATCH -> service.automatch()
+        JOB_STORAGE -> service.storage()
         else -> error("travail inconnu : $kind")
     }
 
@@ -1254,6 +1260,7 @@ class AdminModel(
         JOB_CREDITS -> (job as AdminCredits).let { state = state.copy(credits = Section(it)); it.running }
         JOB_SIMILAR -> (job as AdminSimilar).let { state = state.copy(similar = Section(it)); it.running }
         JOB_AUTOMATCH -> (job as AdminAutomatch).let { state = state.copy(automatch = Section(it)); it.running }
+        JOB_STORAGE -> (job as AdminStorage).let { state = state.copy(storage = Section(it)); it.measuring }
         else -> false
     }
 
@@ -1308,7 +1315,7 @@ class AdminModel(
 
     private fun cadenceOf(kind: String): Long = when (kind) {
         JOB_SIMILAR -> 900
-        JOB_MIGRATE -> 2_000
+        JOB_MIGRATE, JOB_STORAGE -> 2_000
         else -> 1_500
     }
 
@@ -1366,6 +1373,9 @@ class AdminModel(
         const val JOB_CREDITS: String = "credits"
         const val JOB_SIMILAR: String = "similar"
         const val JOB_AUTOMATCH: String = "automatch"
+
+        /** The measure of the archive the server refreshes behind the card. */
+        const val JOB_STORAGE: String = "storage"
 
         /** What a job card says while its poll cannot reach the server. */
         const val POLL_LAG_PREFIX: String = "Progression non actualisée : "

@@ -373,11 +373,13 @@ class CountingSource:
 
     def __init__(self, delay=0.3, fail=None):
         self.delay = delay
+        self.askers = set()  # the threads that asked
         self.fail = fail
         self.calls = []
 
     def listing(self, kind):
         self.calls.append(kind)
+        self.askers.add(threading.get_ident())
         time.sleep(self.delay)
         if self.fail is not None:
             raise self.fail
@@ -428,18 +430,14 @@ class ListingRefreshTestCase(_ImportCase):
 
     def test_the_request_answers_from_the_cache_and_fills_behind_it(self):
         account = self.account()
-        started = time.monotonic()
         rv = self.client.get(self.url(account))
-        elapsed = time.monotonic() - started
         self.assertEqual(rv.status_code, 200)
         body = rv.get_json()
         self.assertEqual(body["items"], [])  # nothing held yet
         self.assertTrue(body["refreshing"])
-        self.assertLess(
-            elapsed, 0.1,
-            f"the request waited {elapsed:.3f}s; one listing costs {self.source.delay:.2f}s",
-        )
         self.settle(account)
+        # The test client answers in this very thread.
+        self.assertNotIn(threading.get_ident(), self.source.askers)
         body = self.client.get(self.url(account)).get_json()
         self.assertEqual([i["ref"] for i in body["items"]], ["9", "8"])
         self.assertNotIn("refreshing", body)

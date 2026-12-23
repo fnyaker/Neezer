@@ -1633,6 +1633,7 @@ pub fn entry_from_track(track: &Track) -> Entry {
         local: Some(track.local),
         podcast: None,
         gain: track.gain,
+        picked: false,
         unavailable: Some(track.unavailable),
         archived: Some(track.is_archived()),
         published: None,

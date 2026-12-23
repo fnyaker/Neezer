@@ -8,8 +8,12 @@ import androidx.compose.animation.core.animate
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -27,6 +31,7 @@ import coil3.decode.DataSource
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -72,10 +77,25 @@ fun nzCoverFades(dataSource: DataSource, fade: NzCoverFade): Boolean =
  * est lu par la ligne à côté), et `CoverImage` l'est aussi.
  */
 object CoilCovers {
+    /** More than one link's tries, so two links never ask with the same number. */
+    private const val TRIES = 10
+
     @Composable
     fun Image(url: String, sizePx: Int) {
         val fade = LocalNzCoverFade.current
-        val model = NzCoverRequest(url = url, sizePx = sizePx)
+        var shown by remember(url, sizePx) { mutableStateOf<NzCoverRequest?>(null) }
+        // The link came back: what failed without it starts over.
+        val link by NetworkWatcher.returns.collectAsState()
+        var attempt by remember(url, sizePx, link) { mutableIntStateOf(0) }
+        var failure by remember(url, sizePx, link) { mutableStateOf<Throwable?>(null) }
+        val model = shown
+            ?: NzCoverRequest(url = url, sizePx = sizePx, attempt = link * TRIES + attempt)
+        LaunchedEffect(failure) {
+            val wait = failure?.let { nzCoverRetryMs(it, attempt) } ?: return@LaunchedEffect
+            delay(wait)
+            failure = null
+            attempt++
+        }
         val scope = rememberCoroutineScope()
         // Read in the draw layer only: a running fade never recomposes the row.
         var alpha by remember(model) { mutableFloatStateOf(1f) }
@@ -88,7 +108,9 @@ object CoilCovers {
             // frame that would paint the new bitmap: the arrival's first frame is
             // already at 0, and a memory-cache hit is at 1 in its first frame.
             onState = { state ->
+                if (state is AsyncImagePainter.State.Error) failure = state.result.throwable
                 if (state is AsyncImagePainter.State.Success) {
+                    shown = model
                     running[0]?.cancel()
                     if (nzCoverFades(state.result.dataSource, fade)) {
                         alpha = 0f

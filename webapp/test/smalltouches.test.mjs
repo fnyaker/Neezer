@@ -39,3 +39,8 @@ test("the queue's head adds up what FOLLOWS the playing row", async () => {
   const long = Array.from({ length: 4000 }, () => ({ duration: 257 }));
   assert.equal(secondsAfter(long, 0), 3999 * 257);
 });
+
+test("a size is written the French way, with no idle decimal", async () => {
+  const { bytes } = await import("../src/lib/format.js");
+  assert.deepEqual([1024, 1536, 1024 ** 3].map((n) => bytes(n)), ["1\u00a0Ko", "1,5\u00a0Ko", "1\u00a0Go"]);
+});

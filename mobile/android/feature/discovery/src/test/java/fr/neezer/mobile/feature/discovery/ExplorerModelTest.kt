@@ -60,7 +60,7 @@ class ExplorerModelTest {
         assertEquals(1, service.stylesReads)
         assertEquals(4, model.state.value.tiles.size)
         assertEquals(5, model.state.value.levels.size)
-        assertEquals(60, model.state.value.maxPolls)
+        assertEquals(120, model.state.value.maxPolls)
         assertTrue(model.state.value.screen is ScreenState.Ready)
     }
 
@@ -101,6 +101,35 @@ class ExplorerModelTest {
         assertEquals(ExplorerModel.Phase.Ready, model.state.value.phase)
         assertEquals(2, model.state.value.playlists.size)
         assertEquals("12 titres vérifiés sur 60", model.state.value.playlists[0].countLabel)
+    }
+
+    /**
+     * What is known paints while the rest is listened to, the bar says how far,
+     * and « Annuler » frees the sheet at once with what was found: one DELETE, and
+     * a late answer changes nothing.
+     */
+    @Test
+    fun aSweepShowsWhatItHasAndCanBeCancelled() = runTest {
+        val service = FakeDiscoveryService(
+            discoverAnswers = mutableListOf(DiscoveryFixtures.discover("pending", playlists = 1).copy(checked = 3, toCheck = 8)),
+        )
+        val (model, _, _) = harness(service)
+        model.load()
+        settle("the tiles") { model.state.value.tiles.isNotEmpty() }
+        model.chooseStyle(model.state.value.tiles.first())
+        model.discover()
+        settle("the answer") { !model.state.value.asking }
+        assertEquals(ExplorerModel.Phase.Pending, model.state.value.phase)
+        assertEquals(1, model.state.value.playlists.size)
+        assertEquals("3 titres écoutés sur 8", model.state.value.progressLabel)
+
+        model.cancel()
+        settle("the DELETE") { service.discoverCancels > 0 }
+        assertEquals(1, service.discoverCancels)
+        assertEquals(ExplorerModel.Phase.Ready, model.state.value.phase)
+        assertEquals("what was found stays playable", 1, model.state.value.playlists.size)
+        model.poll()
+        assertEquals("nothing is asked any more", 0, service.pollReads)
     }
 
     /** MOBILEKT03-D1: the core's `error` phase names its cause and offers a re-POST; unknown phases stay Idle. */
@@ -303,7 +332,7 @@ class ExplorerModelTest {
         model.playPlaylist(model.state.value.playlists.first())
         advanceUntilIdle()
         assertEquals(requests, service.discoverPosts + service.pollReads)
-        assertEquals("playlist", player.played.single().kind)
+        assertEquals("discover", player.played.single().kind)
         assertEquals(1, player.played.single().rows.size)
         assertNull("the sheet closes", model.state.value.picked)
     }

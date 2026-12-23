@@ -1038,7 +1038,7 @@ class WebUITestCase(unittest.TestCase):
 
         seen = []
 
-        def sweep_for(provider, user, scope, on_event=None, on_total=None):
+        def sweep_for(provider, user, scope, on_event=None, on_total=None, app=None):
             seen.append((os.nice(0), _throttle.current_priority()))
             return dict(backfill.IDLE)
 
@@ -1064,11 +1064,12 @@ class WebUITestCase(unittest.TestCase):
         self.assertIn(rv.status_code, (200, 503))
 
     def test_backfill_with_deezer_off_names_the_cause_in_french(self):
-        """The proxy switched off: the shared refusal (French sentence, code and
+        """No source to fetch from: the shared refusal (French sentence, code and
         X-NS-Error), so Réglages toasts the cause instead of an English body,
         and the SPA does not retry a bare 503."""
         saved = self.app.deezer
         self.app.deezer = None
+        self.app.providers.set_enabled("fake", False)  # nor any other to lead
         try:
             self._login()
             rv = self.client.post("/api/archive/backfill", json={"scope": "all"})
@@ -1546,7 +1547,7 @@ class WebUITestCase(unittest.TestCase):
         finally:
             gate.set()
             provider.resolve = orig
-        deadline = time.time() + 5
+        deadline = time.time() + 30
         while time.time() < deadline and post("carol").status_code != 200:
             time.sleep(0.05)
         # Once the others finish, the slot is free again.
@@ -2331,6 +2332,21 @@ class WebUITestCase(unittest.TestCase):
         rv = self.client.get("/api/cover/" + str(t.album.id))
         self.assertEqual(rv.status_code, 302)
         self.assertIn("md5cover", rv.headers["Location"])
+
+    def test_a_page_s_fetch_is_given_the_bytes_the_csp_keeps_it_from_following(self):
+        """`connect-src 'self'` refuses the CDN to a script: a 302 there lost the
+        cover of a downloaded title and the lock screen's, without a word."""
+        self._login()
+        t = self._make_deezer_track(sng_id="1", archived=False)
+        t.album.cover_md5 = "md5cover"
+        t.album.save()
+        self.app.deezer.fetch_cover = mock.Mock(return_value=b"PICTURE")
+        for _ in range(2):
+            rv = self.client.get(f"/api/cover/{t.album.id}", headers={"Sec-Fetch-Dest": "empty"})
+            self.assertEqual((rv.status_code, rv.get_data()), (200, b"PICTURE"))
+        self.app.deezer.fetch_cover.assert_called_once()  # kept: the second is ours
+        rv = self.client.get(f"/api/cover/{t.album.id}", headers={"Sec-Fetch-Dest": "image"})
+        self.assertEqual(rv.get_data(), b"PICTURE")
 
     def test_an_artist_cover_is_fetched_once_then_served_from_our_disk(self):
         """The fetched bytes had no reader: every paint of a screenful of
@@ -3385,6 +3401,7 @@ class WebUITestCase(unittest.TestCase):
 
         cfg = self.app.config["WEBAPP"]
         body = apk_zip()
+        gate, fetched = threading.Event(), threading.Event()
 
         class SlowResp:
             def __init__(self, url, data):
@@ -3402,7 +3419,8 @@ class WebUITestCase(unittest.TestCase):
                 pass
 
             def iter_content(self, n):
-                time.sleep(0.5)
+                gate.wait(60)
+                fetched.set()
                 yield self._data
 
         self._login()
@@ -3415,23 +3433,16 @@ class WebUITestCase(unittest.TestCase):
             with mock.patch.object(
                 androidapk.requests, "get", return_value=SlowResp(asset, body)
             ) as get:
-                started = time.monotonic()
                 first = self.client.get("/api/android/apk")
-                first_elapsed = time.monotonic() - started
-                started = time.monotonic()
+                self.assertFalse(fetched.is_set(), "the first client waited for the download")
                 second = self.client.get("/api/android/apk")
-                second_elapsed = time.monotonic() - started
+                self.assertFalse(fetched.is_set(), "the second client waited for the download")
+                gate.set()
                 self.assertEqual(first.status_code, 202, first.get_data(as_text=True))
                 self.assertEqual(first.get_json()["state"], "fetching")
                 self.assertEqual(second.status_code, 202)
                 self.assertGreaterEqual(int(second.headers["Retry-After"]), 1)
-                self.assertLess(
-                    first_elapsed, 0.2, f"the first client waited {first_elapsed:.3f}s"
-                )
-                self.assertLess(
-                    second_elapsed, 0.2, f"the second client waited {second_elapsed:.3f}s"
-                )
-                androidapk.apk_job(cfg)["thread"].join(10)
+                androidapk.apk_job(cfg)["thread"].join(30)
                 self.assertEqual(get.call_count, 1, "two devices, one download")
                 served = self.client.get("/api/android/apk")
                 self.assertEqual(served.status_code, 200)
@@ -3440,6 +3451,7 @@ class WebUITestCase(unittest.TestCase):
                 served.close()
             self.assertEqual(get.call_count, 1)
         finally:
+            gate.set()
             androidapk._apk_jobs.clear()
             cfg["android_version"] = None
             cfg["android_url"] = None
