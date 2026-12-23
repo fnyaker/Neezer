@@ -28,6 +28,7 @@ DRAWN = None if os.environ.get("NEEZER_HOSTILE") == "all" else 4
 
 def walk(case, bench, routes):
     """Every one of ``routes`` in turn, then what they answered 500 to."""
+    no_network(case)
     logging.disable(logging.CRITICAL)
     case.addCleanup(logging.disable, logging.NOTSET)
     for route in routes:
@@ -41,7 +42,6 @@ class EveryRouteTestCase(unittest.TestCase):
     PARTS = 4
 
     def _part(self, n):
-        no_network(self)
         bench = hostile.Bench()
         self.addCleanup(bench.close)
         routes = bench.routes()

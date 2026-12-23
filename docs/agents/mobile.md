@@ -11444,3 +11444,10 @@ The web's `podcastProgress.js#whereToStart` is the same rule: change both. `epis
 - **Cards and titles share one `nzItems`** (its `span`): two calls number their keys apart, and a repeat between the two
   closes the app.
 - **« Nouveau » is worn by the sleeve**, not by the line: at 360 dp « NOUVEAU ALBUM · 12 NOV. » needs about 160 dp for 137.
+
+## A watch guard never outlives its line
+
+`(*self.choice.borrow(), self.lock().list)` kept the counter's read guard while it waited for the machine; `bump`
+waits for that guard with the machine in hand. The player froze for good, one run of `real_uploads` in 13
+(2026-12-23; in the app since #565, seen only when CI hung). Read a counter through `Player::chosen()` / `loaded()`,
+which copy it out (`tests/borrow_guard.rs`). A test that hangs: `gdb -p PID -batch -ex "thread apply all bt"`.

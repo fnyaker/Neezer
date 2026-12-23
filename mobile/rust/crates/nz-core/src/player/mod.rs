@@ -1784,14 +1784,14 @@ impl Player {
     /// The person's last choice of music, nothing chosen: what a screen quotes
     /// for an answer that only FOLLOWS it (« Plus comme ça »).
     pub fn current_choice(&self) -> u64 {
-        *self.choice.borrow()
+        self.chosen()
     }
 
     /// Whether `choice` is still the last one; tapped `again` while its answer is
     /// awaited, a pause said since is lifted.
     pub fn choice_stands(&self, choice: u64, again: bool) -> bool {
         let mut machine = self.lock();
-        let stands = choice == *self.choice.borrow();
+        let stands = choice == self.chosen();
         if stands && again {
             machine.held = false;
         }
@@ -1806,7 +1806,7 @@ impl Player {
     }
 
     fn command_if(&self, cmd: Command, tap_ns: u64, asked: Option<u64>) -> Option<u64> {
-        if asked.is_some_and(|asked| asked != *self.choice.borrow()) {
+        if asked.is_some_and(|asked| asked != self.chosen()) {
             return None;
         }
         let cmd = match self.driver() {
@@ -1814,7 +1814,7 @@ impl Player {
             Some(driver) => match outward(cmd) {
                 Ok(commands) => {
                     commands.into_iter().for_each(|errand| driver(errand));
-                    return Some(*self.choice.borrow());
+                    return Some(self.chosen());
                 }
                 Err(asked) => *asked,
             },
@@ -1868,7 +1868,7 @@ impl Player {
         let sets_level = matches!(&cmd, Command::SetVolume { .. } | Command::ToggleMute);
         let (action, generation, playing, replacing, soften, rearmed, standing) = {
             let mut machine = self.lock();
-            if asked.is_some_and(|asked| asked != *self.choice.borrow()) {
+            if asked.is_some_and(|asked| asked != self.chosen()) {
                 return None;
             }
             // « Précédent » restarts a title past its 3 s: read on the clock, as
@@ -1969,7 +1969,7 @@ impl Player {
             // « Adoucir les changements manuels », read under this one lock.
             let soften = machine.audio.crossfade_s > 0.0 && machine.audio.skip_fade_s > 0.0;
             let playing = machine.state.playing();
-            let standing = *self.choice.borrow();
+            let standing = self.chosen();
             (
                 action, generation, playing, replacing, soften, rearmed, standing,
             )
@@ -2779,7 +2779,7 @@ impl Player {
     /// next `Started`). The listen report and the save stay: they are about
     /// what really happened.
     fn unless_superseded(&self, effects: Vec<Effect>, generation: u64) -> Vec<Effect> {
-        if generation == 0 || generation == *self.load_gen.borrow() {
+        if generation == 0 || generation == self.loaded() {
             return effects;
         }
         tracing::debug!(generation, "a newer command superseded this load");
@@ -2792,7 +2792,7 @@ impl Player {
 
     /// Whether a command newer than `at` asked to open a row.
     fn superseded_since(&self, at: u64) -> bool {
-        *self.load_gen.borrow() != at
+        self.loaded() != at
     }
 
     /// `source::block_on`, abandoned (`None`) as soon as a command newer than
@@ -2855,7 +2855,7 @@ impl Player {
                 self.start_flow(&style, None, choice);
             }
             Job::Answered(choice, then) => {
-                if choice == *self.choice.borrow() {
+                if choice == self.chosen() {
                     then(self, work);
                     self.offer_work(work);
                 }
@@ -3105,7 +3105,7 @@ impl Player {
     /// The generation of the last press that opened a row.
     #[cfg(test)]
     pub(crate) fn load_generation(&self) -> u64 {
-        *self.load_gen.borrow()
+        self.loaded()
     }
 
     /// The open asked under generation `at` starts at `position`: told to
@@ -3115,7 +3115,7 @@ impl Player {
     /// (seen once in 216 618 reads).
     pub(crate) fn aim(&self, at: u64, position: f64) {
         let _machine = self.lock();
-        if *self.load_gen.borrow() == at {
+        if self.loaded() == at {
             self.target
                 .store(position.max(0.0).to_bits(), Ordering::SeqCst);
         }
@@ -3149,7 +3149,7 @@ impl Player {
                 tracing::debug!(id = %reference, "the queue moved on: not opened");
                 return;
             }
-            *self.load_gen.borrow()
+            self.loaded()
         };
         // Crossing the boundary between the person's music and a shared page
         // swaps the chain (`public.rs`): the page's level and volume, or the
@@ -3649,7 +3649,7 @@ impl Player {
             return;
         }
         work.preload_due = None;
-        let at = *self.load_gen.borrow();
+        let at = self.loaded();
         work.gen_at = at;
         self.prime(entry, work, false);
         if self.superseded_since(at) {
@@ -4171,7 +4171,7 @@ impl Player {
                 .position(|seen| seen == id)
                 .and_then(|at| artists[at].clone())
         };
-        let asked = (*self.choice.borrow(), self.lock().list);
+        let asked = (self.chosen(), self.lock().list);
         if work.refill == Some(asked) {
             // On its way: its answer reads whether the queue ran out meanwhile.
             return;
@@ -4254,9 +4254,8 @@ impl Player {
         let now = self.now_ms();
         // Another list plays, or the person emptied this one: its rows would
         // land behind music they were never meant for.
-        let wanted = |machine: &Machine| {
-            asked == (*self.choice.borrow(), machine.list) && !machine.state.is_empty()
-        };
+        let wanted =
+            |machine: &Machine| asked == (self.chosen(), machine.list) && !machine.state.is_empty();
         if !wanted(&self.lock()) {
             return;
         }
@@ -4432,7 +4431,7 @@ impl Player {
             rows.retain(|row| !is_seed(row));
             let now = self.now_ms();
             let mut machine = self.lock();
-            if choice != *self.choice.borrow() {
+            if choice != self.chosen() {
                 return;
             }
             if self.driver().is_none()
@@ -4625,7 +4624,7 @@ impl Player {
         };
         let list = context.id.clone().unwrap_or_default();
         if let Some(driver) = self.driver() {
-            if choice != *self.choice.borrow() {
+            if choice != self.chosen() {
                 return;
             }
             driver(Errand::Send(if shuffle {
@@ -4641,7 +4640,7 @@ impl Player {
         let now = self.now_ms();
         let (effects, generation) = {
             let mut machine = self.lock();
-            if choice != *self.choice.borrow() {
+            if choice != self.chosen() {
                 return;
             }
             machine.queue_version += 1;
@@ -5772,7 +5771,7 @@ impl Player {
         if work.loudness.contains_key(&reference) {
             return;
         }
-        work.gen_at = *self.load_gen.borrow();
+        work.gen_at = self.loaded();
         self.prime(&current, work, true);
         let meta = work.meta.get(&reference).copied().unwrap_or_default();
         self.engine.set_track_meta(&reference, meta);
@@ -5947,6 +5946,20 @@ impl Player {
             // caller asks for work then.
             None => tokio::runtime::Handle::current(),
         }
+    }
+
+    /// The choice that stands, copied out. Never `borrow()` it in a longer
+    /// expression: the guard lives to the end of the statement, and one that
+    /// also took the machine waited for [`bump`], which waited for the guard
+    /// with the machine in hand (2026-12-23: one run of `real_uploads` in 13
+    /// stood still for good, as the player of a phone would).
+    fn chosen(&self) -> u64 {
+        *self.choice.borrow()
+    }
+
+    /// The load that stands, copied out ([`Player::chosen`]).
+    fn loaded(&self) -> u64 {
+        *self.load_gen.borrow()
     }
 
     fn lock(&self) -> MutexGuard<'_, Machine> {
