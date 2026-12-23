@@ -13,6 +13,7 @@ is an ``OverflowError`` nobody caught.
 
 from neezer.db import Meta, Playlist, PodcastChannel, PodcastEpisode, User
 
+from . import no_network
 from .test_detach_a import _AppCase
 
 NOT_AN_OBJECT = ([1], "x", 7)
@@ -198,6 +199,7 @@ class SubsonicNumberTestCase(_AppCase):
     )
 
     def test_a_subsonic_number_is_answered_in_subsonic(self):
+        no_network(self)
         track = self.make_track()
         playlist = Playlist.create(user=User.get(User.name == "alice"), name="P")
         for url in self.QUERIES:

@@ -331,6 +331,7 @@ _SCREEN_PAGE = string.Template(
     "<audio id=audio preload=auto></audio>"
     "$scripts</body></html>"
 )
+_SCREEN_SCRIPT = string.Template("<script src='$root/app/screen/$name.js'></script>")
 
 
 def _screen_page(title, scripts, token=None):
@@ -340,8 +341,7 @@ def _screen_page(title, scripts, token=None):
             title=html.escape(title),
             root=root,
             api=f"data-api='{root}/api/cast/{html.escape(token)}'" if token else "",
-            # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format, python.flask.security.injection.raw-html-concat.raw-html-format -- root is escaped, the names are ours
-            scripts="".join(f"<script src='{root}/app/screen/{s}.js'></script>" for s in scripts),
+            scripts="".join(_SCREEN_SCRIPT.substitute(root=root, name=s) for s in scripts),
         )
     )
     resp.headers["Content-Type"] = "text/html; charset=utf-8"

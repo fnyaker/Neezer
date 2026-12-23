@@ -21,7 +21,7 @@ from flask import Flask, request
 
 from neezer import jsonbody
 
-from . import hostile
+from . import hostile, no_network
 
 DRAWN = None if os.environ.get("NEEZER_HOSTILE") == "all" else 4
 
@@ -41,6 +41,7 @@ class EveryRouteTestCase(unittest.TestCase):
     PARTS = 4
 
     def _part(self, n):
+        no_network(self)
         bench = hostile.Bench()
         self.addCleanup(bench.close)
         routes = bench.routes()

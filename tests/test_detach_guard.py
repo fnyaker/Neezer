@@ -22,6 +22,7 @@ from unittest import mock
 from neezer.db import Track
 from neezer.deezer.provider import DeezerProvider
 
+from . import no_network
 from .test_detach_a import _AppCase
 
 #: ``gateway|api.method`` — each is a way of getting SOUNDS or catalogue FACTS.
@@ -136,6 +137,7 @@ class Spy:
 class DeezerGuardTestCase(_AppCase):
     def setUp(self):
         super().setUp()
+        no_network(self)
         self.make_track("1", "One")
         self.calls = []
         self.threads = []

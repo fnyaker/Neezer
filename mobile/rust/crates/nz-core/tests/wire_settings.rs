@@ -515,9 +515,8 @@ async fn linking_a_source_sends_what_the_web_sends_and_keeps_no_credential() {
     assert!(said.contains("Shelf refuse cet identifiant"), "{said}");
     assert!(!said.contains(wrong), "{said}");
 
-    let secret = bench.ids["linkable"]["secret"]
-        .as_str()
-        .expect("the seed's");
+    // The one `neezer/providers/fake.py` accepts; the bench does not publish it.
+    let secret = "fake-token";
     let mark = bench.wire_mark();
     let accounts = core
         .link_source_account(&source.id, &format!(" {secret} "))

@@ -498,16 +498,8 @@ fi
 check_app "the Mode voiture door"
 shot 07-mode-voiture
 
-# BACK finishes the Activity (it is started NEW_TASK from the settings screen).
-# The pane returns at whatever offset it was left at, so either of its own card
-# titles names it — the car card just tapped, or « Couleur personnalisée » if
-# the scroll state was rebuilt; neither exists on the car Activity.
-adb_ui shell input keyevent KEYCODE_BACK >/dev/null
-if ! await_text "Ouvrir les réglages" 6 &&
-    ! await_text "Couleur personnalisée" 10; then
-    verdict 0
-    fail_screen "BACK from the car settings did not return to Apparence"
-fi
+# BACK finishes the Activity, on the menu its row was tapped in.
+back_to_settings_menu "the car settings"
 if ! tap_text "Accueil" || ! await_text "Accueil Neezer" 15; then
     verdict 0
     fail_screen "the home did not come back after the car settings"

@@ -17,6 +17,7 @@ import datetime
 import os
 import random
 import unittest
+from unittest import mock
 
 from neezer import db as dbmod
 from neezer import listening, mix, radio, releases
@@ -323,6 +324,10 @@ class FlowRefillTestCase(_Graph):
 class ListenedReleasesTestCase(_Graph):
     def setUp(self):
         super().setUp()
+        # The open services have their own tests (test_open_artists).
+        outside = mock.patch("neezer.openartists.extend", lambda *_a, **_k: None)
+        outside.start()
+        self.addCleanup(outside.stop)
         self.fake = FakeProvider(id="deezer")
         self.app.providers._providers.clear()
         self.app.providers.register(self.fake)

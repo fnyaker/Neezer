@@ -20,6 +20,8 @@ const ignore = ["/api/remote/host/{id}/poll", "/api/remote/devices"];
 async function lendDoor(page) {
   await page.getByRole("button", { name: /^Appareils/ }).first().click();
   await page.getByRole("button", { name: "Prêter ce lecteur par un lien" }).click();
+  // One sheet at a time: the first is gone before the second is used.
+  await page.getByRole("dialog", { name: "Appareils" }).waitFor({ state: "detached" });
 }
 
 /** The lent player's publishes since `from`, as the page sent them. */

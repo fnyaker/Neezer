@@ -536,3 +536,10 @@ missed (109 ms for 100 on a loaded machine): a bench that only wants the seed ad
 the escaped form `\(s\)`), `tests/` and the Kotlin tests for the old wording, then run the actions concerned:
 `node test/wire/run.mjs --only area/action`. The real plurals of 2026-12-22 left three library actions waiting for
 « téléchargé(s) », seen only by CI.
+
+## No test leaves the machine
+
+`tests/__init__.py` stops every `requests` call to another host. 27 tests asked MusicBrainz, LRCLIB or Deezer for
+real, unseen while the refusal came at once; on 2026-12-23 MusicBrainz answered « wait », each slept its 30 s and a
+worker stood still for 15 minutes. Give the code a fake; a test that walks through everything calls
+`no_network(self)` and meets a dead network at once. `.test` hosts pass: a test resolves them to its own server.

@@ -12,7 +12,7 @@ a skip that KNOWN does not hold, and on one of KNOWN that ran after all.
 
 import re
 import sys
-import xml.etree.ElementTree as ET  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml -- Gradle's own reports of this build
+from html.parser import HTMLParser
 from pathlib import Path
 
 #: Skipped on CI's emulator, and why. Nothing else may be.
@@ -41,15 +41,32 @@ def classes(module, kind):
     return found
 
 
+class Cases(HTMLParser):
+    """The `<testcase>`s of a JUnit report: ``[class, name, skipped]``. Three tags
+    and two attributes: no XML parser (its entities, its bombs) is needed."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.found = []
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "testcase":
+            self.found.append([attrs["classname"].rsplit(".", 1)[-1], attrs["name"], False])
+        elif tag == "skipped":
+            self.found[-1][2] = True
+
+
 def check(module, kind):
     """What is wrong with one module, as sentences."""
     ran, skipped = set(), set()
     for report in module.glob(REPORTS[kind]):
-        for case in ET.parse(report).iter("testcase"):  # nosemgrep: python.lang.security.use-defused-xml-parse.use-defused-xml-parse -- the same
-            name = case.get("classname").rsplit(".", 1)[-1]
+        for name, case, missed in Cases(report.read_text(encoding="utf-8")).found:
             ran.add(name)
-            if case.find("skipped") is not None:
-                skipped.add(f"{name}.{case.get('name')}")
+            if missed:
+                skipped.add(f"{name}.{case}")
     for path, names in classes(module, kind).items():
         if not names & ran:
             yield f"{path.name}: never ran"

@@ -105,9 +105,15 @@ const cases = {
     asked.clear();
     await page.reload();
     await page.locator("main .row .thumb").first().waitFor();
-    for (let i = 0; i < 12; i++) {
-      await page.clock.runFor(20000);
-      await page.waitForTimeout(100);
+    // A second at a time, once every answer is in: a jump of twenty would time
+    // out what is under way, and a link that « comes back » asks for all again.
+    let flying = 0;
+    const live = (r) => r.resourceType() !== "eventsource";
+    page.on("request", (r) => void (flying += live(r)));
+    for (const end of ["requestfinished", "requestfailed"]) page.on(end, (r) => void (flying -= live(r)));
+    for (let i = 0; i < 240; i++) {
+      await page.clock.runFor(1000);
+      for (let k = 0; k < 200 && flying > 0; k++) await page.waitForTimeout(10);
     }
     const most = Math.max(0, ...[...asked].filter(([path]) => titles.has(path)).map(([, n]) => n));
     check(most === 3, "covers: four minutes without a picture cost three requests, no more", `${most}`);
