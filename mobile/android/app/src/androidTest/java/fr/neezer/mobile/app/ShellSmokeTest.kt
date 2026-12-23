@@ -160,8 +160,10 @@ class ShellSmokeTest {
                 surface.bottom.value,
                 1f,
             )
+            // The cutout with the bar, as the player counts them: this emulator's is
+            // 48.7 dp tall and its status bar said 24 on one run in six.
             val inset = ViewCompat.getRootWindowInsets(rule.activity.window.decorView)!!
-                .getInsets(WindowInsetsCompat.Type.statusBars()).top /
+                .getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()).top /
                 rule.activity.resources.displayMetrics.density
             val collapse = rule.onNodeWithContentDescription("Réduire le lecteur")
                 .getUnclippedBoundsInRoot()

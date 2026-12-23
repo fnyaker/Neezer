@@ -62,6 +62,7 @@ const cases = {
   async covers() {
     const { ctx, page, go, shot } = await open();
     const asked = new Map();
+    const plain = new Map(); // without the ones asked AGAIN, whose 15 s a slow machine reaches
     const titles = new Set();
     let up = false;
     await page.route(
@@ -81,6 +82,7 @@ const cases = {
       (r) => {
         const path = new URL(r.request().url()).pathname;
         asked.set(path, (asked.get(path) || 0) + 1);
+        if (!new URL(r.request().url()).searchParams.has("r")) plain.set(path, (plain.get(path) || 0) + 1);
         return up ? r.fulfill({ contentType: "image/png", body: PNG }) : r.fulfill({ status: 404 });
       }
     );
@@ -92,7 +94,7 @@ const cases = {
     await first.locator(".ph").waitFor({ timeout: 15000 }).catch(() => {});
     const once = asked.size;
     check(once > 0, "covers: a title without an address asks the server for its picture", `${once} asked`);
-    check([...asked.values()].every((n) => n === 1), "covers: once each");
+    check([...plain.values()].every((n) => n === 1), "covers: once each", `at most ${Math.max(0, ...plain.values())}`);
     await shot("covers-none");
     up = true;
     await page.clock.runFor(16000);
