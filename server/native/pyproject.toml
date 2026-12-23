@@ -1,0 +1,15 @@
+# The wheel of server/native (docs/agents/native.md). The server's own package
+# stays pure Python: installing it never compiles anything.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "neezer-native"
+dynamic = ["version"]
+description = "The optional compiled half of the Neezer server"
+requires-python = ">=3.10"
+license = "AGPL-3.0-only"
+
+[tool.maturin]
+features = ["extension-module"]

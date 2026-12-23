@@ -139,9 +139,12 @@ const WARM_START_DELAY = 10000; // lib/actions.js
 const hurryWarm = (delay) => {
   if (sessionStorage.getItem("wire-warmed")) return;
   const real = window.setTimeout;
-  window.setTimeout = (fn, ms, ...rest) => real(fn, ms === delay ? 0 : ms, ...rest);
+  // Switched off, never put back: another patch may stand over this one
+  // (keepToastActions), and restoring the page's own timer took it away too.
+  let hurry = true;
+  window.setTimeout = (fn, ms, ...rest) => real(fn, hurry && ms === delay ? 0 : ms, ...rest);
   window.__timersBack = () => {
-    window.setTimeout = real;
+    hurry = false;
     sessionStorage.setItem("wire-warmed", "1");
   };
 };
@@ -219,6 +222,11 @@ if (actions.length === 0) {
 // a failed await), and this runs one server per action: past ten actions Node
 // warned of a leak that is not one.
 process.setMaxListeners(Math.max(10, actions.length + 5));
+
+// An action starts waiting for its answer BEFORE it clicks: when the click never
+// lands, that wait fails with nobody listening yet. It is the click's own error,
+// with its log, that says why; without this the whole run died there, mute.
+process.on("unhandledRejection", (e) => console.log(`  a wait nobody was at yet failed: ${e?.message || e}`));
 
 const { chromium } = await loadPlaywright();
 let failed = 0;

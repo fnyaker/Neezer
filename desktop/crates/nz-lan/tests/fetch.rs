@@ -1379,6 +1379,7 @@ async fn a_big_fetch_moves_each_byte_once() {
         raw_transfer(&pair, &piece, SIZE).await;
 
         let (mut cost, mut wait) = (f64::MAX, f64::MAX);
+        let (mut fewest_reads, mut fewest_writes) = (u64::MAX, u64::MAX);
         for round in 0..3 {
             let started = Instant::now();
             let before = thread_cpu_ms();
@@ -1429,13 +1430,21 @@ async fn a_big_fetch_moves_each_byte_once() {
             // is theirs, a second pass over the file is not.
             let once = SIZE as u64 * 11 / 10;
             assert!(read <= once && written <= once, "one pass over the disk");
-            assert!(reads <= 2 * chunks && writes <= 8 * chunks, "whole chunks");
+            fewest_reads = fewest_reads.min(reads);
+            fewest_writes = fewest_writes.min(writes);
             assert!(bytes / datagrams >= 1_400, "full packets");
             assert!(datagrams >= 8 * calls, "many packets per system call");
             assert!(bytes <= once, "nothing sent twice");
             cost = cost.min(whole / bare);
             wait = wait.min(elapsed / bare_elapsed);
         }
+        // The calls of the quietest round: `syscw` also counts the wake-ups of every
+        // runtime of this binary (8 352 beside the sixteen peers' test, 2026-12-23),
+        // and a fetch that cut its chunks up would do it in all three.
+        assert!(
+            fewest_reads <= 2 * chunks && fewest_writes <= 8 * chunks,
+            "whole chunks: {fewest_reads} reads, {fewest_writes} writes"
+        );
         // A comparison of times is no gate on a shared runner (owner decision
         // 2026-11-24, docs/agents/testing.md); the counts above are, everywhere.
         // Measured in debug: 1.0 to 1.2 and 0.9 to 1.4, on four cores at a load of 20.

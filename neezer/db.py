@@ -59,6 +59,20 @@ def PrimaryKeyField(**kwargs):
 db = DatabaseProxy()
 
 
+def write_atomic():
+    """A transaction that reads and THEN writes, taking SQLite's write lock up front.
+
+    Under SQLite's deferred ``BEGIN``, one that has read cannot take the write
+    lock once somebody else wrote: « database is locked » comes back at once,
+    the busy handler does not help a lock upgrade. ``BEGIN IMMEDIATE`` waits its
+    turn like any write (``busy_timeout``). The other engines take their row
+    locks normally, and inside a transaction this is a plain savepoint.
+    """
+    if isinstance(db.obj, SqliteDatabase):
+        return db.atomic("IMMEDIATE")
+    return db.atomic()
+
+
 class _Model(Model):
     class Meta:
         database = db
@@ -2612,6 +2626,32 @@ def init_database(database_uri):
 
     _repair_skipped_migrations(provider, args)
     _warn_interrupted_copy()
+
+
+def open_read_only(database_uri):
+    """Bind the models to an existing database whose every write the ENGINE refuses:
+    for a tool run beside the server. No table created, no migration run."""
+    database, provider, args = _database_from_uri(database_uri)
+    args.pop("pragmas", None)
+    name = args.pop("database")
+    if provider == "sqlite":
+        if not os.path.isfile(name):  # connecting would create it
+            raise RuntimeError(f"no database at {name}")
+        args["pragmas"] = {"query_only": 1, "busy_timeout": 5000}
+    elif provider == "postgres":
+        asked = "-c default_transaction_read_only=on"
+        args["options"] = f"{args.get('options', '')} {asked}".strip()
+    else:
+        args["init_command"] = "SET SESSION TRANSACTION READ ONLY"
+    database.init(name, **args)
+    db.initialize(database)
+    db.connect()
+    found = Meta["schema_version"].value if db.table_exists("meta") else "none"
+    if found != SCHEMA_VERSION:
+        release_database()
+        raise RuntimeError(
+            f"the database's schema is {found}, this version's is {SCHEMA_VERSION}: start the server first"
+        )
 
 
 def _record_schema_version(value):

@@ -192,3 +192,7 @@ jobs:
           tool: cargo-audit
       - name: Audit dependencies
         run: cargo audit
+      - name: Audit the server's compiled module
+        if: "!cancelled()"
+        working-directory: server/native
+        run: cargo audit

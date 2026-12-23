@@ -30,20 +30,19 @@
 # under armeabi-v7a's ceiling. Before the measure moved, 197 KB of code repeated
 # per type went (« A generic `async fn` holds only its decoding », mobile.md).
 #
-# 2026-12-23 (run 51310716167, a pull request: x86_64 alone is measured, the two
-# others are that growth applied to them, « ~ »): +5,2 % for the devices, the
+# 2026-12-23 (all ABIs, master 0cf4504a0): +5,2 % for the devices, the
 # account's presets, the sound blocks, and WAV/AIFF/ALAC/Vorbis in the engine
 # (419 KB on a host build), without which an uploaded file did not play.
 #
 # Artifact                        2026-12-22    2026-12-23    ceiling B
 # ------------------------------  ----------    ----------    ---------
-# libnz_ffi.so arm64-v8a          18 141 976    ~19 093 752   20 050 000
-# libnz_ffi.so armeabi-v7a        12 777 968    ~13 448 334   14 130 000
+# libnz_ffi.so arm64-v8a          18 141 976     19 131 864   20 050 000
+# libnz_ffi.so armeabi-v7a        12 777 968     13 515 272   14 130 000
 # libnz_ffi.so x86_64             22 979 552    24 185 120    25 400 000
-# app-arm64-v8a-release.apk       23 491 960    ~24 660 221   25 900 000
-# app-armeabi-v7a-release.apk     18 078 827    ~18 977 892   19 930 000
+# app-arm64-v8a-release.apk       23 491 960     24 682 682   25 900 000
+# app-armeabi-v7a-release.apk     18 078 827     19 016 954   19 930 000
 # app-x86_64-release.apk          28 280 392    29 686 783    31 180 000
-# app-universal-release.apk       60 132 688    ~63 123 102   66 280 000
+# app-universal-release.apk       60 132 688     63 259 020   66 280 000
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

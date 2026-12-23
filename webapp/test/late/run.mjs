@@ -82,7 +82,20 @@ const cases = {
         return up ? r.fulfill({ contentType: "image/jpeg", body: COVER_JPG }) : r.fulfill({ status: 404 });
       }
     );
+    // From the first request on: counted later, those already away made it negative.
+    const flying = new Set();
+    page.on("request", (r) => r.resourceType() !== "eventsource" && flying.add(r));
+    for (const end of ["requestfinished", "requestfailed"]) page.on(end, (r) => flying.delete(r));
     await page.clock.install();
+    // A second at a time, once every answer is in: a jump of twenty would time
+    // out what is under way, and a link that « comes back » asks for all again.
+    const pass = async (seconds, enough = async () => false) => {
+      for (let i = 0; i < seconds && !(await enough()); i++) {
+        await page.clock.runFor(1000);
+        for (let k = 0; k < 200 && flying.size; k++) await page.waitForTimeout(10);
+        flying.clear(); // the end of an image taken off the screen is not always told
+      }
+    };
     // Straight to the list: the home shows some of the same titles.
     await page.goto("about:blank");
     asked.clear();
@@ -90,6 +103,8 @@ const cases = {
     await page.locator("main .row .thumb").first().waitFor();
     const first = page.locator("main .row .thumb").first();
     await first.locator(".ph").waitFor({ timeout: 15000 }).catch(() => {});
+    // The empty tile may be there before its request has left.
+    for (let i = 0; i < 300 && !asked.size; i++) await page.waitForTimeout(50);
     const once = asked.size;
     check(once > 0, "covers: a title without an address asks the server for its picture", `${once} asked`);
     // The sidebar shows a playlist by its first title's picture: two places, two requests.
@@ -98,23 +113,16 @@ const cases = {
     check(!again.length, "covers: once for each place", JSON.stringify(again));
     await shot("covers-none");
     up = true;
-    await page.clock.runFor(16000);
-    await first.locator("img.loaded").waitFor({ timeout: 15000 }).catch(() => {});
+    // Its next turn comes after 15 s, or after 60 more if this one had just gone.
+    await pass(80, async () => (await first.locator("img.loaded").count()) > 0);
     check(await first.locator("img.loaded").count(), "covers: a picture that failed is asked again and shown");
     up = false;
+    // Off the page first: its own retries still ran between a clear and a reload.
+    await page.goto("about:blank");
     asked.clear();
-    await page.reload();
+    await page.goto(base + "/app/#/library/favorites");
     await page.locator("main .row .thumb").first().waitFor();
-    // A second at a time, once every answer is in: a jump of twenty would time
-    // out what is under way, and a link that « comes back » asks for all again.
-    let flying = 0;
-    const live = (r) => r.resourceType() !== "eventsource";
-    page.on("request", (r) => void (flying += live(r)));
-    for (const end of ["requestfinished", "requestfailed"]) page.on(end, (r) => void (flying -= live(r)));
-    for (let i = 0; i < 240; i++) {
-      await page.clock.runFor(1000);
-      for (let k = 0; k < 200 && flying > 0; k++) await page.waitForTimeout(10);
-    }
+    await pass(240);
     const most = Math.max(0, ...[...asked].filter(([path]) => titles.has(path)).map(([, n]) => n));
     check(most === 3, "covers: four minutes without a picture cost three requests, no more", `${most}`);
     await ctx.close();

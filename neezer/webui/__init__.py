@@ -73,7 +73,8 @@ from ..numparse import read_float, read_int
 from ..providers.errors import ProviderError
 from ..ratelimit import auth_limiter
 from .. import (
-    access, archiver, archiveroot, dislikes, jsonbody, playlist_access as placcess, radio, similar, sources,
+    access, archiver, archiveroot, dislikes, jsonbody, native, playlist_access as placcess, radio, similar,
+    sources,
 )
 from . import refs, uploadquota
 from ..utils import like_term
@@ -1392,17 +1393,17 @@ def _row_columns():
     return _ROW_COLUMNS
 
 
-def _credits_by_raw_id(tids: list, within=None) -> dict:
-    """``_credits_by_track`` keyed by the raw track id, read as tuples.
+def _credit_rows(tids: list, within=None) -> list:
+    """The credits of these tracks as tuples (``native.CREDIT_FIELDS``), each
+    track's in its order.
 
     `within` is the list's own query when it can stand in for the id list: one
     statement with a subquery instead of ten with four hundred parameters each
     (building those parameter lists was a third of what was left of a big
     list's time)."""
-    out: dict = {}
 
     def read(cond):
-        rows = (
+        return list(
             TrackArtist.select(
                 _raw(TrackArtist.track), Artist.deezer_id, _raw(Artist.id), Artist.name, TrackArtist.role
             )
@@ -1411,28 +1412,66 @@ def _credits_by_raw_id(tids: list, within=None) -> dict:
             .order_by(TrackArtist.track, TrackArtist.position)
             .tuples()
         )
-        for tid, adz, aid, name, role in rows:
-            out.setdefault(tid, []).append(
-                {"deezer_id": str(adz or _uuid_text(aid)), "name": name, "role": role}
-            )
 
     if within is not None:
-        read(TrackArtist.track.in_(within))
-        return out
+        return read(TrackArtist.track.in_(within))
+    out = []
     for i in range(0, len(tids), _IN_CHUNK):
-        read(TrackArtist.track << tids[i : i + _IN_CHUNK])
+        out += read(TrackArtist.track << tids[i : i + _IN_CHUNK])
     return out
 
 
-def _db_track_rows(query) -> list:
-    """``_db_tracks`` for a query: the same dicts, from tuples."""
+def _credits_by_raw_id(tids: list, within=None) -> dict:
+    """``_credits_by_track`` keyed by the raw track id, read as tuples."""
+    return _grouped_credits(_credit_rows(tids, within))
+
+
+def _grouped_credits(credit_rows) -> dict:
+    out: dict = {}
+    for tid, adz, aid, name, role in credit_rows:
+        out.setdefault(tid, []).append(
+            {"deezer_id": str(adz or _uuid_text(aid)), "name": name, "role": role}
+        )
+    return out
+
+
+def _list_rows(query) -> tuple:
+    """What a list is made of: its rows (``_row_columns``) and their credits."""
     rows = list(query.select(*_row_columns()).tuples())
     # The list's own selection as the credits' subquery — unordered, and only
     # without a LIMIT, which MySQL refuses inside IN (...).
     within = None
     if getattr(query, "_limit", None) is None and getattr(query, "_offset", None) is None:
         within = query.select(Track.id).order_by().where(Track.deezer_id.is_null(False))
-    credits = _credits_by_raw_id([r[0] for r in rows if r[1] is not None], within)
+    return rows, _credit_rows([r[0] for r in rows if r[1] is not None], within)
+
+
+def _tracks_answer(rows, credit_rows, **fields):
+    """``jsonify(tracks=_row_dicts(rows, credit_rows), **fields)``, the same
+    bytes, compiled when ``native`` is there."""
+    # Its keys are sorted, so the list closes the object. (A debug server indents.)
+    packed = None
+    if not current_app.debug and all(name < "tracks" for name in fields):
+        packed = native.tracks_json(rows, credit_rows)
+    if packed is None:
+        return jsonify(dict(fields, tracks=_row_dicts(rows, credit_rows)))
+    head = current_app.json.dumps(fields, separators=(",", ":")).encode()[:-1]
+    if fields:
+        head += b","
+    return current_app.response_class(
+        b"".join((head, b'"tracks":', packed, b"}\n")), mimetype="application/json"
+    )
+
+
+def _db_track_rows(query) -> list:
+    """``_db_tracks`` for a query: the same dicts, from tuples."""
+    return _row_dicts(*_list_rows(query))
+
+
+def _row_dicts(rows, credit_rows) -> list:
+    """``_list_rows`` as the API's tracks. ``server/native/src/tracks.rs`` writes
+    the same thing in one pass: a fix to one is a fix to both."""
+    credits = _grouped_credits(credit_rows)
     out = []
     for (
         tid, dz, title, duration, gone, gain, ytid, bitrate, released,
@@ -2841,7 +2880,7 @@ def playlist(playlist_id):
     if pl is not None:
         # The caller's VISIBLE rows are the list, the count and the cover: a
         # shared playlist never becomes a side channel for a private upload.
-        tracks = _db_tracks(_db_playlist_track_rows(pl, user))
+        rows, credit_rows = _list_rows(_db_playlist_track_rows(pl, user))
         is_admin = bool(user.admin)
         editable = is_admin or placcess.role_can_edit(role)
         manage = is_admin or placcess.role_can_manage(role)
@@ -2854,8 +2893,9 @@ def playlist(playlist_id):
             "deezer_id": pl.deezer_id,
             "title": pl.name,
             "description": pl.comment or "",
-            "cover": _db_playlist_cover(tracks),
-            "nb_tracks": len(tracks),
+            # Every row names a cover, so the first one's is the list's.
+            "cover": _db_playlist_cover(_row_dicts(rows[:1], [])),
+            "nb_tracks": len(rows),
             "owner": members[0]["name"] if members else pl.user.name,
             "is_favorite": _starred("playlist", row=pl),
             "role": role,
@@ -2876,7 +2916,7 @@ def playlist(playlist_id):
         if manage:
             out["private_tracks"] = _playlist_private_tracks(pl)
         resume = playlist_marks.payload(playlist_marks.of(user, pl))
-        return jsonify({"playlist": out, "tracks": tracks, "resume": resume})
+        return _tracks_answer(rows, credit_rows, playlist=out, resume=resume)
 
     # No local row. A UUID names something this server should own, so it is a
     # 404 rather than a Deezer page; a numeric id keeps the editorial page.
@@ -3451,7 +3491,7 @@ def my_local():
 def my_favorites():
     # The database is the library: every star, local or imported, in one query.
     # Deezer is never asked (importing the account is a separate, one-off action).
-    return jsonify({"tracks": _db_tracks(_user_starred_query())})
+    return _tracks_answer(*_list_rows(_user_starred_query()))
 
 
 @webapi.route("/me/artists")
@@ -5470,6 +5510,7 @@ def get_settings():
             "upload_quota_gb": _quota_gb(),
             "public_download": public_download_enabled(),
             "deezer": _deezer_settings(),
+            "native": native.status(),
         }
     )
 

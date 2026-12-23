@@ -22,9 +22,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 try:
-    import numpy  # noqa: F401
+    import numpy as np
 
     HAVE_NUMPY = True
 except Exception:  # pragma: no cover
@@ -128,6 +129,109 @@ class TrackerTestCase(unittest.TestCase):
             beats.np = saved
         # The old estimator: within a BPM, as it always was.
         self.assertAlmostEqual(bpm, 128, delta=1.0)
+
+
+def _by_angles(samples):
+    """The onset function as qm-dsp writes it, one frame at a time: the phases
+    themselves, unwrapped, and the law of cosines."""
+    buf = np.concatenate([np.zeros(512), samples])
+    window = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(1024) / 1024)
+    last = before = mags = np.zeros(513)
+    out = []
+    for at in range(0, len(buf) - 1023, 512):
+        spec = np.fft.rfft(buf[at : at + 1024] * window)
+        mag, phase = np.abs(spec), np.angle(spec)
+        off = np.mod(phase - 2 * last + before + np.pi, -2 * np.pi) + np.pi
+        dist = np.sqrt(np.maximum(mags**2 + mag**2 - 2 * mags * mag * np.cos(off), 0))
+        out.append((dist.sum(), dist[1:4].sum(), dist[1:6].sum()))
+        before, last, mags = last, phase, mag
+    return np.array(out).reshape(-1, 3).T
+
+
+@unittest.skipUnless(HAVE_NUMPY, "needs numpy")
+class OnsetsTestCase(unittest.TestCase):
+    """``detection_function`` without an angle, in numpy and in the compiled module."""
+
+    def halves(self):
+        from neezer import native
+
+        yield "numpy", mock.patch.object(native, "_module", None)
+        if native._module is not None:
+            yield "compiled", mock.patch.object(
+                native, "_failed", side_effect=AssertionError("the module refused"))
+
+    @staticmethod
+    def signals():
+        rng = np.random.default_rng(7)
+        t = np.arange(44100 * 12) / 44100
+        beat = t % 0.4
+        kick = 0.8 * np.sin(2 * np.pi * (45 + 160 * np.exp(-35 * beat)) * beat) * np.exp(-9 * beat)
+        music = kick + 0.05 * rng.standard_normal(len(t)) + 0.1 * np.sin(2 * np.pi * 440 * t)
+        broken = music.copy()
+        broken[44100 * 4 : 44100 * 6] = 0  # digital silence, then music again
+        yield "music", music
+        yield "silence inside", broken
+        yield "silence", np.zeros(60000)
+        yield "almost nothing", music * 1e-30
+        yield "clipped", np.clip(music * 20, -1, 1)
+        yield "shorter than a frame", music[:511]
+        yield "one frame", music[:512]
+        yield "nothing", music[:0]
+
+    def test_the_same_function_as_with_the_phases(self):
+        # Measured: 1e-11 at most, on values up to 1.5e3.
+        from neezer.deezer import beats
+
+        for half, using in self.halves():
+            for name, x in self.signals():
+                x = x.astype("<f4")
+                known = _by_angles(x)
+                for size in (beats.CHUNK, 77777, 1000):
+                    with self.subTest(half, signal=name, chunk=size), using:
+                        got = beats.detection_function(x[i : i + size] for i in range(0, len(x), size))
+                        for one, ref in zip(got, known, strict=True):
+                            self.assertEqual(len(one), len(ref))
+                            top = max(ref, default=0)
+                            self.assertLessEqual(max(abs(one - ref), default=0), 1e-9 * top)
+
+    def test_no_angle_is_computed(self):
+        from neezer import native
+        from neezer.deezer import beats
+
+        refused = mock.Mock(side_effect=AssertionError("an angle"))
+        with mock.patch.object(native, "_module", None), mock.patch.multiple(np, angle=refused, cos=refused):
+            beats.detection_function([np.ones(5000, "<f4")])
+
+    def test_a_sample_that_is_not_a_number_spoils_four_frames(self):
+        from neezer.deezer import beats
+
+        x = np.sin(np.arange(20000) / 9).astype("<f4")
+        x[512 * 10 + 5] = np.nan
+        for half, using in self.halves():
+            with self.subTest(half), using:
+                got = beats.detection_function([x[:8000], x[8000:]])[0]
+                # In two windows, then in the two predictions made from them.
+                self.assertEqual(np.flatnonzero(np.isnan(got)).tolist(), [10, 11, 12, 13])
+
+    def test_a_module_that_fails_midway_leaves_the_same_answer(self):
+        from neezer import native
+        from neezer.deezer import beats
+
+        name, x = next(self.signals())
+        parts = np.array_split(x.astype("<f4"), 4)
+        whole = beats.detection_function(parts)
+        real = native.onsets
+        asked = []
+
+        def every_other(*args):
+            asked.append(1)
+            return real(*args) if len(asked) % 2 else None
+
+        with mock.patch.object(native, "onsets", every_other):
+            mixed = beats.detection_function(parts)
+        self.assertEqual(len(asked), 4)
+        for one, other in zip(whole, mixed, strict=True):
+            self.assertLess(max(abs(one - other)), 1e-9 * max(one))
 
 
 @unittest.skipUnless(HAVE_NUMPY, "needs numpy")

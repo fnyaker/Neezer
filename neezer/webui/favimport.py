@@ -223,17 +223,19 @@ def star_when_there(app, user, deezer_id, title, provider=None, still=None) -> N
                 row, _ = DeezerImporter(provider, user.name)._materialize_playlist(
                     dz_ids.playlist_uuid(deezer_id), title, deezer_id, raw
                 )
-            break
+                if still is not None and not still():
+                    return
+                # The star is a write like the rows it follows: left outside, a
+                # busy database lost the heart of a playlist just imported.
+                if not StarredPlaylist.select().where(
+                    StarredPlaylist.user == user, StarredPlaylist.starred == row
+                ).exists():
+                    StarredPlaylist.create(user=user, starred=row, date=now())
+            return
         except OperationalError:
             if not left:
                 raise
             logger.debug("Favourite import: the database is busy, once more")
-    if still is not None and not still():
-        return
-    if not StarredPlaylist.select().where(
-        StarredPlaylist.user == user, StarredPlaylist.starred == row
-    ).exists():
-        StarredPlaylist.create(user=user, starred=row, date=now())
 
 
 def resume(app) -> int:

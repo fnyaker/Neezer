@@ -34,6 +34,17 @@ else
     how=(-p "$(cd "$(dirname "${BASH_SOURCE[0]}")/../android" && pwd)" -Pnz.testForks=2 --no-daemon
         "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8")
 fi
+# A red test, lint or compilation. A task that only failed to FETCH its
+# dependencies is not one, whatever its name says: `generateDebugUnitTestLintModel`
+# on a 429 was taken for a lint failure and never retried (2026-12-23).
+really_red() {
+    grep -qE "There were failing tests|Compilation error|^e: |Lint found" "$1" && return 0
+    awk '
+        task { if ($0 !~ /Could not (resolve|download|GET|HEAD)/) red = 1; task = 0 }
+        /Execution failed for task .*([tT]est|[lL]int|[cC]ompile)/ { task = 1 }
+        END { exit !(red || task) }' "$1"
+}
+
 mirror=()
 attempts=0
 while true; do
@@ -44,7 +55,7 @@ while true; do
     fi
     if ((attempts >= 3)) || ! grep -qE "status code (404|408|429|5[0-9][0-9])|Read timed out|Connection reset|Connect timed out" "$log" \
         || ! grep -qE "Could not (resolve|download|GET|HEAD)" "$log" \
-        || grep -qE "There were failing tests|Compilation error|^e: |Lint found|Execution failed for task '[^']*(test|Test|lint|Lint|compile|Compile)" "$log"; then
+        || really_red "$log"; then
         exit 1
     fi
     # Another server first: three tries 60 s apart at Central all met the same

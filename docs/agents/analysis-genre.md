@@ -651,6 +651,11 @@ channel orders: a 5.1 file read -12.13 against ffmpeg's -11.08, now -11.08). The
 before it allocates: peak wasm memory on 6 min of 44.1 kHz stereo 367 → 246 MB, every output identical to the bit. WASM surface: `ms_begin/ms_channel/ms_run/ms_out`, `ms_src_hash` (a stale binary
 fails `test/measure.test.mjs`). `deezer/measure.py` is the numpy twin (float32 FFT, like ffmpeg); `tests/test_measure.py` pins numpy against
 ffmpeg and, when a native build exists (`cd webapp/measure && cargo build --release --example measure`), Rust against numpy (<= 1e-4).
+**Before a lossless file stops going through ffmpeg's filters**, `neezer-cli deezer measure-verdicts` answers on the
+owner's library: 40 lossless titles and 10 lossy as a control (their flatness reads lower, so they stay with ffmpeg),
+each measured both ways, then the FINAL verdicts, the rules' own and the gains compared. The engine refuses its writes
+(`db.open_read_only`: no table, no migration), it runs at nice 19, waits while a play began less than 60 s ago, and
+stops after 15 minutes. `measure.Meter` is the streamed twin: memory for two seconds of audio, same bits as `measure`.
 `neezer-cli deezer measure-compare [--style X]` writes the paired ffmpeg/own descriptors (the image has ffmpeg alone: the rate and channels are read
 from its banner, `analysis.probe_audio`).
 
@@ -660,7 +665,10 @@ samples). **Identical to the server on the 28 arranged records (tempo, octave de
 (one track differs in 3 of 178 beat positions, same tempo): the numbers are bit-for-bit what `beats.analyse` gives, so the
 tempo-eval figures in this file hold for the client. Native: ~0.1-0.4 s for 40 s of audio. `tests/test_measure.py::RustTempoTestCase`
 (runs with a native build, `cargo build --release --examples` in `webapp/measure`) and `test/measure.test.mjs` (the wasm) pin it.
-Because the two are pinned bit for bit, a fix to the tracker lands in `beats.py` AND `tempo.rs` in one change, never in one of them.
+**The onsets carry no angle**: the prediction |X_{n-1}|·e^{j(2φ_{n-1}−φ_{n-2})} is |X_{n-1}|·u_{n-1}²·conj(u_{n-2}) with
+u = X/|X|, the complex-domain form of Bello et al. 2004 and Dixon 2006. `atan2` and `cos` were most of the cost: 604 →
+259 ms in numpy and 805 → 262 ms in the crate for 4 minutes, within 1e-11 of the phases.
+Because the two are pinned to each other, a fix to the tracker lands in `beats.py`, `tempo.rs` AND `server/native/src/onsets.rs` (the onsets) in one change.
 
 **The extractor's front-end and aggregation are ported** (`webapp/measure/src/mel.rs`, from `embedding.py`: `patch_offsets`, the Slaney mel
 filterbank, `_log_mel_patches`, `patch_loudness`, `loud_half`, `_aggregate`). Against numpy on 8 real tracks (up to 60 patches each): offsets

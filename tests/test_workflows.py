@@ -113,12 +113,13 @@ class EveryTestRunsTestCase(unittest.TestCase):
     def test_every_crate_with_tests_is_tested(self):
         """The four crates behind the .wasm files had 36 tests that nothing ran."""
         runs = {}
-        for name in ("webapp", "android", "desktop", "mobile"):
+        for name in ("webapp", "android", "desktop", "mobile", "tests"):
             text = (WORKFLOWS / f"{name}.yaml").read_text(encoding="utf-8")
             runs[name] = text
         loop = re.search(r"for crate in ([\w ]+); do\n\s+cargo test", runs["webapp"]).group(1).split()
-        tested = {f"webapp/{crate}" for crate in loop} | {"android/nscore"}
+        tested = {f"webapp/{crate}" for crate in loop} | {"android/nscore", "server/native"}
         self.assertRegex(runs["android"], r"cargo test")
+        self.assertRegex(runs["tests"], r"cd server/native [^)]*cargo test")
         self.assertRegex(runs["desktop"], r"cargo (test|nextest run) .*--workspace")
         self.assertIn("mobile/tools/rust-tests.py", runs["mobile"])
         for manifest in ROOT.glob("*/*/Cargo.toml"):

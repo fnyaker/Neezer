@@ -32,7 +32,7 @@ import unicodedata
 import uuid
 from datetime import timedelta
 
-from peewee import SqliteDatabase, fn
+from peewee import fn
 
 from ..db import (
     Meta,
@@ -44,6 +44,7 @@ from ..db import (
     TranscribeWorker,
     db,
     now,
+    write_atomic,
 )
 from . import engine, settings, sidecar
 
@@ -577,21 +578,6 @@ def workers_report(at=None):
     return {"enrolled": len(machines), "online": online, "machines": machines}
 
 
-def _claim_atomic():
-    """The claim's transaction, taking SQLite's write lock up front.
-
-    Both claimers read the queue before they write. Under SQLite's deferred
-    ``BEGIN`` the second one then cannot upgrade its read lock while the first
-    holds RESERVED, and the deadlock comes back as ``database is locked``
-    immediately (the busy handler does not help a lock upgrade) — a 500 where
-    the lost race must be a clean 204. ``BEGIN IMMEDIATE`` serialises the two
-    claims instead; the other engines take their row locks normally.
-    """
-    if isinstance(db.obj, SqliteDatabase):
-        return db.atomic("IMMEDIATE")
-    return db.atomic()
-
-
 def claim_next(worker, app=None):
     """Give one queued episode to an external worker, or None."""
     if isinstance(worker, TranscribeWorker):
@@ -624,7 +610,7 @@ def claim_next(worker, app=None):
         # (expire_leases walks the leases that exist). The worker's liveness
         # update above stays outside it, so a rolled-back claim still counts as
         # the worker being seen.
-        with _claim_atomic():
+        with write_atomic():
             candidate = (
                 PodcastTranscript.select()
                 .where(PodcastTranscript.status == "queued")

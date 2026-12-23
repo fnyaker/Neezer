@@ -50,6 +50,7 @@ neezer/webui/dist
 # The rhythm analyser's Rust build output (rebuilt in the wasmbuilder stage)
 # and the eval's cache of rendered test audio (hundreds of megabytes).
 webapp/rhythm/target
+server/native/target
 webapp/rhythm/target-simd
 webapp/appcore/target
 webapp/trainer/target

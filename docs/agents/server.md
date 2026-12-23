@@ -892,7 +892,8 @@ server's own work). Four rules came out of it, each with its number:
   subquery on the list's own selection instead of ten 400-parameter IN lists: favourites **405 → 99
   ms**, a 4 000-track playlist **447 → ~110 ms**, byte for byte the same answer
   (`tests/test_webui_lists.py` compares the two paths on every shape a row takes). A query with a
-  LIMIT keeps the id lists — MySQL refuses LIMIT inside IN.
+  LIMIT keeps the id lists — MySQL refuses LIMIT inside IN. Favourites and a playlist have a compiled twin
+  of `_row_dicts`: a fix to one is a fix to both ([native.md](native.md)).
 - **A track payload says what its FILE is** (`webui._quality_fields`): `quality` (`FLAC`,
   `OPUS 320`, `MP3 320`), `bitrate` (kbit/s) and `suffix`, on `_db_track`, `_db_track_rows` (big
   lists) and `_local_track` (uploads). Only once the row is archived (`last_modification > 0`, or a
@@ -1734,3 +1735,7 @@ settle (a folder two albums share, a file that is gone) goes through the row's o
   the equalizer presets of an account): `PUT` carries changes, never a list, and answers the merged list. The date is
   the client's, capped at this server's clock, and is in the `UPDATE`'s own condition, so two writers at once keep the
   later change on all three databases. A row the account cannot hold is answered in `refused`, never dropped in silence.
+
+**A transaction that reads then writes opens with `db.write_atomic()`.** SQLite refuses it « database is locked » at
+once if anybody wrote in between, and `busy_timeout` does not help a lock upgrade: importing a favourited playlist
+failed 3 tries out of 3 (`test_somebody_writing_in_the_middle_of_the_import_only_waits`), and lost its heart.

@@ -227,6 +227,30 @@ def _stay_on_this_machine():
 _stay_on_this_machine()
 
 
+def _forget_who_is_away():
+    """Each test starts with every host reachable.
+
+    The circuit breaker is the process's: a test cut off the network, or a
+    thread it left behind, told the next one « Deezer is away », and the
+    Explorer then answered from another source (2026-12-23, twice in CI, by the
+    luck of how the classes were split).
+    """
+    import unittest
+
+    from deezerpy._circuit import breaker
+
+    run = unittest.TestCase.run
+
+    def fresh(self, result=None):
+        breaker.reset()
+        return run(self, result)
+
+    unittest.TestCase.run = fresh
+
+
+_forget_who_is_away()
+
+
 def load_tests(loader, tests, pattern):
     this_dir = os.path.dirname(__file__)
     tests.addTests(loader.discover(start_dir=this_dir, pattern="test*.py"))

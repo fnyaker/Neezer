@@ -18,7 +18,7 @@ from os import makedirs, path
 from .config import IniConfig, app_config_from
 from .cache import Cache
 from .db import init_database, open_connection, close_connection
-from . import archiveroot, jsonbody, logsafe
+from . import archiveroot, jsonbody, logsafe, native
 from .utils import get_secret_key
 
 logger = logging.getLogger(__package__)
@@ -149,6 +149,7 @@ def create_application(config=None):
     loglevel = app.config["WEBAPP"]["log_level"]
     if loglevel:
         logger.setLevel(getattr(logging, loglevel.upper(), logging.NOTSET))
+    native.announce()
 
     # Initialize database
     init_database(app.config["BASE"]["database_uri"])
@@ -375,7 +376,6 @@ def create_application(config=None):
     # on its own and an unchanged list comes back as an empty 304: no gzip, no
     # transfer. Weak, because the tag names the content whatever its encoding;
     # private, because these answers are one account's.
-    import gzip as _gzip
     import hashlib as _hashlib
 
     def _validate(response):
@@ -412,7 +412,7 @@ def create_application(config=None):
             data = response.get_data()
             if len(data) < 1024:  # not worth the CPU / header overhead
                 return response
-            packed = _gzip.compress(data, compresslevel=6)
+            packed = native.gzip(data)
             response.set_data(packed)
             response.headers["Content-Encoding"] = "gzip"
             response.headers["Content-Length"] = str(len(packed))

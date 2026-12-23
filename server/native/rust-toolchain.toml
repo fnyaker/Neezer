@@ -1,0 +1,4 @@
+# The Dockerfile's `nativebuilder` names the same version (tests/test_native.py).
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]

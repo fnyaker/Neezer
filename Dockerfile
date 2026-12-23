@@ -63,6 +63,35 @@ COPY --from=wasmbuilder /out/measure/wasm32-unknown-unknown/release/measure.wasm
 RUN npm run build   # writes /web/neezer/webui/dist
 
 # ---------------------------------------------------------------------------
+# Native builder: the server's optional compiled half (server/native, Rust;
+# docs/agents/native.md). Compiled FOR the image's architecture ON the build
+# machine's: no emulated compiler for arm64.
+# ---------------------------------------------------------------------------
+FROM --platform=$BUILDPLATFORM rust:1.99.1-slim AS nativebuilder
+
+ARG BUILDARCH
+ARG TARGETARCH
+WORKDIR /native
+RUN case "$TARGETARCH" in \
+      amd64) rust=x86_64 deb=x86-64 ;; \
+      arm64) rust=aarch64 deb=aarch64 ;; \
+      *) echo "no native module for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && echo "$rust-unknown-linux-gnu" > /target && echo cc > /linker \
+ && rustup target add "$rust-unknown-linux-gnu" \
+ && if [ "$BUILDARCH" != "$TARGETARCH" ]; then \
+        echo "$rust-linux-gnu-gcc" > /linker \
+     && apt-get update \
+     && apt-get install -y --no-install-recommends \
+          "gcc-$deb-linux-gnu" "libc6-dev-$TARGETARCH-cross"; \
+    fi
+COPY server/native/Cargo.toml server/native/Cargo.lock ./
+COPY server/native/src/ src/
+RUN RUSTFLAGS="-C linker=$(cat /linker)" PYO3_NO_PYTHON=1 \
+    cargo build --release --locked --target "$(cat /target)" \
+ && cp "target/$(cat /target)/release/libneezer_native.so" /neezer_native.abi3.so
+
+# ---------------------------------------------------------------------------
 # ffmpeg: one static binary, no shared library anywhere
 # ---------------------------------------------------------------------------
 # The apt layer that installed Debian's ffmpeg was 172 MB of the published
@@ -116,6 +145,7 @@ COPY deezerpy/ deezerpy/
 COPY neezer/ neezer/
 # Bundle the built SPA into the package tree so package_data installs it.
 COPY --from=webbuilder /web/neezer/webui/dist /src/neezer/webui/dist
+COPY --from=nativebuilder /neezer_native.abi3.so /tmp/
 
 # --no-deps: step 1 installed them, and `pip check` fails the build if it
 # missed one. The copy block puts the built SPA next to the installed package
@@ -131,6 +161,8 @@ RUN pip install --no-deps --no-build-isolation . \
      && cp -r /src/neezer/webui/dist/. "$DEST/dist/"; \
     fi \
  && test -f "$DEST/dist/index.html" \
+ && cp /tmp/neezer_native.abi3.so "$(python -c 'import sysconfig; print(sysconfig.get_path("platlib"))')/" \
+ && python -c 'from neezer import native; assert native.status()["state"] == "active", native.status()' \
  && pip uninstall -y -q setuptools wheel \
  && python -m pip uninstall -y -q pip \
  && find /opt/venv/lib -depth -type d -name tests -path "*/site-packages/*" \

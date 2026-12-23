@@ -24,6 +24,7 @@ NEEZER_HOSTILE=all python -m unittest tests.test_hostile_input   # every hostile
 python tools/partest.py -j8 tests.test_webui
 python tools/partest.py --coverage && coverage combine
 NS_REQUIRE_FFMPEG=1 python tools/partest.py          # fail, don't skip, if ffmpeg is missing
+NS_REQUIRE_NATIVE=1 python tools/partest.py          # the same for the compiled module (native.md)
 
 # The upgrade path on the engines production runs (PostgreSQL/MySQL). Each case
 # drops EVERY table of the named database, so the name must contain "test".
@@ -272,6 +273,7 @@ cd desktop && cargo clean -p whisper-rs-sys && cargo build -p nz-transcribe
 neezer-cli deezer login-test                      # check the ARL works
 neezer-cli deezer import <deezer-url|track|album|playlist <id>>
 neezer-cli deezer sync                            # import playlists/favorites/new releases
+neezer-cli deezer measure-verdicts                # our spectral code against ffmpeg's, by verdict; read-only, 15 min at most
 neezer-cli audit list [-n 50]                        # the durable admin trail, newest first
 neezer-cli deezer lyrics [--overwrite] [--limit N]  # archive synced lyrics for archived tracks
 neezer-cli podcast chapters [--force] [--urls] [--limit N]  # extract chapters from archived podcast
@@ -364,7 +366,7 @@ second copy of it.
   (`shared-key: desktop-release`) instead of keeping 1.35 GB each.
 
 - `tests.yaml` — three jobs, not a version matrix: **image** (Python 3.13, what the Docker image
-  ships, with numpy, `NS_REQUIRE_FFMPEG=1`, under coverage, and the image's OWN ffmpeg binary —
+  ships, with numpy, the compiled module, `NS_REQUIRE_FFMPEG=1`, `NS_REQUIRE_NATIVE=1`, under coverage, and the image's OWN ffmpeg binary —
   the job reads the pinned `FROM mwader/static-ffmpeg…` line out of the Dockerfile and copies
   `/ffmpeg` from it) and **minimal** (Python 3.10, the oldest `setup.cfg` accepts, bare install),
   both via `tools/partest.py`, packed by the previous run's timings (Actions cache) — and
