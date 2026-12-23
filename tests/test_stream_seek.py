@@ -34,6 +34,9 @@ def _need_ffmpeg():
     raise unittest.SkipTest("ffmpeg not installed")
 
 
+RATE = 44100
+
+
 def _write_marked_flac(path, silence=8, tone=4):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     subprocess.run(
@@ -58,24 +61,18 @@ def _decoded(data):
         fp.write(data)
         path = fp.name
     try:
-        out = subprocess.run(
+        done = subprocess.run(
             [FFMPEG, "-v", "info", "-i", path,
-             "-af", "silencedetect=noise=-40dB:d=0.05", "-f", "null", "-"],
-            capture_output=True, text=True,
-        ).stderr
+             "-af", "silencedetect=noise=-40dB:d=0.05",
+             "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"],
+            capture_output=True,
+        )
     finally:
         os.remove(path)
-    total = 0.0
-    for line in out.replace("\r", "\n").splitlines():
-        marker = line.find("time=")
-        if marker < 0:
-            continue
-        stamp = line[marker + 5 :].split(" ")[0]
-        try:
-            hours, minutes, seconds = stamp.split(":")
-            total = max(total, int(hours) * 3600 + int(minutes) * 60 + float(seconds))
-        except ValueError:
-            continue
+    out = done.stderr.decode("utf-8", "replace")
+    # Counted, not read from « time= »: ffmpeg 6 prints there where the last
+    # frame STARTS, 0.09 s short of the same sound under ffmpeg 9.
+    total = len(done.stdout) / 2 / RATE
     ends = [line for line in out.splitlines() if "silence_end:" in line]
     leading = None if not ends else float(ends[0].split("silence_end:")[1].split("|")[0])
     return total, leading

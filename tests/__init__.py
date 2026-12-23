@@ -190,12 +190,7 @@ _cut_off = []
 
 def no_network(test):
     """For a test that walks through code that asks the outside: from here on it
-    meets what a server without Internet meets, at once. What the server learnt
-    of it goes with the test: « Deezer is away » changed the answers of the next
-    one of the same process."""
-    from deezerpy._circuit import breaker
-
-    test.addCleanup(breaker.reset)
+    meets what a server without Internet meets, at once."""
     _cut_off.append(test)
     test.addCleanup(_cut_off.remove, test)
 
@@ -230,6 +225,30 @@ def _stay_on_this_machine():
 
 
 _stay_on_this_machine()
+
+
+def _forget_who_is_away():
+    """Each test starts with every host reachable.
+
+    The circuit breaker is the process's: a test cut off the network, or a
+    thread it left behind, told the next one « Deezer is away », and the
+    Explorer then answered from another source (2026-12-23, twice in CI, by the
+    luck of how the classes were split).
+    """
+    import unittest
+
+    from deezerpy._circuit import breaker
+
+    run = unittest.TestCase.run
+
+    def fresh(self, result=None):
+        breaker.reset()
+        return run(self, result)
+
+    unittest.TestCase.run = fresh
+
+
+_forget_who_is_away()
 
 
 def load_tests(loader, tests, pattern):

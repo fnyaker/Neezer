@@ -59,6 +59,20 @@ def PrimaryKeyField(**kwargs):
 db = DatabaseProxy()
 
 
+def write_atomic():
+    """A transaction that reads and THEN writes, taking SQLite's write lock up front.
+
+    Under SQLite's deferred ``BEGIN``, one that has read cannot take the write
+    lock once somebody else wrote: « database is locked » comes back at once,
+    the busy handler does not help a lock upgrade. ``BEGIN IMMEDIATE`` waits its
+    turn like any write (``busy_timeout``). The other engines take their row
+    locks normally, and inside a transaction this is a plain savepoint.
+    """
+    if isinstance(db.obj, SqliteDatabase):
+        return db.atomic("IMMEDIATE")
+    return db.atomic()
+
+
 class _Model(Model):
     class Meta:
         database = db

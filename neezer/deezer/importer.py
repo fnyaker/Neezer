@@ -32,8 +32,8 @@ from ..db import (
     PodcastChannel,
     Track,
     User,
-    db,
     now,
+    write_atomic,
 )
 from ..loggable import loggable
 from ..playlist_access import bump_version
@@ -106,7 +106,7 @@ class DeezerImporter:
         """
         local_id = self._own_playlist_id(local_id)
         dz = str(deezer_id) if deezer_id else None
-        with db.atomic():
+        with write_atomic():
             if merge:
                 existing = Playlist.get_or_none(Playlist.id == local_id)
                 if existing is not None:

@@ -187,7 +187,9 @@ class PicksTestCase(_Artists):
         TrackAnalysis.update(style_confidence=0.9).execute()
 
         def asked():
-            body = self.client.get("/api/explorer/discover?style=Hardcore&level=3").json
+            # Deezer's sweep, whatever a thread of another test just learnt of it.
+            with unittest.mock.patch.object(W, "_lists_source", lambda: None):
+                body = self.client.get("/api/explorer/discover?style=Hardcore&level=3").json
             rows = [t for p in body["playlists"] for t in p["tracks"]]
             return {t["deezer_id"] for t in rows}, self.artists_of(rows), body["playlists"][0]["matched"]
 

@@ -128,12 +128,24 @@ await call("POST", "/api/invites/redeem", {
 // Their first screen: the source's artists, with their portraits.
 await page.goto(base + "/app/");
 const tile = (who) => page.locator("button.tile", { hasText: who }).first();
-await tile("Justice").waitFor();
+/** The first screen draws 36 of the chart's hundred: down the list until this one. */
+const like = async (who) => {
+  await page.locator("button.tile").first().waitFor();
+  for (let all = 0; !(await tile(who).count()); ) {
+    const now = await page.locator("button.tile").count();
+    if (now === all) throw new Error(`onboarding: ${who} is not among the ${all} artists`);
+    all = now;
+    await page.locator("button.tile").last().scrollIntoViewIfNeeded();
+    await page.waitForFunction((n) => document.querySelectorAll("button.tile").length > n, all, { timeout: 15000 }).catch(() => {});
+  }
+  await tile(who).click();
+};
+await page.locator("button.tile").first().waitFor();
 await look(page, "onboarding", { portraits: true });
-await tile("Justice").click();
+await like("Justice");
 await page.waitForFunction(() => document.querySelectorAll("button.tile .near").length > 0, null, { timeout: 15000 }).catch(() => {});
 if (SOURCE === "youtube") check(await page.locator(".tile .near").count(), "onboarding: a like brings who is close");
-await tile("Daft Punk").click();
+await like("Daft Punk");
 await look(page, "onboarding-aime");
 await page.fill("#ob-search", "daft");
 await page.waitForFunction(() => document.querySelectorAll("button.tile").length === 1);

@@ -11,11 +11,14 @@ import threading
 from io import BytesIO
 from unittest import mock
 
+from peewee import OperationalError
 from werkzeug.datastructures import FileStorage
 
 from deezerpy import _throttle
 from deezerpy.errors import DeezerUnavailable
-from neezer.db import Meta, StarredPlaylist, Track, User, now
+from neezer.db import (
+    Meta, Playlist, StarredPlaylist, Track, User, close_connection, now, open_connection,
+)
 from neezer.deezer import accounts, ids, library, local, workload
 from neezer.managers.user import UserManager
 
@@ -154,6 +157,58 @@ class PlaylistHeartTestCase(_Case):
         self.assertEqual(self.provider.lanes, {_throttle.BULK})
         self.assertEqual(self.starred(), {ids.playlist_uuid(n) for n in range(1, 11)})
         self.assertEqual(self.pending(), [])
+
+    def test_a_busy_database_when_the_star_goes_in_does_not_lose_the_heart(self):
+        create, refused = StarredPlaylist.create, []
+
+        def busy_once(**row):
+            if not refused:
+                refused.append(row)
+                raise OperationalError("database is locked")
+            return create(**row)
+
+        self.provider.gate.set()
+        with mock.patch.object(StarredPlaylist, "create", busy_once):
+            self.heart(7)
+            self._idle()
+        self.assertEqual(len(refused), 1)
+        self.assertEqual((self.pending(), self.starred()), ([], {ids.playlist_uuid(7)}))
+
+    def test_somebody_writing_in_the_middle_of_the_import_only_waits(self):
+        """Another connection commits between the import's reads and its writes:
+        SQLite refused the import at once, three times out of three."""
+        from neezer.deezer.importer import DeezerImporter
+
+        upsert, tries, wrote = DeezerImporter._upsert_tracks, [], []
+
+        def meanwhile(importer, raw):
+            tries.append(1)
+            Playlist.select().count()  # the import has read
+
+            def write():
+                with self.app.app_context():
+                    open_connection(reuse=True)
+                    try:
+                        Meta.create(key=f"meanwhile{len(tries)}", value="x")
+                        wrote.append(1)
+                    finally:
+                        close_connection()
+
+            other = threading.Thread(target=write, daemon=True)
+            other.start()
+            other.join(1.0)  # written now, or waiting for the import to end
+            others.append(other)
+            return upsert(importer, raw)
+
+        others = []
+        self.provider.gate.set()
+        with mock.patch.object(DeezerImporter, "_upsert_tracks", meanwhile):
+            self.heart(7)
+            self._idle()
+        for other in others:
+            other.join(WAIT)
+        self.assertEqual((len(tries), len(wrote)), (1, 1))
+        self.assertEqual((self.pending(), self.starred()), ([], {ids.playlist_uuid(7)}))
 
     def test_a_failure_is_kept_with_its_cause_until_it_is_tried_again(self):
         self.provider.gate.set()
