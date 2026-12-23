@@ -542,4 +542,4 @@ the escaped form `\(s\)`), `tests/` and the Kotlin tests for the old wording, th
 `tests/__init__.py` stops every `requests` call to another host. 27 tests asked MusicBrainz, LRCLIB or Deezer for
 real, unseen while the refusal came at once; on 2026-12-23 MusicBrainz answered « wait », each slept its 30 s and a
 worker stood still for 15 minutes. Give the code a fake; a test that walks through everything calls
-`no_network(self)` and meets a dead network at once. `.test` hosts pass: a test resolves them to its own server.
+`no_network(self)`, meets a dead network at once, and leaves the circuit breaker closed behind it (« Deezer is away » failed the next test of the process, by the luck of the split). `.test` hosts pass: a test resolves them to its own server.

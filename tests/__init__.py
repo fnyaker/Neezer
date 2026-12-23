@@ -190,7 +190,12 @@ _cut_off = []
 
 def no_network(test):
     """For a test that walks through code that asks the outside: from here on it
-    meets what a server without Internet meets, at once."""
+    meets what a server without Internet meets, at once. What the server learnt
+    of it goes with the test: « Deezer is away » changed the answers of the next
+    one of the same process."""
+    from deezerpy._circuit import breaker
+
+    test.addCleanup(breaker.reset)
     _cut_off.append(test)
     test.addCleanup(_cut_off.remove, test)
 
