@@ -40,12 +40,14 @@ def _load():
     except ModuleNotFoundError:
         return None, "absent", "not installed"
     except Exception as exc:  # a binary for another machine or C library
-        return None, "refused", f"{type(exc).__name__}: {exc}"
+        # The words of the loader name files of this machine: the log's, not a page's.
+        logger.warning("native module: %s: %s", type(exc).__name__, exc)
+        return None, "refused", "compilé pour un autre système"
     found = getattr(module, "ABI", None)
     if found != ABI:
-        return None, "refused", f"interface {found}, {ABI} expected"
+        return None, "refused", f"interface {found}, {ABI} attendue"
     if tuple(module.ROW_FIELDS) != ROW_FIELDS or tuple(module.CREDIT_FIELDS) != CREDIT_FIELDS:
-        return None, "refused", "it reads other columns"
+        return None, "refused", "il lit d’autres colonnes"
     return module, "active", f"interface {ABI}"
 
 

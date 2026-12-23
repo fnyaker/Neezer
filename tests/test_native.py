@@ -200,7 +200,10 @@ class LoadingTestCase(unittest.TestCase):
         with mock.patch.object(native.importlib, "import_module", side_effect=ModuleNotFoundError):
             self.assertEqual(native._load()[:2], (None, "absent"))
         with mock.patch.object(native.importlib, "import_module", side_effect=ImportError("GLIBC_2.99")):
-            self.assertEqual(native._load(), (None, "refused", "ImportError: GLIBC_2.99"))
+            # The loader's own words may name a path: in the log, never on the page.
+            with self.assertLogs("neezer.native", "WARNING") as said:
+                self.assertEqual(native._load(), (None, "refused", "compilé pour un autre système"))
+        self.assertIn("GLIBC_2.99", said.output[0])
         self.assertEqual(self.load(types.SimpleNamespace(), NEEZER_NATIVE="0")[:2], (None, "off"))
 
     def test_the_server_starts_with_it_switched_off(self):
