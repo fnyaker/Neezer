@@ -151,6 +151,7 @@ class ArchiverTestCase(unittest.TestCase):
         self.assertTrue(yt.wait_bulk())
         self.assertEqual(self.downloads, ["fa5IWHDbftI"])
 
+    @unittest.skipUnless(_yt.HAS_FFMPEG, "needs ffmpeg")
     def test_alone_a_like_a_preload_and_the_sweep_archive(self):
         self.lead_with_youtube()
         hit = self.liked_hit()
