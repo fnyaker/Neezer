@@ -551,7 +551,7 @@ def _known_lists(user, style, level, disliked):
                 out.append({"id": key, "title": title, "cover": cover, "nb_tracks": len(rows),
                             "matched": len(rows), "tracks": rows, "known": True})
     except Exception:
-        logger.warning("explorer: what is known of %s could not be read", style, exc_info=True)
+        logger.warning("explorer: what is known of a style could not be read", exc_info=True)
     return out
 
 

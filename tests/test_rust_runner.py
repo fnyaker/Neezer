@@ -38,7 +38,7 @@ class RustRunnerTestCase(unittest.TestCase):
         path = os.path.join(self.dir, name)
         with open(path, "w") as f:
             f.write(text)
-        os.chmod(path, 0o755)
+        os.chmod(path, 0o700)
         return path
 
     def _run(self, codes, **env):
