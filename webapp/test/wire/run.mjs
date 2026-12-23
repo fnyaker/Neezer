@@ -98,6 +98,9 @@ function networkWatch(page) {
   let last = Date.now();
   const touch = () => (last = Date.now());
   page.on("request", (r) => {
+    // A redirect the page's CSP refuses is failed, but the request it came from is
+    // never told finished: the page then « never went quiet » (30 s, then red).
+    if (r.redirectedFrom()) inflight.delete(r.redirectedFrom());
     inflight.add(r);
     touch();
   });
@@ -161,6 +164,12 @@ function warmWatch(page) {
     }
   };
 }
+
+/** No contract holds a picture: the covers are the SCREEN's, sent by a queue of
+ *  their own (lib/coverqueue.js) and asked again on a timer (Cover.svelte: 0.5 s,
+ *  1 s, 15 s, 60 s) when the seed's made-up ones fail, whatever the page does then.
+ *  test/requests counts them. 38 contracts went red for them alone. */
+const ART = ["/api/cover/"];
 
 /** The lines in the order of their normalized form (an `unordered` contract). */
 function sortedLines(lines) {
@@ -240,7 +249,7 @@ async function runAction(action) {
     const since = readLog(log).slice(mark);
     const end = action.until ? since.findIndex(action.until) : -1;
     const logged = (end < 0 ? since : since.slice(0, end))
-      .filter((line) => counted(line, action.ignore || []))
+      .filter((line) => counted(line, [...ART, ...(action.ignore || [])]))
       .map((line) => unheaded(line, action.loose || []));
     // `unordered`: reads fired in one tick, logged as their answers leave; the
     // contract is their set, kept sorted (Bench::assert_wire sorts the same way).

@@ -805,7 +805,9 @@ user's own requests for thirty seconds behind work they never asked for:
   archived track → the legacy cache entry (`<id>-deezer-cover`, promoted into the store on the way
   out) → for a Deezer album whose row names a hash, the **302 to the image CDN** (that answer costs
   Deezer NO call, which is what keeps a sleeve painting with Deezer switched off or down —
-  `tests/test_detach_e.py` pins it) → and only for a row with no art address at all, a provider
+  `tests/test_detach_e.py` pins it; a page's `fetch`, `Sec-Fetch-Dest: empty`, gets the BYTES instead:
+  our `connect-src 'self'` refuses it that redirect, and the art kept for offline and the lock
+  screen's were lost without a word) → and only for a row with no art address at all, a provider
   fetch, which is **stored** before it is returned (cache fallback if the store is unwritable) and
   writes the hash back. The store has the same root as the audio, so a cache prune or a container
   restart costs one `stat`, not a provider call: `test_a_fetched_cover_survives_a_cache_wipe_with_zero_provider_calls`

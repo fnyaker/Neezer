@@ -2333,6 +2333,21 @@ class WebUITestCase(unittest.TestCase):
         self.assertEqual(rv.status_code, 302)
         self.assertIn("md5cover", rv.headers["Location"])
 
+    def test_a_page_s_fetch_is_given_the_bytes_the_csp_keeps_it_from_following(self):
+        """`connect-src 'self'` refuses the CDN to a script: a 302 there lost the
+        cover of a downloaded title and the lock screen's, without a word."""
+        self._login()
+        t = self._make_deezer_track(sng_id="1", archived=False)
+        t.album.cover_md5 = "md5cover"
+        t.album.save()
+        self.app.deezer.fetch_cover = mock.Mock(return_value=b"PICTURE")
+        for _ in range(2):
+            rv = self.client.get(f"/api/cover/{t.album.id}", headers={"Sec-Fetch-Dest": "empty"})
+            self.assertEqual((rv.status_code, rv.get_data()), (200, b"PICTURE"))
+        self.app.deezer.fetch_cover.assert_called_once()  # kept: the second is ours
+        rv = self.client.get(f"/api/cover/{t.album.id}", headers={"Sec-Fetch-Dest": "image"})
+        self.assertEqual(rv.get_data(), b"PICTURE")
+
     def test_an_artist_cover_is_fetched_once_then_served_from_our_disk(self):
         """The fetched bytes had no reader: every paint of a screenful of
         portraits asked Deezer (and its shared, priority-throttled limiter)

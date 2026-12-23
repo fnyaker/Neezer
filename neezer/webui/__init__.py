@@ -6291,7 +6291,11 @@ def _album_cover_response(cid, vetted):
             return send_file(cache.get(cached), mimetype="image/jpeg", conditional=True)
     except CacheMiss:  # pruned between the two calls: ask again below
         pass
-    if _real_md5(alb.cover_md5):
+    # A page's `fetch` (the art kept for offline, the lock screen's) cannot follow
+    # that 302: our CSP says `connect-src 'self'`. It is given the bytes, from the
+    # same CDN address; an <img> and the native apps follow it as before.
+    fetched = request.headers.get("Sec-Fetch-Dest") == "empty"
+    if _real_md5(alb.cover_md5) and not fetched:
         return redirect(_image("cover", alb.cover_md5, 1000))
     provider = _provider()
     if provider is None:
