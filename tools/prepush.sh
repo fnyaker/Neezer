@@ -44,6 +44,7 @@ fi
 # Never `--all` in mobile: it would format the crates it borrows from desktop.
 (cd mobile/rust && cargo fmt -p nz-core -p nz-ffi -p nz-droid-audio -p nz-viz-gl -p nz-bindgen)
 (cd desktop && cargo fmt)
+(cd server/native && cargo fmt)
 
 touched() { ! git diff --quiet origin/master -- "$@"; }
 rust=(mobile/rust desktop/crates webapp/appcore webapp/rhythm)
@@ -52,11 +53,14 @@ rust=(mobile/rust desktop/crates webapp/appcore webapp/rhythm)
 logs=build/prepush/logs; rm -rf "$logs"; mkdir -p "$logs"
 names=() pids=()
 go() { local n="$1"; shift; ( "$@" ) > "$logs/$n.log" 2>&1 & pids+=($!); names+=("$n"); }
-web() { cd webapp && npm test && npm run build; }
+# measure.wasm is never committed: the one lying here may be of another branch.
+web() { cd webapp && node measure/build.mjs && npm test && npm run build; }
 clippy() { cd mobile/rust && cargo clippy --workspace --all-targets --locked -- -D warnings; }
+native() { cd server/native && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --no-default-features; }
 touched neezer deezerpy tests && go server python tools/partest.py
 touched webapp && go web web
 touched "${rust[@]}" && go clippy clippy
+touched server/native && go native native
 touched mobile "${rust[@]}" && go android mobile/tools/kotlin-local.sh \
     testDebugUnitTest -Proborazzi.test.record=true --continue
 red=0

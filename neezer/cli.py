@@ -15,7 +15,7 @@ from . import archiveroot
 from .config import IniConfig
 from .daemon.client import DaemonClient
 from .daemon.exceptions import DaemonUnavailableError
-from .db import Folder, User, init_database, release_database
+from .db import Folder, User, init_database, open_read_only, release_database
 from .managers.folder import FolderManager
 from .managers.user import (
     InvalidUserName,
@@ -841,6 +841,30 @@ def deezer_measure_compare(config, limit, styles, out):
     click.echo(f"Wrote {written} tracks to {out}")
 
 
+@deezer.command("measure-verdicts")
+@click.option("--titles", type=click.IntRange(1, 500), default=40, show_default=True,
+              help="How many lossless titles to compare, spread evenly over the library.")
+@click.option("--lossy", type=click.IntRange(0, 200), default=10, show_default=True,
+              help="How many lossy ones, as a control.")
+@click.option("--minutes", type=click.FloatRange(0.1, 240), default=15, show_default=True,
+              help="Stop after this long, waiting included.")
+def deezer_measure_verdicts(titles, lossy, minutes):
+    """Would our own spectral code change a track's genre or gain?
+
+    Measures the same titles with ffmpeg's filters and with our code, and compares the
+    final verdicts. Read-only: the database connection refuses writes. Runs behind
+    everything else and waits while somebody listens.
+    """
+    try:
+        from .deezer import measurecompare
+    except ImportError as exc:
+        raise ClickException("numpy is not installed") from exc
+
+    found = measurecompare.compare(titles, lossy, minutes, say=click.echo)
+    if not any(c["titles"] for c in found.values()):
+        raise ClickException("nothing was compared")
+
+
 @deezer.command("bpm-audit")
 @click.option("--limit", type=int, default=200, show_default=True,
               help="How many archived tracks to check, most played first.")
@@ -1302,11 +1326,16 @@ def db_migrate_to(config, dest_uri, source_uri, skip_if_populated):
 # pre-flight check that opened a connection would fail for the very reason you
 # are running it.
 _NO_DATABASE = {("db", "uri")}
+# ...and those that run beside a live server and must not be able to touch it.
+_READ_ONLY = {"measure-verdicts"}
+
+
+def _command(argv):
+    return tuple(a for a in argv if not a.startswith("-"))[:2]
 
 
 def _needs_database(argv) -> bool:
-    words = tuple(a for a in argv if not a.startswith("-"))
-    return words[:2] not in _NO_DATABASE
+    return _command(argv) not in _NO_DATABASE
 
 
 def main():
@@ -1320,8 +1349,14 @@ def main():
     if not _needs_database(sys.argv[1:]):
         cli.main(obj=config)
         return
-    init_database(config.BASE["database_uri"])
-    archiveroot.settle(config)
+    if _READ_ONLY.intersection(_command(sys.argv[1:])):
+        try:
+            open_read_only(config.BASE["database_uri"])
+        except RuntimeError as exc:
+            sys.exit(f"Error: {exc}")
+    else:
+        init_database(config.BASE["database_uri"])
+        archiveroot.settle(config)
     try:
         cli.main(obj=config)
     finally:

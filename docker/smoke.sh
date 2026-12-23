@@ -76,9 +76,22 @@ assert embedding.available(), "the embedding extractor reports itself unavailabl
 from neezer.deezer import youtube
 assert youtube.installed(), "the YouTube fallback reports itself unavailable"
 
+from neezer import native
+assert native.status()["state"] == "active", f"the compiled module: {native.status()}"
+assert native.tracks_json([], []) == b"[]" and native.gzip(b"x")[:2] == b"\x1f\x8b"
+
 for tool in ("pip", "setuptools", "wheel"):
     assert importlib.util.find_spec(tool) is None, f"{tool} is still in the venv"
 print("python: ok")
+EOF
+
+step "the server still loads without its compiled module"
+docker run --rm -i -e NEEZER_NATIVE=0 --entrypoint python "$IMAGE" - <<'EOF' || fail "NEEZER_NATIVE=0"
+import neezer.web  # noqa: F401
+from neezer import native
+
+assert native.status()["state"] == "off", native.status()
+assert native.gzip(b"x")[:2] == b"\x1f\x8b"
 EOF
 
 step "boots, bootstraps the admin, serves the SPA and the Subsonic API"

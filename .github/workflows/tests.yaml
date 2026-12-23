@@ -28,6 +28,7 @@ on:
     paths:
       - neezer/**
       - deezerpy/**
+      - server/native/**
       - tests/**
       - tools/partest.py
       - tools/_partest_worker.py
@@ -87,6 +88,7 @@ on:
     paths:
       - neezer/**
       - deezerpy/**
+      - server/native/**
       - tests/**
       - tools/partest.py
       - tools/_partest_worker.py
@@ -198,6 +200,29 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r ci-requirements.txt ${{ matrix.full && 'numpy' || '' }}
 
+      # The image ships the compiled module and `pip install` does not: this
+      # leg runs the whole suite with it, the minimal one without
+      # (docs/agents/native.md). The wheel is the release's own.
+      - name: Set up Rust (the compiled module)
+        if: matrix.full
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: rustfmt, clippy
+      - name: Cache the module's build
+        if: matrix.full
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server/native
+      - name: Check, build and install the compiled module
+        if: matrix.full
+        run: |
+          (cd server/native && cargo fmt --check \
+            && cargo clippy --locked --all-targets -- -D warnings \
+            && cargo test --locked --no-default-features)
+          server/native/wheels.sh "$RUNNER_TEMP/wheels" x86_64
+          python -m pip install "$RUNNER_TEMP"/wheels/*.whl
+
       - name: Restore test timings
         uses: actions/cache/restore@v4
         with:
@@ -223,6 +248,8 @@ jobs:
       - name: Run tests
         env:
           NS_REQUIRE_FFMPEG: ${{ matrix.full && '1' || '0' }}
+          NS_REQUIRE_NATIVE: ${{ matrix.full && '1' || '0' }}
+          NEEZER_NATIVE: ${{ matrix.full && '1' || '0' }}
         # A test that skips itself is green: on the full environment, only these may
         # (another job's databases, and two programs run by hand).
         run: >-

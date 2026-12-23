@@ -33,8 +33,8 @@ pub struct Onsets {
     win: Vec<f64>,
     buf: Vec<f32>,
     mag1: Vec<f64>,
-    ph1: Vec<f64>,
-    ph2: Vec<f64>,
+    unit1: Vec<(f64, f64)>,
+    unit2: Vec<(f64, f64)>,
     re: Vec<f64>,
     im: Vec<f64>,
     pub df: Vec<f64>,
@@ -52,8 +52,8 @@ impl Onsets {
             // qm-dsp pads half a window before the first sample
             buf: vec![0.0; WINDOW / 2],
             mag1: vec![0.0; half],
-            ph1: vec![0.0; half],
-            ph2: vec![0.0; half],
+            unit1: vec![(1.0, 0.0); half],
+            unit2: vec![(1.0, 0.0); half],
             re: vec![0.0; WINDOW],
             im: vec![0.0; WINDOW],
             df: Vec::new(),
@@ -76,13 +76,15 @@ impl Onsets {
             for k in 0..half {
                 let (r, i) = (self.re[k], self.im[k]);
                 let mag = (r * r + i * i).sqrt();
-                let ph = i.atan2(r);
-                // princarg(φ_n - 2φ_{n-1} + φ_{n-2}), numpy's mod with a negative divisor
-                let x = ph - 2.0 * self.ph1[k] + self.ph2[k] + PI;
-                let d = -2.0 * PI;
-                let dev = (x - d * (x / d).floor()) + PI;
+                // |X_n - |X_{n-1}| u_{n-1}² conj(u_{n-2})|, u = X/|X|: the phase
+                // prediction of beats.py without an angle.
+                let (ar, ai) = self.unit1[k];
+                let (br, bi) = self.unit2[k];
+                let (sr, si) = (ar * ar - ai * ai, 2.0 * ar * ai);
                 let m1 = self.mag1[k];
-                let dist = (m1 * m1 + mag * mag - 2.0 * m1 * mag * dev.cos()).max(0.0).sqrt();
+                let dr = r - m1 * (sr * br + si * bi);
+                let di = i - m1 * (si * br - sr * bi);
+                let dist = (dr * dr + di * di).sqrt();
                 v += dist;
                 if (1..4).contains(&k) {
                     lo += dist;
@@ -91,8 +93,8 @@ impl Onsets {
                     ba += dist;
                 }
                 self.mag1[k] = mag;
-                self.ph2[k] = self.ph1[k];
-                self.ph1[k] = ph;
+                self.unit2[k] = self.unit1[k];
+                self.unit1[k] = if mag == 0.0 { (1.0, 0.0) } else { (r / mag, i / mag) };
             }
             self.df.push(v);
             self.low.push(lo);

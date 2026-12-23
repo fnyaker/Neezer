@@ -5,9 +5,9 @@ server) wired into a **Subsonic ↔ Deezer proxy**, with its own Svelte web play
 native Android app (`android/`) and a planned GPUI desktop app (`desktop/`). Tracks are fetched
 in FLAC, archived once, and transcoded to Opus on demand. AGPL-3.0, Python 3.10+. `AGENTS.md` is this same file.
 
-This file is SHORT on purpose: it is the process and the rules every task follows. What each part
-of the code learned the hard way lives in `docs/agents/` and is read **only for the areas a task
-touches** (step 2 below). Do not paste area detail back in here.
+This file is SHORT on purpose: the process and the rules every task follows. What each part of the
+code learned the hard way lives in `docs/agents/`, read **only for the areas a task touches**
+(step 2 below). Do not paste area detail back in here.
 
 ## The process — every task, in this order
 
@@ -107,13 +107,13 @@ And the architecture's own rules, detailed in the area notes:
 ## CI and merging
 
 Ten workflows (`tests`, `webapp`, `docker`, `network`, `android`, `desktop`, `mobile`, `release`,
-`bughunt`, `security`). There is no visual-judge gate any more (removed 2026-12-08: its orchestrator is gone).
+`bughunt`, `security`).
 **Fully green means every job of every workflow that ran, including the security scanners.** `security.yaml`
 (CodeQL, Semgrep, Bandit, Trivy, Gitleaks) is `continue-on-error`, so its check can show green with
 findings: read each job's log and fix every finding the change introduced (or mark a false positive
 with a justified inline `nosec` / `nosemgrep`). `cargo-audit` is the exception: `master`, dispatch
-and weekly only, and never `continue-on-error`. Fix a red check whatever caused it. Once fully
-green, merge without asking. No skipped or disabled test to get there.
+and weekly only, and never `continue-on-error`. Fix a red check whatever caused it. No
+skipped or disabled test to get to green.
 
 **A shipped artifact is tested in its shipped form.** The APK, the image, the binaries and the
 packages are launched and walked as a person gets them (release / minified / signed, the real image,
@@ -127,9 +127,10 @@ per-workflow inventory is [testing.md](docs/agents/testing.md#ci-tests-what-ship
 | any test, bench or build command | [commands.md](docs/agents/commands.md), [testing.md](docs/agents/testing.md) |
 | `deezerpy/`, `neezer/deezer/` (provider, archive, prefetch, backfill, rules, cleanup, importer, podcasts, YouTube, unavailable tracks, recommendations/radio/releases), `neezer/webui/` routes, `neezer/api/media.py`, priorities and background jobs | [server.md](docs/agents/server.md) |
 | `neezer/providers/`, `sources.py`, `access.py`, accounts, groups, library import | [providers.md](docs/agents/providers.md) |
+| `server/native`, `neezer/native.py` (compiled lists, gzip, onsets) | [native.md](docs/agents/native.md) |
 | `android/` (WebView, native player, offline store, updater, Deezer login) | [android.md](docs/agents/android.md) |
-| `desktop/` (GPUI app for Omarchy, native audio, MPRIS, local Vulkan transcription; its lot plan) | [desktop.md](docs/agents/desktop.md) |
-| `mobile/` (native Android app replacing `android/`: Compose UI, Rust core via UniFFI, Media3 over the Rust engine; its lot plan) | [mobile.md](docs/agents/mobile.md) |
+| `desktop/` (GPUI app for Omarchy, native audio, MPRIS, local Vulkan transcription; lot plan) | [desktop.md](docs/agents/desktop.md) |
+| `mobile/` (native Android app replacing `android/`: Compose UI, Rust core via UniFFI, Media3 over the Rust engine; lot plan) | [mobile.md](docs/agents/mobile.md) |
 | `webapp/src` screens, routing, back navigation, offline cache, service worker, code splitting, queue, search, sleep timer | [webapp.md](docs/agents/webapp.md) |
 | `Player.svelte`, crossfade, silence trim, direct/processed output, `webapp/appcore`, big-list cost | [playback.md](docs/agents/playback.md) |
 | server-side analysis (tempo, descriptors), genre studio, embeddings, genre tree | [analysis-genre.md](docs/agents/analysis-genre.md) |
@@ -137,7 +138,7 @@ per-workflow inventory is [testing.md](docs/agents/testing.md#ci-tests-what-ship
 | `webapp/src/lib/viz/` (worlds, skins, shaders, scope, projector, eco mode) | [animations.md](docs/agents/animations.md) |
 | UI transitions: any enter/exit/move in `webapp/src`, `lib/motion.js`, motion tokens, the eco/reduced guard | [transitions.md](docs/agents/transitions.md) |
 | listen party, remote control | [party-remote.md](docs/agents/party-remote.md) |
-| LAN nodes: `desktop/crates/nz-lan` (peer exchange between the native apps), `/api/lan/*`, device credentials, trusted friends; its lot plan | [lan-nodes.md](docs/agents/lan-nodes.md) |
+| LAN nodes: `desktop/crates/nz-lan` (peer exchange between the native apps), `/api/lan/*`, device credentials, trusted friends; lot plan | [lan-nodes.md](docs/agents/lan-nodes.md) |
 | a task that spans several areas, or you delegate to a subagent | [orchestration.md](docs/agents/orchestration.md) |
 | la chasse aux bugs (web et natif) | [bughunt.md](docs/agents/bughunt.md) |
 
@@ -154,28 +155,25 @@ Rôles : `frontend` (écrans, navigation, offline, copy), `api` (routes, modèle
 `audio` (lecture, crossfade, rhythm), `animation` (worlds, shaders), `security` (audit, lecture seule),
 `android` (Kotlin, bridge, lecteur natif), `android-playback` (lecture en arrière-plan, MediaSession),
 `data` (écoutes, goûts, seuils), `qa` (tests, benches, CI), `devops` (Docker, workflows, release),
-`batch` (tâche mécanique et vérifiable). Détail par agent : [orchestration.md](docs/agents/orchestration.md).
+`batch` (tâche mécanique et vérifiable). Détail, routage par chemin, passation, exemples :
+[orchestration.md](docs/agents/orchestration.md).
 
-**Sous-agents de Claude (Claude Code), modèle selon la tâche** (règle du propriétaire) : tâche simple
-et bien définie, même un peu risquée mais claire → Sonnet ; tâche normale ou un peu compliquée →
-Opus en effort moyen ; tâche vraiment complexe (algorithme, système, contrat entre zones) → Opus en
-effort élevé.
+**Sous-agents de Claude (Claude Code), modèle selon la tâche** (règle du propriétaire) : simple et
+bien définie, même un peu risquée → Sonnet ; normale ou un peu compliquée → Opus, effort moyen ;
+vraiment complexe (algorithme, système, contrat entre zones) → Opus, effort élevé.
 
 - L'agent principal garde le besoin, le contrat entre zones, la vérification finale et le
   commit/PR/merge. Un sous-agent ne commit pas, ne pousse pas et ne fusionne pas.
 - Un seul agent écrivain par fichier à la fois. `security` (audit) et `explore` peuvent lire en
   parallèle du travail d'écriture.
-- Jusqu'à **20 `batch` en parallèle**, sur des fichiers **disjoints** uniquement (un seul écrivain
-  par fichier) ; les autres sous-agents restent séquentiels dès qu'ils partagent une zone.
+- Jusqu'à **20 `batch` en parallèle**, sur des fichiers **disjoints** uniquement ; les autres
+  sous-agents restent séquentiels dès qu'ils partagent une zone.
 - **Toute commande de plus de quelques secondes et tout sous-agent tournent en arrière-plan** :
   le primary continue sur une zone disjointe et reprend à la notification, sans jamais dormir.
-- Contrat d'abord : `api` définit la route/le payload/le schéma, `audio` le frame/la latence,
-  `android` la version du bridge ; `frontend` et `animation` consomment, sans inventer un contrat
-  parallèle.
+- Contrat d'abord : `api` définit route, payload et schéma, `audio` frame et latence, `android` la
+  version du bridge ; `frontend` et `animation` consomment, sans contrat parallèle.
 - Chaque sous-agent rend un rapport (besoin, contrat, fichiers, mesures, vérifications, risques) ;
   sans commande ni nombre, il n'est pas terminé.
-- Routage par chemin, protocole de passation, parallélisation, exemples et maintenance :
-  [orchestration.md](docs/agents/orchestration.md).
 
 ## Essential commands
 
@@ -185,7 +183,7 @@ python tools/partest.py                              # Python suite in parallel 
 python -m unittest tests.test_webui.SomeClass.test_x # one test (unittest, no pytest)
 NS_REQUIRE_FFMPEG=1 python tools/partest.py          # fail, don't skip, without ffmpeg
 cd webapp && npm install && npm test && npm run build   # SPA suite and build (-> neezer/webui/dist)
-cd webapp && npm run wasm                            # after touching a Rust crate; commit the .wasm files EXCEPT measure.wasm (built by CI and the Dockerfile, never committed)
+cd webapp && npm run wasm                            # after touching a Rust crate; commit the .wasm EXCEPT measure.wasm (CI and the Dockerfile build it)
 python tools/perf_api.py [--serve]                   # every /api route timed on a big synthetic library
 docker build -t neezer:dev . && docker/smoke.sh neezer:dev
 ```

@@ -15,6 +15,9 @@ name: Release
 #                         ONE release build of the two binaries (the `binaries`
 #                         job) and each installed and started by its own job
 #                         before it is attached (desktop/packaging/README.md)
+#   - neezer_native-<ver>-…-manylinux2014_{x86_64,aarch64}.whl
+#                         the server's optional compiled module, for a server
+#                         installed with pip (docs/agents/native.md)
 #
 # The Android APK is attached to the same release by android.yaml, from the
 # same tag. Whichever workflow gets there first creates the release; the others
@@ -725,6 +728,44 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Each wheel is installed and asked for a list before it is attached; the
+  # suite runs against the x86_64 one in tests.yaml. PyPI gets nothing.
+  native:
+    name: Compiled module wheels
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || '' }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+      - name: Build the wheels
+        run: server/native/wheels.sh release
+      - uses: docker/setup-qemu-action@v3
+      - name: Install and use each one, on the oldest and the image's Python
+        run: |
+          set -euo pipefail
+          for target in amd64:x86_64:3.10 amd64:x86_64:3.13 arm64:aarch64:3.13; do
+            IFS=: read -r platform arch python <<< "$target"
+            docker run --rm --platform "linux/$platform" -v "$PWD/release:/w:ro" "python:$python-slim" sh -ec "
+              pip install --quiet --no-index /w/neezer_native-*_$arch.whl
+              python -c 'import neezer_native as n; assert n.tracks_json([], []) == b\"[]\" and n.gzip(b\"x\", 6)[:2] == b\"\\x1f\\x8b\"'"
+          done
+      - name: Upload the wheels
+        uses: actions/upload-artifact@v4
+        with:
+          name: neezer-native-wheels
+          path: release/neezer_native-*.whl
+          if-no-files-found: error
+          retention-days: 7
+
   # THE ONLY JOB (with `files`) THAT WRITES A RELEASE. Every package was built,
   # installed and started by its own job; they are attached together, once all
   # five passed, so a tag never carries a partial set. It runs no code of ours:
@@ -732,7 +773,7 @@ jobs:
   publish:
     name: Attach the packages to the release
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [arch, deb, rpm, appimage, flatpak]
+    needs: [arch, deb, rpm, appimage, flatpak, native]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -746,13 +787,19 @@ jobs:
           pattern: neezer-desktop-[adrf]*-x86_64
           merge-multiple: true
           path: packages
+      - name: The tested wheels
+        uses: actions/download-artifact@v4
+        with:
+          name: neezer-native-wheels
+          path: packages
       - name: List them
         run: |
           set -euo pipefail
           ls -l packages
           for kind in 'neezer-desktop-[0-9]*.pkg.tar.zst' 'neezer-desktop-*-x86_64.deb' \
             'neezer-desktop-*-x86_64.rpm' 'neezer-desktop-*-x86_64.AppImage' \
-            'neezer-desktop-*-x86_64.flatpak'; do
+            'neezer-desktop-*-x86_64.flatpak' 'neezer_native-*_x86_64.whl' \
+            'neezer_native-*_aarch64.whl'; do
             # shellcheck disable=SC2086
             ls packages/$kind > /dev/null || { echo "::error::no $kind among the tested packages"; exit 1; }
           done
@@ -766,3 +813,4 @@ jobs:
             packages/neezer-desktop-*-x86_64.rpm
             packages/neezer-desktop-*-x86_64.AppImage
             packages/neezer-desktop-*-x86_64.flatpak
+            packages/neezer_native-*.whl

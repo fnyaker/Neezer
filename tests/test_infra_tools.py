@@ -136,6 +136,15 @@ class CiGradleRetryTestCase(unittest.TestCase):
                 self.assertEqual((code, calls), (1, 3))
                 self.assertEqual(["maven-mirror" in a for a in self.asked], [False, True, True])
 
+    def test_a_lint_task_that_only_failed_to_download_is_asked_again(self):
+        """Android lint, 2026-12-23: the task's name was taken for a lint failure."""
+        refused = ("Execution failed for task ':bridge:generateDebugUnitTestLintModel'.\n"
+                   "> Could not resolve all files for configuration ':bridge:x'.\n"
+                   "Could not GET 'https://repo/x'. Received status code 429")
+        self.assertEqual(self.run_with(refused), (1, 3))
+        red = "Execution failed for task ':a:lintDebug'.\n> Lint found errors in the project"
+        self.assertEqual(self.run_with(refused + "\n" + red.replace("Lint found", "Some")), (1, 1))
+
     def test_a_404_that_maven_did_not_say_is_not_retried(self):
         code, calls = self.run_with("the server answered status code 404")
         self.assertEqual((code, calls), (1, 1))

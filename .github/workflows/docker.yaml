@@ -9,6 +9,7 @@ on:
     paths:
       - neezer/**
       - deezerpy/**
+      - server/native/**
       - webapp/**
       - Dockerfile
       - .dockerignore
@@ -21,6 +22,7 @@ on:
     paths:
       - neezer/**
       - deezerpy/**
+      - server/native/**
       - webapp/**
       - Dockerfile
       - .dockerignore
@@ -123,6 +125,18 @@ jobs:
 
       - name: Smoke test
         run: docker/smoke.sh neezer:smoke
+
+      # The one stage that compiles for arm64 does it from amd64, so a PR can
+      # build it (no QEMU): it would else break on `master` first.
+      - name: The compiled module builds for arm64 too
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          target: nativebuilder
+          outputs: type=cacheonly
+          cache-from: type=gha
 
       - name: Image size
         run: |

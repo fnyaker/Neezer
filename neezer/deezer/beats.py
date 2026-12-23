@@ -50,6 +50,8 @@ import math
 import subprocess  # nosec B404 - ffmpeg, a fixed argv list, never a shell
 import threading
 
+from .. import native
+
 logger = logging.getLogger(__name__)
 
 try:  # pragma: no cover - the image has it; a bare install may not
@@ -145,50 +147,59 @@ def detection_function(chunks):
     """The complex spectral difference, one value per 512-sample step.
 
     qm-dsp's DetectionFunction::complexSD: for each bin, the distance between
-    the observed X_n and the prediction |X_{n-1}| e^{j(2φ_{n-1} - φ_{n-2})}.
+    the observed X_n and the prediction |X_{n-1}| e^{j(2φ_{n-1} - φ_{n-2})}. The
+    phases stay complex numbers of length 1 (u = X/|X|), so the prediction is
+    |X_{n-1}| u_{n-1}² conj(u_{n-2}): no angle, no cosine, half the time.
+
+    ``server/native/src/onsets.rs`` does the same chunk from the same state; the
+    one that answers can change between two chunks.
     """
-    win = np.hanning(WINDOW + 1)[:-1]  # qm-dsp's periodic Hann
     half = WINDOW // 2 + 1
-    mag1 = np.zeros(half)
-    ph1 = np.zeros(half)
-    ph2 = np.zeros(half)
-    out = []
-    lows = []
-    basses = []
+    units = np.ones((2, half), dtype="<c16")  # the last frame's, the one before's
+    mags = np.zeros(half, dtype="<f8")
+    found = []
     # qm-dsp's framing pads half a window before the first sample.
-    tail = np.zeros(WINDOW // 2, dtype=np.float32)
+    tail = np.zeros(WINDOW // 2, dtype="<f4")
     for chunk in chunks:
-        buf = np.concatenate([tail, chunk])
+        buf = np.concatenate([tail, chunk], dtype="<f4")
         n = (len(buf) - WINDOW) // STEP + 1
         if n <= 0:
             tail = buf
             continue
-        idx = np.arange(WINDOW)[None, :] + STEP * np.arange(n)[:, None]
-        frames = buf[idx].astype(np.float64) * win
-        spec = np.fft.rfft(frames, axis=1)
-        mag = np.abs(spec)
-        ph = np.angle(spec)
-        # The previous two frames of every frame, the chunk's history first.
-        p1 = np.vstack([ph1[None, :], ph[:-1]])
-        p2 = np.vstack([ph2[None, :], ph1[None, :], ph[:-2]])[:n]
-        m1 = np.vstack([mag1[None, :], mag[:-1]])
-        # princarg(φ_n - 2φ_{n-1} + φ_{n-2}); |a - b e^{jd}| without building
-        # the complex prediction.
-        dev = np.mod(ph - 2 * p1 + p2 + np.pi, -2 * np.pi) + np.pi
-        dist = np.sqrt(np.maximum(m1 * m1 + mag * mag - 2 * m1 * mag * np.cos(dev), 0))
-        vals = dist.sum(axis=1)
-        # The same distance over the bottom of the spectrum alone (the kick's
-        # body, LOW_BINS), for the octave check.
-        lows.append(dist[:, LOW_BINS].sum(axis=1))
-        basses.append(dist[:, BASS_BINS].sum(axis=1))
-        ph2 = ph[-2] if n >= 2 else ph1
-        ph1 = ph[-1]
-        mag1 = mag[-1]
-        out.append(vals)
+        step = native.onsets(buf.tobytes(), units.tobytes(), mags.tobytes())
+        if step is None:
+            *step, units, mags = _onsets(buf, units, mags)
+        else:
+            step = [np.frombuffer(raw, dtype="<f8") for raw in step]
+            *step, units, mags = step
+            units = units.view("<c16").reshape(2, half)
+        found.append(step)
         tail = buf[n * STEP :]
-    if not out:
+    if not found:
         return np.zeros(0), np.zeros(0), np.zeros(0)
-    return np.concatenate(out), np.concatenate(lows), np.concatenate(basses)
+    return tuple(np.concatenate(part) for part in zip(*found))
+
+
+_WIN = np.hanning(WINDOW + 1)[:-1] if np is not None else None  # qm-dsp's periodic Hann
+
+
+def _onsets(buf, units, mags):
+    """One chunk: the whole spectrum's distance, the kick's (``LOW_BINS``, for the
+    octave check) and the bass's, then the state the next one starts from."""
+    frames = np.lib.stride_tricks.sliding_window_view(buf, WINDOW)[::STEP]
+    spec = np.fft.rfft(frames * _WIN, axis=1)
+    mag = np.abs(spec)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        unit = spec / mag
+    unit[mag == 0] = 1
+    # The previous two frames of every frame, the chunk's history first.
+    unit = np.vstack([units[::-1], unit])
+    before = np.vstack([mags, mag[:-1]])
+    dist = np.abs(spec - before * unit[1:-1] ** 2 * np.conj(unit[:-2]))
+    return (
+        dist.sum(axis=1), dist[:, LOW_BINS].sum(axis=1), dist[:, BASS_BINS].sum(axis=1),
+        unit[:-3:-1], mag[-1],
+    )
 
 
 # --- 2. the beat period --------------------------------------------------------------

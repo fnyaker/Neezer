@@ -248,6 +248,9 @@
   // (Meta overrides the config file; absent everywhere = allowed).
   let publicDownload = true;
   let publicDownloadSaving = false;
+  // The server's compiled half (docs/agents/native.md): said only when it is
+  // there and refused, the one state somebody has to act on.
+  let nativeModule = null;
   // Admin-only: the Deezer account credential (ARL). The server never sends the
   // value back — only whether one is set, where it comes from and its last four
   // characters — so the field always starts empty and only a real paste saves.
@@ -286,6 +289,7 @@
       if (!quotaLoaded || quotaGb === quotaKept) quotaGb = s.upload_quota_gb;
       quotaKept = s.upload_quota_gb;
       publicDownload = s.public_download !== false;
+      nativeModule = s.native || null;
       quotaLoaded = true;
       dz = s.deezer || null;
     } catch (e) {
@@ -1494,6 +1498,16 @@
       <span class="sw" class:on={publicDownload}><span class="knob"></span></span>
     </button>
   </section>
+
+  {#if nativeModule?.state === "refused"}
+    <section class="card">
+      <h2>Module compilé</h2>
+      <div class="quota-row">
+        <span>Refusé, le serveur répond sans lui</span>
+        <span class="muted">{nativeModule.detail}</span>
+      </div>
+    </section>
+  {/if}
 {/if}
 
 {/if}

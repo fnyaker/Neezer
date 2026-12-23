@@ -1,0 +1,36 @@
+[package]
+name = "neezer-native"
+version = "1.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "The optional compiled half of the Neezer server: docs/agents/native.md."
+license = "AGPL-3.0-only"
+repository = "https://github.com/fnyaker/Neezer"
+publish = false
+
+[lib]
+name = "neezer_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+# abi3: one binary for Python 3.10 and every later one.
+pyo3 = { version = "0.27", features = ["abi3-py310"] }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+realfft = "3.5"
+
+[features]
+default = ["extension-module"]
+# Off for `cargo test` (--no-default-features), which links Python itself.
+extension-module = ["pyo3/extension-module"]
+
+# No `panic = "abort"`: a panic must reach Python as an exception, not end the server.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[workspace]

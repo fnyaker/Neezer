@@ -24,7 +24,7 @@ import unittest
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
 
-from peewee import IntegrityError
+from peewee import DatabaseError, IntegrityError
 
 from neezer import db as dbmod
 from neezer.db import (
@@ -55,6 +55,7 @@ from neezer.db import (
     User,
     db,
     init_database,
+    open_read_only,
     release_database,
 )
 from neezer.managers.user import UserManager
@@ -1339,6 +1340,21 @@ class SumsTestCase(_ExternalDatabaseTestCase):
         self.assertGreater(search_affinity.build(alice).track["7"], 0)
         taste, _have = explorer._library_profile()
         self.assertEqual(list(taste.values()), [7.0])
+
+
+class ReadOnlyTestCase(_ExternalDatabaseTestCase):
+    def test_the_engine_refuses_every_write(self):
+        init_database(URI)
+        UserManager.add("alice", "Alic3")
+        release_database()
+        open_read_only(URI)
+        self.addCleanup(release_database)
+        for again in range(2):  # and on a connection opened later
+            self.assertEqual(User.select().count(), 1)
+            with self.assertRaises(DatabaseError):
+                User.update(mail="x").execute()
+            db.close()
+            db.connect()
 
 
 class HostileIdTestCase(_ExternalDatabaseTestCase):

@@ -76,6 +76,48 @@ class AgainstFfmpegTestCase(unittest.TestCase):
             self.assertAlmostEqual(mine[key] / ref[key], 1.0, delta=tol, msg=key)
 
 
+@unittest.skipUnless(HAVE_NUMPY, "needs numpy")
+class MeterTestCase(unittest.TestCase):
+    """The streamed measures: what ``measurecompare`` sets against ffmpeg."""
+
+    def test_fed_in_pieces_it_is_measure_to_the_bit(self):
+        a, b = _signal(7), _signal(7, seed=9)
+        a[RATE * 2 : RATE * 4] = 0  # silent frames are dropped, across a block too
+        whole = M.measure([a, b], RATE)
+        for size in (RATE * 30, 50001, 700):
+            meter = M.Meter(RATE, 2)
+            both = np.stack([a, b], axis=1)
+            for at in range(0, len(a), size):
+                meter.feed(both[at : at + size])
+            got = meter.result()
+            self.assertEqual({k: got[k] for k in whole}, whole, size)
+
+    def test_silence_and_too_short_have_no_descriptors(self):
+        for n in (0, 500, RATE * 3):
+            meter = M.Meter(RATE, 1)
+            meter.feed(np.zeros((n, 1), np.float32))
+            self.assertIsNone(meter.result())
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_the_loudness_is_ebur128s(self):
+        from neezer.deezer import measurecompare
+
+        level = "(0.05+0.4*mod(floor(t/6)\\,2))"
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for channels, rate in ((1, 44100), (2, 48000), (6, 44100), (2, 96000)):
+            path = os.path.join(d, f"{channels}-{rate}.flac")
+            expr = "|".join(f"{level}*sin({90 * (c + 1)}*2*PI*t)+0.02*random({c})" for c in range(channels))
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"aevalsrc='{expr}':s={rate}:d=30", path], check=True)
+            with self.subTest(channels=channels, rate=rate):
+                ref, own = ana._spectral(path), measurecompare.own(path)
+                # ffmpeg prints a tenth, and bins the range at a tenth.
+                self.assertAlmostEqual(own["lufs"], ref["lufs"], delta=0.06)
+                self.assertAlmostEqual(own["lra"], ref["lra"], delta=0.3)
+                self.assertAlmostEqual(own["centroid"] / ref["centroid"], 1, delta=0.002)
+
+
 @unittest.skipUnless(HAVE_NUMPY and os.path.exists(RUST), "needs numpy and a native build of webapp/measure")
 class RustAgainstTwinTestCase(unittest.TestCase):
     def test_rust_and_numpy_agree(self):
