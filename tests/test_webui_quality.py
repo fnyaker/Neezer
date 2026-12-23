@@ -22,6 +22,7 @@ import contextlib
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 
 import peewee
@@ -45,10 +46,14 @@ from neezer.web import create_application
 @contextlib.contextmanager
 def count_statements():
     counts = collections.Counter()
+    # The request's own statements: the patch is process-wide, and a worker an
+    # earlier test left finishing would be counted with them.
+    mine = threading.get_ident()
     original = peewee.Database.execute_sql
 
     def execute_sql(self, sql, *args, **kwargs):
-        counts[sql.split(None, 1)[0].upper()] += 1
+        if threading.get_ident() == mine:
+            counts[sql.split(None, 1)[0].upper()] += 1
         return original(self, sql, *args, **kwargs)
 
     peewee.Database.execute_sql = execute_sql

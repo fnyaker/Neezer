@@ -125,6 +125,7 @@ pub fn entry(episode: &Episode) -> nz_player::Entry {
         local: None,
         podcast: Some(true),
         gain: None,
+        picked: false,
         unavailable: Some(episode.unavailable),
         archived: Some(episode.archived),
         published: episode
