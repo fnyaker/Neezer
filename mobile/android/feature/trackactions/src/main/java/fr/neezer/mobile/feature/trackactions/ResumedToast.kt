@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.trackactions
 import fr.neezer.mobile.bridge.NzResumed
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzToasts
+import kotlinx.coroutines.launch
 import uniffi.nz_ffi.PlayerCommand
 
 /** Says where a playlist went on, with the way back to its top (`actions.js#playEntity`). */
@@ -11,7 +12,7 @@ object ResumedToast {
 
     /** Once per process. */
     fun install() {
-        NzWrites.launch { NzResumed.started.collect(::say) }
+        NzWrites.process.launch { NzResumed.started.collect(::say) }
     }
 
     private fun say(start: NzResumed.Resumed) =

@@ -419,7 +419,8 @@ in `lib/markers.js`.
 
 **Export to another service** (`neezer/services/`, `neezer/webui/services.py`, the *Service* and *Liste*
 tabs of `components/ExportSheet.svelte`, Réglages → Compte → *Services de streaming*; survey in
-`docs/playlist-export.md`). Spotify (the operator's own app, PKCE, `POST /me/playlists` + `/items` — the
+`docs/playlist-export.md`). The operator's Spotify application is server-wide: Réglages → Serveur
+(`SpotifyApp.svelte`, admin), never in the personal « Compte ». Spotify (the operator's own app, PKCE, `POST /me/playlists` + `/items` — the
 February 2026 endpoints), YouTube Music (`ytmusicapi` signed in with a tab's pasted headers; searches go
 through `deezer/youtube.search` and its holds) and, for the admin, the server's Deezer account as a one-shot
 NEW playlist. Apple Music, Tidal & co. have no door without a paid developer programme: the list file (CSV
@@ -479,8 +480,10 @@ the visible step (`#/onboarding/artists`, `#/onboarding/accounts`), a `done` acc
 side effects and the network badge are suspended; finishing reloads `/` so the shell boots. The
 artist grid mounts **36 tiles first** (2/3/4/5/6 columns at 360/641/1440), then one GET per 36 by
 `after`; a like paints in the frame (11–21 ms at 4×), inserts **2** similar tiles (never a
-duplicate, cap 12), sends one POST, and polls read-only at most five times when the server answers
-`pending`. The account step costs **1 GET** on entry (`GET /api/onboarding/account/options`, the rich
+duplicate, cap 12), sends one POST, and when the server answers `pending` asks again after `RELATED_WAITS`
+(0.9 s, then doubling from 1.8 s: 6 requests over 56.7 s; the same 6 used to be spent in 8.4 s and a slow server
+lost its neighbours), never blocking the grid; then the row says so with « Réessayer », and a heart taken back stops it at once
+(`late/run.mjs --only onboardingNeighbours`). The native app uses the same waits. The account step costs **1 GET** on entry (`GET /api/onboarding/account/options`, the rich
 `deezer|youtube|imports` shape the cards need; 2 SELECT / ~931 B server-side), then 1 GET/1.5 s
 while a linked account imports. An import is 1 POST + 1 GET/1.5 s while visible, and every card can
 be skipped.
@@ -970,6 +973,8 @@ id stamped into `history.state`, and against it nav.js keeps the scroll offset p
 the screen fills in (`rememberScreen` / `recallScreen`: the search query + results + tab, the
 Library tab and playlist filter, the Artist tab). Only a *traversal* gets that state back — a fresh
 push onto the same route starts clean, so tapping "Rechercher" in the nav still gives an empty box.
+The box takes the focus on such a visit only with a mouse (`hover` + `pointer: fine`): on a phone the soft
+keyboard opened over the styles and the recents (`late/run.mjs --only explorer`).
 Two traps are already paid for: the router's own hashchange listener is registered at import time
 and builds the new screen synchronously inside it, so nav.js resolves the current entry **lazily**
 (`syncEntry` on every entry point) rather than racing listeners; and a scroll restore must **settle**
@@ -1002,7 +1007,14 @@ the person had left.
   first frame of another. **« Déconnexion » holds without a network** (`auth.left`): nothing is asked in that
   account's name until `POST /logout` got through, and since every signed answer (scripts and covers too)
   renews the cookie, a `/me` that still names somebody is told to sign out again (`api.js#whoAmI`; without it
-  1 launch in 3 came back signed in). `test/session-end.test.mjs`, `test/late/run.mjs --only session`. Queue, position,
+  1 launch in 3 came back signed in). **What an account asked for ends with its session** (`account.js#duringSession`,
+  `onSessionEnd`): at the sign-out reads are cut, a write under way gets 5 s to land before `POST /logout`, a tap
+  still queued in `writelane.js` is never sent, and a promise of that session never settles, so no toast, rollback
+  or cached answer reaches the next person; until the reload that follows every new sign-in, `api.js` sends only
+  what needs no session (`NO_SESSION`: a new page open to strangers goes there). Any raw `fetch` made in the
+  account's name goes through `duringSession` too. Toasts, sheets, menu and dialog close, `nsOnboarding.*` and
+  `remote.driving` are purged, and another person starts on the home (`#/import/<url>` started the import of the
+  one before again). `test/session-leave.test.mjs`, `late/run.mjs --only account`. `test/session-end.test.mjs`, `test/late/run.mjs --only session`. Queue, position,
   recents, last playlist, podcast progress/speeds are scoped; `search.recent`, `flow.*` and the
   discovery levels are purged; device settings (theme, volume, quality, output, viz, EQ) stay
   global. Downloads carry `meta.owner` and are listed/played/deleted only for their account —

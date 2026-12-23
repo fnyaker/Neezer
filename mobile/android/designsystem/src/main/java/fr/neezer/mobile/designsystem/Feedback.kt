@@ -135,6 +135,11 @@ object NzToasts {
         onMain { toasts.clear() }
     }
 
+    /** Another account: an « Annuler » or a « Réessayer » of the last one would act under this one. */
+    fun dropActions() {
+        onMain { toasts.removeAll { it.onAction != null } }
+    }
+
     /**
      * Every mutation of the list on the MAIN thread. `show` is called from Rust
      * listener threads (`PlayerFeed.onFault`, a model's IO continuation): a

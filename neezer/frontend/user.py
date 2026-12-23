@@ -13,6 +13,7 @@ from flask import current_app
 from functools import wraps
 from urllib.parse import urlsplit
 
+from .. import sessions
 from ..db import ClientPrefs, User
 from ..lastfm import LastFm
 from ..listenbrainz import ListenBrainz
@@ -493,6 +494,7 @@ def login():
             session.clear()
             session["userid"] = str(user.id)
             session["epoch"] = user.session_epoch or 0
+            sessions.start(session)
             csrf_token()
             flash("Logged in!", "success")
             return redirect(return_url)
@@ -511,6 +513,7 @@ def login():
 
 @frontend.route("/user/logout", methods=["POST"])
 def logout():
+    sessions.end(session)  # and its copies, wherever they are
     session.clear()
     flash("Logged out!", "success")
     return redirect(url_for("frontend.login"))

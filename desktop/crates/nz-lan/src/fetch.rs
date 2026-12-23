@@ -5,7 +5,9 @@
 //!
 //! - a `Bulk` fetch takes this app's own [`nz_api::lanes::Gates`] — one Bulk
 //!   transfer across server AND LAN — and is paced by `gates.throttle(bytes)` per
-//!   chunk; a `Play` fetch never waits on them (rule 1);
+//!   chunk, steps aside for a request the person waits for, and leaves the lane to
+//!   another download while its peer is silent ([`crate::turn`]); a `Play` fetch
+//!   never waits on them (rule 1);
 //! - a resume carries the `FileTag` the requester already holds, so resuming onto
 //!   a file that changed in between is refused rather than producing a file that
 //!   is half of each;
@@ -34,6 +36,7 @@
 //! LN0's and this lot does not fork it — and the downloader that owns the queue
 //! recognises that cause and records a pause, never a failure.
 
+use std::future::Future;
 use std::io::SeekFrom;
 use std::path::Path;
 use std::sync::Arc;
@@ -46,6 +49,7 @@ use tracing::debug;
 use crate::codec;
 use crate::proto;
 use crate::transport::PeerConn;
+use crate::turn::Turn;
 use crate::types::{LanError, Urgency};
 
 /// How much one read of a transfer takes: the same 64 KiB a serve reads, so neither
@@ -102,15 +106,15 @@ pub async fn fetch_to_file(
     plan: FetchPlan,
     part: &Path,
     gates: &nz_api::lanes::Gates,
-    stop: watch::Receiver<bool>,
+    mut stop: watch::Receiver<bool>,
     progress: &mut (dyn FnMut(u64, u64) + Send),
 ) -> Result<Fetched, LanError> {
     let bulk = plan.urgency == Urgency::Bulk;
-    // Rule 1: ONE Bulk lane across the server and the LAN, held for the whole
-    // transfer. `Play` and `Prefetch` take none, so a tapped track never waits
+    // Rule 1: ONE Bulk lane across the server and the LAN, held while the peer
+    // answers. `Play` and `Prefetch` take none, so a tapped track never waits
     // behind a download — on either side of the connection.
-    let _lane = if bulk {
-        Some(gates.acquire(nz_api::lanes::Lane::Bulk).await)
+    let mut turn = if bulk {
+        Some(Turn::take(gates).await)
     } else {
         None
     };
@@ -118,7 +122,7 @@ pub async fn fetch_to_file(
         return Err(LanError::Internal(INTERRUPTED.to_owned()));
     }
 
-    let (head, mut recv) = open_fetch(&plan).await?;
+    let (head, mut recv) = hear(turn.as_mut(), open_fetch(&plan)).await?;
     if plan.from > head.len {
         return Err(LanError::BadFile(format!(
             "reprise à {} alors que le fichier fait {} octets",
@@ -216,13 +220,20 @@ pub async fn fetch_to_file(
             }
             let want = usize::try_from((total - received).min(CHUNK_BYTES as u64))
                 .expect("a chunk fits a usize");
-            if bulk {
-                // The same token bucket the server's own downloads take, so a
-                // playlist pulled from a peer yields to the track the person is
-                // listening to.
-                gates.throttle(want as u64).await;
+            if let Some(turn) = turn.as_mut() {
+                // The person first, then the same token bucket the server's own
+                // downloads take, so a playlist pulled from a peer yields to the
+                // track the person is listening to.
+                let ready = async {
+                    turn.next().await;
+                    gates.throttle(want as u64).await;
+                };
+                tokio::select! {
+                    () = ready => {}
+                    () = told_to_stop(&mut stop) => continue,
+                }
             }
-            recv.read_exact(&mut buffer[..want])
+            hear(turn.as_mut(), recv.read_exact(&mut buffer[..want]))
                 .await
                 .map_err(|error| {
                     debug!(%error, "a peer's body ended before its announced length");
@@ -314,12 +325,12 @@ impl PeerStream {
     ) -> Result<PeerStream, LanError> {
         let bulk = plan.urgency == Urgency::Bulk;
         let (head, recv) = {
-            let _lane = if bulk {
-                Some(gates.acquire(nz_api::lanes::Lane::Bulk).await)
+            let mut turn = if bulk {
+                Some(Turn::take(&gates).await)
             } else {
                 None
             };
-            open_fetch(&plan).await?
+            hear(turn.as_mut(), open_fetch(&plan)).await?
         };
         if plan.from > head.len {
             return Err(LanError::BadFile(format!(
@@ -368,19 +379,22 @@ impl PeerStream {
         // A `Bulk` stream re-takes the lane for each chunk, so a request the person
         // makes interleaves instead of waiting for the whole file; a `Play`/`Prefetch`
         // one takes nothing at all and is never paced.
-        let _lane = if bulk {
-            Some(self.gates.acquire(nz_api::lanes::Lane::Bulk).await)
+        let mut turn = if bulk {
+            Some(Turn::take(&self.gates).await)
         } else {
             None
         };
-        if bulk {
+        if let Some(turn) = turn.as_mut() {
+            turn.next().await;
             self.gates.throttle(want as u64).await;
         }
         let mut chunk = vec![0u8; want];
-        self.recv.read_exact(&mut chunk).await.map_err(|error| {
-            debug!(%error, "a peer's stream ended before its announced length");
-            LanError::PeerGone
-        })?;
+        hear(turn.as_mut(), self.recv.read_exact(&mut chunk))
+            .await
+            .map_err(|error| {
+                debug!(%error, "a peer's stream ended before its announced length");
+                LanError::PeerGone
+            })?;
         self.received += want as u64;
         Ok(Some(chunk))
     }
@@ -510,6 +524,21 @@ async fn open_fetch(plan: &FetchPlan) -> Result<(Head, quinn::RecvStream), LanEr
 /// Whether the caller's cancel fired.
 fn stopped(stop: &watch::Receiver<bool>) -> bool {
     *stop.borrow()
+}
+
+/// Ends when the caller's cancel fires; never once nobody can fire it any more.
+async fn told_to_stop(stop: &mut watch::Receiver<bool>) {
+    if stop.wait_for(|stop| *stop).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Waits for the peer; a `Bulk` transfer holds its lane by [`Turn::hear`]'s rule.
+async fn hear<T>(turn: Option<&mut Turn<'_>>, answer: impl Future<Output = T>) -> T {
+    match turn {
+        Some(turn) => turn.hear(answer).await,
+        None => answer.await,
+    }
 }
 
 /// The free space of `part`'s filesystem, checked BEFORE a byte is written: a peer

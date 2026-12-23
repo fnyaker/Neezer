@@ -5,7 +5,17 @@ import { get } from "svelte/store";
 import { user } from "./stores.js";
 import { online, reportOnline, reportOffline } from "./net.js";
 import { isCacheable, cacheGet, cachePut, cacheDelete } from "./apicache.js";
-import { leaveAccount, signOutPending, signOutTold, signOutUndone, signedIn } from "./account.js";
+import {
+  duringSession,
+  leaveAccount,
+  onSessionEnd,
+  sessionEpoch,
+  signOutPending,
+  signOutTold,
+  signOutUndone,
+  signedIn,
+  unanswered,
+} from "./account.js";
 import { REMOTE } from "./remote/mode.js";
 
 const BASE = "/api";
@@ -78,8 +88,10 @@ const looksJson = (text) => /^\s*[[{"\-0-9tfn]/.test(text);
 // Keep the answer of a request nobody is waiting for any more as the cached
 // copy for next time; any response at all proves the server is reachable.
 function storeWhenItLands(path, going) {
+  const mine = sessionEpoch();
   going
     .then(async (res) => {
+      if (mine !== sessionEpoch()) return;
       reportOnline();
       if (!res.ok) {
         if (REFUSED.has(res.status)) cacheDelete(path).catch(() => {});
@@ -87,9 +99,45 @@ function storeWhenItLands(path, going) {
       }
       const text = await res.text();
       // Never trade a good copy for a login page.
-      if (looksJson(text)) cachePut(path, null, text).catch(() => {});
+      if (looksJson(text) && mine === sessionEpoch()) cachePut(path, null, text).catch(() => {});
     })
     .catch(() => {});
+}
+
+// THE REQUESTS ON THEIR WAY when the account leaves (lib/account.js#duringSession
+// silences their answers). A read is cut at once. A write is given WRITE_GRACE_MS
+// to land, under the account that made it, before the server is told of the
+// sign-out; then it is cut too. Cutting matters beyond the bytes: any signed
+// answer carries that account's cookie, and one landing after the next person's
+// sign-in would put them back in the first one's session.
+const WRITE_GRACE_MS = 5000;
+const flying = new Set(); // { ctl, write: null | promise }
+onSessionEnd(() => {
+  for (const f of flying) if (!f.write) f.ctl.abort();
+});
+function track(ctl, going, write) {
+  const f = { ctl, write: null };
+  const out = () => flying.delete(f);
+  const over = going.then(out, out);
+  if (write) f.write = over;
+  flying.add(f);
+}
+function sendFiles(path, form) {
+  const ctl = new AbortController();
+  const going = fetch(BASE + path, { method: "POST", credentials: "include", body: form, signal: ctl.signal });
+  track(ctl, going, true);
+  return going;
+}
+async function writesLanded() {
+  const writes = [...flying].filter((f) => f.write);
+  if (!writes.length) return;
+  let timer = null;
+  await Promise.race([
+    Promise.all(writes.map((f) => f.write)),
+    new Promise((resolve) => (timer = setTimeout(resolve, WRITE_GRACE_MS))),
+  ]);
+  clearTimeout(timer);
+  for (const f of writes) if (flying.has(f)) f.ctl.abort();
 }
 
 function abortAfter(ms) {
@@ -109,6 +157,7 @@ function refreshInBackground(path) {
   const going = fetch(BASE + path, { credentials: "include", signal: limit.ctl.signal });
   const clear = () => clearTimeout(limit.timer);
   going.then(clear, clear);
+  track(limit.ctl, going, false);
   storeWhenItLands(path, going);
 }
 
@@ -125,6 +174,7 @@ export function settleSignOut() {
   if (REMOTE || !signOutPending()) return Promise.resolve(true);
   if (!settling)
     settling = (async () => {
+      await writesLanded();
       const limit = abortAfter(SIGNOUT_DEADLINE_MS);
       try {
         const res = await fetch(BASE + "/logout", {
@@ -179,9 +229,26 @@ const PATIENCE = Symbol("patience");
 // online gets the full backoff budget, but a request started while already
 // known-offline fails fast (retrying into a dead network just burned ~12s per
 // call — one per track change for lyrics, for instance).
-async function req(path, opts = {}, attempt = 0, wasOnline = null) {
+//
+// Every call belongs to the account that made it: once it has left, nothing is
+// sent and nothing settles. What opens a session, or needs none (the pages a
+// stranger's link opens), is asked whoever is there.
+const NO_SESSION = /^\/(?:login|logout|me|invites\/(?:inspect|redeem)|shared\/[^?]*|remote\/claim)(?:\?|$)/;
+function req(path, opts) {
+  if (!NO_SESSION.test(path)) return duringSession(() => send(path, opts));
+  return send(path, opts);
+}
+
+async function send(path, opts = {}, attempt = 0, wasOnline = null, mine = sessionEpoch()) {
+  // The account that asked is gone. The boot waits on `/me`: told, not left.
+  const over = () => {
+    if (mine === sessionEpoch()) return null;
+    if (path !== "/me") return unanswered();
+    throw { status: 401, message: "signed out" };
+  };
   if (path !== "/logout" && signOutPending() && !(await settleSignOut()))
     throw { status: 0, message: "network", offline: true };
+  if (mine !== sessionEpoch()) return over();
   if (wasOnline === null) wasOnline = get(online);
   const method = (opts.method || "GET").toUpperCase();
   // Only GETs are safe to auto-retry: replaying a POST/PUT/DELETE could double
@@ -210,8 +277,8 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
   const { timeout, signal: outer, ...init } = opts;
   const ms = timeout != null ? Math.max(0, +timeout || 0) : method === "GET" ? GET_DEADLINE_MS : 0;
   const limit = ms ? abortAfter(ms) : null;
-  const ctl = limit ? limit.ctl : outer ? new AbortController() : null;
-  if (outer && ctl) {
+  const ctl = limit ? limit.ctl : new AbortController();
+  if (outer) {
     if (outer.aborted) ctl.abort();
     else outer.addEventListener("abort", () => ctl.abort(), { once: true });
   }
@@ -223,8 +290,9 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
       // Spread opts FIRST so its own `headers` (if any) can't clobber the merged
       // header object — then merge, letting a caller override individual headers.
       headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-      ...(ctl ? { signal: ctl.signal } : {}),
+      signal: ctl.signal,
     });
+    track(ctl, going, method !== "GET");
     if (limit) {
       const clear = () => clearTimeout(limit.timer);
       going.then(clear, clear);
@@ -240,6 +308,7 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
       clearTimeout(soft);
       if (first === PATIENCE) {
         const cached = await cacheGet(path);
+        if (mine !== sessionEpoch()) return over();
         if (cached != null) {
           storeWhenItLands(path, going);
           return cached;
@@ -248,6 +317,7 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
       } else res = first;
     } else res = await going;
   } catch (e) {
+    if (mine !== sessionEpoch()) return over();
     const timedOut = !!(limit && limit.timedOut);
     // The caller's own abort is not the network's doing: no « hors ligne ».
     if (outer && outer.aborted && !timedOut) throw e;
@@ -267,11 +337,12 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
     // three more times would be two more minutes of the same silence.
     if (retriable && !hardOffline && wasOnline && attempt < 3 && !timedOut && !background) {
       await sleep(backoff(attempt));
-      return req(path, opts, attempt + 1, wasOnline);
+      return send(path, opts, attempt + 1, wasOnline, mine);
     }
     throw { status: 0, message: "network", offline: true, ...(timedOut ? { timeout: true } : {}) };
   }
 
+  if (mine !== sessionEpoch()) return over();
   // We reached the server — we're online (a 401/4xx still proves reachability).
   reportOnline();
 
@@ -286,6 +357,7 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
     } catch {
       /* not JSON: an ordinary 401 */
     }
+    if (mine !== sessionEpoch()) return over(); // late: it says nothing of who is here now
     if (info && info.error === "remote ended" && remoteEndedHook) {
       remoteEndedHook(info.restored || null);
       throw { status: 401, message: "remote ended", remoteEnded: true };
@@ -321,7 +393,7 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
     }
     if (retriable && TRANSIENT.has(res.status) && attempt < 3 && !background) {
       await sleep(backoff(attempt));
-      return req(path, opts, attempt + 1, true); // the server IS reachable
+      return send(path, opts, attempt + 1, true, mine); // the server IS reachable
     }
     if (res.status >= 500 && !background) reportServerError(res.status, path);
     // A server that is restarting (its proxy answers for it): the copy this
@@ -370,7 +442,7 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
     setTimeout(() => {
       copy
         .text()
-        .then((text) => cachePut(path, null, text))
+        .then((text) => mine === sessionEpoch() && cachePut(path, null, text))
         .catch(() => {});
     }, 0);
   return data;
@@ -419,7 +491,7 @@ export function failureCause(err) {
 // cacheable).
 function peek(path) {
   if (!isCacheable(path)) return Promise.resolve(null);
-  return cacheGet(path).catch(() => null);
+  return duringSession(() => cacheGet(path).catch(() => null));
 }
 
 // Stale-while-revalidate: paint the last-seen copy the instant it comes off
@@ -674,14 +746,10 @@ export const api = {
   // The frozen ONNX extractor: install the operator's own copy of the model
   // from the browser, remove it, or run the built-in sanity check on real
   // tracks. The upload is multipart, so it bypasses the JSON `req` helper.
-  genreExtractorUpload: async (file) => {
+  genreExtractorUpload: (file) => duringSession(async () => {
     const fd = new FormData();
     fd.append("files", file);
-    const res = await fetch(BASE + "/genre/extractor", {
-      method: "POST",
-      credentials: "include",
-      body: fd,
-    });
+    const res = await sendFiles("/genre/extractor", fd);
     const data = await res.json().catch(() => ({}));
     if (!res.ok)
       throw {
@@ -693,7 +761,7 @@ export const api = {
             : "envoi impossible"),
       };
     return data;
-  },
+  }),
   genreExtractorDelete: () => req("/genre/extractor", { method: "DELETE" }),
   genreExtractorTest: () => req("/genre/extractor/test", { method: "POST" }),
   genreExtractorTestStatus: () => req("/genre/extractor/test"),
@@ -1184,14 +1252,10 @@ export const api = {
 
   // upload local audio files into the archive (multipart; let the browser set
   // the Content-Type/boundary, so this bypasses the JSON `req` helper).
-  upload: async (files) => {
+  upload: (files) => duringSession(async () => {
     const fd = new FormData();
     for (const f of files) fd.append("files", f);
-    const res = await fetch(BASE + "/upload", {
-      method: "POST",
-      credentials: "include",
-      body: fd,
-    }).catch(() => {
+    const res = await sendFiles("/upload", fd).catch(() => {
       throw { status: 0, message: "network", offline: true };
     });
     if (!res.ok)
@@ -1203,7 +1267,7 @@ export const api = {
             : "upload failed",
       };
     return res.json();
-  },
+  }),
   // Current user's upload usage + cap (bytes; quota 0 / unlimited => no limit).
   uploadUsage: () => req("/upload/usage"),
 

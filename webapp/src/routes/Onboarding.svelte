@@ -16,6 +16,7 @@
   import {
     PAGE_FIRST,
     PAGE_NEXT,
+    RELATED_WAITS,
     SEARCH_LIMIT,
     SIMILAR_TOTAL_MAX,
     artistCountLabel,
@@ -44,7 +45,6 @@
 
   const LIST_TTL = 30 * 60 * 1000;
   const CACHE_TTL = 30 * 60 * 1000;
-  const RELATED_TRIES = 5;
   const BUILD_TRIES = 15;
 
   let accounts = false;
@@ -472,6 +472,9 @@
     likedIds.delete(key);
     likedTotal = Math.max(0, likedTotal - 1);
     persistLiked();
+    // Taken back: a minute of asking for its neighbours would bring them in later.
+    clearTimeout(relatedTimers.get(key));
+    relatedTimers.delete(key);
     clearSlot(key);
     setActive(removeSimilar(activeList(), key, likedIds));
     if (!$online) {
@@ -556,31 +559,35 @@
     }
   }
 
-  function pollRelated(parent, attempt) {
+  // `soon`: the page was hidden when its turn came, so nothing was asked; it is
+  // looked at again shortly rather than after the whole wait.
+  function pollRelated(parent, attempt, soon = false) {
     if (destroyed) return;
-    const delay = attempt ? 1500 : 900;
+    clearTimeout(relatedTimers.get(parent));
+    const delay = RELATED_WAITS[soon ? 0 : attempt];
     const timer = setTimeout(async () => {
       relatedTimers.delete(parent);
       if (destroyed || document.visibilityState === "hidden") {
-        if (!destroyed) pollRelated(parent, attempt);
+        if (!destroyed) pollRelated(parent, attempt, true);
         return;
       }
       try {
         const result = await api.onboardingRelated(parent, seenIds());
-        if (destroyed) return;
+        if (destroyed || !likedIds.has(parent)) return;
         const state = result && result.state;
         if (state === "ready") {
           fillRelated(parent, Array.isArray(result.items) ? result.items : []);
           return;
         }
-        if (state === "pending" && attempt < RELATED_TRIES) {
+        if (state === "pending" && attempt + 1 < RELATED_WAITS.length) {
           pollRelated(parent, attempt + 1);
           return;
         }
-        if (state === "error") setSlot(parent, "failed");
+        // Still nothing after a minute: said, with « Réessayer », never dropped in silence.
+        if (state === "error" || state === "pending") setSlot(parent, "failed");
         else clearSlot(parent);
       } catch {
-        if (!destroyed) setSlot(parent, "failed");
+        if (!destroyed && likedIds.has(parent)) setSlot(parent, "failed");
       }
     }, delay);
     relatedTimers.set(parent, timer);

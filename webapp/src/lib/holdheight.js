@@ -10,7 +10,7 @@ const slot = (name) => `${name}@${typeof innerWidth === "number" && innerWidth <
 const FIRST = {
   "s.order": [243, 145], "s.dz": [193, 97], "s.accounts": [34, 34], "s.access": [1583, 1024], "s.groups": [78, 78],
   "s.rules": [516, 494], "s.clean": [49, 48], "s.store": [228, 147], "s.archive": [92, 41], "s.transcribe": [711, 590],
-  "s.services": [367, 319], "s.links": [74, 74], "s.disliked": [31, 31], "s.rel": [533, 323], "s.disc": [141, 90],
+  "s.services": [128, 128], "s.spotify": [180, 132], "s.links": [74, 74], "s.disliked": [31, 31], "s.rel": [533, 323], "s.disc": [141, 90],
   "s.quota": [44, 44], "s.public": [56, 56], "s.night": [408, 408],
 };
 

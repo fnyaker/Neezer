@@ -78,8 +78,9 @@ class RemoteModel(
      * The process's scope, for the one write that must finish when the screen goes:
      * « Quitter » (the screen's own scope is cancelled by the very `back()` that
      * follows the tap, and the request that gives the account back with it).
+     * Not the account's own scope: giving it back is what changes the account.
      */
-    private val writes: CoroutineScope = NzWrites.scope,
+    private val writes: CoroutineScope = NzWrites.process,
     private val toast: (String, (() -> Unit)?) -> Unit = { text, retry ->
         NzToasts.show(text, if (retry != null) "Réessayer" else null, retry)
     },

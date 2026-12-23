@@ -299,7 +299,7 @@ class BulkDeletionLaneTestCase(_Case):
 
         waits = []
         real = workload.quiet_wait
-        job = availability._new_job("delete-many")
+        job = availability._new_job("delete-many", self.bob.id)
         availability._jobs[job].update(total=1, done=0, deleted=[], kept=[], missing=[])
         with mock.patch.object(self.app.deezer, "resolve", resolve), mock.patch.object(
             workload, "quiet_wait", lambda *a: (waits.append(1), real(*a))

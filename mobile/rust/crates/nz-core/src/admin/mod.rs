@@ -1350,7 +1350,7 @@ mod tests {
         // refusal's code (`last_admin`) is what the server used to choose that
         // sentence; the sentence is what a person reads.
         match &error {
-            CoreError::Conflict { detail } => {
+            CoreError::Conflict { detail, .. } => {
                 assert!(detail.contains("dernier administrateur"), "{detail}");
             }
             other => panic!("a refusal, not {other:?}"),

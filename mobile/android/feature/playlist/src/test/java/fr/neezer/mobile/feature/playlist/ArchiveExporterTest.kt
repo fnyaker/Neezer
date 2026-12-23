@@ -332,4 +332,28 @@ class ArchiveExporterTest {
             h.close()
         }
     }
+
+    /**
+     * The account leaves: the export stops wherever it is, its document and its
+     * scratch go, and the next person's sheet shows no job.
+     */
+    @Test
+    fun anAccountThatLeavesTakesItsExportAlong() = runTest {
+        // While it receives, and once it failed (the document waits for a
+        // « Réessayer » nobody will tap).
+        for (failAfter in listOf(null, 1)) {
+            val h = Harness(this, failAfter = failAfter)
+            assertTrue(h.exporter.start(h.core, ExportTarget("playlist", "7", "Favoris"), "flac", "content://doc/F.zip"))
+            advanceTimeBy(1_200)
+            runCurrent()
+            h.toasts.clear()
+            h.scope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.cancel() }
+            runCurrent()
+            assertNull("failed after $failAfter", h.exporter.state.value)
+            assertEquals("failed after $failAfter", listOf("content://doc/F.zip"), h.destination.discarded)
+            assertEquals("failed after $failAfter", emptyList<String>(), scratchLeft())
+            assertEquals("failed after $failAfter", emptyList<String>(), h.toasts)
+            h.close()
+        }
+    }
 }

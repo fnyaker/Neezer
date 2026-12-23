@@ -937,7 +937,7 @@ mod lot_tests {
             .await
             .expect_err("refused");
         match cause {
-            CoreError::Conflict { detail } => {
+            CoreError::Conflict { detail, .. } => {
                 assert!(detail.contains("au moins un artiste"), "{detail}")
             }
             other => panic!("expected a conflict, got {other:?}"),

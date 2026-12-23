@@ -604,6 +604,8 @@ fn a_leave_the_server_refuses_still_ends_the_loan_locally() {
 /// one (its cookie jar, its origin), not the first they were built with.
 #[test]
 fn the_roles_follow_the_sessions_client() {
+    // A real logout stops the process's one LAN node: not another test's.
+    let _one = crate::lan::tests::only_one();
     rt().block_on(async {
         let _bench = bench();
         let fake = FakeServer::start();

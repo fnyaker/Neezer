@@ -59,7 +59,7 @@ from datetime import timedelta
 from flask import current_app, has_app_context
 from peewee import fn
 
-from . import archiver, archiveroot, hits
+from . import archiver, archiveroot, dislikes, hits
 from .db import (
     Album,
     Artist,
@@ -297,6 +297,12 @@ def _youtube_client(row):
 
 def _star(model, user_id, ids):
     ids = list(dict.fromkeys(ids))
+    if model is StarredArtist:
+        # Following and disliking an artist exclude each other, and an import is
+        # not the person changing their mind: the dislike stays. Read again for
+        # each batch, a run lasts minutes.
+        out = dislikes.artist_identity(user_id).rows
+        ids = [i for i in ids if i not in out]
     for i in range(0, len(ids), CHUNK):
         model.insert_many(
             [{"user": user_id, "starred": x, "date": now()} for x in ids[i : i + CHUNK]]

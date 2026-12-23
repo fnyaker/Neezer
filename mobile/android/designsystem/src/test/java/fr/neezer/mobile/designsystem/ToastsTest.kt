@@ -72,4 +72,14 @@ class ToastsTest {
         rule.onNodeWithText("Échec 2").assertDoesNotExist()
         for (n in 3..5) rule.onNodeWithText("Échec $n").assertExists()
     }
+
+    /** Another account: the last one's « Annuler » would act under this one. */
+    @Test
+    fun anotherAccountIsLeftTheWordsNotTheActions() {
+        host()
+        say { NzToasts.show("Titre retiré", "Annuler", {}) }
+        say { NzToasts.show("Session expirée, reconnecte-toi") }
+        say { NzToasts.dropActions() }
+        assertEquals(listOf("Session expirée, reconnecte-toi"), NzToasts.toasts.map { it.text })
+    }
 }

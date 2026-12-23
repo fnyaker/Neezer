@@ -665,7 +665,8 @@ async fn a_refused_start_keeps_its_code_and_only_a_throttle_waits() {
     assert_eq!(
         core.start_transcript(EPISODE_RUNNING, None, false).await,
         Err(CoreError::Conflict {
-            detail: "already_running".to_owned()
+            detail: "already_running".to_owned(),
+            job: None,
         })
     );
     assert_eq!(
@@ -897,7 +898,7 @@ async fn an_episode_transcript_export_refused_sends_nothing_or_leaves_no_file() 
         )
         .await;
     assert!(
-        matches!(&refused, Err(CoreError::Conflict { detail }) if detail.contains("pas encore")),
+        matches!(&refused, Err(CoreError::Conflict { detail, .. }) if detail.contains("pas encore")),
         "the server's cause reaches the toast: {refused:?}"
     );
     assert_eq!(server.count(), 1, "a 409 is answered once, never retried");

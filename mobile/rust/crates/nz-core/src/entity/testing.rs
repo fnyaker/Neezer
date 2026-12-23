@@ -398,7 +398,11 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
         ("POST", "/api/login") => (
             200,
             format!("{json}\r\nSet-Cookie: session=good; Path=/"),
-            ME.as_bytes().to_vec(),
+            if body.contains("other") {
+                ME.replace("u-entity", "u-other").into_bytes()
+            } else {
+                ME.as_bytes().to_vec()
+            },
         ),
         ("GET", "/api/me") => ok(ME),
         ("GET", "/api/artist/42") => ok(ARTIST),

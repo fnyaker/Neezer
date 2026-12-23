@@ -44,12 +44,7 @@ impl Core {
     /// One mutation on the `User` lane (it is the action the person just took),
     /// never retried by the core: a failure is the person's to repeat.
     pub async fn save_deezer_arl(&self, arl: &str) -> Result<DeezerLink, CoreError> {
-        let arl = arl.trim();
-        if !looks_like_arl(arl) {
-            return Err(CoreError::Invalid {
-                detail: "Le jeton Deezer reçu n'a pas la bonne forme".to_owned(),
-            });
-        }
+        let arl = checked_arl(arl)?;
         // Réglages' reads that left before this one are older than it.
         let _server = self.edits().begin("settings.server", "");
         let _arl = self.edits().begin("settings.arl", "");
@@ -79,6 +74,17 @@ impl Core {
                 == Some("database"),
         })
     }
+}
+
+/// `arl` trimmed, or why it is not one.
+pub(crate) fn checked_arl(arl: &str) -> Result<&str, CoreError> {
+    let arl = arl.trim();
+    if looks_like_arl(arl) {
+        return Ok(arl);
+    }
+    Err(CoreError::Invalid {
+        detail: "Le jeton Deezer reçu n'a pas la bonne forme".to_owned(),
+    })
 }
 
 /// The alphabet the server accepts (`valid_arl`): 32 to 255 characters of

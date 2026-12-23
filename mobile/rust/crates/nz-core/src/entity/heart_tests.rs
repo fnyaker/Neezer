@@ -361,6 +361,8 @@ async fn nothing_is_asked_in_the_background_or_offline() {
 /// « Se déconnecter » forgets them; a session the server ended does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_logout_forgets_and_an_expiry_remembers() {
+    // A real logout stops the process's one LAN node: not another test's.
+    let _one = crate::lan::tests::only_one();
     let (server, _dir, core, _ends) = importing().await;
     heart(&core, true).await;
     core.set_me(None);
@@ -372,4 +374,48 @@ async fn a_logout_forgets_and_an_expiry_remembers() {
     let _ = core.logout().await;
     core.login("bench", "Bench1").await.expect("a session");
     assert!(!core.heart_pending("908"));
+}
+
+/// Signed out while a heart and a « je n'aime pas » wait their turn: neither
+/// leaves with the next person's cookie, and the answers already on their way
+/// mark nothing of theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tap_never_lands_under_the_next_account() {
+    // A real logout stops the process's one LAN node: not another test's.
+    let _one = crate::lan::tests::only_one();
+    let (server, _dir, core) = on_the_page().await;
+    let mut held = gate::hold(&server.base(), POST);
+    let mut muting = gate::hold(&server.base(), "POST /api/discover/mute");
+    let first = tap(&core, false).await;
+    held.arrived().await;
+    let waiting = tap(&core, true).await;
+    let mut mutes = Vec::new();
+    for on in [true, false] {
+        let core = Arc::clone(&core);
+        let (tapped, started) = tokio::sync::oneshot::channel();
+        mutes.push(tokio::spawn(async move {
+            let mut call = Box::pin(core.set_artist_dislike("42", on, "Ascenseur", false));
+            let first =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx))).await;
+            let _ = tapped.send(());
+            if first.is_pending() {
+                let _ = call.await;
+            }
+        }));
+        let _ = started.await;
+    }
+    muting.arrived().await;
+
+    let _ = core.logout().await;
+    core.login("other", "Bench1").await.expect("another person");
+    held.release();
+    muting.release();
+    for task in [first, waiting].into_iter().chain(mutes) {
+        task.await.expect("no panic");
+    }
+    assert_eq!(sent(&server), [false], "the heart that waited stayed");
+    let mutes: Vec<_> = server.hits();
+    let mutes = mutes.iter().filter(|h| h.route() == "/api/discover/mute");
+    assert_eq!(mutes.count(), 1, "the dislike that waited stayed");
+    assert!(!core.artist_disliked(&["42"]).unwrap_or(false));
 }

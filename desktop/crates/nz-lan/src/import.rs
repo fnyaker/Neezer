@@ -23,11 +23,10 @@
 
 use std::sync::Arc;
 
-use nz_api::lanes::Lane as ApiLane;
-
 use crate::proto;
 use crate::service::Lan;
 use crate::transport::PeerConn;
+use crate::turn::Turn;
 use crate::types::{DevicePub, LanError, Urgency};
 
 /// How many track ids one `Meta` frame may ask for (`proto.rs`'s own cap).
@@ -197,8 +196,8 @@ pub(crate) async fn collect(
     }
     // Rule 1: one Bulk request at a time across server AND LAN, so a set's
     // metadata and sleeves wait behind what the person just tapped.
-    let _bulk = gates.acquire(ApiLane::Bulk).await;
-    let rows = meta_rows(&conn, &tracks).await?;
+    let mut turn = Turn::take(&gates).await;
+    let rows = turn.hear(meta_rows(&conn, &tracks)).await?;
     let mut imported = Imported {
         report: ImportReport {
             meta: rows.len(),
@@ -220,7 +219,8 @@ pub(crate) async fn collect(
         if imported.report.bytes >= MAX_IMPORT_BYTES {
             break;
         }
-        let bytes = match cover_bytes(&conn, url).await {
+        turn.next().await;
+        let bytes = match turn.hear(cover_bytes(&conn, url)).await {
             Ok(bytes) => bytes,
             // A sleeve this peer cannot serve is not a reason to fail the set:
             // the titles still arrive, and the LRU fetches the art later.

@@ -1074,7 +1074,7 @@ internal fun AccountSection(
     ServicesCard(model, state)
 }
 
-/** `ServicesSettings.svelte`: the export targets, and the Spotify app. */
+/** `ServicesSettings.svelte`: the export targets. */
 @Composable
 private fun ServicesCard(model: SettingsModel, state: SettingsModel.State) {
     val section = state.services
@@ -1143,15 +1143,6 @@ private fun ServicesCard(model: SettingsModel, state: SettingsModel.State) {
                         NzAppear(visible = state.youtubeOpen) { YoutubeConnectForm(model, state) }
                     }
                 }
-                // The operator's own Spotify app: only an administrator sets it.
-                // `/api/services` sends `client_id` and `redirect_uri` to an
-                // administrator only, so the answer itself says who is asking:
-                // this page loads no `/access` (the check on `access.data` hid
-                // the block from an administrator who opened Compte first).
-                val spotify = data.services.firstOrNull { it.id == "spotify" }
-                if (spotify?.clientId != null && (state.admin || spotify.redirectUri != null)) {
-                    SpotifyAppBlock(model, state, spotify)
-                }
             }
         }
         }
@@ -1159,7 +1150,31 @@ private fun ServicesCard(model: SettingsModel, state: SettingsModel.State) {
 }
 
 /**
- * « Application Spotify du serveur » (`ServicesSettings.svelte`): the redirect
+ * Réglages → Serveur → « Application Spotify du serveur » (`SpotifyApp.svelte`):
+ * an administrator's card, which loads, fails and is tried again on its own.
+ */
+@Composable
+internal fun SpotifyAppCard(model: SettingsModel, state: SettingsModel.State) {
+    if (!state.admin) return
+    val section = state.services
+    SettingsCard(title = "Application Spotify du serveur") {
+        NzSwap(targetState = settingsPhase(section), label = "spotify-app") { phase ->
+            when (phase) {
+                SETTINGS_PHASE_FAILED -> LoadFailed(cause = section.failure.orEmpty(), onRetry = { model.retry("server") })
+                SETTINGS_PHASE_LOADING -> Text("Chargement…", style = Sillon.type.bodySmall, color = Sillon.colors.dim)
+                else -> section.data?.services?.firstOrNull { it.id == "spotify" }?.let { spotify ->
+                    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                        if (section.stale) StaleNote()
+                        SpotifyAppBlock(model, state, spotify)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The application every account links its Spotify through: the redirect
  * address to register, copied in one tap; « Adresse non enregistrée » when the
  * server now answers elsewhere than the saved address; « Spotify exige https. »
  * for a plain address that is not the loopback; the 32-character client id, saved
@@ -1176,8 +1191,7 @@ private fun SpotifyAppBlock(model: SettingsModel, state: SettingsModel.State, sp
     val savable = !state.busy && (clientId.trim() != current || moved)
     val save = { if (savable) model.saveSpotifyApp(clientId) }
     val plain = uri.startsWith("http://") && !uri.startsWith("http://127.")
-    Column(modifier = Modifier.padding(top = NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        Text("Application Spotify du serveur", style = Sillon.type.label, color = colors.tx)
+    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
         if (uri.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -1245,7 +1259,7 @@ private fun SpotifyAppBlock(model: SettingsModel, state: SettingsModel.State, sp
     }
 }
 
-/** `ServicesSettings.svelte .warn`: the amber line, glyph on the first line. */
+/** `SpotifyApp.svelte .warn`: the amber line, glyph on the first line. */
 @Composable
 private fun SpotifyWarning(text: String) {
     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {

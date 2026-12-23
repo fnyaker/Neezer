@@ -161,12 +161,6 @@ pub const LAN_NICE: i32 = 5;
 /// connected (never when none is: an idle node has no timer at all).
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 
-/// How long a peer's sets and inventory may hold this device's one `Bulk` lane.
-///
-/// The largest inventory is 480 KB, well under a second on a LAN. A peer that
-/// answers nothing used to hold every download until the 30 s idle timeout.
-const LANE_FOR_A_LIST: Duration = Duration::from_secs(2);
-
 /// How many track ids « Sur vos appareils » may weigh per call before a set's
 /// size is left at `0`: a screen refresh must not walk a library. 50 000 ids is
 /// a hundred 50-track playlists, each answered by one binary search per peer.
@@ -2650,22 +2644,12 @@ async fn control_loop(
     });
 }
 
-/// Asks a peer for its lists in the one `Bulk` lane, and gives the lane back after
-/// [`LANE_FOR_A_LIST`] if the peer has not answered.
-///
-/// The question itself goes on: a peer that was only slow is still replicated, and
-/// a silent one costs an idle stream, not every download of this device.
+/// Asks a peer for its lists in the one `Bulk` lane, which a silent peer gives back
+/// ([`crate::turn::Turn::hear`]): it costs an idle stream, not every download of
+/// this device.
 async fn in_bulk(shared: &Shared, work: impl Future<Output = ()>) {
     let gates = shared.api.gates();
-    let bulk = gates.acquire(nz_api::Lane::Bulk).await;
-    let mut work = std::pin::pin!(work);
-    if tokio::time::timeout(LANE_FOR_A_LIST, &mut work)
-        .await
-        .is_err()
-    {
-        drop(bulk);
-        work.await;
-    }
+    crate::turn::Turn::take(&gates).await.hear(work).await;
 }
 
 /// Replicates one peer's inventory. The caller holds the `Bulk` lane: this is

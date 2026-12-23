@@ -339,9 +339,25 @@ class LibraryModelTest {
         /** What `POST /api/tracks/delete` throws, in order, before it is accepted. */
         val failDeleteTracks = ArrayDeque<Throwable>()
 
+        val deleteStatuses = mutableListOf<String>()
+        var onDeleteStatus: () -> Unit = {}
+
+        /** Another device's deletion of [keys], still running for its first [reads]. */
+        fun running(job: String, keys: List<String>, reads: Int = 0) {
+            jobs[job] = keys
+            stillRunning = reads
+        }
+        private var stillRunning = 0
+
         override suspend fun deleteStatus(job: String): uniffi.nz_ffi.MutationReport {
+            deleteStatuses += job
+            onDeleteStatus()
             if (failDeleteStatus.isNotEmpty()) throw failDeleteStatus.removeAt(0)
             val keys = jobs.getValue(job)
+            if (stillRunning > 0) {
+                stillRunning--
+                return report(job = job, running = true, done = 1, total = keys.size)
+            }
             return report(
                 job = job,
                 running = false,
@@ -623,10 +639,121 @@ class LibraryModelTest {
         )
         assertEquals("the list is read again", reads + 1, service.unavailableCalls)
 
-        toasts.clear()
-        service.failDeleteTracks += uniffi.nz_ffi.NzException.Conflict("a deletion is already running")
-        delete()
+    }
+
+    /**
+     * The server runs one deletion per person and names the one at work: it is
+     * followed with its progress, what it settled is not asked again, and the
+     * rest of the chunk goes once. Old: the chunk re-sent until it was let in.
+     */
+    @Test
+    fun aDeletionBehindAnotherOneFollowsItThenSendsTheRest() {
+        val dead = LibraryFixtures.rows(3).map { it.copy(unavailable = true) }
+        val keys = dead.map { it.key }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        val toasts = mutableListOf<String>()
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = { toasts += it },
+            causeText = { "cause" },
+            deletePollMs = 0,
+        )
+        val drawn = mutableListOf<Pair<Int, Int>?>()
+        service.onDeleteStatus = { drawn += model.state.value.deadProgress }
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        fun delete(vararg answers: Throwable) {
+            toasts.clear()
+            drawn.clear()
+            service.deleteCalls.clear()
+            service.deleteStatuses.clear()
+            service.failDeleteTracks += answers
+            model.toggleAllDead()
+            model.deleteDead()
+            model.deleteDead()
+        }
+        fun sent() = service.deleteCalls.map { it.toSet() }
+        val running = NzException.Conflict("a deletion is already running", "other")
+
+        // It took one of ours, and one that is not; two of its reads find it at work.
+        service.running("other", listOf(keys[0], "elsewhere"), reads = 2)
+        delete(running)
+        assertEquals("the rest, once", listOf(keys.toSet(), keys.drop(1).toSet()), sent())
+        assertEquals(listOf("other", "other", "other", "job-2"), service.deleteStatuses)
+        assertEquals("its progress is drawn", listOf(0 to 3, 1 to 3, 1 to 3), drawn.take(3))
+        assertEquals(listOf("3 titres retirés de la bibliothèque"), toasts)
+
+        // It was this very chunk, whose answer was lost: nothing is left to send.
+        service.running("other", keys)
+        delete(running)
+        assertEquals(listOf(keys.toSet()), sent())
+        assertEquals(listOf("3 titres retirés de la bibliothèque"), toasts)
+
+        // Forgotten by the server (404): it ended, and took what is no longer there.
+        service.failDeleteStatus += NzException.Server(404u, "unknown job")
+        service.missingOf = setOf(keys[0])
+        delete(running)
+        assertEquals(listOf(keys.toSet(), keys.toSet()), sent())
+        assertEquals(listOf("3 titres retirés de la bibliothèque"), toasts)
+
+        // Followed once per chunk: a third deletion slipped in is the cause said.
+        service.missingOf = emptySet()
+        service.running("other", listOf("elsewhere"))
+        delete(running, running)
+        assertEquals(listOf(keys.toSet(), keys.toSet()), sent())
         assertEquals(listOf("3 titres non supprimés : une autre suppression est déjà en cours"), toasts)
+        assertEquals(null, model.state.value.deadProgress)
+    }
+
+    /**
+     * A `409` that names no job (an older server, or the instant before the other
+     * deletion has one): the chunk is asked again, a bounded number of times, and
+     * what the other took is not « introuvable ».
+     */
+    @Test
+    fun aDeletionBehindAnUnnamedOneWaitsForItsTurn() {
+        val dead = LibraryFixtures.rows(3).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        val toasts = mutableListOf<String>()
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = { toasts += it },
+            causeText = { "cause" },
+            deletePollMs = 0,
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        fun delete(running: Int) {
+            toasts.clear()
+            service.deleteCalls.clear()
+            repeat(running) {
+                service.failDeleteTracks += uniffi.nz_ffi.NzException.Conflict("a deletion is already running", null)
+            }
+            model.toggleAllDead()
+            model.deleteDead()
+            model.deleteDead()
+        }
+
+        service.missingOf = setOf(dead[0].key)
+        delete(running = 4)
+        assertEquals(5, service.deleteCalls.size)
+        assertEquals(listOf("3 titres retirés de la bibliothèque"), toasts)
+
+        service.missingOf = emptySet()
+        repeat(2) { service.failDeleteTracks += uniffi.nz_ffi.NzException.Conflict("a deletion is already running", null) }
+        service.failDeleteTracks += uniffi.nz_ffi.NzException.Server(404u, "not found")
+        delete(running = 0)
+        assertEquals("the other one took them all", listOf("3 titres retirés de la bibliothèque"), toasts)
+
+        delete(running = 1_000)
+        assertEquals(listOf("3 titres non supprimés : une autre suppression est déjà en cours"), toasts)
+        assertTrue("it ends", service.deleteCalls.size < 100)
         assertEquals(null, model.state.value.deadProgress)
     }
 

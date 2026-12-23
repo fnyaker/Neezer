@@ -1756,7 +1756,9 @@ impl Core {
     /// [`refused`] (`#failed`).
     pub async fn playlist_save_order(&self, id: &str) -> Result<Order, CoreError> {
         let state = open_state(self, id)?;
+        let session = self.session_mark();
         state.ready().await;
+        self.still(&session)?;
         // Nothing moved since the last order left (a remove took it with it,
         // or none was made): nothing to send (`queueOrder` with no
         // `pendingOrder`).
@@ -1846,7 +1848,9 @@ impl Core {
     /// `409` re-reads the page, any other refusal goes through [`refused`].
     pub async fn playlist_save_append(&self, id: &str) -> Result<Write, CoreError> {
         let state = open_state(self, id)?;
+        let session = self.session_mark();
         state.ready().await;
+        self.still(&session)?;
         if let Some(dead) = state.take_dropped() {
             return dead_write(&state, dead);
         }
@@ -1925,7 +1929,9 @@ impl Core {
     /// `409` re-reads the page, any other refusal goes through [`refused`].
     pub async fn playlist_save_cut(&self, id: &str, indexes: &[u32]) -> Result<Write, CoreError> {
         let state = open_state(self, id)?;
+        let session = self.session_mark();
         state.ready().await;
+        self.still(&session)?;
         if let Some(dead) = state.take_dropped() {
             return dead_write(&state, dead);
         }
@@ -1952,6 +1958,7 @@ impl Core {
                 // queue drops what was behind a failed write).
                 Err(failure) => return self.write_failed(&state, failure).await,
             }
+            self.still(&session)?;
         }
         match wire::delete_indexes(self, id, &sorted, state.version()).await {
             Ok(counters) => {
@@ -2004,7 +2011,9 @@ impl Core {
         undo: Option<u64>,
     ) -> Result<Shuffled, CoreError> {
         let state = open_state(self, id)?;
+        let session = self.session_mark();
         let saved = self.playlist_save_order(id).await?;
+        self.still(&session)?;
         if saved.conflict.is_some() {
             return Ok(Shuffled {
                 order: saved,
@@ -2096,7 +2105,9 @@ impl Core {
         }
         // `enqueue` awaits `readyPromise`: the fresh copy first, so the PATCH
         // carries its version and the name is not overwritten by its answer.
+        let session = self.session_mark();
         state.ready().await;
+        self.still(&session)?;
         let previous = state.meta();
         {
             let mut meta = state.meta.write().unwrap_or_else(|err| err.into_inner());
@@ -2499,6 +2510,8 @@ mod tests {
     /// carried their rights and their heart to the second.
     #[tokio::test]
     async fn the_next_person_never_opens_the_last_ones_page() {
+        // A real logout stops the process's one LAN node: not another test's.
+        let _one = crate::lan::tests::only_one();
         let server = PlaylistServer::start(4);
         let core = server.core("two-people").await;
         core.playlist(server.id()).await.expect("ada's page");
@@ -3402,5 +3415,48 @@ mod tests {
         assert!(page.meta.is_favorite, "the first page erased the tap");
         tap.await;
         assert!(core.cached_playlist(&id).expect("kept").meta.is_favorite);
+    }
+
+    /// Every write of a playlist waits for the page read in flight. Signed out
+    /// meanwhile, none of them leaves with the next person's cookie.
+    #[tokio::test]
+    async fn a_waiting_write_never_leaves_under_the_next_account() {
+        // A real logout stops the process's one LAN node: not another test's.
+        let _one = crate::lan::tests::only_one();
+        let server = PlaylistServer::start(4);
+        let core = server.core("next-account").await;
+        let id = server.id().to_owned();
+        for write in ["order", "append", "cut", "shuffle", "edit"] {
+            core.playlist(&id).await.expect("the page");
+            let state = held(&core, &id).expect("open");
+            let read = state.reading();
+            match write {
+                "order" | "shuffle" => drop(core.playlist_move(&id, 0, 2).expect("moved")),
+                "append" => drop(core.playlist_append(&id, &[server.row(9)]).expect("added")),
+                "cut" => drop(core.playlist_cut(&id, &[1]).expect("cut")),
+                _ => {}
+            }
+            let mut call: std::pin::Pin<Box<dyn Future<Output = Option<CoreError>> + '_>> =
+                match write {
+                    "order" => Box::pin(async { core.playlist_save_order(&id).await.err() }),
+                    "append" => Box::pin(async { core.playlist_save_append(&id).await.err() }),
+                    "cut" => Box::pin(async { core.playlist_save_cut(&id, &[1]).await.err() }),
+                    "shuffle" => Box::pin(async { core.playlist_shuffle(&id, None).await.err() }),
+                    _ => Box::pin(async {
+                        let title = Some("Autre".to_owned());
+                        core.playlist_edit(&id, title, None).await.err()
+                    }),
+                };
+            let first =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx))).await;
+            assert!(first.is_pending(), "{write} waits for the page");
+            let _ = core.logout().await;
+            core.login("other", "Bench1").await.expect("another person");
+            drop(read);
+            assert_eq!(call.await, Some(CoreError::Session), "{write}");
+        }
+        for method in ["PUT", "POST", "DELETE", "PATCH"] {
+            assert_eq!(server.mutations(method, &server.path()), 0, "{method}");
+        }
     }
 }

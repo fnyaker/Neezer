@@ -75,6 +75,10 @@ pub enum ApiError {
         code: Option<String>,
         /// What the server says the conflict is about, when it says.
         scope: Option<String>,
+        /// The job already at work (`POST /api/tracks/delete`: one deletion per
+        /// person): the caller follows it, then asks again. `None` when the
+        /// server names none.
+        job: Option<String>,
     },
 
     /// A background request the server did not admit (`503` + `Retry-After`).
@@ -318,6 +322,7 @@ mod tests {
             message: "conflict".into(),
             code: None,
             scope: Some("content".into()),
+            job: None,
         };
         assert!(
             !conflict.retryable(),
@@ -333,6 +338,7 @@ mod tests {
                 message: "track is available".into(),
                 code: None,
                 scope: None,
+                job: None,
             }
             .cause_fr(),
             "cette action est impossible dans l'état actuel"
@@ -350,6 +356,7 @@ mod tests {
             message: "Impossible : c'est le dernier administrateur actif.".into(),
             code: Some("last_admin".into()),
             scope: None,
+            job: None,
         };
         assert_eq!(coded.code(), Some("last_admin"));
         assert_eq!(

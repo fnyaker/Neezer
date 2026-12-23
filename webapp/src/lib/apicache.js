@@ -178,6 +178,7 @@ export async function cachePut(path, data, text = null) {
   if (!owner) return;
   try {
     const db = await openDB();
+    if (activeOwner() !== owner) return; // it left meanwhile: its rows are being purged
     const t = db.transaction("responses", "readwrite");
     const store = t.objectStore("responses");
     const body = typeof text === "string" ? text : JSON.stringify(data ?? null);

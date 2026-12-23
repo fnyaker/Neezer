@@ -371,6 +371,7 @@ impl Core {
         // when no open list holds the title: the player's heart, a row of a
         // list read before, the menu — every heart reads the set, and the
         // title playing is in no `ListHandle` (it stayed « non aimé »).
+        let session = self.session_mark();
         let was = self.track_liked(&[key]);
         self.mark_liked(key, on);
         self.announce(vec![key.to_owned()]);
@@ -383,8 +384,9 @@ impl Core {
                 |api| async move { wire::favorite(&api, reference_of(key), on).await },
             )
             .await;
-        // A refusal puts the set back — unless a newer tap already moved it.
-        if result.is_err() && self.track_liked(&[key]) == Some(on) {
+        // A refusal puts the set back — unless a newer tap already moved it, or
+        // the set is another person's by now.
+        if result.is_err() && self.still(&session).is_ok() && self.track_liked(&[key]) == Some(on) {
             self.mark_liked(key, was.unwrap_or(!on));
             self.announce(vec![key.to_owned()]);
         }
@@ -1037,6 +1039,7 @@ impl Core {
         F: FnOnce(Api) -> Fut,
         Fut: std::future::Future<Output = Result<T, CoreError>>,
     {
+        let session = self.session_mark();
         let api = self.api()?.with_tag(TAG_ACTIONS);
         let before = totals(&api);
         let answer = run(api.clone()).await;
@@ -1053,6 +1056,11 @@ impl Core {
             for _ in 1..requests {
                 self.meter().record(TAG_ACTIONS, 0, 0);
             }
+        }
+        // Heard after the person left: nothing of it is kept for the next one.
+        // An expiry (a 401) says so itself.
+        if answer.is_ok() {
+            self.still(&session)?;
         }
         answer
     }
@@ -1078,8 +1086,9 @@ impl Core {
         Fut: std::future::Future<Output = Result<T, CoreError>>,
     {
         // The number is taken before anything awaits: the lane's order is the
-        // order of the taps (`lanes.rs`).
+        // order of the taps (`lanes.rs`). So is the session.
         let ticket = self.write_lanes().ticket(flag, key);
+        let session = self.session_mark();
         let patched = self.lists().update_rows(key, patch);
         if patched > 0 {
             self.announce(vec![key.to_owned()]);
@@ -1091,12 +1100,13 @@ impl Core {
             // person wants, so this one is not sent at all.
             return Ok(T::default());
         }
+        self.still(&session)?;
         match self.spend(write).await {
             Ok(answer) => Ok(answer),
             Err(cause) => {
                 // Only the latest tap owns the row: an older refusal must not
                 // undo what a newer tap drew.
-                if patched > 0 && ticket.is_latest() {
+                if patched > 0 && ticket.is_latest() && self.still(&session).is_ok() {
                     self.lists().update_rows(key, rollback);
                     self.announce(vec![key.to_owned()]);
                 }
@@ -1358,6 +1368,64 @@ mod tests {
         assert_eq!(heart.icon, "heartFilled");
     }
 
+    /// A write still in flight, or still waiting its turn, when the person signs
+    /// out: it never leaves with the next person's cookie, and its answer touches
+    /// nothing of theirs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_never_lands_under_the_next_account() {
+        // A real logout stops the process's one LAN node: not another test's.
+        let _one = crate::lan::tests::only_one();
+        let (server, _dir, core) = testing::configured().await;
+        let core = Arc::new(core);
+        let mut held = crate::core::gate::hold(&server.base(), "POST /api/favorite");
+        let mut taps = Vec::new();
+        for on in [true, false] {
+            let core = Arc::clone(&core);
+            let (tapped, started) = tokio::sync::oneshot::channel();
+            taps.push(tokio::spawn(async move {
+                let mut call = Box::pin(core.set_track_favorite("deezer:7", on));
+                let first =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx))).await;
+                let _ = tapped.send(());
+                match first {
+                    std::task::Poll::Ready(answer) => answer,
+                    std::task::Poll::Pending => call.await,
+                }
+            }));
+            started.await.expect("tapped");
+        }
+        held.arrived().await;
+        let mut adding = crate::core::gate::hold(
+            &server.base(),
+            "POST /api/playlist/11111111-1111-4111-8111-111111111111/tracks",
+        );
+        let added = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move {
+                let keys = ["deezer:7".to_owned()];
+                core.add_to_playlist("11111111-1111-4111-8111-111111111111", "Route", &keys)
+                    .await
+            }
+        });
+        adding.arrived().await;
+
+        let _ = core.logout().await;
+        core.login("other", "Bench1").await.expect("another person");
+        core.seed_liked(&["deezer:7".to_owned()], &[]);
+        held.release();
+        adding.release();
+        for tap in taps {
+            assert_eq!(tap.await.expect("no panic"), Err(CoreError::Session));
+        }
+        assert_eq!(added.await.expect("no panic"), Err(CoreError::Session));
+
+        let hearts = server.routes();
+        let hearts = hearts.iter().filter(|r| *r == "POST /api/favorite").count();
+        assert_eq!(hearts, 1, "the tap that waited is not the next person's");
+        assert!(core.is_track_liked(&["deezer:7"]), "their heart is theirs");
+        assert!(core.last_playlist().is_none(), "and so is their shortcut");
+    }
+
     /// A refusal puts the SET back as well as the rows.
     #[tokio::test]
     async fn a_refused_like_puts_the_set_back() {
@@ -1373,6 +1441,8 @@ mod tests {
     /// hearts are not this one's).
     #[tokio::test]
     async fn the_favorite_ids_seed_the_set_and_a_logout_forgets_it() {
+        // A real logout stops the process's one LAN node: not another test's.
+        let _one = crate::lan::tests::only_one();
         let (_server, _dir, core) = testing::configured().await;
         // What `favorite_ids()` does with the answer (its parse is
         // `library`'s own test): the set is REPLACED by the server's word.
@@ -1838,6 +1908,19 @@ mod tests {
                 reason: "playable".to_owned()
             }]
         );
+    }
+
+    /// A deletion refused because another runs says WHICH: its progress and what it
+    /// settled are read before this one is asked again.
+    #[tokio::test]
+    async fn a_deletion_behind_another_one_names_it() {
+        let (_server, _dir, core) = testing::configured().await;
+        let refused = core.delete_tracks(&["deezer:9099".to_owned()]).await;
+        let Err(CoreError::Conflict { job: Some(job), .. }) = refused else {
+            panic!("the job already running: {refused:?}");
+        };
+        let ended = core.delete_status(&job).await.expect("followed");
+        assert_eq!(ended.deleted, ["deezer:9001"]);
     }
 
     /// Deleting an upload is one request per key, and a refusal keeps that key's

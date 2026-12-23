@@ -329,7 +329,10 @@ fn start_refusal(error: ApiError) -> CoreError {
             status,
             detail: code,
         },
-        _ => CoreError::Conflict { detail: code },
+        _ => CoreError::Conflict {
+            detail: code,
+            job: None,
+        },
     }
 }
 

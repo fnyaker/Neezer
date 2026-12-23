@@ -47,11 +47,11 @@ import secrets
 import time
 import uuid
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from Crypto.Cipher import AES  # nosec B413 - pycryptodome, not the abandoned pyCrypto
 from Crypto.Signature import eddsa  # nosec B413 - pycryptodome, not the abandoned pyCrypto
-from peewee import JOIN, IntegrityError
+from peewee import JOIN, SQL, IntegrityError
 
 from .db import (
     LanDevice,
@@ -132,6 +132,8 @@ META_PREV = "lan_ca_prev"
 META_REV_SERIAL = "lan_revocation_serial"
 META_REV_DIGEST = "lan_revoked_digest"
 META_ENABLED = "lan_enabled"
+# The keys of deleted accounts: one row each, until the key's own expiry.
+GONE_PREFIX = "lan_gone:"
 META_CRED_DAYS = "lan_credential_days"
 # Stored in place of a roster digest: "changed, whatever the content says".
 ROSTER_DIRTY = "!"
@@ -460,10 +462,46 @@ def encode_credential(
 # -- revocations --------------------------------------------------------------------
 
 
+def _gone_key(pubkey):
+    return GONE_PREFIX + pubkey[:23]  # 32 characters, what ``Meta.key`` holds
+
+
+def _purge_gone():
+    """Forget the keys of deleted accounts nobody can present any more."""
+    at = now()
+    rows = Meta.select(Meta.key, Meta.value).where(Meta.key.startswith(GONE_PREFIX))
+    over = [key for key, value in rows.tuples() if datetime.fromisoformat(value[64:]) <= at]
+    for i in range(0, len(over), 400):
+        Meta.delete().where(Meta.key.in_(over[i : i + 400])).execute()
+
+
+def account_deleted(user_id):
+    """Called in the transaction that deletes an account, before its rows go:
+    they take its devices and their keys with them, and a peer must go on
+    refusing each key until no credential naming it can still be valid."""
+    _purge_gone()
+    rows = [
+        {"key": _gone_key(pubkey), "value": pubkey + not_after.isoformat()}
+        for pubkey, not_after in LanDeviceKey.select(
+            LanDeviceKey.pubkey, LanDeviceKey.not_after
+        )
+        .join(LanDevice)
+        .where((LanDevice.user == user_id) & (LanDeviceKey.not_after > now()))
+        .tuples()
+    ]
+    for i in range(0, len(rows), 400):
+        Meta.insert_many(rows[i : i + 400]).on_conflict_ignore().execute()
+
+
+def _is_gone(pubkey):
+    row = Meta.get_or_none(Meta.key == _gone_key(pubkey))
+    return row is not None and datetime.fromisoformat(row.value[64:]) > now()
+
+
 def revoked_pubkeys():
-    """Every key of a revoked device — or of a disabled account's device —
-    whose credential may still be valid. Sorted and unique, because a peer
-    refuses a list that is not strictly increasing."""
+    """Every key of a revoked device — or of a disabled or deleted account's
+    device — whose credential may still be valid. Sorted and unique, because a
+    peer refuses a list that is not strictly increasing."""
     cutoff = now()
     rows = (
         LanDeviceKey.select(LanDeviceKey.pubkey, LanDeviceKey.not_after)
@@ -474,10 +512,15 @@ def revoked_pubkeys():
             ((LanDevice.revoked.is_null(False)) | (User.disabled == True))  # noqa: E712
             & (LanDeviceKey.not_after > cutoff)
         )
-        .tuples()
     )
+    # One statement for both: this is read at every roster check.
+    gone = Meta.select(Meta.value, SQL("NULL")).where(Meta.key.startswith(GONE_PREFIX))
     seen = {}
-    for pubkey, not_after in rows:
+    for pubkey, not_after in rows.union_all(gone).tuples():
+        if not_after is None:
+            pubkey, not_after = pubkey[:64], datetime.fromisoformat(pubkey[64:])
+            if not_after <= cutoff:
+                continue
         seen[pubkey] = max(seen.get(pubkey, not_after), not_after)
     if len(seen) > MAX_REVOKED:
         # Keep the keys that stay valid the longest: they are the ones a peer
@@ -899,6 +942,7 @@ def expire_devices():
     """Revoke every device whose key has expired; how many. The expiry is always
     known (``not_after`` is never null: every credential is signed with one). A
     device heard from in the last day is in use and only waits for its renewal."""
+    _purge_gone()
     at = now()
     return (
         LanDevice.update(revoked=LanDevice.not_after)
@@ -1044,7 +1088,9 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
         .first()
     )
     own = back and retired is not None and retired[2] == device.id
-    if retired is not None and ((retired[0] is not None and not own) or retired[1]):
+    if (retired is not None and ((retired[0] is not None and not own) or retired[1])) or (
+        retired is None and _is_gone(pubkey)
+    ):
         raise Refused("key_revoked", "Cette clé d'appareil a été révoquée.", 409)
     if retired is not None and (device is None or retired[2] != device.id):
         # A key has ONE history row, tied to the device that first held it.

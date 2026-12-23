@@ -144,6 +144,38 @@ class OnboardingModelTest {
         assertEquals(null, model.state.value.relatedSlots["100"])
     }
 
+    /**
+     * `lib/onboarding.js#RELATED_WAITS`: about a minute of patience in six requests
+     * (old: five in 6.9 s), the rest of the page alive meanwhile.
+     */
+    @Test
+    fun a_slow_server_is_given_a_minute_without_more_requests() = runTest {
+        val service = FakeOnboardingService()
+        service.likeValue = OnboardingFixtures.relatedPending()
+        service.relatedValue = OnboardingFixtures.relatedPending()
+        val model = model(service)
+        model.start()
+        runCurrent()
+        model.toggle(model.state.value.tiles.first())
+        runCurrent()
+        val asked = { service.calls.count { it == "related:100" } }
+        advanceTimeBy(56_000)
+        runCurrent()
+        assertEquals(OnboardingModel.RelatedSlot.Pending, model.state.value.relatedSlots["100"])
+        assertEquals(5, asked())
+        val liked = model.state.value.liked
+        model.toggle(model.state.value.tiles[1])
+        runCurrent()
+        assertEquals("another tap is served meanwhile", liked + 1, model.state.value.liked)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(6, asked())
+        assertEquals(OnboardingModel.RelatedSlot.Failed, model.state.value.relatedSlots["100"])
+        advanceTimeBy(600_000)
+        runCurrent()
+        assertEquals("then it stops, and says so", 6, asked())
+    }
+
     @Test
     fun a_failed_neighbour_request_has_its_own_line_and_a_retry() = runTest {
         val service = FakeOnboardingService()
@@ -160,6 +192,37 @@ class OnboardingModelTest {
         model.retryRelated("100")
         runCurrent()
         assertEquals(7, model.state.value.tiles.size)
+    }
+
+    /** A removed heart asks for no neighbours any more, and shows no failure line. */
+    @Test
+    fun an_unlike_stops_asking_for_the_neighbours() = runTest {
+        for (retried in listOf(false, true)) {
+            val service = FakeOnboardingService()
+            service.likeValue = if (retried) OnboardingFixtures.relatedError() else OnboardingFixtures.relatedPending()
+            service.relatedValue = OnboardingFixtures.relatedPending()
+            val model = model(service)
+            model.start()
+            runCurrent()
+            val tile = model.state.value.tiles.first()
+            model.toggle(tile)
+            runCurrent()
+            if (retried) {
+                // « Réessayer », and its answer still on the way.
+                service.relatedGate = kotlinx.coroutines.CompletableDeferred()
+                model.retryRelated("100")
+                runCurrent()
+            }
+            val asked = service.calls.count { it == "related:100" }
+            model.toggle(tile)
+            runCurrent()
+            assertEquals(null, model.state.value.relatedSlots["100"])
+            service.relatedGate?.complete(Unit)
+            advanceTimeBy(600_000)
+            runCurrent()
+            assertEquals("retried=$retried", asked, service.calls.count { it == "related:100" })
+            assertEquals(null, model.state.value.relatedSlots["100"])
+        }
     }
 
     @Test
@@ -461,7 +524,7 @@ class OnboardingModelTest {
     @Test
     fun the_server_can_refuse_the_end_and_send_the_person_back_to_artists() = runTest {
         val service = FakeOnboardingService()
-        service.accountDoneError = uniffi.nz_ffi.NzException.Conflict("artists_not_done")
+        service.accountDoneError = uniffi.nz_ffi.NzException.Conflict("artists_not_done", null)
         val model = model(service)
         model.start()
         runCurrent()

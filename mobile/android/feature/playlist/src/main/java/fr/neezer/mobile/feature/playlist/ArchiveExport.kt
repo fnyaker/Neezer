@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.feature.offline.DownloadsModel
 import java.io.File
@@ -27,13 +28,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -200,6 +201,7 @@ class ArchiveExporter(
             _state.update { it?.copy(stage = ArchiveJob.Stage.Saving, bytes = 0, total = total) }
             withContext(io) {
                 destination.copy(scratchPath, to) { written ->
+                    ensureActive()
                     _state.update { it?.copy(bytes = written) }
                 }
             }
@@ -212,11 +214,16 @@ class ArchiveExporter(
         } catch (e: Exception) {
             // The document is empty or cut short: it goes, unless « Réessayer »,
             // which writes it again, is tapped while its toast is there.
+            var retried = false
             val leftover = scope.launch {
-                delay(DISCARD_AFTER_MS)
-                discard(to)
+                try {
+                    delay(DISCARD_AFTER_MS)
+                } finally {
+                    if (!retried) discard(to)
+                }
             }
             toast("Le ZIP n'a pas pu être enregistré : ${NzErrors.text(e)}") {
+                retried = true
                 leftover.cancel()
                 if (!start(pending.target, pending.fmt, to, fetch)) scope.launch { discard(to) }
             }
@@ -301,7 +308,7 @@ class ContentArchiveDestination(private val resolver: ContentResolver) : Archive
     }
 }
 
-/** The ONE exporter of the process (its scope is its own, never a screen's). */
+/** The ONE exporter (never a screen's): its work ends with the account's ([NzWrites]). */
 object ArchiveExports {
     @Volatile
     private var shared: ArchiveExporter? = null
@@ -312,7 +319,7 @@ object ArchiveExports {
             ArchiveExporter(
                 scratch = FileArchiveScratch(File(app.filesDir, "exports")),
                 destination = ContentArchiveDestination(app.contentResolver),
-                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                scope = NzWrites.scope,
             ).also { shared = it }
         }
     }

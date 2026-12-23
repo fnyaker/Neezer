@@ -4,13 +4,14 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.pollBeat
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -133,30 +134,34 @@ class LibraryImports(
         if (refs.isEmpty() || uploadJob?.isActive == true) return
         _state.update { it.copy(upload = Upload(0, refs.size)) }
         uploadJob = scope.launch {
-            withContext(io) { runCatching { staging.sweep() } }
-            var imported = 0
-            val skipped = mutableListOf<String>()
-            var quota = false
-            val failures = mutableListOf<String>()
-            refs.forEachIndexed { index, ref ->
-                var staged: Staged? = null
-                try {
-                    staged = withContext(io) { staging.stage(ref, index) }
-                    val outcome = withContext(io) { port.uploadFile(staged.path, staged.name) }
-                    imported += outcome.imported.toInt()
-                    skipped += outcome.skipped
-                    quota = quota || outcome.quotaExceeded
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    failures += failureLine(staged?.name, e)
-                } finally {
-                    staged?.let { withContext(io) { runCatching { staging.discard(it) } } }
+            try {
+                withContext(io) { runCatching { staging.sweep() } }
+                var imported = 0
+                val skipped = mutableListOf<String>()
+                var quota = false
+                val failures = mutableListOf<String>()
+                refs.forEachIndexed { index, ref ->
+                    var staged: Staged? = null
+                    try {
+                        staged = withContext(io) { staging.stage(ref, index) }
+                        val outcome = withContext(io) { port.uploadFile(staged.path, staged.name) }
+                        imported += outcome.imported.toInt()
+                        skipped += outcome.skipped
+                        quota = quota || outcome.quotaExceeded
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failures += failureLine(staged?.name, e)
+                    } finally {
+                        staged?.let { withContext(NonCancellable + io) { runCatching { staging.discard(it) } } }
+                    }
+                    _state.update { it.copy(upload = Upload(index + 1, refs.size)) }
                 }
-                _state.update { it.copy(upload = Upload(index + 1, refs.size)) }
+                uploadToasts(imported, skipped, quota, failures).forEach(toast)
+                _state.update { it.copy(lastChange = Change.Files to ++runs) }
+            } finally {
+                _state.update { it.copy(upload = null) }
             }
-            uploadToasts(imported, skipped, quota, failures).forEach(toast)
-            _state.update { it.copy(upload = null, lastChange = Change.Files to ++runs) }
         }
     }
 
@@ -232,12 +237,12 @@ internal fun uploadToasts(
     }
 }
 
-/** The process's one [LibraryImports] (the library screen comes and goes). */
+/** The one [LibraryImports] (the library screen comes and goes), its runs the account's ([NzWrites]). */
 object LibraryImportsHost {
     @Volatile
     private var shared: LibraryImports? = null
 
     fun get(): LibraryImports = shared ?: synchronized(this) {
-        shared ?: LibraryImports(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)).also { shared = it }
+        shared ?: LibraryImports(NzWrites.scope).also { shared = it }
     }
 }

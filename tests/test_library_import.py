@@ -19,6 +19,7 @@ from datetime import timedelta
 from unittest import mock
 
 from neezer import db as dbmod
+from neezer import dislikes
 from neezer import libraryimport as li
 from neezer import releases
 from neezer.db import (
@@ -172,6 +173,25 @@ class ServerAccountTestCase(_ImportCase):
         # Only the new track's record was asked for.
         self.assertIn(("tracks", ("3",)), self.gw.calls)
         self.assertNotIn(("tracks", ("1", "2", "3")), self.gw.calls)
+
+    def test_a_disliked_artist_is_not_followed_by_an_import(self):
+        self.as_alice()
+        acc = str(self.server_account().id)
+        dislikes.set_artist_disliked(self.alice, True, pair=("deezer", "9"))
+        self.run_import(acc, kinds=["artists"])
+        self.assertEqual(self.stars(StarredArtist, self.alice), {str(ids.artist_uuid(8))})
+        self.assertIn("9", dislikes.artist_keys(self.alice), "still disliked")
+        # Taken back later: the import had its one go, nothing follows by itself.
+        dislikes.set_artist_disliked(self.alice, False, pair=("deezer", "9"))
+        self.run_import(acc, kinds=["artists"])
+        self.assertEqual(self.stars(StarredArtist, self.alice), {str(ids.artist_uuid(8))})
+
+    def test_another_source_s_artist_disliked_by_name_is_not_followed_either(self):
+        artist = Artist.create(name="Édith Piaf")
+        dislikes.set_artist_disliked(self.bob, True, artist=artist)
+        kept = Artist.create(name="Barbara")
+        self.assertEqual(li._star(StarredArtist, self.bob.id, [artist.id, kept.id]), 1)
+        self.assertEqual(self.stars(StarredArtist, self.bob), {str(kept.id)})
 
     def test_a_second_run_with_nothing_new_writes_nothing(self):
         self.as_alice()

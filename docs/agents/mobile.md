@@ -10178,10 +10178,9 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   relie le compte à la personne (`POST /api/me/accounts/deezer`, mode `browser`, comme
   `MyAccounts.svelte#linkNative`), la carte ARL de l'administrateur en fait celui du serveur. La carte
   Deezer en lecture seule de la page Serveur (un doublon avec une ligne d'aide, absent du web) est retirée.
-- **Ce que le serveur n'envoie qu'à l'administrateur dit qui demande.** Le bloc « Application Spotify du
-  serveur » testait `access.data?.admin`, que la page Compte ne charge pas : un administrateur qui
-  ouvrait Compte directement ne le voyait jamais. `/api/services` n'envoie `client_id` et `redirect_uri`
-  qu'à un administrateur, donc leur présence suffit (golden `settings-spotify-app-360dp`). L'adresse
+- **« Application Spotify du serveur » est un réglage du SERVEUR** : Réglages → Serveur, administrateurs
+  seuls (`state.admin`, lu de la session), comme `SpotifyApp.svelte`, jamais dans « Compte ». La carte lit
+  `/api/services` pour elle-même, dit sa cause et se réessaie seule (golden `settings-spotify-app-360dp`). L'adresse
   se copie d'un toucher ; « Adresse non enregistrée » quand le serveur répond ailleurs que l'adresse
   enregistrée, « Spotify exige https. » pour une adresse en clair hors boucle locale ; ambre `#f0b44c`
   du web, pas l'accent.
@@ -11451,3 +11450,32 @@ The web's `podcastProgress.js#whereToStart` is the same rule: change both. `epis
 waits for that guard with the machine in hand. The player froze for good, one run of `real_uploads` in 13
 (2026-12-23; in the app since #565, seen only when CI hung). Read a counter through `Player::chosen()` / `loaded()`,
 which copy it out (`tests/borrow_guard.rs`). A test that hangs: `gdb -p PID -batch -ex "thread apply all bt"`.
+
+## What a session, a silent peer and a slow server may hold (2026-12-23)
+
+- **An account's work ends with the account, on both sides of the FFI.** In Kotlin everything that outlives a
+  screen for the person (`NzWrites.scope`, and on it the uploads, the Deezer sync, the ZIP, transcript and share
+  files) is a child of ONE job that `NzWrites.accountIs` cancels when somebody LEAVES (never on nobody → somebody:
+  an invitation signs in on that scope). `NzWrites.process` is only for a listener of the core, or for what changes
+  the account itself (`RemoteModel`: giving a loan back). Toasts with an action go too (`NzToasts.dropActions`).
+- **In Rust, a write that awaits before `api()` takes `session_mark()` first and asks `still()` after**: `api()`
+  answers the client of whoever is signed in NOW. Old: a heart queued behind another, or a playlist write waiting for
+  its page, left with the next person's cookie (a second `POST /favorite/artist` in `heart_tests.rs`; now 0). A late answer asks
+  too before it touches a kept body. A test that calls the real `logout()` holds `lan::tests::only_one()`: a logout
+  stops the process's one LAN node.
+- **A deletion another device runs is followed, not a failure.** `POST /tracks/delete` answers `409` with the running
+  `job` (`ApiError::Conflict.job`, `NzException.Conflict.job`): followed once per chunk with its progress, what it
+  settled is not sent again, then the rest goes (`LibraryModel.startDeletion`, `lib/replace.js#deleteInChunks`). A
+  `404` on its status means it ended. A `409` that names no job is asked again after 0.7 s doubling to 15 s, 60 times
+  at most. When its end could not be read, what the server no longer has counts as deleted, not « introuvable ».
+- **A Rust test that calls the real `logout()` or changes server takes `lan::tests::only_one()`**: both stop the
+  process's one LAN node, another test's (`cargo test -p nz-core --lib account` failed every time).
+- **The APK is fetched once per version offered** (`update.kept` in `kv`: version and length). Cancelling Android's
+  installer, or a process killed behind it, costs one `GET /version`, not ~10 MB; a file cut short or purged is
+  fetched again.
+- **A Bulk LAN transfer holds the lane only while its peer talks, and the link only while nobody waits**
+  (`nz-lan/src/turn.rs`): 2 s of silence gives the lane up (it was 30 s, the idle timeout), and before each 64 KiB
+  chunk it waits out a User or a Prefetch request, 10 s at most so the connection never idles to its end.
+- **An answer to a write that carries the new state is adopted**: saving the ARL is 1 request, not 2.
+- **A tile's neighbours are asked after 0.9, 1.8, 3.6, 7.2, 14.4 and 28.8 s** (`lib/onboarding.js#RELATED_WAITS`):
+  56.7 s of patience in 6 requests; it was 5 requests in 6.9 s.

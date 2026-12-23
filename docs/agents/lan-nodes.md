@@ -302,7 +302,8 @@ otherwise it simply expires). Logout wipes the key, the credential and the roste
   certificate verifiers accept any certificate but still verify the TLS 1.3 handshake signature with
   it (`rustls::crypto::verify_tls13_signature`). The certificate is NOT the identity — the
   exporter-bound proof is.
-- **A silent peer gives the one Bulk lane back after 2 s** (`service::in_bulk`): its unanswered
+- **A silent peer gives the one Bulk lane back after 2 s** (`turn.rs`, `Turn::hear`; every Bulk question, a file's
+  bytes included, not only `service::in_bulk`'s): its unanswered
   `Inventory`/`Sets` stopped every download of this device until the idle timeout. The question goes on, so
   a slow peer is still replicated. Test: `a_silent_peer_gives_the_bulk_lane_back`.
 - **« Off » says `Bye` on the control stream and waits for its acknowledgement, 500 ms at most, then
@@ -477,6 +478,9 @@ taking it from a peer while the server could send better would be a regression).
   read slowly held the tapped track for as long as it lasted. A Bulk share is paid ONCE per byte read.
   A `Bulk` serve reads nothing within 100 ms of a `Play` serve's read (`PLAY_QUIET`): it waits out the tap's
   burst and fits in the gaps of a player that is ahead.
+- **An admitted `Bulk` transfer still yields** (`nz-lan/src/turn.rs`): before each 64 KiB chunk, on both ends, it
+  waits out a `User` or a `Prefetch` request, 10 s at most (a third of the idle timeout, so the connection never
+  idles to its end). `Gates` only decides who starts.
 - The `nz-lan` runtime is its own tokio runtime (1 worker, thread `nz-lan`), owned by `Lan` and
   JOINED at shutdown; engine threads that `block_on` it are joined first (the app's shutdown order:
   engine, then offline worker, then `Lan`, then `nz-net`).
@@ -597,10 +601,9 @@ A lapsed device that comes back enrols under ITS row (same id and name); one rev
 not, and revoking a lapsed one by hand makes it final. The screens fold the retired devices under
 one line and show 6 rows of a list, then « Voir les N ».
 
-Known gap: DELETING an account cascades its `lan_device` and `lan_device_key` rows away, so its
-devices' keys are never named in the revocation list and their credentials stay presentable to
-peers until they expire (30 days by default); friends' rosters do move. Closing it needs a
-tombstone table for the keys of deleted accounts (a schema change on the three engines).
+DELETING an account takes its `lan_device` and `lan_device_key` rows with it, not its keys: they stay
+in the revocation list until they expire (`lan.account_deleted`, `lan_gone:` rows of `Meta`), and such a
+key cannot be enrolled again. Without that, peers accepted them for up to 30 days.
 
 **Older servers and older apps (rule 7)**: `nz-api`'s `Feature::Lan` probes `OPTIONS
 /api/lan/status`; absent (`404`) or `enabled=false` → `Lan` never starts, no screen or setting about

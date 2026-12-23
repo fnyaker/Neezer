@@ -23,6 +23,11 @@ const SHARED_PERSONAL = [
   "genre.recent",
 ];
 
+// The same, kept for the tab alone (sessionStorage): the device this account was
+// driving, its onboarding (likes waiting for the link, the import followed).
+const TAB_PERSONAL = ["remote.driving"];
+const TAB_PREFIXES = ["nsOnboarding."];
+
 function area(name) {
   try {
     const v = globalThis[name];
@@ -154,10 +159,53 @@ function readLeft() {
   }
 }
 
+// WHAT WAS ASKED IN AN ACCOUNT'S NAME ENDS WITH ITS SESSION. An answer that
+// lands after the account left (signed out, expired, replaced) has nobody to go
+// to: it neither resolves nor fails, so no toast, no rollback and no store of
+// that person runs under the next one. And from then on until the page reloads
+// (every sign-in after a departure does, `switchAccount`), this page asks and
+// writes nothing more on its own: a timer armed by the first person would act
+// with the second one's cookie.
+let epoch = 0;
+let gone = false;
+const endListeners = new Set();
+
+export const sessionEpoch = () => epoch;
+export const sessionGone = () => gone;
+/** Called at the instant the account leaves, before anything else changes. */
+export function onSessionEnd(fn) {
+  endListeners.add(fn);
+  return () => endListeners.delete(fn);
+}
+function endSession() {
+  epoch += 1;
+  gone = true;
+  for (const fn of endListeners) {
+    try {
+      fn();
+    } catch {}
+  }
+}
+/** A promise for nobody. */
+export const unanswered = () => new Promise(() => {});
+/** Runs `work` for the account signed in now; it settles only while it still is. */
+export function duringSession(work) {
+  if (gone) return unanswered();
+  const mine = epoch;
+  return Promise.resolve(work()).then(
+    (value) => (mine === epoch ? value : unanswered()),
+    (error) => {
+      if (mine !== epoch) return unanswered();
+      throw error;
+    }
+  );
+}
+
 // The person is leaving: said BEFORE the server is told and before the shell
 // lets go of the account, so a 401 landing meanwhile is not read as an expiry.
 export function leaveAccount({ told = false } = {}) {
   writeLeft({ owner, told });
+  if (owner) endSession();
 }
 export function signOutPending() {
   const left = readLeft();
@@ -291,6 +339,14 @@ function purgeLocal(ownerName) {
     for (const key of PERSONAL) ls.removeItem(key);
     for (const key of SHARED_PERSONAL) ls.removeItem(key);
   } catch {}
+  const tab = area("sessionStorage");
+  if (!tab) return;
+  try {
+    for (const key of TAB_PERSONAL) tab.removeItem(key);
+    const kept = [];
+    for (let i = 0; i < (Number(tab.length) || 0); i++) kept.push(tab.key(i));
+    for (const key of kept) if (key && TAB_PREFIXES.some((p) => key.startsWith(p))) tab.removeItem(key);
+  } catch {}
 }
 
 // The remembered account had no id and the server now names it: same name,
@@ -309,11 +365,13 @@ export function switchAccount(user) {
   if (next !== resting && adopts(resting, user) && writePin(user.id, resting)) next = resting;
   if (next === prev) {
     if (user) writeSaved(user);
-    return { prev, next, action: null, purged: null };
+    // Left, then back without the shell seeing the gap: this page is spent.
+    return { prev, next, action: user && gone ? "reload" : null, purged: null };
   }
   const left = readLeft();
   const expired = !next && !(left && left.owner === prev);
   if (expired) for (const fn of suspendListeners) fn();
+  if (prev && !gone) endSession();
   owner = next;
   if (user) writeSaved(user);
   else removeSaved();
@@ -328,7 +386,7 @@ export function switchAccount(user) {
   let action = null;
   if (prev && next) action = "reload";
   else if (prev && !next) action = "defer";
-  else if (!prev && next && (pending || purged)) action = "reload";
+  else if (!prev && next && (pending || purged || gone)) action = "reload";
   if (action === "defer") setFlag(SWITCH, true);
   if (action === "reload") setFlag(SWITCH, false);
   for (const fn of listeners) {

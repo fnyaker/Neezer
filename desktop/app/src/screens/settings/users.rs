@@ -2234,6 +2234,7 @@ mod tests {
             message: "Impossible : c'est le dernier administrateur actif.".into(),
             code: Some("last_admin".into()),
             scope: None,
+            job: None,
         };
         assert_eq!(
             guard_fr(&error),

@@ -119,6 +119,8 @@ object NzBridge {
             }
 
             override fun onMeChanged(me: Me?) {
+                // First: what the last person started ends before anyone hears.
+                NzWrites.accountIs(me?.id)
                 sessionEvents.tryEmit(Session.MeChanged(me))
                 // A person signed in: their hearts. Signed out: the core forgot.
                 if (me != null) NzLikes.refresh(built) else NzLikes.forget()

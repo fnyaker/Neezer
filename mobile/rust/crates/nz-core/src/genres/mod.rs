@@ -1269,6 +1269,7 @@ impl Studio {
             if state.running {
                 return Err(CoreError::Conflict {
                     detail: "un entraînement est déjà en cours".to_owned(),
+                    job: None,
                 });
             }
             *state = TrainingState {
@@ -1487,6 +1488,7 @@ impl Studio {
             if state.running {
                 return Err(CoreError::Conflict {
                     detail: "une mesure est déjà en cours".to_owned(),
+                    job: None,
                 });
             }
             *state = MeasureState {

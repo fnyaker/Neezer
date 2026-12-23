@@ -463,7 +463,8 @@ _jobs_lock = threading.Lock()
 _JOBS_MAX = 40
 
 
-def _new_job(kind: str) -> str:
+def _new_job(kind: str, user_id) -> str:
+    """A job of ``user_id``: nobody else is told it exists."""
     job_id = uuidlib.uuid4().hex
     with _jobs_lock:
         if len(_jobs) >= _JOBS_MAX:
@@ -474,6 +475,7 @@ def _new_job(kind: str) -> str:
                 _jobs.pop(stale, None)
         _jobs[job_id] = {
             "kind": kind,
+            "user": str(user_id),
             "started": now().isoformat(),
             "running": True,
             "ok": None,
@@ -530,7 +532,7 @@ def replace_status(job_id):
         # A snapshot: a bulk job's lists are appended to by its worker.
         if job is not None:
             job = {k: list(v) if isinstance(v, list) else v for k, v in job.items()}
-    if job is None:
+    if job is None or job.pop("user") != str(request.webuser.id):
         return jsonify({"error": "unknown job"}), 404
     return jsonify(job)
 
@@ -582,7 +584,7 @@ def replace_track():
     busy = _take_single(user_id)
     if busy is not None:
         return busy
-    job_id = _new_job("replace")
+    job_id = _new_job("replace", user_id)
     app = current_app._get_current_object()
     admin = _is_admin()
     threading.Thread(
@@ -786,7 +788,7 @@ def delete_track(track_id):
     busy = _take_single(user_id)
     if busy is not None:
         return busy
-    job_id = _new_job("delete")
+    job_id = _new_job("delete", user_id)
     app = current_app._get_current_object()
     threading.Thread(
         target=_run_single,
@@ -940,7 +942,7 @@ def delete_tracks():
         # Reserved in the same critical section as the check: two requests
         # arriving together must not both pass it.
         _bulk_running[user_id] = ""
-    job_id = _new_job("delete-many")
+    job_id = _new_job("delete-many", user_id)
     with _jobs_lock:
         _jobs[job_id].update(
             total=len(todo), done=0, deleted=[], kept=[], missing=missing

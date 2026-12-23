@@ -363,13 +363,19 @@ class UserManager:
 
     @staticmethod
     def delete(uid):
-        user = UserManager.get(uid)
-        user.delete_instance(recursive=True)
+        UserManager._delete(UserManager.get(uid))
 
     @staticmethod
     def delete_by_name(name):
-        user = User.get(name=name)
-        user.delete_instance(recursive=True)
+        UserManager._delete(User.get(name=name))
+
+    @staticmethod
+    def _delete(user):
+        from .. import lan
+
+        with db.atomic():
+            lan.account_deleted(user.id)
+            user.delete_instance(recursive=True)
 
     @staticmethod
     def _active_admin_ids(exclude=None, lock=False):
@@ -456,7 +462,7 @@ class UserManager:
             raise ValueError("An acting admin is required")
         uid = uuid.UUID(str(uid))
 
-        from .. import access
+        from .. import access, lan
 
         with db.atomic():
             target = UserManager._locked(uid)
@@ -501,6 +507,7 @@ class UserManager:
             PodcastChannel.update(user=actor.id).where(
                 PodcastChannel.user == target.id
             ).execute()
+            lan.account_deleted(target.id)
             target.delete_instance(recursive=True)
             if was_active_admin and not UserManager._active_admin_ids(lock=True):
                 raise LastAdmin("Can't remove the last active administrator")

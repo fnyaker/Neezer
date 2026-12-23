@@ -654,6 +654,15 @@ def progress_hook():
     return getattr(_tls, "progress", None)
 
 
+def _refuse_live(info, **_kwargs):
+    """yt-dlp's ``match_filter``: a live broadcast has no end. Its download held
+    a slot, and the request that waited for it, for as long as it was on air,
+    whatever became of the account that asked."""
+    if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+        return "live"
+    return None
+
+
 def _download(video_id: str, workdir: str) -> str:
     """One extraction + one download; returns the remuxed file's path."""
     from yt_dlp import YoutubeDL
@@ -663,6 +672,7 @@ def _download(video_id: str, workdir: str) -> str:
         "format": "bestaudio[acodec=opus]/bestaudio[ext=m4a]/bestaudio",
         "outtmpl": os.path.join(workdir, "%(id)s.%(ext)s"),
         "noplaylist": True,
+        "match_filter": _refuse_live,
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
@@ -689,6 +699,8 @@ def _download(video_id: str, workdir: str) -> str:
         info = ydl.extract_info(
             f"https://music.youtube.com/watch?v={video_id}", download=True
         )
+    if info and _refuse_live(info):
+        raise YoutubeError("live broadcast, not a recording")
     for req in (info or {}).get("requested_downloads") or []:
         fp = req.get("filepath")
         if fp and os.path.isfile(fp):

@@ -22,9 +22,13 @@ counts (one download), not on clocks; the times are printed for the PR.
 
 import os
 import subprocess
+import sys
+import tempfile
 import threading
 import time
+import types
 import unittest
+from unittest import mock
 
 from neezer.db import Track
 from neezer.deezer import youtube as yt
@@ -57,6 +61,51 @@ def _decoded_seconds(body: bytes) -> float:
         capture_output=True,
     ).stdout
     return len(pcm) / (48000 * 2 * 2)
+
+
+class BroadcastTestCase(unittest.TestCase):
+    """A broadcast on air has no end: it is refused before a byte is fetched.
+    The stand-in applies ``match_filter`` where yt-dlp does (``process_info``:
+    a refused video is returned without having been downloaded)."""
+
+    def download(self, info):
+        fetched = []
+
+        class YoutubeDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def extract_info(self, url, download):
+                refuse = self.opts.get("match_filter") or (lambda *_a, **_k: None)
+                if refuse(info, incomplete=False) is None:
+                    path = os.path.join(workdir, f"{VIDEO}.opus")
+                    with open(path, "wb") as fh:
+                        fh.write(b"OggS")
+                    fetched.append(path)
+                    return dict(info, requested_downloads=[{"filepath": path}])
+                return info
+
+        with tempfile.TemporaryDirectory() as workdir, mock.patch.dict(
+            sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=YoutubeDL)}
+        ):
+            try:
+                yt._download(VIDEO, workdir)
+            except yt.YoutubeError as exc:
+                return fetched, exc
+        return fetched, None
+
+    def test_a_broadcast_on_air_is_refused_and_its_recording_is_not(self):
+        fetched, refused = self.download({"id": VIDEO, "is_live": True, "live_status": "is_live"})
+        self.assertEqual(fetched, [])
+        self.assertIn("live", str(refused))
+        fetched, refused = self.download({"id": VIDEO, "is_live": False, "live_status": "was_live"})
+        self.assertEqual((len(fetched), refused), (1, None))
 
 
 @unittest.skipUnless(_ty.HAS_FFMPEG, "needs ffmpeg")

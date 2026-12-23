@@ -400,8 +400,9 @@ pub(super) async fn tree_edit(
 /// (`GenreTree.svelte#run`): the server's own cause is the bare word « cycle ».
 fn refused_link(error: nz_api::ApiError) -> CoreError {
     match CoreError::from(error) {
-        CoreError::Conflict { detail } if detail.contains("cycle") => CoreError::Conflict {
+        CoreError::Conflict { detail, .. } if detail.contains("cycle") => CoreError::Conflict {
             detail: "Impossible : ce genre est déjà sous celui-là.".to_owned(),
+            job: None,
         },
         other => other,
     }

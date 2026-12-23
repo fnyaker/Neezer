@@ -845,6 +845,8 @@ fn sign_in(core: &Core, server: &Fake) {
 /// requests. Old code: `me()` = None, tracks 0, facts empty.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cold_start_offline_lists_and_plays_what_is_downloaded() {
+    // A real logout stops the process's one LAN node: not another test's.
+    let _one = crate::lan::tests::only_one();
     let scratch = Scratch::new("cold-offline");
     let server = Fake::start(
         None,

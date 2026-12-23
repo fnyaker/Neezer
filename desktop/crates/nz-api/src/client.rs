@@ -2378,6 +2378,12 @@ impl Api {
                             .get("scope")
                             .and_then(|v| v.as_str())
                             .map(str::to_owned),
+                        // Empty for the instant between two jobs: no name yet.
+                        job: parsed
+                            .get("job")
+                            .and_then(|v| v.as_str())
+                            .filter(|job| !job.is_empty())
+                            .map(str::to_owned),
                     }
                 }
             };
@@ -3387,6 +3393,25 @@ mod tests {
         let _ = release.send(());
         server.join().expect("the server thread");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A deletion already running names its job, which the caller follows; an
+    /// older server names none, and the empty name of the instant between the
+    /// refusal and the job's birth is none either.
+    #[test]
+    fn a_conflict_names_the_job_already_at_work() {
+        let api = Api::new("http://127.0.0.1:1").expect("a client");
+        let job = |body: &str| match api.classify(409, &HeaderMap::new(), body, Lane::User) {
+            ApiError::Conflict { job, .. } => job,
+            other => panic!("a 409 with no wait is a Conflict: {other:?}"),
+        };
+        assert_eq!(
+            job(r#"{"error":"a deletion is already running","job":"4f1c"}"#),
+            Some("4f1c".to_owned())
+        );
+        for unnamed in [r#"{"error":"busy","job":""}"#, r#"{"error":"busy"}"#, ""] {
+            assert_eq!(job(unnamed), None, "{unnamed}");
+        }
     }
 
     /// MOBILERS02-03: a `429`/`503` on the person's own lane keeps the wait the

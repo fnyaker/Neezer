@@ -5,6 +5,10 @@ export const SEARCH_LIMIT = 25;
 export const SIMILAR_PER_LIKE = 2;
 export const SIMILAR_TOTAL_MAX = 12;
 export const PASS_ATTEMPTS = 2;
+// An artist's neighbours the server is still looking for: asked again after
+// these waits, 56.7 s in all. Six requests, as many as the 8.4 s this used to
+// last (0.9 s then five times 1.5 s): a slow server is given time, not load.
+export const RELATED_WAITS = [900, 1800, 3600, 7200, 14400, 28800];
 export const CACHE_ITEMS_MAX = 120;
 export const CACHE_TTL = 30 * 60 * 1000;
 export const STORE_PREFIX = "nsOnboarding.";

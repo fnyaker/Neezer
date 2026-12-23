@@ -48,6 +48,8 @@ class FakeOnboardingService : OnboardingService {
     val likesDone = mutableListOf<String>()
     var unlikeError: Throwable? = null
     var relatedValue: RelatedAnswer = OnboardingFixtures.relatedReady()
+    /** When set, a neighbours read waits on it. */
+    var relatedGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     var relatedError: Throwable? = null
     var artistsDoneValue: ArtistsDone = OnboardingFixtures.artistsDone()
     var artistsDoneError: Throwable? = null
@@ -115,6 +117,7 @@ class FakeOnboardingService : OnboardingService {
 
     override suspend fun related(id: String, seen: List<String>): RelatedAnswer {
         calls += "related:$id"
+        relatedGate?.await()
         relatedError?.let { throw it }
         return relatedValue
     }

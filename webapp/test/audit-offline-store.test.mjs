@@ -38,7 +38,7 @@ globalThis.fetch = async (url) => {
 const { switchAccount, accountOwner, activeOwner } = await import("../src/lib/account.js");
 const offline = await import("../src/lib/offline.js");
 const { migrateKey } = await import("../src/lib/trackkey.js");
-const { downloads, downloadsSize } = await import("../src/lib/stores.js");
+const { downloads, downloading, downloadsSize } = await import("../src/lib/stores.js");
 (await import("../src/lib/net.js")).online.set(true);
 
 const A = accountOwner({ name: "a" });
@@ -123,8 +123,12 @@ test("06: a download that ends after the account changed is not shown to the new
   await new Promise((r) => setTimeout(r, 10));
   open();
   streamGate = null;
-  await dl;
+  let said = false;
+  dl.then(() => (said = true));
+  for (let i = 0; i < 200 && get(downloading).has(U(300)); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(get(downloading).has(U(300)), false, "it ended");
   await new Promise((r) => setTimeout(r, 10));
+  assert.equal(said, false, "and B is told nothing of it");
   assert.equal(get(downloads).has(U(300)), false, "B never downloaded it");
   assert.equal(get(downloadsSize), 0, "and B's total does not count it");
   const m = store("meta").get(U(300));

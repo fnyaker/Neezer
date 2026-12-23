@@ -23,12 +23,14 @@ from neezer.db import (
     LanDevice,
     LanDeviceKey,
     LanFriend,
+    Meta,
     Playlist,
     PlaylistTrack,
     User,
 )
 from neezer.managers.user import UserManager
 
+from .test_deezer import count_statements
 from .test_lan_crypto import LanDatabaseCase
 
 
@@ -61,6 +63,43 @@ def _roster(user):
     state = lan.roster_state(user)
     answer = lan.roster_answer(user, state)
     return answer["etag"], json.loads(base64.b64decode(answer["roster"]["body"]))
+
+
+class DeletedAccountTestCase(LanDatabaseCase):
+    def test_every_key_of_a_deleted_account_is_refused_until_it_expires(self):
+        first, first_pub = _key(41)
+        second, second_pub = _key(42)
+        gone, gone_pub = _key(43)
+        device = _enroll(self.bob, first, first_pub)["device_id"]
+        _enroll(self.bob, second, second_pub, device_id=device)  # renewed: two keys
+        lan.revoke_device(self.bob, _enroll(self.bob, gone, gone_pub)["device_id"])
+        other, other_pub = _key(44)
+        _enroll(self.alice, other, other_pub)
+        _keys, serial = lan.revocation_state()
+
+        UserManager.delete_guarded(self.bob.id, self.alice)
+
+        self.assertEqual(LanDeviceKey.select().count(), 1, "the rows went with the account")
+        expected = sorted(bytes.fromhex(k) for k in (first_pub, second_pub, gone_pub))
+        keys, after = lan.revocation_state()
+        self.assertEqual(keys, expected)
+        self.assertGreater(after, serial, "peers replace a list only when it is newer")
+        # The key does not come back under another account.
+        with self.assertRaises(lan.Refused) as refused:
+            _enroll(self.alice, first, first_pub)
+        self.assertEqual(refused.exception.code, "key_revoked")
+        with _later(lan.credential_days() + 1):
+            self.assertEqual(lan.revoked_pubkeys(), [])
+            lan.expire_devices()
+        self.assertFalse(Meta.select().where(Meta.key.startswith(lan.GONE_PREFIX)).exists())
+
+    def test_the_list_costs_one_statement(self):
+        key, pubkey = _key(45)
+        _enroll(self.bob, key, pubkey)
+        UserManager.delete(self.bob.id)
+        with count_statements() as counts:
+            self.assertEqual(lan.revoked_pubkeys(), [bytes.fromhex(pubkey)])
+        self.assertEqual(sum(counts.values()), 1, counts)
 
 
 class RevocationWindowTestCase(LanDatabaseCase):

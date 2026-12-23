@@ -25,8 +25,9 @@ pub enum CoreError {
     /// itself (`NotReady` is). `retry_after_s` is what the screen counts down,
     /// 0 when the server did not say.
     QueueFull { retry_after_s: u32 },
-    /// The world moved under this client (a `409` without `Retry-After`).
-    Conflict { detail: String },
+    /// The world moved under this client (a `409` without `Retry-After`). `job` is
+    /// the one already at work, when that is the refusal and the server names it.
+    Conflict { detail: String, job: Option<String> },
     /// A provider (Deezer, YouTube) refused or failed.
     Provider {
         status: u16,
@@ -77,7 +78,7 @@ impl std::fmt::Display for CoreError {
                 detail,
             } => write!(f, "provider {status} {code:?}: {detail}"),
             CoreError::Server { status, detail } => write!(f, "server {status}: {detail}"),
-            CoreError::Conflict { detail } => write!(f, "conflict: {detail}"),
+            CoreError::Conflict { detail, .. } => write!(f, "conflict: {detail}"),
             CoreError::NotReady { retry_after_s } => write!(f, "not ready, {retry_after_s}s"),
             CoreError::QueueFull { retry_after_s } => write!(f, "queue full, {retry_after_s}s"),
             CoreError::Certificate { sha256, changed } => {
@@ -123,7 +124,10 @@ impl From<ApiError> for CoreError {
                     retry_after_s: retry_after,
                 }
             }
-            ApiError::Conflict { message, code, .. } => CoreError::Conflict {
+            ApiError::Conflict {
+                message, code, job, ..
+            } => CoreError::Conflict {
+                job,
                 detail: if message.is_empty() {
                     code.unwrap_or_default()
                 } else {
@@ -188,12 +192,14 @@ mod tests {
             message: "version".into(),
             code: Some("stale".into()),
             scope: Some("content".into()),
+            job: Some("4f1c".into()),
         }
         .into();
         assert_eq!(
             moved,
             CoreError::Conflict {
-                detail: "version".into()
+                detail: "version".into(),
+                job: Some("4f1c".into()),
             }
         );
         // A background `503` is the same wait for the person.
@@ -278,7 +284,10 @@ mod tests {
             CoreError::Session,
             CoreError::RemoteEnded { restored: true },
             CoreError::NotReady { retry_after_s: 5 },
-            CoreError::Conflict { detail: "x".into() },
+            CoreError::Conflict {
+                detail: "x".into(),
+                job: None,
+            },
             CoreError::Provider {
                 status: 502,
                 code: None,

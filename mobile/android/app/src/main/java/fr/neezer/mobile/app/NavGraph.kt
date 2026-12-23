@@ -295,7 +295,9 @@ fun NzApp(graph: AppGraph) {
                 // cast y est refusé par Kotlin.
                 is NzBridge.Session.MeChanged -> {
                     val me = event.me
+                    val visit = tabsOwner.visit
                     tabsOwner.changed(me?.id)
+                    if (tabsOwner.visit != visit) NzToasts.dropActions()
                     if (me == null) graph.openLogin() else graph.openOnboardingIfNeeded(me)
                 }
             }
