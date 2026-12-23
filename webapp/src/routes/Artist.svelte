@@ -2,7 +2,7 @@
   import { entityRef } from "../lib/entity.js";
   import { api } from "../lib/api.js";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
-  import { player, isAdmin, openGenreBulk, dislikedArtists } from "../lib/stores.js";
+  import { player, isAdmin, openGenreBulk, dislikedArtists, wantedArtists } from "../lib/stores.js";
   import { toggleEntityFavorite, entityHeart, watchEntityHeart, entityMeta, startArtistRadio, toggleArtistDislike } from "../lib/actions.js";
   import { artistDislikeItem } from "../lib/trackmenu.js";
   import FactLine from "../components/FactLine.svelte";
@@ -173,6 +173,7 @@
 
   $: albums = disco?.album || data?.albums || [];
   $: singles = disco?.single || [];
+  $: related = wantedArtists($dislikedArtists, data?.related);
   $: featured = disco?.featured || [];
   // The 5 most recent official releases (backend already sorts `all` by date).
   $: latest = ((disco?.all && disco.all.length ? disco.all : albums) || [])
@@ -315,9 +316,9 @@
         <div class="grid">{#each featured as a (entityRef(a))}<Card item={a} kind="album" />{/each}</div>
       {/if}
 
-      {#if data.related?.length}
+      {#if related.length}
         <h2 class="section-title">Artistes similaires</h2>
-        <div class="shelf">{#each data.related as a (entityRef(a))}<Card item={a} kind="artist" />{/each}</div>
+        <div class="shelf">{#each related as a (entityRef(a))}<Card item={a} kind="artist" />{/each}</div>
       {/if}
 
       {#if data.bio}

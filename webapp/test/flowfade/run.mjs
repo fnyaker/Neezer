@@ -249,7 +249,10 @@ async function open({ output, flow, phone, slow, heads = slow, fade, onSkip }) {
   });
   const heard = (src) => (src.startsWith("#") ? titleOf.get(String(blobOwner.get(+src.slice(1)))) || "blob?" : titleOf.get(src) || src);
   const read = async () => (await page.evaluate(() => window.__log.splice(0))).map((s) => ({ ...s, live: s.live.map(heard) }));
-  return { page, ctx, read, headAhead };
+  // Where the title on screen stands, in seconds, as the seek rail says it (an
+  // element's own clock is not the title's: a head is a six-second file).
+  const at = () => page.evaluate(() => Math.max(0, ...[...document.querySelectorAll(".seek input[type=range]")].map((r) => +r.value || 0)));
+  return { page, ctx, read, headAhead, at };
 }
 
 function trace(name, log, lines = []) {
@@ -289,19 +292,21 @@ function judge(log) {
   const changes = [];
   for (let i = 1; i < log.length; i++) if (log[i].title && log[i - 1].title && log[i].title !== log[i - 1].title) changes.push(i);
   const overlaps = changes.map((i) => {
+    // In the samples' own time: a loaded page samples every 80 ms, not every 50,
+    // and a count of samples then read a 3 s fade as 1.7 s.
     let best = 0;
-    let run = 0;
+    let since = null;
     for (let j = Math.max(0, i - 80); j < Math.min(log.length, i + 80); j++) {
-      run = log[j].live.length >= 2 ? run + 1 : 0;
-      best = Math.max(best, run);
+      if (log[j].live.length < 2) since = null;
+      else best = Math.max(best, log[j].t - (since ??= log[j].t));
     }
-    return +(best * 0.05).toFixed(2);
+    return +(best / 1000).toFixed(2);
   });
   // From each change to the first sample that HEARS the new title.
   const waits = changes.map((i) => {
     let j = i;
     while (j < log.length && !log[j].live.includes(log[i].title)) j++;
-    return +((j - i) * 0.05).toFixed(2);
+    return +((log[Math.min(j, log.length - 1)].t - log[i].t) / 1000).toFixed(2);
   });
   // Every sample, steady or not: a length is never transient. 0 is « not
   // known yet » (a rail with no max), anything else must be the title's own.
@@ -316,9 +321,26 @@ function judge(log) {
   return { steady, wrong, what, moves: changes.length, overlaps, waits, lens, seq: changes.map((i) => log[i].title) };
 }
 
+/** The taps' verdicts as one; `between` adds what the screen said, not its moves. */
+function merged(taps, between) {
+  const all = [...taps, ...between];
+  const sum = (f) => all.reduce((n, j) => n + f(j), 0);
+  return {
+    steady: sum((j) => j.steady),
+    wrong: { title: sum((j) => j.wrong.title), cover: sum((j) => j.wrong.cover), bg: sum((j) => j.wrong.bg) },
+    what: all.flatMap((j) => j.what).slice(0, 4),
+    moves: taps.reduce((n, j) => n + j.moves, 0),
+    each: taps.map((j) => j.moves),
+    overlaps: taps.flatMap((j) => j.overlaps),
+    waits: taps.flatMap((j) => j.waits),
+    lens: { rail: sum((j) => j.lens.rail), session: sum((j) => j.lens.session), seen: new Set(all.flatMap((j) => [...j.lens.seen])) },
+    seq: taps.flatMap((j) => j.seq),
+  };
+}
+
 async function scenario(name, opts) {
   if (ONLY && !name.includes(ONLY)) return;
-  const { page, ctx, read, headAhead } = await open(opts);
+  const { page, ctx, read, headAhead, at } = await open(opts);
   // Before a tap: the title after the one on screen has its head on the
   // device (a head served for a title not shown yet — the Flow plays T5 then
   // T7, so « T(n+1) » was the wrong title and the wait ran out while titles
@@ -327,16 +349,26 @@ async function scenario(name, opts) {
   // run 1 of 3 on 2026-12-04: « heard after 3.6 s », the no-head path, which
   // is the designed answer to a tap with nothing on the device, not this
   // scenario's question.
+  const fade = opts.fade;
   const nextHead = async () => {
-    if (opts.heads === false || !opts.slow) return;
-    const deadline = Date.now() + 20000;
+    if (opts.heads === false || !opts.slow) return true;
+    return headAhead(await page.evaluate(() => [...window.__seen]));
+  };
+  // …and the title is clear of its own ends: its opening crossfade is over and
+  // its last one more than 1.5 s away. A tap used to be sent on a clock alone;
+  // on a loaded runner the title ended by itself at that very moment, and the
+  // scenario counted its move too (« 4 moves for 3 taps », flow/fast/graph).
+  const clear = async () => {
+    const t = await at();
+    return t >= fade + 0.5 && t <= LEN - fade - 1.5;
+  };
+  const ready = async () => {
+    const deadline = Date.now() + 40000;
     while (Date.now() < deadline) {
-      const seen = await page.evaluate(() => [...window.__seen]);
-      if (headAhead(seen)) return;
+      if ((await nextHead()) && (await clear())) return;
       await page.waitForTimeout(100);
     }
   };
-  const fade = opts.fade;
   // Natural ends: each title is LEN s, the fade `fade` s.
   const NAT = 2;
   // (and the last of them finished, so the first tap does not cut it short)
@@ -347,24 +379,40 @@ async function scenario(name, opts) {
   // « Suivant », well apart and well before the next natural end: 7 s, so
   // the next title's head has had its turn on the link (after the hand-over
   // of the one playing) and a tap finds it on the device.
+  //
+  // Each tap is judged on its own samples, from the two seconds before it
+  // (`ready`: no change of title in them) to 8 s after it: the next natural
+  // end is 9 s after the change it causes. What plays between two of these
+  // slices is judged too, for everything but the moves: no tap caused them.
+  // A slice always starts with samples of the slice before it: `read()`
+  // empties the log, and a change before the page's next 50 ms sample then
+  // belonged to neither (run 50687389958: « 2 moves for 3 taps (T7→T9) »).
   const TAPS = 3;
+  const SEAM = 40;
+  const sl = [];
+  const tapped = [];
+  const between = [];
+  let kept = nl.slice(-SEAM);
   for (let i = 0; i < TAPS; i++) {
-    await nextHead();
+    await ready();
+    const before = [...kept, ...(await read())];
+    between.push(judge(before));
+    const from = before.slice(-SEAM);
+    const t0 = Date.now(); // the page's clock is this machine's
     await page.locator('.player-host button[aria-label="Suivant"]').first().click();
     await page.waitForTimeout(7000);
+    const log = [...from, ...(await read())];
+    const mine = log.filter((s) => s.t <= t0 + 8000);
+    kept = [...mine.slice(-SEAM), ...log.slice(mine.length)];
+    tapped.push(judge(mine));
+    sl.push(...mine);
   }
-  // The last sample before the taps goes first: `read()` empties the log, and
-  // the first tap follows it by a few ms when the head is already on the device,
-  // so the title can change before the page's next 50 ms sample. That change
-  // then belonged to neither log — run 50687389958: « 2 moves for 3 taps
-  // (T7→T9) », the T3→T5 of the first tap lost at the boundary.
-  const sl = [...nl.slice(-1), ...(await read())];
-  const tap = judge(sl);
+  const tap = merged(tapped, between);
   // …and the natural end after them: a skip onto a head must not leave the
   // player unable to crossfade (it did: the head's hand-over put the same
   // element in the pool twice, so there was no idle element to fade in on).
   await page.waitForTimeout(LEN * 1000);
-  const after = judge(await read());
+  const after = judge([...kept, ...(await read())]);
   // The title's length, on every rail and on the lock screen, across the
   // natural ends, the taps and the end after them. Before the fix (2026-12-04)
   // every scenario with heads failed on its three taps, the plain cut too:
@@ -379,18 +427,19 @@ async function scenario(name, opts) {
   check(nat.wrong.title + nat.wrong.cover + nat.wrong.bg === 0, `${name}: natural ends — the screen names the title heard (title/cover/backdrop wrong)`, fmt(nat));
   const natOv = nat.overlaps.slice(0, NAT); // a later one may straddle the first tap
   check(nat.moves >= NAT && natOv.every((o) => o >= fade * 0.6), `${name}: every natural end is a crossfade`, natOv.join(", ") + " s");
-  check(tap.moves === TAPS, `${name}: one « Suivant » moves one title`, `${tap.moves} moves for ${TAPS} taps (${tap.seq.join("→")})`);
+  check(tap.each.every((n) => n === 1), `${name}: one « Suivant » moves one title`, `${tap.each.join(", ")} moves for ${TAPS} taps (${tap.seq.join("→")})`);
   check(after.moves >= 1 && after.overlaps[0] >= fade * 0.6, `${name}: after the taps, the natural end is still a crossfade`, after.overlaps.slice(0, 1).join(", ") + " s");
   if (opts.heads === false) {
     // Nothing on the device: the new title cannot sound before the link's
     // first byte, and must not wait for it twice.
-    const most = SLOW_MS / 1000 + 1;
+    const most = (SLOW_MS / 1000) * 1.7;
     check(tap.waits.every((w) => w <= most), `${name}: a « Suivant » is heard once its stream answers (≤ ${most} s), not after a second request`, tap.waits.join(", ") + " s");
     await ctx.close();
     return;
   }
   check(tap.wrong.title + tap.wrong.cover + tap.wrong.bg === 0, `${name}: « Suivant » — the screen names the title heard (title/cover/backdrop wrong)`, fmt(tap));
-  check(tap.waits.every((w) => w <= 0.5), `${name}: a « Suivant » is heard at once`, tap.waits.join(", ") + " s");
+  // « At once » is « from the device »: before the slow link could have answered.
+  check(tap.waits.every((w) => w < SLOW_MS / 2000), `${name}: a « Suivant » is heard at once`, tap.waits.join(", ") + " s");
   if (opts.onSkip)
     check(tap.overlaps.length === TAPS && tap.overlaps.every((o) => o >= 0.75), `${name}: every « Suivant » overlaps the two titles`, tap.overlaps.join(", ") + " s");
   await ctx.close();

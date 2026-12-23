@@ -372,7 +372,6 @@
 <style>
   .intro {
     max-width: 640px;
-    padding-top: 8px;
   }
   h1 {
     overflow-wrap: anywhere;

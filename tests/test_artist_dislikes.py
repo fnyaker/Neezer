@@ -127,6 +127,80 @@ class PicksTestCase(_Artists):
         self.mute(provider="deezer", id="200")
         self.assertEqual(names(), {"Fav"})
 
+    def test_a_split_record_keeps_only_the_followed_artist_s_titles(self):
+        ArtistRelease.create(
+            provider="deezer", ref="r1", artist_ref="100", artist_name="Fav", title="Split", kind="ep",
+            released=now().date().isoformat(), found=now(),
+            tracks=json.dumps([{"r": "11", "t": "Ours", "d": 200, "a": [["100", "Fav"]]},
+                               {"r": "12", "t": "Theirs", "d": 200, "a": [["300", "Other"]]}]))
+
+        def titles():
+            return [t["title"] for t in self.client.get("/api/releases").json["tracks"]]
+
+        self.assertEqual(titles(), ["Ours", "Theirs"])
+        self.mute(provider="deezer", id="300")
+        self.assertEqual(titles(), ["Ours"])
+
+    def test_an_artist_page_s_neighbours_leave_it_out(self):
+        def related():
+            return {a["name"] for a in self.client.get(f"/api/artist/{self.artist('Fav').id}").json["related"]}
+
+        self.assertIn("Other", related())
+        self.mute(provider="deezer", id="300")
+        self.assertNotIn("Other", related())
+
+    def test_its_record_is_not_offered_for_a_guest_s_title_on_it(self):
+        lp = Album.create(name="Other & friends", artist=self.artist("Other"))
+        guest = Artist.create(name="Guest")
+        t = Track.create(
+            disc=1, number=1, title="Guest spot", duration=200, has_art=False, album=lp, artist=guest,
+            bitrate=0, path=os.path.join(self.archive, "guest.flac"), last_modification=1,
+            root_folder=self.root, folder=self.root)
+        TrackAnalysis.create(track=t, style="Hardcore", version=5)
+        pool = {t.id: discover.Cand(t.id, 0.4, 0.9, "", track=t.id, artist=guest.id)}
+
+        def offered():
+            discover.invalidate()
+            got = discover.album_candidates(
+                self.user, discover.profile(self.user), 0.4, random.Random(1), pool=dict(pool))
+            return ("local", lp.id) in {ref for _s, ref, _w, _d in got}
+
+        self.assertTrue(offered())
+        self.mute(provider="deezer", id="300")
+        self.assertFalse(offered())
+
+    def test_the_explorer_s_answer_leaves_it_out_for_that_person_only(self):
+        from neezer.db import Discovery
+        from neezer.webui import explorer as W
+
+        def found(i, ref, name):
+            return {"deezer_id": str(i), "title": f"T{i}", "artist": name, "artist_ref": ref,
+                    "album": "A", "album_ref": "5", "cover": None, "duration": 200,
+                    "style": "Hardcore", "confidence": 0.9}
+
+        W._cache_write("Hardcore", 3, W._payload("Hardcore", 3, [{
+            "id": "42", "title": "P", "cover": None, "nb_tracks": 30, "matched": 2,
+            "tracks": [found(1, "300", "Other"), found(2, "900", "Else")]}]))
+        for i, ref, name in ((3, "300", "Other"), (4, "900", "Else")):
+            Discovery.create(deezer_id=str(i), state="new", target="Hardcore", style="Hardcore",
+                             confidence=0.9, found=now(), payload=json.dumps(found(i, ref, name)))
+        TrackAnalysis.update(style_confidence=0.9).execute()
+
+        def asked():
+            body = self.client.get("/api/explorer/discover?style=Hardcore&level=3").json
+            rows = [t for p in body["playlists"] for t in p["tracks"]]
+            return {t["deezer_id"] for t in rows}, self.artists_of(rows), body["playlists"][0]["matched"]
+
+        ids, names, matched = asked()
+        self.assertTrue({"1", "2", "3", "4"} <= ids)
+        self.assertIn("Other", names)  # found, heard before, and its own archived titles
+        self.assertEqual(matched, 2)
+        self.mute(provider="deezer", id="300")
+        ids, names, matched = asked()
+        self.assertTrue({"2", "4"} <= ids)
+        self.assertNotIn("Other", names)
+        self.assertEqual(matched, 1)
+
     def test_what_the_person_opens_is_untouched(self):
         other = self.artist("Other")
         self.mute(provider="deezer", id="300")

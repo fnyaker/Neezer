@@ -32,9 +32,9 @@ class ForegroundHelperTestCase(unittest.TestCase):
     def test_a_background_request_marks_nothing(self):
         with workload.foreground(background=True):
             self.assertFalse(workload.foreground_busy(), "a prefetch held the machine as a person")
-            started = time.monotonic()
-            workload.quiet_wait(5.0)
-            self.assertLess(time.monotonic() - started, 1.0)
+            with mock.patch.object(workload._fg_cond, "wait") as wait:
+                workload.quiet_wait(5.0)
+            wait.assert_not_called()
         self.assertFalse(workload.foreground_busy())
 
     def test_a_background_block_inside_a_persons_one_releases_nothing(self):
@@ -143,7 +143,6 @@ class NextTrackYieldsTestCase(unittest.TestCase):
 
     def test_bulk_work_never_delays_the_next_track(self):
         """Nobody waiting: a BULK download in flight is not a reason to wait."""
-        pf = self._prefetcher()
         gate = threading.Event()
         started = threading.Event()
 
@@ -154,13 +153,15 @@ class NextTrackYieldsTestCase(unittest.TestCase):
 
         with mock.patch("neezer.deezer.archive.import_track", slow_bulk), mock.patch(
             "neezer.deezer.archive.find_local_track", lambda did: None
-        ):
+        ), mock.patch.object(prefetch, "_NEXT_YIELD_S", 6 * WAIT):
+            # Yielding to the bulk download would now last six times the wait.
+            # Made in here: the workers bind `import_track` as they start.
+            pf = self._prefetcher()
             pf.download_ids(["bulk"], workload.Priority.BULK)
             try:
-                began = time.monotonic()
+                self.assertTrue(started.wait(WAIT))
                 pf.enqueue(self.row)
-                self.assertTrue(self._until_called(WAIT))
-                self.assertLess(time.monotonic() - began, 1.0, "bulk work delayed the next track")
+                self.assertTrue(self._until_called(WAIT), "bulk work delayed the next track")
             finally:
                 gate.set()
 

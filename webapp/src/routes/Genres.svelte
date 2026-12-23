@@ -1863,9 +1863,6 @@
     margin: 0 auto;
     padding: 0 0 120px;
   }
-  .head {
-    padding: 0;
-  }
   .muted {
     color: var(--text-dim, #9aa0a6);
   }
@@ -2892,9 +2889,6 @@
     .page {
       padding-inline: 0;
     }
-    .head {
-      padding: 14px 0 4px;
-    }
     .tabs {
       margin: 12px 0 14px;
     }
@@ -3176,6 +3170,7 @@
     align-items: center;
     gap: 6px;
     padding: 6px 2px;
+    text-align: left;
     color: var(--text-dim);
     font-size: 0.85rem;
     font-weight: 600;
@@ -3199,11 +3194,15 @@
     .search .slash {
       display: none;
     }
-    .tag-actions .lbl {
+    /* A finger reads the word, not the key it stands for. */
+    .tag-actions kbd,
+    .tag-actions .grow {
       display: none;
     }
     .candidate .meta .preview-bar .pvol,
-    .candidate .meta .preview-bar .vol-btn {
+    .candidate .meta .preview-bar .vol-btn,
+    /* The sleeve beside it plays and pauses: the bar is one line, not three. */
+    .candidate .meta .preview-bar .icon-btn {
       display: none;
     }
   }

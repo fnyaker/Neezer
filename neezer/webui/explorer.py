@@ -19,10 +19,15 @@ Two routes, both read-only on this server and on Deezer:
 
 The discovery takes seconds (Deezer calls, a download, ffmpeg), so it never
 runs in a request thread: the POST answers ``state: pending`` and starts one
-worker; the screen polls every 2 s. The answer is kept in ``Meta`` for a day, so
-it survives a restart and a poll never asks Deezer again. It is a
-BULK/PREFETCH job: reniced, throttled, at most two playlists and eight
-previews, with a pause between calls — it gives way to anyone listening.
+worker; the screen polls every second. Every answer, the first one included,
+carries what is already known (titles heard before in the style, the library's
+own never played by this person), then the playlists as their titles are
+verified and ``progress`` ``{done, total}``. The final answer is kept in
+``Meta`` for a day, so it survives a restart and a poll never asks Deezer
+again; it is shared, so what a person dislikes is taken out when it is SERVED.
+The worker is reniced and lets a tapped title arrive first (``_Gate``); it does
+not wait for the music to stop, which for a person listening is never.
+``DELETE`` is « Annuler ».
 
 ``GET`` NEVER starts work (it is the poller): with no cache and no worker it
 answers ``state: idle``. Only a POST starts a discovery, and only a POST that
@@ -49,12 +54,13 @@ import time
 
 from flask import Blueprint, jsonify, request
 
-from .. import discover, genretree
+from .. import discover, dislikes, genretree
 from ..db import Meta, db
 from deezerpy.errors import is_transport_failure
 
 from ..numparse import read_int
-from . import _dz_live, login_required, same_origin_guard
+from . import _dz_live, _tracks_in_order, login_required, same_origin_guard
+from .discover import _catalog_track
 
 logger = logging.getLogger(__name__)
 
@@ -78,11 +84,13 @@ _POINTER_RE = re.compile(r"\A[0-9a-f]{8}:[1-5]\Z")
 #: A POST body is two short fields. Refuse anything bigger BEFORE parsing it.
 MAX_BODY = 8 * 1024
 
-#: The discovery worker gives way to a person listening or downloading, and is
-#: reniced: it is background work even though its result is awaited.
-STYLE_DUTY = 0.5
-STYLE_LISTEN_QUIET = 20.0
-STYLE_MAX_LOAD = 0.8
+#: Somebody watches a discovery: it does not wait for the music to stop (it did,
+#: and never ended for a person listening), only for a title somebody asked to
+#: play to arrive, and never longer than this for one preview.
+STYLE_YIELD = 5.0
+#: How many titles heard before, and how many unplayed library titles, open the
+#: answer.
+KNOWN_MAX = 20
 #: At most this many discoveries run at once, whatever how many screens ask:
 #: the rule is a bounded number of Deezer calls, not one per person per poll.
 STYLE_WORKERS = 2
@@ -91,6 +99,7 @@ STYLE_WORKERS = 2
 BUDGET_WINDOWS = ((10 * 60, 6), (3600, 30))
 
 _inflight = {}
+_jobs = {}  # (style, level) -> _Job, alongside the thread above
 _inflight_lock = threading.Lock()
 _budget = {}  # user id -> deque of monotonic start times
 _budget_lock = threading.Lock()
@@ -292,27 +301,63 @@ def _busy_response(status, message, seconds):
 
 def _running(style, level):
     with _inflight_lock:
-        thread = _inflight.get((style, level))
-        return thread is not None and thread.is_alive()
+        thread, job = _inflight.get((style, level)), _jobs.get((style, level))
+        return thread is not None and thread.is_alive() and not (job and job.stopped.is_set())
+
+
+class _Job:
+    """One sweep as the poll tells it: what it has verified, how many previews
+    out of how many, who waits for it."""
+
+    def __init__(self, uid=None):
+        self.playlists, self.done, self.total = [], 0, 0
+        self.askers = set() if uid is None else {str(uid)}
+        self.stopped = threading.Event()
+
+    def report(self, playlists, done, total):
+        self.playlists, self.done, self.total = playlists, done, total
+
+
+class _Gate:
+    """``discover_style``'s gate: over once nobody waits; otherwise it lets a
+    title somebody asked to play arrive first, for ``STYLE_YIELD`` at most."""
+
+    def __init__(self, job):
+        self.job = job
+
+    def enter(self):
+        """Each lane behind the web server's own threads, its calls behind a
+        person's play."""
+        from ..deezer import workload
+
+        workload.renice(5)
+
+    def wait(self):
+        from ..deezer import workload
+
+        if not self.job.stopped.is_set():
+            workload.quiet_wait(STYLE_YIELD)
+        return not self.job.stopped.is_set()
 
 
 def _run(app, provider, style, level):
     """The worker: one discovery, then the cache, then it leaves."""
     from ..db import close_connection, open_connection
     from ..deezer import explorer as X
-    from ..deezer import workload
 
     payload = None
+    with _inflight_lock:
+        job = _jobs.setdefault((style, level), _Job())
     try:
         with app.app_context():
             open_connection(reuse=True)
             try:
-                gate = workload.Throttle(
-                    duty=STYLE_DUTY, listen_quiet=STYLE_LISTEN_QUIET, max_load=STYLE_MAX_LOAD
-                )
-                workload.renice(10)
+                gate = _Gate(job)
+                gate.enter()
                 try:
-                    playlists = X.discover_style(provider, style, level, gate)
+                    playlists = X.discover_style(provider, style, level, gate, report=job.report)
+                    if job.stopped.is_set():
+                        return  # cancelled: half a sweep is not the day's answer
                     payload = _payload(style, level, playlists)
                 except Exception as exc:
                     payload = _payload(
@@ -329,7 +374,9 @@ def _run(app, provider, style, level):
         logger.warning("explorer: could not cache the discovery of %s", style, exc_info=True)
     finally:
         with _inflight_lock:
-            _inflight.pop((style, level), None)
+            if _jobs.get((style, level)) is job:  # not the sweep started after a cancel
+                _inflight.pop((style, level), None)
+                _jobs.pop((style, level), None)
 
 
 def _start(app, provider, style, level, uid):
@@ -343,7 +390,11 @@ def _start(app, provider, style, level, uid):
     key = (style, level)
     with _inflight_lock:
         running = _inflight.get(key)
-        if running is not None and running.is_alive():
+        job = _jobs.get(key)
+        # A cancelled sweep still leaving is not one to wait for.
+        if running is not None and running.is_alive() and not (job and job.stopped.is_set()):
+            if job is not None:
+                job.askers.add(str(uid))
             return "running", 0
         live = sum(1 for t in _inflight.values() if t.is_alive())
         if live >= STYLE_WORKERS:
@@ -356,6 +407,7 @@ def _start(app, provider, style, level, uid):
             name="explorer-style", daemon=True,
         )
         _inflight[key] = thread
+        _jobs[key] = _Job(uid)
         thread.start()
         return "started", 0
 
@@ -422,9 +474,119 @@ def _request_args():
     return style, level, None
 
 
+# -- what one person is shown -------------------------------------------------
+
+
+def _playable(t):
+    """A found title as the players read one (``artist`` and ``album`` are
+    objects: the native app could not read the bare names this used to send)."""
+    return dict(
+        _catalog_track(discover.Cand(
+            "", 0.0, 0.0, "", provider="deezer", ref=t.get("deezer_id"),
+            artist_ref=t.get("artist_ref"), info=t,
+        )),
+        style=t.get("style"), confidence=t.get("confidence"),
+    )
+
+
+def _filtered(playlists, disliked):
+    """The shared answer without what THIS person dislikes."""
+    out = []
+    for p in playlists:
+        tracks = [
+            _playable(t) for t in p.get("tracks") or []
+            if str(t.get("deezer_id")) not in disliked.deezer
+            and not disliked.artist_out(t.get("artist_ref"), t.get("artist"))
+        ]
+        out.append(dict(p, tracks=tracks, matched=len(tracks)))
+    return out
+
+
+def _library_unheard(user, style, level, disliked):
+    """Archived titles of the style this person never played: three statements
+    at most, no outbound call."""
+    from ..db import Track, TrackAnalysis
+    from ..deezer import explorer as X
+
+    max_dist, min_conf = X.style_limits(level)
+    names = [
+        name for (name,) in TrackAnalysis.select(TrackAnalysis.style).distinct()
+        .where(TrackAnalysis.style.is_null(False)).tuples()
+    ]
+    near = X.style_nodes(style, max_dist)
+    names = [n for n in names if discover._node(n) in near]
+    if not names:
+        return []
+    played = discover.profile(user).played
+    rows = discover._visible(
+        Track.select(Track.id)
+        .join(TrackAnalysis, on=(TrackAnalysis.track == Track.id))
+        .where(TrackAnalysis.style.in_(names) & (TrackAnalysis.style_confidence >= min_conf)
+               & (Track.last_modification > 0) & Track.unavailable.is_null(True)),
+        user,
+    ).order_by(TrackAnalysis.style_confidence.desc(), Track.id).limit(KNOWN_MAX * 25).tuples()
+    ids = [tid for (tid,) in rows if tid not in played and not disliked.out(tid)][:KNOWN_MAX]
+    return _tracks_in_order(ids)
+
+
+def _known_lists(user, style, level, disliked):
+    """What this server can answer at once, as entries the screens already
+    draw: the titles heard before in the style, then the library's own that
+    this person never played. A failure here never costs the sweep."""
+    from ..deezer import explorer as X
+
+    out = []
+    try:
+        found = X.found_already(style, level)
+        owned = X._owned_ids(f[0] for f in found)
+        found = [dict(info, deezer_id=did, style=node, confidence=round(conf, 3))
+                 for did, node, conf, info in found if did not in owned]
+        tracks = _filtered([{"tracks": found}], disliked)[0]["tracks"][:KNOWN_MAX]
+        for key, title, rows in (
+            ("found", f"{style} : déjà repérés", tracks),
+            ("library", f"{style} : jamais écoutés", _library_unheard(user, style, level, disliked)),
+        ):
+            if rows:
+                cover = next((c for c in ((t.get("album") or {}).get("cover") for t in rows) if c), None)
+                out.append({"id": key, "title": title, "cover": cover, "nb_tracks": len(rows),
+                            "matched": len(rows), "tracks": rows, "known": True})
+    except Exception:
+        logger.warning("explorer: what is known of %s could not be read", style, exc_info=True)
+    return out
+
+
+def _answer(payload, known=True, job=None):
+    """One answer, for the person asking: the shared part filtered, what is
+    known in front of it, and how far the sweep is."""
+    user = request.webuser
+    disliked = dislikes.load(user)
+    style, level = payload["style"], payload["level"]
+    out = dict(payload, playlists=_filtered(payload["playlists"], disliked))
+    if known:
+        seen = {t["deezer_id"] for p in out["playlists"] for t in p["tracks"]}
+        for p in _known_lists(user, style, level, disliked):
+            p["tracks"] = [t for t in p["tracks"] if t["deezer_id"] not in seen]
+            p["matched"] = p["nb_tracks"] = len(p["tracks"])
+            if p["tracks"]:
+                out["playlists"].append(p)
+    if job is not None:
+        out["progress"] = {"done": job.done, "total": job.total}
+    # Something to play is an answer, even with the provider away.
+    if out.get("error") == "provider" and any(p["tracks"] for p in out["playlists"]):
+        del out["error"]
+        out["offline"] = True
+    return jsonify(out)
+
+
 def _cached_or_none(style, level):
     cached = _cache_read(style, level)
-    return jsonify(cached) if cached is not None else None
+    return _answer(cached) if cached is not None else None
+
+
+def _pending(style, level):
+    """The sweep's own state: what it has verified so far."""
+    job = _jobs.get((style, level))
+    return _answer(_payload(style, level, job.playlists if job else [], state="pending"), job=job)
 
 
 def _get_state(style, level):
@@ -433,7 +595,7 @@ def _get_state(style, level):
     if answer is not None:
         return answer
     if _running(style, level):
-        return jsonify(_payload(style, level, [], state="pending"))
+        return _pending(style, level)
     return jsonify(_payload(style, level, [], state="idle"))
 
 
@@ -445,25 +607,38 @@ def _post_discover(style, level):
 
     provider = _dz_live()
     if provider is None:
-        # Not a verdict about the style: the screen says "Deezer injoignable".
-        return jsonify(_payload(style, level, [], error="provider"))
+        # Not a verdict about the style: the provider is said to be away, unless
+        # this server knows titles of its own.
+        return _answer(_payload(style, level, [], error="provider"))
     state, retry = _start(
         current_app._get_current_object(), provider, style, level, request.webuser.id
     )
     if state in ("started", "running"):
-        return jsonify(_payload(style, level, [], state="pending"))
+        return _pending(style, level)
     if state == "saturated":
         return _busy_response(503, "busy", retry)
     return _busy_response(429, "too many discoveries", retry)
 
 
-@explorer_api.route("/explorer/discover", methods=["POST", "GET"])
+def _cancel(style, level):
+    """« Annuler »: this person no longer waits. The sweep stops when nobody
+    does; what it verified is kept."""
+    with _inflight_lock:
+        job = _jobs.get((style, level))
+        if job is not None:
+            job.askers.discard(str(request.webuser.id))
+            if not job.askers:
+                job.stopped.set()
+    return jsonify(_payload(style, level, [], state="idle"))
+
+
+@explorer_api.route("/explorer/discover", methods=["POST", "GET", "DELETE"])
 @login_required
 def explorer_discover():
-    """GET polls (and never starts); POST starts a discovery.
+    """GET polls (and never starts); POST starts a discovery; DELETE leaves it.
 
     Body ``{"style": "<tree name>", "level": 1..5}`` on POST; query string on
-    GET. Answers ``pending``/``ready``/``idle`` (GET only), or 429/503 with
+    GET and DELETE. Answers ``pending``/``ready``/``idle`` (GET only), or 429/503 with
     ``Retry-After`` when this person or the server is at its limit.
     """
     style, level, error = _request_args()
@@ -471,4 +646,6 @@ def explorer_discover():
         return error
     if request.method == "POST":
         return _post_discover(style, level)
+    if request.method == "DELETE":
+        return _cancel(style, level)
     return _get_state(style, level)

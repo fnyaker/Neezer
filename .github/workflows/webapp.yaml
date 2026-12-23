@@ -5,9 +5,14 @@ name: Web app
 # catalogue and drivers, the listen-party scheduler, the genre trainers...) and
 # its production build. It used to run nowhere but on a developer's machine.
 #
-# `phone-benches` runs browser benches (`test/queue/run.mjs --phone`,
-# `test/import/run.mjs --phone`, `test/genretree/run.mjs`…) against the built SPA:
-# the first two were red on master for weeks because nothing in CI ran them.
+# The SPA is built ONCE (`build`), and every browser job takes that build. The
+# benches (`test/benches.mjs` lists them, and says why each is there) run in two
+# jobs, the wire contracts in two shards: nothing in CI ran them for weeks, and
+# several were red on master the day they joined.
+#
+# Measured on 8 pull requests, 2026-12-22: 91 runner-minutes and 27 min of
+# waiting, of which seven identical set-ups, six identical builds, and wire
+# contracts that spend two thirds of their 20 s an action waiting for a timer.
 #
 # viz.test.mjs reads the genre vocabulary out of neezer/deezer/analysis.py,
 # so that file is a dependency of this suite too.
@@ -22,6 +27,8 @@ on:
       # The wire contracts are recorded through the bench's request log.
       - tools/perf_api.py
       - tools/wirelog.py
+      # What the browser jobs install.
+      - .github/actions/spa-bench/**
       - .github/workflows/webapp.yaml
   pull_request:
     paths:
@@ -30,6 +37,8 @@ on:
       # The wire contracts are recorded through the bench's request log.
       - tools/perf_api.py
       - tools/wirelog.py
+      # What the browser jobs install.
+      - .github/actions/spa-bench/**
       - .github/workflows/webapp.yaml
   workflow_dispatch:
 
@@ -42,7 +51,7 @@ permissions:
 
 jobs:
   test:
-    name: npm test + build
+    name: npm test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -75,311 +84,105 @@ jobs:
       - name: Test
         run: npm test
 
+  # The production build, once, for every job below. Its own job and not the end
+  # of `test`: the benches then start after 1.5 min instead of 4.
+  build:
+    name: npm run build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: webapp
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+
+      # `npm ci`: the committed lockfile, exactly — and a lockfile that has
+      # drifted from package.json fails here rather than in the Docker build.
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      # measure.wasm is not committed: built here from webapp/measure (no dependencies).
+      - name: Build the measures core (WebAssembly)
+        run: |
+          rustup target add wasm32-unknown-unknown
+          node measure/build.mjs
+
       - name: Build
         run: npm run build
 
-  # The wire contracts in jobs of their own: one server per action, ~13 s
-  # each, ~10 min for 27 actions (2026-12-21) — inside the phone benches they
-  # pushed that job past its 20 min. At ~110 actions one job passed its 25 min
-  # (8 of them installing Playwright), so they run as a matrix of shards
-  # (`run.mjs --shard k/n`, round-robin): add a shard when one nears 15 min.
+      # measure.wasm goes along: a bench that serves the sources imports it.
+      - name: Hand the build to the browser jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: spa
+          path: |
+            neezer/webui/dist
+            webapp/src/lib/measure/measure.wasm
+          if-no-files-found: error
+          retention-days: 1
+
+  # The requests each recorded action sends (`test/wire/contracts`): the native
+  # core asserts the same lines (`nz-core/tests/wire_*.rs`), so a change to the
+  # SPA's traffic that is not re-recorded fails here first.
+  #
+  # One server and one browser per action, three actions at once: an action is
+  # ~20 s, mostly the wait for the SPA's warm (10 s after the boot) and two
+  # silences of 1.5 s. ~150 actions: four shards one by one took 13 min each.
+  # Add a shard when one nears 15 min.
   wire-contracts:
-    name: wire contracts ${{ matrix.shard }}/4 (what the native core must send too)
+    name: wire contracts ${{ matrix.shard }}/2 (what the native core must send too)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    needs: test
+    timeout-minutes: 40
+    needs: build
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-    defaults:
-      run:
-        working-directory: webapp
+        shard: [1, 2]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: webapp/package-lock.json
+      - name: The built SPA, the bench server, Playwright, ffmpeg
+        uses: ./.github/actions/spa-bench
 
-      # test/harness.mjs runs `tools/perf_api.py` itself, with the repo's own
-      # python3: what that script imports is the server's runtime, so the job
-      # installs it the way the test job does.
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install the server's runtime
-        working-directory: .
-        run: pip install -r ci-requirements.txt
-
-      - name: Install
-        run: npm ci --no-audit --no-fund
-
-      # measure.wasm is not committed: built here from webapp/measure, as the
-      # test job does, because the SPA build imports it.
-      - name: Build the measures core (WebAssembly)
-        run: |
-          rustup target add wasm32-unknown-unknown
-          node measure/build.mjs
-
-      # test/harness.mjs resolves Playwright through `npm root -g` (the app does
-      # not depend on it), so the browser driver is installed globally here
-      # instead of joining the lockfile.
-      - name: Install Playwright
-        run: |
-          npm install --global playwright
-          npx playwright install --with-deps chromium
-
-      # The bench TRANSCODES (Opus, seeks) and `actions/shared.mjs` writes its
-      # FLAC with ffmpeg: without it the run stops at `spawnSync ffmpeg ENOENT`
-      # (run 50833831573). The image's own pinned static build, as bughunt does.
-      - name: Install ffmpeg (the image's static build)
-        working-directory: .
-        run: |
-          set -euo pipefail
-          ref="$(sed -n 's/^FROM \(mwader\/static-ffmpeg:[^ ]*@sha256:[0-9a-f]\{64\}\) AS ffmpeg$/\1/p' Dockerfile)"
-          [ -n "$ref" ] || { echo "no pinned static ffmpeg in the Dockerfile" >&2; exit 1; }
-          id="$(docker create "$ref")"
-          mkdir -p "$RUNNER_TEMP/ffmpeg"
-          docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
-          docker rm "$id" >/dev/null
-          "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n1
-          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
-
-      - name: Build
-        run: npm run build
-
-      # The requests each recorded action sends (`test/wire/contracts`): the
-      # native core asserts the same lines (`nz-core/tests/wire_*.rs`), so a
-      # change to the SPA's traffic that is not re-recorded fails here first.
       - name: Wire contracts (what the native core must send too)
-        run: node test/wire/run.mjs --shard ${{ matrix.shard }}/4
-
-  # The phone benches, on every SPA change. The first two were red on master for
-  # weeks and nothing said so: `npm test` only picks up `*.test.mjs`, and no
-  # workflow referenced `test/**/run.mjs`. `needs: test` because a broken unit
-  # suite is the more useful red.
-  phone-benches:
-    name: phone benches (queue, import, genre tree)
-    runs-on: ubuntu-latest
-    # 14.5 and 15.5 min on the two last green runs (2026-12-21, 8 of them the
-    # crossfade bench), before the mini player card and the contextual menu
-    # (~2.3 min) joined: ~19 min left no margin under 20.
-    timeout-minutes: 25
-    needs: test
-    defaults:
-      run:
         working-directory: webapp
+        run: node test/wire/run.mjs --shard ${{ matrix.shard }}/2 --jobs 3
+
+  # The browser benches, on every SPA change: `npm test` only picks up
+  # `*.test.mjs`, so they need a job that names them. `screens` counts and looks
+  # (two at a time, then the glass and the swipes alone); `audio` measures what
+  # is heard, 50 ms by 50 ms, and has the machine to itself.
+  benches:
+    name: browser benches (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [screens, audio]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: webapp/package-lock.json
+      - name: The built SPA, the bench server, Playwright, ffmpeg
+        uses: ./.github/actions/spa-bench
 
-      # test/harness.mjs runs `tools/perf_api.py` itself, with the repo's own
-      # python3: what that script imports is the server's runtime, so the job
-      # installs it the way the test job does.
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install the server's runtime
-        working-directory: .
-        run: pip install -r ci-requirements.txt
-
-      - name: Install
-        run: npm ci --no-audit --no-fund
-
-      # measure.wasm is not committed: built here from webapp/measure, as the
-      # test job does, because the SPA build imports it.
-      - name: Build the measures core (WebAssembly)
-        run: |
-          rustup target add wasm32-unknown-unknown
-          node measure/build.mjs
-
-      # test/harness.mjs resolves Playwright through `npm root -g` (the app does
-      # not depend on it), so the browser driver is installed globally here
-      # instead of joining the lockfile.
-      - name: Install Playwright
-        run: |
-          npm install --global playwright
-          npx playwright install --with-deps chromium
-
-      - name: Build
-        run: npm run build
-
-      - name: Queue, phone (Escape under a finger, reorder, far end, clear)
-        run: node test/queue/run.mjs --phone
-
-      - name: Import, phone (every action and chip on a 412 px screen)
-        run: node test/import/run.mjs --phone
-
-      # The genre tree at 1280, 412 and 360 px. A notice hung under the top bar
-      # hid the page's tabs on a narrow phone for as long as it stayed (the
-      # click on « Arbre » timed out, 2026-12-22): it covers no control now.
-      - name: Genre tree, phone (tabs under a notice, windowed tree, move, undo)
-        run: node test/genretree/run.mjs
-
-      # The sleep timer on the audio elements the browser really plays. Its
-      # « À la fin du titre » check was red on master and no job ran it: the
-      # transport effect restarted the finished track and the next one played.
-      - name: Player (sleep timer, podcast speed)
-        run: node test/player/run.mjs
-      # The collapsed player card on a 390 px touch phone, real CDP touches: a
-      # tap (the artist's name included) or a swipe up opens the full player,
-      # left = next, right = the title before; play/pause stays a tap
-      # (5/16 red on the old card).
-      - name: Mini player card (tap, swipe up, swipe left/right)
-        run: node test/mini/run.mjs
-      # Answers held until the person has moved on (another sheet, queue, show,
-      # page, account): 39 of its 58 checks were red on the build of 2026-12-21.
-      - name: Late answers (replace, radio, session, hearts, studio, worker)
-        run: node test/late/run.mjs
-      # The screens held to one another: the first title above the mini player at
-      # 360x740, one-line actions, one title scale, one card, Retour in the top
-      # bar, contrasts, no layout shift in Réglages (57 red on 2026-12-22's master).
-      - name: Screens (first title, action row, titles, cards, back, contrast, shift)
-        run: node test/layout/run.mjs
-      # The contextual menu on every surface (title, album, playlist, artist,
-      # show, episode, history, queue), desktop and phone: its items, the
-      # keyboard, the focus given back, and 0 request to open it. It was red
-      # for weeks (5 checks, 2026-12-21) because nothing in CI ran it.
-      - name: Contextual menu (items, keyboard, focus, 0 request to open)
-        run: node test/menu/run.mjs
-      # The shell as a person meets it (web audit 2026-12): toasts leaving at
-      # their own size, header bands on the three themes, an unknown address, a
-      # menu at the bottom edge, a screen recovering after a cut, the frame painted
-      # before the bundle, an empty phone player, a long press on an iPhone.
-      - name: Shell (toasts, bands, unknown address, menu edge, recovery)
-        run: node test/shell/run.mjs
-      # What is HEARD at a pause and at a change of title, measured on the
-      # graph's output: a softened pause/play is a ramp, a skip in the middle
-      # of a fade never steps a title's gain, a burst of « Suivant » fetches
-      # and plays only the last one (6/25 red on master, 2026-12-13).
-      - name: Transitions heard (pause/play ramps, skip mid-fade, a burst of skips)
-        run: node test/gainramp/run.mjs
-      # One tap on « Suivant » in the Flow skipped two titles (the Flow's own
-      # end-of-queue request and the player's continuation both moved the
-      # queue), and nothing followed the playing title for most of each track.
-      - name: Flow on a phone (one tap, one title, next always queued)
-        run: node test/flow/run.mjs
-      # Remote control between two browsers: « Suivant », reorder and « Vider »
-      # from the controller were never sent (5/34 red on master, audit 2026-12).
-      - name: Remote control (owner, friend, guest; next, move, clear, cut)
-        run: node test/remote/run.mjs
-      # The crossfade was inert in the Flow: a tap during the head handover
-      # duplicated an element in the pool, the screen named the wrong title
-      # (83/185 samples) and « Suivant » was heard after 3.15-6.55 s. The
-      # bench builds its Opus heads with ffmpeg.
-      - name: Install ffmpeg (the image's static build)
-        working-directory: .
-        run: |
-          set -euo pipefail
-          ref="$(sed -n 's/^FROM \(mwader\/static-ffmpeg:[^ ]*@sha256:[0-9a-f]\{64\}\) AS ffmpeg$/\1/p' Dockerfile)"
-          [ -n "$ref" ] || { echo "no pinned static ffmpeg in the Dockerfile" >&2; exit 1; }
-          id="$(docker create "$ref")"
-          mkdir -p "$RUNNER_TEMP/ffmpeg"
-          docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
-          # The shared-link benches check the downloaded MP3 with ffprobe (the
-          # image itself leaves it out: the server never calls it).
-          docker cp "$id:/ffprobe" "$RUNNER_TEMP/ffmpeg/ffprobe"
-          docker rm "$id" >/dev/null
-          "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n1
-          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
-      - name: Flow and album with the crossfade (fast and slow link, heads)
-        run: node test/flowfade/run.mjs
-      # The anonymous players of a shared link, with real audio: 0 audio byte
-      # before play, the loudness level heard at « Élevée », the volume, a
-      # tagged MP3 320 download, Opus (and the archived file for a browser
-      # without Opus), phone and desktop layouts.
-      - name: Shared track link (page, player, loudness, download)
-        run: node test/share/run.mjs
-      - name: Shared playlist link (queue, loudness, download, no Opus)
-        run: node test/sharedplaylist/run.mjs
-
-  # The one glass ladder on the painted pixels: contrast of the smallest line on
-  # every surface, one blur at a time, none in eco, three themes, desktop and
-  # phone. Nothing ran it, and two texts had gone under 4.5:1 unseen (1.32:1 in
-  # the queue's head). Its own job: 5.5 min would not fit in `phone-benches`.
-  glass-bench:
-    name: glass bench (contrast, blur, eco)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: test
-    defaults:
-      run:
+      - name: Benches
         working-directory: webapp
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: webapp/package-lock.json
-
-      # test/harness.mjs runs `tools/perf_api.py` itself, with the repo's own
-      # python3: what that script imports is the server's runtime, so the job
-      # installs it the way the test job does.
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install the server's runtime
-        working-directory: .
-        run: pip install -r ci-requirements.txt
-
-      - name: Install
-        run: npm ci --no-audit --no-fund
-
-      # measure.wasm is not committed: built here from webapp/measure, as the
-      # test job does, because the SPA build imports it.
-      - name: Build the measures core (WebAssembly)
-        run: |
-          rustup target add wasm32-unknown-unknown
-          node measure/build.mjs
-
-      # test/harness.mjs resolves Playwright through `npm root -g` (the app does
-      # not depend on it), so the browser driver is installed globally here
-      # instead of joining the lockfile.
-      - name: Install Playwright
-        run: |
-          npm install --global playwright
-          npx playwright install --with-deps chromium
-
-      - name: Build
-        run: npm run build
-
-      - name: Glass ladder (three themes, desktop and phone)
-        run: node test/glass/run.mjs
-
-      # Left edges, a leaving notice, the light theme's job cards: 8 of its
-      # checks were red on the build of 2026-12-22. About 30 s.
-      - name: Alignment (panel, track table, notices, light theme)
-        run: node test/align/run.mjs
-
-      # Real touch events at a real cadence: the sheet, the cover strip, a row's
-      # « lire ensuite », the recap deck.
-      - name: Swipes (player sheet, cover strip, row, recap)
-        run: node test/swipe/run.mjs
+        run: node test/benches.mjs ${{ matrix.group }}

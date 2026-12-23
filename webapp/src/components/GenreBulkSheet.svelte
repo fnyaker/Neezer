@@ -531,4 +531,18 @@
   .ghost:hover {
     color: var(--text);
   }
+  /* A phone's sheet stands on the bottom edge, like every other one. */
+  @media (max-width: 640px) {
+    .overlay {
+      place-items: end center;
+      padding: 0;
+    }
+    .sheet {
+      width: 100%;
+      max-height: 92dvh;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      border-radius: 24px 24px 0 0;
+      border-bottom: none;
+    }
+  }
 </style>

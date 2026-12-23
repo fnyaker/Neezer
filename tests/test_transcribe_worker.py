@@ -63,7 +63,7 @@ def write_file(path, data):
     return path
 
 
-def wait_until(predicate, what, timeout=10.0):
+def wait_until(predicate, what, timeout=60.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = predicate()

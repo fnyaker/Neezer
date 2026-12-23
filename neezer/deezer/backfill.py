@@ -33,6 +33,7 @@ import os.path
 import threading
 import time
 
+from .. import archiver
 from ..db import (
     Playlist,
     PlaylistTrack,
@@ -47,13 +48,24 @@ logger = logging.getLogger(__name__)
 SCOPES = ("all", "favorites", "playlists", "podcasts")
 
 
-def _needs_file(row) -> bool:
-    path = getattr(row, "path", None)
-    return not path or not os.path.isfile(path)
+_needs_file = archiver.needs_file
 
 
-def collect(user_id, admin: bool, scope: str = "all"):
+class _Alone:
+    """What ``archiver`` reads of an application, for a caller that only has a
+    Deezer provider in hand (the CLI, a test)."""
+
+    providers = None
+
+    def __init__(self, provider):
+        self.deezer = provider
+
+
+def collect(user_id, admin: bool, scope: str = "all", app=None):
     """``(tracks, episodes)`` that belong to this user and aren't archived yet.
+
+    The titles are those of the sources an automatic pass may ask
+    (``archiver.automatic``); without an ``app``, Deezer's.
 
     An admin owns the shared library, so their sweep covers every playlist and
     every subscribed show; anyone else only sweeps their own.
@@ -65,7 +77,7 @@ def collect(user_id, admin: bool, scope: str = "all"):
         if track.id in seen:  # a favorite that also sits in three playlists
             return
         seen.add(track.id)
-        if track.deezer_id and _needs_file(track):
+        if _needs_file(track):
             tracks.append(track)
 
     if scope in ("all", "favorites"):
@@ -85,6 +97,11 @@ def collect(user_id, admin: bool, scope: str = "all"):
         for t in q.distinct():
             add(t)
 
+    if app is not None:
+        tracks = archiver.missing(app, tracks)
+    else:
+        tracks = [t for t in tracks if t.deezer_id]
+
     if scope in ("all", "podcasts"):
         # Only the shows whose "archive new episodes automatically" switch is
         # on: that switch IS what the archive keeps of a show.
@@ -95,12 +112,14 @@ def collect(user_id, admin: bool, scope: str = "all"):
         )
         if not admin:
             q = q.where(PodcastChannel.user == user_id)
-        episodes = [e for e in q if _needs_file(e)]
+        # An episode's audio is fetched through Deezer: without it, none can be.
+        if app is None or getattr(app, "deezer", None) is not None:
+            episodes = [e for e in q if _needs_file(e)]
 
     return tracks, episodes
 
 
-def run(provider, tracks, episodes, on_event=None, should_stop=None) -> dict:
+def run(provider, tracks, episodes, on_event=None, should_stop=None, app=None) -> dict:
     """Archive each of them, one at a time. Returns a summary.
 
     Sequential on purpose: this shares a Deezer session and a network link with
@@ -119,8 +138,9 @@ def run(provider, tracks, episodes, on_event=None, should_stop=None) -> dict:
     run taking over).
     """
     from . import archive, workload
-    from .provider import TrackUnavailable
+    from ..providers.errors import Gone
 
+    app = app if app is not None else _Alone(provider)
     stats = {"archived": 0, "unavailable": 0, "failed": 0, "done": 0}
 
     def event(kind):
@@ -142,15 +162,15 @@ def run(provider, tracks, episodes, on_event=None, should_stop=None) -> dict:
             break
         started = True
         try:
-            archive.ensure_archived(provider, track)
+            archiver.archive(app, track)
             event("archived")
-        except TrackUnavailable:
-            # Deezer says it's gone; the archiver has already flagged the row.
+        except Gone:
+            # Its source says it's gone; the archiver has already flagged the row.
             # Counted apart from a failure — there is nothing to retry here, and
             # the UI can offer a replacement instead of pretending it broke.
             event("unavailable")
         except Exception as exc:
-            logger.info("Backfill: %s could not be archived (%s)", track.deezer_id, exc)
+            logger.info("Backfill: %s could not be archived (%s)", track.id, exc)
             event("failed")
         finally:
             event("done")
@@ -263,15 +283,9 @@ def archive_tracks(app, tracks, event: str | None = None) -> int:
 
     if event and not rules.enabled(app, event):
         return 0
-    ids = []
-    for t in tracks or ():
-        try:
-            if getattr(t, "deezer_id", None) and _needs_file(t):
-                ids.append(t.deezer_id)
-        except Exception:
-            logger.debug("Could not tell whether %r needs a file", t, exc_info=True)
-            continue
-    return archive_now(app, deezer_ids=ids)
+    if not archiving_enabled(app):
+        return 0
+    return archiver.queue(app, list(tracks or ()))
 
 
 ENTITY_KINDS = ("album", "playlist", "artist")
@@ -553,7 +567,7 @@ def archive_play_context(app, provider, context):
 
 
 def sweep_for(
-    provider, user, scope: str = "all", on_event=None, should_stop=None, on_total=None
+    provider, user, scope: str = "all", on_event=None, should_stop=None, on_total=None, app=None
 ):
     """Collect + run for one user. What the scheduler and the button both call.
 
@@ -566,7 +580,7 @@ def sweep_for(
         logger.info("Archive sweep already running; skipping this trigger")
         return {**IDLE, "skipped": True}
     try:
-        tracks, episodes = collect(user.id, bool(user.admin), scope)
+        tracks, episodes = collect(user.id, bool(user.admin), scope, app)
         total = len(tracks) + len(episodes)
         if on_total:
             try:
@@ -577,7 +591,7 @@ def sweep_for(
             return dict(IDLE)
         logger.info("Archiving %d missing item(s) for %s", total, user.name)
         stats = run(
-            provider, tracks, episodes, on_event=on_event, should_stop=should_stop
+            provider, tracks, episodes, on_event=on_event, should_stop=should_stop, app=app
         )
         stats["total"] = total
         return stats

@@ -404,6 +404,53 @@ fn clear_upcoming_keeps_the_playing_row_and_ends_autoplay() {
     assert!(need_more(&effects).is_none());
 }
 
+/// « Annuler » on « File vidée » (`stores.js#clearUpcoming`'s undo), on 4 000 rows.
+#[test]
+fn the_undo_of_a_clear_puts_back_exactly_what_was_there() {
+    let names: Vec<String> = (0..4_000).map(|n| format!("t{n}")).collect();
+    let all: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut state = PlayerState::new();
+    state.set_shuffle_seed(7);
+    state.apply(
+        Command::play_queue(rows(&all), 3, Some(Context::new("flow"))),
+        0,
+    );
+    state.apply(Command::toggle_shuffle(), 10);
+    let shuffled = ids(state.queue());
+    state.apply(Command::clear_upcoming(), 1_000);
+    let effects = state.undo_clear(2_000);
+    assert_eq!(ids(state.queue()), shuffled);
+    assert!(state.autoplay(), "the continuation is back too");
+    assert!(load(&effects).is_none(), "the title being heard goes on");
+    assert_eq!(
+        preload(&effects),
+        Some(Some(shuffled[state.index() as usize + 1].clone()))
+    );
+    // The order before the shuffle is part of it.
+    state.apply(Command::toggle_shuffle(), 3_000);
+    assert_eq!(ids(state.queue()), names);
+    // Once.
+    state.apply(Command::remove_at(3_999), 4_000);
+    state.undo_clear(5_000);
+    assert_eq!(state.len(), 3_999);
+}
+
+#[test]
+fn the_undo_of_a_clear_keeps_an_edit_and_leaves_another_queue_alone() {
+    let mut state = playing(&["a", "b", "c", "d"], 1);
+    state.apply(Command::clear_upcoming(), 1_000);
+    state.apply(Command::add_to_queue(rows(&["x", "c"])), 2_000);
+    state.undo_clear(3_000);
+    assert_eq!(ids(state.queue()), vec!["a", "b", "x", "c", "d"]);
+
+    let mut state = playing(&["a", "b", "c"], 0);
+    state.apply(Command::clear_upcoming(), 1_000);
+    // The same titles, another list: nothing is grafted onto it.
+    state.apply(Command::play_queue(rows(&["a", "z"]), 0, None), 2_000);
+    assert!(state.undo_clear(3_000).is_empty());
+    assert_eq!(ids(state.queue()), vec!["a", "z"]);
+}
+
 #[test]
 fn adding_to_an_empty_queue_starts_it() {
     let mut state = PlayerState::new();

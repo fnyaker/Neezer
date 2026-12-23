@@ -277,7 +277,7 @@ pub(super) fn candidate(value: &serde_json::Value) -> Option<super::ReplaceCandi
         album: track.album.title.clone(),
         album_id: None,
         duration_s: track.duration,
-        cover: track.album.cover.clone(),
+        cover: crate::core::covers::sleeve(&track),
         source: track
             .source
             .clone()

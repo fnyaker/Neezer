@@ -40,7 +40,7 @@
 # fast path, is untouched).
 #
 # Changing the floor is a decision, not a tweak: bump `GGML_*` here, bump this
-# comment, bump the `key:` of the rust-cache steps in `.github/workflows/desktop.yaml`
+# comment, bump the `prefix-key:` of the rust-cache steps in `.github/workflows/desktop.yaml`
 # and `release.yaml` (`ggml-x86-64-v2`) so no cache entry survives the change, and
 # update the note's measurement. `desktop/tools/check_cpu_baseline.py` is the check.
 [env]

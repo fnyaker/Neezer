@@ -65,6 +65,8 @@ data class NzToast(
     val onAction: (() -> Unit)? = null,
     /** How long it stays: [NzToasts.LingerMs], longer for an undo (the SPA's 8 s). */
     val lingerMs: Long = NzToasts.LingerMs,
+    /** Bumped when the same sentence is raised again: its time starts over. */
+    val turn: Int = 0,
 )
 
 /**
@@ -73,15 +75,18 @@ data class NzToast(
  *
  * It is an object, not a state a screen owns, because a toast is raised by
  * whatever failed — a repository, a ViewModel, a swipe — and must be readable
- * from anywhere. At most five are kept (the SPA's cap): a burst of failures must
- * not paper over the screen.
+ * from anywhere. At most [Max] are kept (the SPA's cap): a burst of failures must
+ * not paper over the screen, and the same sentence is one pill, never a pile.
  */
 object NzToasts {
-    /** How long a toast stays (the SPA's 2.4 s). */
-    const val LingerMs = 2400L
+    /** How long a toast stays (`toasts.push`'s own 2.6 s). */
+    const val LingerMs = 2600L
 
-    /** At most five at once. */
-    const val Max = 5
+    /** The least a toast with an action stays: long enough to reach it. */
+    const val ActionLingerMs = 6000L
+
+    /** At most this many at once (`TOAST_MAX`). */
+    const val Max = 4
 
     private val nextId = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -90,7 +95,7 @@ object NzToasts {
 
     /** Raise a toast. [text] is a French sentence with its cause, never a code. */
     fun show(text: String, actionLabel: String? = null, onAction: (() -> Unit)? = null): NzToast =
-        raise(NzToast(nextId.incrementAndGet(), text, actionLabel, onAction))
+        raise(NzToast(nextId.incrementAndGet(), text, actionLabel, onAction, if (onAction == null) LingerMs else ActionLingerMs))
 
     /**
      * A toast with an action that stays [lingerMs] (an undo: the SPA's 8 s). Its
@@ -102,8 +107,22 @@ object NzToasts {
 
     private fun raise(toast: NzToast): NzToast {
         onMain {
+            // The same sentence already on screen is not said twice (« Suivant »
+            // pressed four times at the end of a queue piled four « Fin de la
+            // file »): the same pill, newest again, with the newest action.
+            val same = toasts.firstOrNull { it.text == toast.text && (it.onAction == null) == (toast.onAction == null) }
+            if (same != null) {
+                toasts.remove(same)
+                toasts.add(toast.copy(id = same.id, turn = same.turn + 1))
+                return@onMain
+            }
             toasts.add(toast)
-            while (toasts.size > Max) toasts.removeAt(0)
+            while (toasts.size > Max) {
+                // The oldest plain one goes first: an « Annuler » still on screen
+                // is the one the person may be reaching for.
+                val plain = toasts.indexOfFirst { it.onAction == null && it !== toast }
+                toasts.removeAt(plain.coerceAtLeast(0))
+            }
         }
         return toast
     }
@@ -156,7 +175,7 @@ fun NzToastHost(modifier: Modifier = Modifier, bottomPadding: Dp = 96.dp) {
         ) {
             NzToasts.toasts.forEach { toast ->
                 key(toast.id) {
-                    LaunchedEffect(toast.id) {
+                    LaunchedEffect(toast.id, toast.turn) {
                         delay(toast.lingerMs)
                         NzToasts.dismiss(toast.id)
                     }

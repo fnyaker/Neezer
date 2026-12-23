@@ -122,6 +122,35 @@ test("the Flow loses the artist's titles ahead and the one playing; an album kee
   assert.equal(get(player).index, 0);
 });
 
+test("a mix, the new releases and an Explorer playlist lose them; a chosen queue only what the top-up added", async () => {
+  const other = { id: "bbbbbbbb-1111-4111-8111-111111111111", name: "B" };
+  const theirs = { deezer_id: "42" };
+  for (const kind of ["mood", "releases", "discover"]) {
+    dislikedArtists.set(new Set());
+    player.playQueue([t(1, other), t(2, theirs), t(3, other)], 0, { kind, id: "x" });
+    await toggleArtistDislike(A);
+    assert.deepEqual(get(player).queue.map((x) => x.title), ["t1", "t3"], kind);
+  }
+  for (const start of ["playQueue", "shufflePlay"]) {
+    dislikedArtists.set(new Set());
+    if (start === "playQueue") player.playQueue([t(1, other), t(2, theirs)], 0, { kind: "playlist", id: "p" });
+    else player.shufflePlay([t(1, other), t(2, theirs)], { kind: "playlist", id: "p" });
+    player.extend([t(3, theirs), t(4, other)]); // the endless continuation
+    await toggleArtistDislike(A);
+    assert.deepEqual(get(player).queue.map((x) => x.title).sort(), ["t1", "t2", "t4"], start);
+  }
+});
+
+test("a shelf of suggestions drops them at the tap", async () => {
+  const { wanted, wantedArtists } = await import("../src/lib/stores.js");
+  const rows = [t(1, A), t(2, { id: "b", name: "B" })];
+  assert.equal(wanted(get(dislikedArtists), rows).length, 2);
+  await toggleArtistDislike(A);
+  assert.deepEqual(wanted(get(dislikedArtists), rows).map((x) => x.title), ["t2"]);
+  assert.deepEqual(wantedArtists(get(dislikedArtists), [A, { deezer_id: "7", name: "C" }]).map((x) => x.name), ["C"]);
+  assert.deepEqual(wanted(get(dislikedArtists), null), []);
+});
+
 test("an artist's card carries it, in the title's words once it is on", async () => {
   const labels = () => buildEntityMenu("artist", A, () => {}).map((x) => x.label);
   assert.ok(labels().includes("Je n'aime pas cet artiste"));

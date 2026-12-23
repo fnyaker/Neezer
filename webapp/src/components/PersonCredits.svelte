@@ -8,7 +8,7 @@
   import { createEventDispatcher } from "svelte";
   import { api } from "../lib/api.js";
   import { player } from "../lib/stores.js";
-  import Icon from "./Icon.svelte";
+  import CollectionActions from "./CollectionActions.svelte";
   import LoadFailed from "./LoadFailed.svelte";
   import Skeleton from "./Skeleton.svelte";
   import TrackList from "./TrackList.svelte";
@@ -63,8 +63,10 @@
 {:else}
   <div in:fadeIn>
     <div class="bar">
-      <button class="pill" on:click={playAll}><Icon name="play" size={18} /> Tout lire</button>
-      <button class="pill ghost" on:click={shuffleAll}><Icon name="shuffle" size={18} /> Mélanger</button>
+      <CollectionActions
+        play={{ context: { kind: "credits", id: name }, action: playAll }}
+        second={{ label: "Mélanger", icon: "shuffle", action: shuffleAll }}
+      />
       {#if data.roles?.length > 1}
         <div class="chips" role="tablist" aria-label="Rôle">
           <button class="chip" class:on={!role} role="tab" aria-selected={!role} on:click={() => (role = "")}>
@@ -91,10 +93,6 @@
     gap: 12px;
     flex-wrap: wrap;
     margin: 16px 0 14px;
-  }
-  .pill {
-    gap: 8px;
-    flex: none;
   }
   .chips {
     display: flex;

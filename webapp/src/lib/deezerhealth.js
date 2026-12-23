@@ -11,6 +11,7 @@ import { push } from "svelte-spa-router";
 import { api, onServerError } from "./api.js";
 import { online } from "./net.js";
 import { notices, user } from "./stores.js";
+import { mainSource } from "./sources.js";
 import { scopedKey } from "./account.js";
 
 const NOTICE_ID = "deezer-arl";
@@ -92,7 +93,9 @@ export async function checkDeezer({ force = false } = {}) {
       }
       notices.dismiss(OFFLINE_ID);
       if (status.reason === "disabled") {
-        if (disabledDismissed()) {
+        // A server led by another source is not missing anything.
+        const lead = get(mainSource);
+        if ((lead && lead.id !== "deezer") || disabledDismissed()) {
           notices.dismiss(NOTICE_ID);
           return status;
         }

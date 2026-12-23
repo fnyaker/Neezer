@@ -43,6 +43,9 @@ class DefaultConfig:
         "database_uri": "sqlite:///" + os.path.join(tempdir, _database_file),
         "scanner_extensions": None,
         "follow_symlinks": False,
+        # Where fetched and uploaded music is kept, whatever the sources
+        # (archiveroot.py decides when neither this nor [deezer] says).
+        "archive_dir": None,
     }
     WEBAPP = {
         "cache_dir": tempdir,
@@ -132,7 +135,7 @@ class DefaultConfig:
     DEEZER = {
         "enabled": False,
         "arl": None,
-        "archive_dir": None,
+        "archive_dir": None,  # historical home of [base] archive_dir, still read
         "default_quality": "FLAC",  # FLAC | MP3_320 | MP3_128
         "sync_user": None,  # neezer user owning imported playlists/favorites
         "sync_podcasts": True,  # refresh subscribed podcasts' episodes on each sync

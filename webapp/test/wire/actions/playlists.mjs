@@ -79,12 +79,12 @@ const folderActions = (page, title) =>
     .getByRole("tabpanel", { name: "Playlists" })
     .getByRole("button", { name: `Actions pour le dossier ${title}`, exact: true });
 
-/** The playlist page's export sheet, on its « Lien public » tab, the link read. */
+/** The playlist page's export sheet, on its « Lien » tab, the link read. */
 async function openLinkTab(page) {
   await playlistActions(page).click();
   await menuItem(page, "Exporter").click();
   const sheet = page.getByRole("dialog", { name: "Exporter" });
-  await sheet.getByRole("tab", { name: "Lien public" }).click();
+  await sheet.getByRole("tab", { name: "Lien" }).click();
   await page.waitForLoadState("networkidle");
   return sheet;
 }
@@ -492,10 +492,10 @@ export const actions = [
     },
   },
   {
-    // [42] ⋯ → « Exporter » → « Lien public » (the read of the link is setup)
+    // [42] ⋯ → « Exporter » → « Lien » (the read of the link is setup)
     // → « Créer un lien public ».
     name: "share-create",
-    web: "webapp/src/components/ExportSheet.svelte:102 createLink (« Lien public » tab)",
+    web: "webapp/src/components/ExportSheet.svelte:102 createLink (« Lien » tab)",
     async setup({ page, base, ids }) {
       await openPlaylist(page, base, ids.small);
       await openLinkTab(page);
@@ -511,7 +511,7 @@ export const actions = [
     // [42] The same tab with a link made in setup → « Révoquer le lien » →
     // « Confirmer la révocation ».
     name: "share-revoke",
-    web: "webapp/src/components/ExportSheet.svelte:120 revokeLink (« Lien public » tab)",
+    web: "webapp/src/components/ExportSheet.svelte:120 revokeLink (« Lien » tab)",
     async setup({ page, base, ids }) {
       await openPlaylist(page, base, ids.small);
       const sheet = await openLinkTab(page);

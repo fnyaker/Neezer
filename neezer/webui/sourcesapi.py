@@ -86,7 +86,7 @@ def sources_payload():
             {
                 "id": p.id,
                 "name": p.name,
-                "can_lead": p.role == "main",
+                "can_lead": reg.can_lead(p.id),
                 "place": place,
                 "rank": rank,
                 "enabled": enabled,

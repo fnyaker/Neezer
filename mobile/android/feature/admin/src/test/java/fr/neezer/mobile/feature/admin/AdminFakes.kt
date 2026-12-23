@@ -102,6 +102,9 @@ object AdminFixtures {
         diskTotal = 500_000_000_000uL,
         tracksArchived = 812u,
         tracksTotal = 900u,
+        measuredAt = 1_796_000_000uL,
+        measuring = false,
+        measuringFiles = 0uL,
     )
 
     fun serverCard(quota: Double = 12.5, ok: Boolean? = true) = AdminServerCard(

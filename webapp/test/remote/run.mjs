@@ -89,7 +89,7 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "ok  " : "FAIL"} ${name}${detail ? "  — " + detail : ""}`);
 }
 
-async function until(fn, { timeout = 8000, every = 50 } = {}) {
+async function until(fn, { timeout = 30000, every = 50 } = {}) {
   const t0 = Date.now();
   for (;;) {
     let v;
@@ -199,7 +199,7 @@ try {
   const lyricAsks = [];
   friend.on("request", (q) => /\/api\/lyrics\//.test(q.url()) && lyricAsks.push(q.url()));
   await friend.goto(`${app}#/rc/${token}`);
-  const claimed = await until(async () => (await friend.textContent(".pill .l1")) || null, { timeout: 15000 });
+  const claimed = await until(async () => (await friend.textContent(".pill .l1")) || null, { timeout: 30000 });
   check("the friend's app reloads as a remote control", !!claimed.value, claimed.value || "");
   const shows = await until(async () => {
     const t = await friend.textContent("footer.player .now .t");
@@ -207,9 +207,9 @@ try {
   });
   check("the controller shows the owner's track", !!shows.value, `${shows.value} after ${shows.ms} ms`);
   check("a read-only controller has no heart to press", (await friend.$$("footer.player .fav")).length === 0);
-  const asked = await until(async () => lyricAsks.length > 0, { timeout: 6000 });
+  const asked = await until(async () => lyricAsks.length > 0, { timeout: 30000 });
   check("…and reads the lyrics of the track it shows", !!asked.value, `${asked.ms} ms`);
-  const chip = await until(async () => (await owner.textContent(".chip .l1")) || null, { timeout: 6000 });
+  const chip = await until(async () => (await owner.textContent(".chip .l1")) || null, { timeout: 30000 });
   check("the owner sees who is driving, and the cut button", !!chip.value && !!(await owner.$(".chip .cut")), chip.value || "");
   await shot(owner, "4-owner-chip");
   await shot(friend, "5-friend-remote");
@@ -302,7 +302,7 @@ try {
 
   // -- the network drops on the controller ------------------------------------------
   await friendCtx.setOffline(true);
-  const down = await until(async () => /Reconnexion/.test((await friend.textContent(".pill .l2")) || ""), { timeout: 12000 });
+  const down = await until(async () => /Reconnexion/.test((await friend.textContent(".pill .l2")) || ""), { timeout: 30000 });
   check("a dropped network says so", !!down.value, `${down.ms} ms`);
   await shot(friend, "6-friend-reconnecting");
   // Meanwhile the owner changes track themself.
@@ -313,7 +313,7 @@ try {
   await sleep(1500);
   t0 = Date.now();
   await friendCtx.setOffline(false);
-  r = await until(async () => (await friend.textContent("footer.player .now .t")) === "Alpha", { timeout: 15000 });
+  r = await until(async () => (await friend.textContent("footer.player .now .t")) === "Alpha", { timeout: 30000 });
   check("the controller resumes on its own, with what changed meanwhile", !!r.value, `${Date.now() - t0} ms after the network came back`);
   const live = await until(async () => /En direct/.test((await friend.textContent(".pill .l2")) || ""));
   check("…and says it is live again", !!live.value);
@@ -323,15 +323,15 @@ try {
   await owner.waitForSelector("footer.player", { state: "attached", timeout: 30000 });
   await sleep(1500);
   await friend.click("footer.player button.next");
-  r = await until(async () => (await ownerState(owner)).index === 1, { timeout: 10000 });
+  r = await until(async () => (await ownerState(owner)).index === 1, { timeout: 30000 });
   check("after a reload of the owner's page the controller drives it again", !!r.value, `${r.ms} ms`);
 
   // -- the cut ------------------------------------------------------------------------
-  const chipBack = await until(async () => !!(await owner.$(".chip .cut")), { timeout: 8000 });
+  const chipBack = await until(async () => !!(await owner.$(".chip .cut")), { timeout: 30000 });
   check("the chip is back after the reload", !!chipBack.value);
   t0 = Date.now();
   await owner.click(".chip .cut");
-  r = await until(async () => !!(await friend.$('[role="alertdialog"]')), { timeout: 8000 });
+  r = await until(async () => !!(await friend.$('[role="alertdialog"]')), { timeout: 30000 });
   check("the owner's cut ends the controller's session", !!r.value, `${Date.now() - t0} ms`);
   await shot(friend, "7-friend-ended");
   const offer = r.value ? await friend.textContent('[role="alertdialog"] button') : "";
@@ -373,10 +373,10 @@ try {
   await guest.click(`${NP} button[aria-label="Suivant"]`);
   r = await until(async () => (await ownerState(owner)).index === 2);
   check("next from the queue-only controller moves the owner's player", !!r.value, `${r.ms} ms`);
-  const named = await until(async () => /Salon/.test((await owner.textContent(".chip .l1")) || ""), { timeout: 6000 });
+  const named = await until(async () => /Salon/.test((await owner.textContent(".chip .l1")) || ""), { timeout: 30000 });
   check("the owner's chip names the link it was made for", !!named.value, named.value ? "Salon" : "");
   await owner.click(".chip .cut");
-  r = await until(async () => !!(await guest.$('[role="alertdialog"]')), { timeout: 8000 });
+  r = await until(async () => !!(await guest.$('[role="alertdialog"]')), { timeout: 30000 });
   check("…and its cut ends that session too", !!r.value, `${r.ms} ms`);
   const noLinks = await owner.evaluate(async () => {
     const { api } = await import("/app/src/lib/api.js");

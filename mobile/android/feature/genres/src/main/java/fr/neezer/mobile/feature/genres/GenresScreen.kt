@@ -2,6 +2,8 @@ package fr.neezer.mobile.feature.genres
 
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1308,45 +1310,83 @@ internal fun GenreTagSheetPage(
                     onClick = { model.closeSheet() },
                 )
             }
-            when {
-                state.sheetReference == null ->
-                    Text(GenresCopy.SHEET_LOADING, style = Sillon.type.bodySmall, color = colors.dim)
-                state.sheetRanked.isEmpty() && state.sheetQuery.isBlank() ->
-                    Text(GenresCopy.SHEET_EMPTY, style = Sillon.type.bodySmall, color = colors.dim)
-                else -> {
-                    GenreSearchField(
-                        query = state.sheetQuery,
-                        onQuery = { model.setSheetQuery(it) },
-                        hint = GenresCopy.SHEET_SEARCH,
-                    )
-                    androidx.compose.foundation.layout.FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                    ) {
-                        state.sheetRanked.take(40).forEach { tag ->
-                            val selected = state.sheetTagId == tag.id
-                            NzChip(
-                                text = tag.name,
-                                onClick = { model.sheetLabel(if (selected) null else tag.id) },
-                                selected = selected,
-                                glyph = if (selected) NzGlyph.Check else null,
-                                onSheet = true,
-                            )
-                        }
-                    }
-                    if (state.sheetTagId != null) {
-                        NzButton(
-                            text = GenresCopy.SHEET_REMOVE,
-                            onClick = { model.sheetLabel(null) },
-                            kind = NzButtonKind.Ghost,
-                            glyph = NzGlyph.Trash,
-                        )
-                    }
+            // The answer takes the place held for it: the sheet never grows under the finger.
+            NzSwap(
+                targetState = state.sheetReference != null,
+                modifier = Modifier.fillMaxWidth().heightIn(min = SHEET_BODY_MIN),
+                label = "genre-sheet",
+            ) { ready ->
+                Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                    if (ready == true) SheetGenres(model, state) else SheetBones()
                 }
             }
         }
     }
 }
+
+/** The vocabulary in this track's order, once it is here. */
+@Composable
+private fun SheetGenres(model: GenresModel, state: GenresModel.State) {
+    if (state.sheetRanked.isEmpty() && state.sheetQuery.isBlank()) {
+        Text(GenresCopy.SHEET_EMPTY, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
+        return
+    }
+    GenreSearchField(
+        query = state.sheetQuery,
+        onQuery = { model.setSheetQuery(it) },
+        hint = GenresCopy.SHEET_SEARCH,
+    )
+    androidx.compose.foundation.layout.FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+    ) {
+        state.sheetRanked.take(40).forEach { tag ->
+            val selected = state.sheetTagId == tag.id
+            NzChip(
+                text = tag.name,
+                onClick = { model.sheetLabel(if (selected) null else tag.id) },
+                selected = selected,
+                glyph = if (selected) NzGlyph.Check else null,
+                onSheet = true,
+            )
+        }
+    }
+    if (state.sheetTagId != null) {
+        NzButton(
+            text = GenresCopy.SHEET_REMOVE,
+            onClick = { model.sheetLabel(null) },
+            kind = NzButtonKind.Ghost,
+            glyph = NzGlyph.Trash,
+        )
+    }
+}
+
+/** What the tag sheet's body measures at least, answered or not. */
+private val SHEET_BODY_MIN = 600.dp
+
+/** The search field and the first chips, drawn empty while the ranking is asked for. */
+@Composable
+private fun SheetBones() {
+    val bone = Sillon.colors.dim.copy(alpha = 0.16f)
+    Box(
+        Modifier.fillMaxWidth().height(48.dp)
+            .background(bone, RoundedCornerShape(12.dp))
+            .semantics { contentDescription = GenresCopy.SHEET_LOADING },
+    )
+    androidx.compose.foundation.layout.FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
+    ) {
+        (BONE_WIDTHS + BONE_WIDTHS).forEach { width ->
+            Box(
+                Modifier.size(width.dp, 36.dp)
+                    .background(bone, RoundedCornerShape(50)),
+            )
+        }
+    }
+}
+
+private val BONE_WIDTHS = listOf(112, 84, 128, 96, 122, 76, 140, 104, 90, 130, 82, 116, 98, 134, 88)
 
 // --- the bulk sheet ---------------------------------------------------------------
 

@@ -333,10 +333,10 @@
       {#if listable}
         <div class="seg" role="tablist">
           <button role="tab" aria-selected={mode === "service"} class:sel={mode === "service"} on:click={() => (mode = "service")}>Service</button>
-          <button role="tab" aria-selected={mode === "audio"} class:sel={mode === "audio"} on:click={() => (mode = "audio")}>Audio (ZIP)</button>
+          <button role="tab" aria-selected={mode === "audio"} class:sel={mode === "audio"} on:click={() => (mode = "audio")}>Audio</button>
           <button role="tab" aria-selected={mode === "list"} class:sel={mode === "list"} on:click={() => (mode = "list")}>Liste</button>
           {#if linkable}
-            <button role="tab" aria-selected={mode === "link"} class:sel={mode === "link"} on:click={() => (mode = "link")}>Lien public</button>
+            <button role="tab" aria-selected={mode === "link"} class:sel={mode === "link"} on:click={() => (mode = "link")}>Lien</button>
           {/if}
         </div>
       {/if}
@@ -922,6 +922,20 @@
     .mini.danger,
     .revoke-row .ghost {
       min-height: 44px;
+    }
+  }
+  /* A phone's sheet stands on the bottom edge, like every other one. */
+  @media (max-width: 640px) {
+    .overlay {
+      place-items: end center;
+      padding: 0;
+    }
+    .sheet {
+      width: 100%;
+      max-height: 92dvh;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      border-radius: 24px 24px 0 0;
+      border-bottom: none;
     }
   }
 </style>

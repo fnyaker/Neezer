@@ -605,9 +605,8 @@ mod tests {
             body: b"<html><form action=/login>Connexion</form></html>".to_vec(),
             cut_after: None,
         };
-        let (base, _seen, server) = server(vec![version(), version(), page]);
+        let (base, seen, server) = server(vec![version(), version(), page]);
         let dir = TempDir::new("update-html");
-        let started = std::time::Instant::now();
         let error = fetch(&base, &dir).await.expect_err("a page is no APK");
         assert_eq!(
             error,
@@ -615,12 +614,10 @@ mod tests {
                 detail: "Le fichier reçu n'est pas une application valide".to_owned()
             }
         );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(PREPARING_WAIT_S),
-            "no 5 s wait before naming the cause"
-        );
         assert!(!dir.path().join("update").join("neezer-native.apk").exists());
         server.join().expect("the server thread");
+        // Waiting is asking again after 5 s: the page was read once, and named.
+        assert_eq!(seen.try_iter().count(), 3, "two versions and one page");
     }
 
     /// A body too short to be an APK (a truncated archive, a hand-written file)

@@ -149,6 +149,9 @@
 </script>
 
 <div class="more" in:fadeIn>
+  <!-- A panel that fails to draw costs the panel, not the player around it. -->
+  <svelte:boundary onerror={(e) => console.error("[player] the panel failed", e)}>
+  {#snippet failed()}<p class="muted empty">Affichage impossible.</p>{/snippet}
   {#if podcast}
     <PodcastEpisodePanel
       episode={track}
@@ -204,7 +207,7 @@
       {/if}
       {#if related.length}
         <h4>Artistes similaires</h4>
-        <div class="shelf">{#each related as a (entityRef(a))}<Card item={a} kind="artist" />{/each}</div>
+        <div class="shelf">{#each related as a, i (entityRef(a) + ":" + i)}<Card item={a} kind="artist" />{/each}</div>
       {/if}
       </div>
       {/key}
@@ -235,6 +238,7 @@
     </section>
   {/if}
   {/if}
+  </svelte:boundary>
 </div>
 
 <style>

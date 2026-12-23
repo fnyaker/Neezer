@@ -147,7 +147,7 @@ data class HomeActions(
     val playMood: (String) -> Unit = {},
     /** The Récap card's door. */
     val openRecap: (Int) -> Unit = {},
-    /** « Reprendre » opens the player; the idle card opens Explorer. */
+    /** « Reprendre » opens the player, the search door Explorer. */
     val openPlayer: () -> Unit = {},
     val openSearch: () -> Unit = {},
     val retry: () -> Unit = {},
@@ -199,8 +199,7 @@ fun HomeScreen(
         // `.home`'s gap: 28 px between sections on a phone (34 wider).
         verticalArrangement = Arrangement.spacedBy(HOME_SECTION_GAP),
     ) {
-        // The SPA's `TopBar.svelte` above `HomeHero`: the search door and the
-        // one button that starts the Flow, in EVERY state — the bar belongs to
+        // The SPA's `TopBar.svelte` above `HomeHero`: the search door, in EVERY state — the bar belongs to
         // the frame, not to the answer (`routes/Home.svelte` keeps it while the
         // sections below change phase). It opens Explorer; it never types here.
         // The bar is the shell's (`TopBar.svelte`), 32 dp above the hero; the
@@ -247,7 +246,7 @@ fun HomeScreen(
                         val data = state.data
                         if (data != null) {
                             if (state.stale) StaleNote()
-                            ResumePanel(data, actions, place)
+                            resumeCard(data.resume, place)?.let { ResumePanel(it, actions, place) }
                             StylePicker(state, actions)
                             val releases = data.releases
                             if (releases != null && releases.tracks.isNotEmpty()) {
@@ -292,17 +291,13 @@ private fun HomeData.isHomeEmpty(): Boolean =
 // -- the bar above the page ---------------------------------------------------
 
 /**
- * `webapp/src/components/TopBar.svelte` at the top of the home, with the two
- * controls a phone keeps: the search door and « Lancer le Flow ».
+ * `webapp/src/components/TopBar.svelte` at the top of the home: the search door,
+ * alone. The bar's Flow button is for the other pages (`{#if !home}`), here the
+ * hero's « Lancer le Flow » is a thumb below it.
  *
  * The field is a BUTTON, not an input (`TopBar.svelte`'s own comment): the real
  * box lives on Explorer, where the results are, so a tap opens that screen
- * instead of duplicating typing in a page that has nowhere to show it. The
- * circle is the bar's Flow button, the one place it is reachable before the
- * hero scrolls away.
- *
- * Both targets are at least [NzMinTouchTarget], carry their French sentence and
- * a stable tag for the screenshots and the smoke.
+ * instead of duplicating typing in a page that has nowhere to show it.
  */
 @Composable
 private fun HomeTopBar(actions: HomeActions) {
@@ -337,20 +332,6 @@ private fun HomeTopBar(actions: HomeActions) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                // The web's `btn-primary` (`--btn`): the accent on Encre, the ink
-                // on Papier — never a cream disc the eye reads as disabled.
-                .background(colors.btn)
-                .clickable(role = Role.Button) { actions.launchFlow() }
-                .semantics { contentDescription = "Lancer le Flow" }
-                .testTag(HOME_TOPBAR_FLOW_TAG),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(glyph = NzGlyph.Play, size = 18.dp, tint = colors.onbtn)
         }
     }
 }
@@ -655,11 +636,33 @@ private fun resumeSeconds(resume: uniffi.nz_ffi.ResumeCardData?, place: ResumePl
     return seconds
 }
 
+/**
+ * What « Reprendre » shows, or no card at all (`HomeHero.svelte#resume`): decided
+ * as the page is shown, so a title started from here never pushes the page down
+ * under the finger that started it, and one that goes leaves its last words.
+ */
 @Composable
-private fun ResumePanel(data: HomeData, actions: HomeActions, place: ResumePlace) {
+private fun resumeCard(resume: uniffi.nz_ffi.ResumeCardData?, place: ResumePlace): uniffi.nz_ffi.ResumeCardData? {
+    val shown = remember(place.live) { ShownResume(place.turn) }
+    return shown.of(resume, place)
+}
+
+private class ShownResume(private val opened: Any?) {
+    private var card: uniffi.nz_ffi.ResumeCardData? = null
+    private var late = false
+
+    fun of(resume: uniffi.nz_ffi.ResumeCardData?, place: ResumePlace): uniffi.nz_ffi.ResumeCardData? {
+        if (card == null && place.turn != opened && place.read()?.playing == true) late = true
+        if (resume != null && !late) card = resume
+        return card
+    }
+}
+
+@Composable
+private fun ResumePanel(resume: uniffi.nz_ffi.ResumeCardData, actions: HomeActions, place: ResumePlace) {
     val colors = Sillon.colors
     var seen by remember { mutableStateOf(true) }
-    val seconds = resumeSeconds(data.resume, place, seen)
+    val seconds = resumeSeconds(resume, place, seen)
     NzCard(
         Modifier
             .fillMaxWidth()
@@ -668,63 +671,50 @@ private fun ResumePanel(data: HomeData, actions: HomeActions, place: ResumePlace
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Text("REPRENDRE", style = Sillon.type.labelMono, color = colors.dim)
-            val resume = data.resume
-            if (resume == null) {
-                Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                    Text("Rien en cours de lecture.", style = Sillon.type.titleSmall, color = colors.tx)
-                    NzButton(
-                        text = "Explorer",
-                        onClick = { actions.openSearch() },
-                        kind = NzButtonKind.Ghost,
-                        glyph = NzGlyph.Search,
+            Row(
+                Modifier.fillMaxWidth().clickable(role = Role.Button) { actions.openPlayer() },
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CoverImage(url = resume.cover, sizeDp = 76.dp, seed = resume.key)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
+                    Text(
+                        resume.title,
+                        style = Sillon.type.titleSmall,
+                        color = colors.tx,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                }
-            } else {
-                Row(
-                    Modifier.fillMaxWidth().clickable(role = Role.Button) { actions.openPlayer() },
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CoverImage(url = resume.cover, sizeDp = 76.dp, seed = resume.key)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
-                        Text(
-                            resume.title,
-                            style = Sillon.type.titleSmall,
-                            color = colors.tx,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            resume.artists,
-                            style = Sillon.type.bodySmall,
-                            color = colors.dim,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (resume.durationS > 0u) ResumeClock(seconds, resume.durationS.toInt())
-                    }
-                    Icon(
-                        glyph = NzGlyph.Maximize,
-                        size = 16.dp,
-                        tint = colors.dim,
-                        contentDescription = "Ouvrir le lecteur",
+                    Text(
+                        resume.artists,
+                        style = Sillon.type.bodySmall,
+                        color = colors.dim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (resume.durationS > 0u) ResumeClock(seconds, resume.durationS.toInt())
                 }
-                if (resume.durationS > 0u) {
-                    val total = resume.durationS.toFloat()
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(NzRadius.chip))
-                            .background(colors.ln)
-                            // The second is read where it is drawn: no recomposition.
-                            .drawBehind {
-                                val share = (seconds.value / total).coerceIn(0f, 1f)
-                                drawRect(colors.ac, size = size.copy(width = size.width * share))
-                            },
-                    )
-                }
+                Icon(
+                    glyph = NzGlyph.Maximize,
+                    size = 16.dp,
+                    tint = colors.dim,
+                    contentDescription = "Ouvrir le lecteur",
+                )
+            }
+            if (resume.durationS > 0u) {
+                val total = resume.durationS.toFloat()
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(NzRadius.chip))
+                        .background(colors.ln)
+                        // The second is read where it is drawn: no recomposition.
+                        .drawBehind {
+                            val share = (seconds.value / total).coerceIn(0f, 1f)
+                            drawRect(colors.ac, size = size.copy(width = size.width * share))
+                        },
+                )
             }
         }
     }
@@ -1678,7 +1668,6 @@ internal const val HOME_RESUME_TAG = "home-resume"
 
 /** The bar above the page: its search door and its Flow button (JH2). */
 internal const val HOME_TOPBAR_SEARCH_TAG = "home-topbar-search"
-internal const val HOME_TOPBAR_FLOW_TAG = "home-topbar-flow"
 
 /** The first skeleton, for the phase test: it exists only in the "vide" phase. */
 internal const val HOME_SKELETON_TAG = "home-skeleton"

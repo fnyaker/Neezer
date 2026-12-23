@@ -13,6 +13,8 @@ import uuid
 
 import peewee
 
+from flask import current_app
+
 from neezer.db import (
     Album,
     Artist,
@@ -175,7 +177,7 @@ class PlaylistTestCase(ApiTestBase):
         queued = []
 
         class Prefetch:
-            def download_ids(self, ids):
+            def download_ids(self, ids, priority=None):
                 ids = list(ids)
                 queued.extend(ids)
                 return len(ids)
@@ -508,6 +510,9 @@ class PlaylistTestCase(ApiTestBase):
         chunks) and seven 300-row INSERTs make it 19, measured on SQLite, and
         the stored order is still 0..n-1.
         """
+        # No third party's source to look up (archiver.owners).
+        with self.app_context():
+            current_app.providers.set_enabled("fake", False)
         tracks = self._bulk_tracks(2000)
         ids = [str(t.id) for t in tracks]
         base = {

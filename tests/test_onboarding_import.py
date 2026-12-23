@@ -610,20 +610,19 @@ class ImportTestCase(OnboardingAccountTestCase):
 
         def slow(*_args, **_kwargs):
             started.set()
-            release.wait(5)
+            release.wait(60)
             finished.set()
 
         self.app.testing = False
         try:
             with mock.patch.object(playlist_import, "_run_import", slow):
-                began = time.monotonic()
                 self.start_import(f"https://open.spotify.com/playlist/{SPOTIFY_ID}")
-                elapsed = time.monotonic() - began
-                self.assertTrue(started.wait(2))
-                self.assertLess(elapsed, 1.0)
+                # Answered while the import is still at work.
+                self.assertFalse(finished.is_set(), "the request waited for the import")
+                self.assertTrue(started.wait(30))
         finally:
             release.set()
-            self.assertTrue(finished.wait(5))
+            self.assertTrue(finished.wait(30))
             self.app.testing = True
 
     def test_a_deezer_link_needs_the_links_grant_of_that_person(self):

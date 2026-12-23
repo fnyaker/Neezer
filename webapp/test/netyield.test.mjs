@@ -13,6 +13,19 @@ globalThis.window = { NSNative: { offYield: (ms) => calls.push(ms) } };
 
 const ny = await import("../src/lib/netyield.js");
 
+/** Runs `f` and says how many timers it armed: « does not wait » is none. */
+async function timersOf(f) {
+  const real = globalThis.setTimeout;
+  let armed = 0;
+  globalThis.setTimeout = (...a) => (armed++, real(...a));
+  try {
+    await f();
+  } finally {
+    globalThis.setTimeout = real;
+  }
+  return armed;
+}
+
 class FakeEl extends EventTarget {
   constructor(src = "https://srv/api/stream/1") {
     super();
@@ -152,10 +165,8 @@ test("a trickled read averages 4 KB a second, and wakes when the link is free", 
   const t0 = Date.now();
   setTimeout(release, 60);
   await ny.trickle(1 << 20);
-  assert.ok(Date.now() - t0 < 1000, "woken by the release, not the 20 s timer");
-  const t1 = Date.now();
-  await ny.trickle(1 << 20);
-  assert.ok(Date.now() - t1 < 20, "nothing holds: no pause at all");
+  assert.ok(Date.now() - t0 < 10_000, "woken by the release, not the 20 s timer");
+  assert.equal(await timersOf(() => ny.trickle(1 << 20)), 0, "nothing holds: no pause at all");
 });
 
 test("the prefetch waits for the PLAYER to let go, and a hold does not count", async () => {
@@ -165,9 +176,7 @@ test("the prefetch waits for the PLAYER to let go, and a hold does not count", a
   // ever. Only the ELEMENT's need counts.
   const release = ny.hold();
   assert.equal(ny.isYielding(), true);
-  const t0 = Date.now();
-  await ny.whenPlayerFree();
-  assert.ok(Date.now() - t0 < 20, "a hold is not a reason to wait");
+  assert.equal(await timersOf(() => ny.whenPlayerFree()), 0, "a hold is not a reason to wait");
   release();
 
   // An element that wants the link makes it wait; it resumes when it lets go.
@@ -187,8 +196,6 @@ test("the prefetch waits for the PLAYER to let go, and a hold does not count", a
   await p;
   assert.equal(free, true, "woken by the player letting go");
   // Nothing playing: no wait at all.
-  const t1 = Date.now();
-  await ny.whenPlayerFree();
-  assert.ok(Date.now() - t1 < 20);
+  assert.equal(await timersOf(() => ny.whenPlayerFree()), 0);
   ny.resetNetYield();
 });

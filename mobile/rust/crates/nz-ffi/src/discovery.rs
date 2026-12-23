@@ -583,6 +583,9 @@ pub struct ExplorerDiscoverData {
     /// The status that made the server busy (`429`/`503`), `0` otherwise.
     pub busy_status: u16,
     pub retry_after_s: u32,
+    /// Titles listened to while `pending`, out of `to_check` (0: not known).
+    pub checked: u32,
+    pub to_check: u32,
     /// "Trop de découvertes demandées pour l'instant." / "Le serveur est occupé."
     pub busy_cause: String,
 }
@@ -876,6 +879,8 @@ impl Screens {
             level: data.level,
             busy_status: data.busy_status,
             retry_after_s: data.retry_after_s,
+            checked: data.checked,
+            to_check: data.to_check,
         })
     }
 
@@ -910,7 +915,17 @@ impl Screens {
             level: data.level,
             busy_status: data.busy_status,
             retry_after_s: data.retry_after_s,
+            checked: data.checked,
+            to_check: data.to_check,
         })
+    }
+
+    /// « Annuler »: the server stops the sweep if nobody else waits for it.
+    pub async fn explorer_cancel(&self, style: String, level: u32) -> Result<(), NzError> {
+        self.core()
+            .explorer_cancel(&style, level)
+            .await
+            .map_err(NzError::from)
     }
 
     /// The five breadth notches, and the poll's two numbers.
@@ -1076,8 +1091,8 @@ mod tests {
         assert_eq!(levels.len(), 5);
         assert_eq!(levels[0].name, "Prudent");
         assert_eq!(levels[4].name, "Large");
-        assert_eq!(core::MAX_POLLS, 60);
-        assert_eq!(core::POLL_MS, 2_000);
+        assert_eq!(core::MAX_POLLS, 120);
+        assert_eq!(core::POLL_MS, 1_000);
     }
 
     /// A station row's caption is the sheet's own "12 titres".

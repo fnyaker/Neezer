@@ -3,13 +3,18 @@ package fr.neezer.mobile.bridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.HeartOutcome
 import uniffi.nz_ffi.HeartState
 import uniffi.nz_ffi.HeartsListener
 import uniffi.nz_ffi.Screens
+import uniffi.nz_ffi.TrackRow
 
 /**
  * The hearts of the albums, artists and playlists. Their order, what a refusal
@@ -41,6 +46,17 @@ object NzHearts {
         artistDrawings.tryEmit(ArtistDrawn(ids, on))
     }
 
+    private val muting = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * The artists disliked since the app started, by every id they have
+     * (`stores.js#dislikedArtists`): what is already on screen drops them at the
+     * tap, the server filters every later answer.
+     */
+    val muted: StateFlow<Set<String>> = muting.asStateFlow()
+
+    fun mute(ids: List<String>, on: Boolean) = muting.update { if (on) it + ids else it - ids.toSet() }
+
     fun install(screens: Screens) = screens.subscribeHearts(object : HeartsListener {
         override fun onImportEnded(id: String, title: String, error: String?) {
             NzLibrary.favoriteChanged("playlist")
@@ -55,6 +71,10 @@ object NzHearts {
         return heartWrite(io, on = true, write)?.also { drawings.tryEmit(Drawn(end.id, it.on)) }
     }
 }
+
+/** `stores.js#wanted`: a suggestion by a disliked artist (its main one) is not shown. */
+fun List<TrackRow>.wanted(muted: Set<String>): List<TrackRow> =
+    if (muted.isEmpty()) this else filterNot { row -> row.artistRefs.firstOrNull()?.id in muted }
 
 /** The write itself; the shelf that lists it is told once it is accepted. */
 suspend fun Screens.heart(

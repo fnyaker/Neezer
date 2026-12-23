@@ -2,10 +2,15 @@ package fr.neezer.mobile.feature.nowplaying
 
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +60,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -72,6 +78,8 @@ import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.NzBackHandler
 import fr.neezer.mobile.designsystem.NzBlurredBackdrop
+import fr.neezer.mobile.designsystem.NzDur
+import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzGlyphSwap
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzSheetHost
@@ -127,11 +135,10 @@ private const val MINI_READ_MS = 250L
 /**
  * The mini player above the phone's bottom bar — `PlayerBar.svelte`'s card.
  *
- * **The room is reserved from the first frame** (`PlayerBar.svelte`'s `--mini-h`,
- * lot X2): with nothing playing the same 64 dp card is drawn, the groove as its
- * cover, « Rien en lecture » as its title and a disabled transport. The first
- * « Lire » therefore moves nothing above the bar — an empty strip that appears
- * with the first title used to shift the whole screen by 76 dp under the finger.
+ * **Nothing playing, nothing drawn** (`PlayerBar.svelte`'s `.player.empty`): an
+ * empty card took 76 dp of every screen until the first title. It arrives with
+ * that title: its room at once, below the page, whose rows start from the top and
+ * do not move, then the card in 200 ms (a fade, 8 dp of rise).
  *
  * The content swaps on the track's KEY (`NzSwap`, 140 ms + 4 dp) and the
  * play↔pause glyph is a `NzGlyphSwap`; the cover and the 2 dp progress line stay
@@ -163,12 +170,15 @@ fun MiniPlayer(
     val state by model.state.collectAsState()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val started = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
-    val now = state.current
+    // The last title stays drawn while the card leaves.
+    val last = remember { arrayOfNulls<uniffi.nz_ffi.NowPlaying>(1) }
+    state.current?.let { last[0] = it }
+    val now = last[0]
 
     // The 2 dp line: four reads a second, on the SPA's own cadence, and NONE once
     // the screen is gone (the loop is keyed on `started` and the player's state).
     LaunchedEffect(started, state.playing, now?.key) {
-        if (!started) return@LaunchedEffect
+        if (!started || now == null) return@LaunchedEffect
         while (true) {
             model.framePosition(drawn = true)
             delay(MINI_READ_MS)
@@ -179,123 +189,126 @@ fun MiniPlayer(
     val colors = Sillon.colors
     // The sleeve and the names' sideways follow, read in the layer phase only.
     val swipe = remember { MiniSwipe() }
-    val playing = now != null
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag(MINI_BAR_TAG)
-            // The SPA's phone card: 12 px from each edge, 8 px of air over the bar.
-            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+    val motion = Sillon.motion
+    val rise = with(LocalDensity.current) { if (motion.moves) 8.dp.roundToPx() else 0 }
+    AnimatedVisibility(
+        visible = state.current != null,
+        modifier = modifier,
+        enter = fadeIn(motion.tween(NzDur.Base, NzEase.Enter)) + slideInVertically(motion.tween(NzDur.Base, NzEase.Enter)) { rise },
+        exit = fadeOut(motion.tween(NzDur.Fast, NzEase.Exit)) + slideOutVertically(motion.tween(NzDur.Fast, NzEase.Exit)) { rise },
     ) {
+        if (now == null) return@AnimatedVisibility
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(NzSpacing.miniPlayer)
-                // Tier 2, the SPA's floating card: beam, rim, hairline and the
-                // heavier shadow, drawn before the clip that would cut it.
-                .nzGlass(shape, NzGlassTier.Float)
-                .clip(shape),
+                .testTag(MINI_BAR_TAG)
+                // The SPA's phone card: 12 px from each edge, 8 px of air over the bar.
+                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(NzSpacing.miniPlayer)
-                    .clickable(role = Role.Button) { onClick() }
-                    // AFTER the clickable: the move this node consumes past the
-                    // slop is what cancels the tap. Up opens the player (a short
-                    // pull or a quick flick); left/right skip — only with a title.
-                    .miniCardGestures(
-                        swipe = swipe,
-                        canSkip = playing,
-                        onOpen = onClick,
-                        onNext = { model.next() },
-                        onPrevious = { model.previousTitle() },
-                    )
-                    .semantics {
-                        contentDescription = "Ouvrir le lecteur plein écran"
-                        // Read BEFORE the name of the button: what plays, then what
-                        // a tap does (« Blizzard, Fauve, Ouvrir le lecteur… »).
-                        stateDescription = now?.let { "${it.title}, ${it.artists}" } ?: "Rien en lecture"
-                        // The swipes' twins for TalkBack: « Précédent » has no
-                        // button on the card, so the rotor carries it.
-                        if (playing) {
+                    // Tier 2, the SPA's floating card: beam, rim, hairline and the
+                    // heavier shadow, drawn before the clip that would cut it.
+                    .nzGlass(shape, NzGlassTier.Float)
+                    .clip(shape),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(NzSpacing.miniPlayer)
+                        .clickable(role = Role.Button) { onClick() }
+                        // AFTER the clickable: the move this node consumes past the
+                        // slop is what cancels the tap. Up opens the player (a short
+                        // pull or a quick flick); left/right skip — only with a title.
+                        .miniCardGestures(
+                            swipe = swipe,
+                            canSkip = true,
+                            onOpen = onClick,
+                            onNext = { model.next() },
+                            onPrevious = { model.previousTitle() },
+                        )
+                        .semantics {
+                            contentDescription = "Ouvrir le lecteur plein écran"
+                            // Read BEFORE the name of the button: what plays, then what
+                            // a tap does (« Blizzard, Fauve, Ouvrir le lecteur… »).
+                            stateDescription = "${now.title}, ${now.artists}"
+                            // The swipes' twins for TalkBack: « Précédent » has no
+                            // button on the card, so the rotor carries it.
                             customActions = listOf(
                                 CustomAccessibilityAction("Précédent") { model.previousTitle(); true },
                                 CustomAccessibilityAction("Suivant") { model.next(); true },
                             )
                         }
-                    }
-                    // `.player` on a phone: padding 0 8 px 0 10 px, 10 px between the sleeve and the names.
-                    .padding(start = 10.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                // The sleeve and the names: ONE block that follows a sideways
-                // finger, clipped to its own place so it never slides under the
-                // transport. The translation and the fade are read in the layer
-                // phase: a drag recomposes nothing.
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clipToBounds()
-                        .testTag(MINI_CONTENT_TAG)
-                        .graphicsLayer {
-                            translationX = swipe.x
-                            alpha = 1f - MINI_FOLLOW_FADE *
-                                (abs(swipe.x) / MINI_FOLLOW_DP.dp.toPx()).coerceIn(0f, 1f)
-                        },
+                        // `.player` on a phone: padding 0 8 px 0 10 px, 10 px between the sleeve and the names.
+                        .padding(start = 10.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Outside the swap: a sleeve keeps its node (and Coil's painter)
-                    // across a track change, so the player never flashes a groove.
-                    CoverImage(
-                        url = now?.cover,
-                        sizeDp = 44.dp,
-                        modifier = Modifier.testTag(MINI_COVER_TAG),
-                        seed = now?.id,
-                    )
-                    Column(Modifier.weight(1f)) {
-                        // The two text lines only: the key is the track, so a re-emit
-                        // of the same title plays nothing (M6).
-                        NzSwap(targetState = now?.key ?: "", label = "mini-player") {
-                            Column {
-                                Text(
-                                    text = now?.title ?: "Rien en lecture",
-                                    // `.t`: 14 px, 600 on a phone; the empty words stay regular and dim (`.ph`).
-                                    style = Sillon.type.body.copy(
-                                        fontSize = 14.sp,
-                                        lineHeight = 17.sp,
-                                        fontWeight = if (now == null) FontWeight.Normal else FontWeight.SemiBold,
-                                    ),
-                                    color = if (now == null) colors.dim else colors.tx,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                // « Chargement… » ↔ the artists: the line is swapped in
-                                // place (140 ms), never cut (same key = nothing plays).
-                                if (now != null) NzSwap(targetState = playbackLine(state), label = "mini-player-line") { line ->
-                                    // The artists' line, as PLAIN words: on the collapsed
-                                    // card a tap on a name opens the player like the rest
-                                    // of the card (the artist doors live in the
-                                    // full-screen player only).
-                                    val buffering = state.snapshot?.state == PlayState.BUFFERING
+                    // The sleeve and the names: ONE block that follows a sideways
+                    // finger, clipped to its own place so it never slides under the
+                    // transport. The translation and the fade are read in the layer
+                    // phase: a drag recomposes nothing.
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clipToBounds()
+                            .testTag(MINI_CONTENT_TAG)
+                            .graphicsLayer {
+                                translationX = swipe.x
+                                alpha = 1f - MINI_FOLLOW_FADE *
+                                    (abs(swipe.x) / MINI_FOLLOW_DP.dp.toPx()).coerceIn(0f, 1f)
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        // Outside the swap: a sleeve keeps its node (and Coil's painter)
+                        // across a track change, so the player never flashes a groove.
+                        CoverImage(
+                            url = now.cover,
+                            sizeDp = 44.dp,
+                            modifier = Modifier.testTag(MINI_COVER_TAG),
+                            seed = now.id,
+                        )
+                        Column(Modifier.weight(1f)) {
+                            // The two text lines only: the key is the track, so a re-emit
+                            // of the same title plays nothing (M6).
+                            NzSwap(targetState = now.key, label = "mini-player") {
+                                Column {
                                     Text(
-                                        text = line as String,
-                                        style = Sillon.type.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
-                                        color = if (buffering) colors.acText else colors.dim,
+                                        text = now.title,
+                                        // `.t`: 14 px, 600 on a phone.
+                                        style = Sillon.type.body.copy(
+                                            fontSize = 14.sp,
+                                            lineHeight = 17.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = colors.tx,
                                         maxLines = 1,
-                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    // « Chargement… » ↔ the artists: the line is swapped in
+                                    // place (140 ms), never cut (same key = nothing plays).
+                                    NzSwap(targetState = playbackLine(state), label = "mini-player-line") { line ->
+                                        // The artists' line, as PLAIN words: on the collapsed
+                                        // card a tap on a name opens the player like the rest
+                                        // of the card (the artist doors live in the
+                                        // full-screen player only).
+                                        val buffering = state.snapshot?.state == PlayState.BUFFERING
+                                        Text(
+                                            text = line as String,
+                                            style = Sillon.type.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
+                                            color = if (buffering) colors.acText else colors.dim,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                // Nothing playing: the card keeps its shape and its words, without
-                // a transport that would do nothing (`.player.empty .controls`).
-                if (now != null) {
                     MiniPlayButton(wantsPlay = state.wantsPlay, onClick = { model.toggle() })
                     GlyphIconButton(
                         glyph = NzGlyph.Next,
@@ -304,15 +317,15 @@ fun MiniPlayer(
                         size = 22.dp,
                     )
                 }
+                // The card's own 2 dp line along its bottom edge: played on the
+                // accent, the rest on the hairline — the SPA's `.mini-progress`. It
+                // is INSIDE the clipped card, so the line follows the corner.
+                MiniProgress(
+                    model = model,
+                    durationS = state.durationS,
+                    modifier = Modifier.align(Alignment.BottomStart),
+                )
             }
-            // The card's own 2 dp line along its bottom edge: played on the
-            // accent, the rest on the hairline — the SPA's `.mini-progress`. It
-            // is INSIDE the clipped card, so the line follows the corner.
-            MiniProgress(
-                model = model,
-                durationS = state.durationS,
-                modifier = Modifier.align(Alignment.BottomStart),
-            )
         }
     }
 }

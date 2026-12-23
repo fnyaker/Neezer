@@ -553,6 +553,13 @@ fn next_is_audible_at_once_on_a_slow_link() {
         bench.track("a", &a);
         bench.track("b", &b);
         bench.slow("b", 64 * 1024);
+        let asked = || {
+            bench
+                .since(0)
+                .iter()
+                .filter(|hit| hit.path.starts_with("/api/stream/b") && !hit.path.contains("/ready"))
+                .count()
+        };
         let player = player_for(&dir, bench.base());
         let (_, mut sink) = player.take_sink().expect("the sink");
         player.command(
@@ -565,6 +572,11 @@ fn next_is_audible_at_once_on_a_slow_link() {
         );
         let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
         let _ = pump(&mut sink, tap_at);
+        let _ = pump_until(&mut sink, &player, 20.0, |_| {
+            player.engine.preloaded_id().as_deref() == Some("b")
+        });
+        let before = asked();
+        assert!(before >= 1, "« b » was not prepared {tap_at} s into « a »");
         let tapped = Instant::now();
         player.command(Command::Next, 2);
         // « b » really sounding: the ENGINE is on « b » and its clock moved —
@@ -580,9 +592,11 @@ fn next_is_audible_at_once_on_a_slow_link() {
             "MEASURE next tapped {tap_at:.0} s into « a » on 64 KB/s: « b » audible after {:.0} ms",
             took * 1000.0
         );
-        assert!(
-            took < 0.6,
-            "« b » took {took:.2} s after the tap ({tap_at} s in)"
+        // At once is « from what was prepared »: the tap asks the link nothing.
+        assert_eq!(
+            asked(),
+            before,
+            "« b » was asked again on the tap ({tap_at} s in), {took:.2} s to sound"
         );
         player.shutdown();
     }

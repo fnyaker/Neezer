@@ -42,7 +42,14 @@ Three code layers, from low to high:
      backfills every already-archived track that lacks a sidecar.
    - `prefetch.py` — background preload of upcoming tracks + the `/api/download` pre-archive worker.
    - `scheduler.py` — auto-sync: full sync on startup (after ~20s) then daily at `sync_at` (04:00)
-     or every `sync_interval`, whenever a `sync_user` exists.
+     or every `sync_interval`. With Deezer it needs a `sync_user`; WITHOUT Deezer it runs as soon as there is
+     an archive folder (scan of dropped files + sweep of the source that leads, for the `sync_user` or the
+     first admin) and is never "postponed": no account is not an outage.
+   - **The archive folder is the server's, not Deezer's** (`neezer/archiveroot.py`, settled once at start into
+     `config["DEEZER"]["archive_dir"]`, read with `archiveroot.of(app)`): `[base] archive_dir`, else the old
+     `[deezer]` one, else the folder the database already knows, else `NEEZER_DEFAULT_ARCHIVE_DIR` (the image:
+     `/data/archive`), else `archive` beside the SQLite file. It used to exist only with an ARL: a server on
+     YouTube alone refused every first play. Nothing is ever moved.
 
 **Never save a whole row that was read before a long request.** Peewee's `save()` writes
 every column the instance loaded, so a `/rest/stream` that holds `request.user` for the
@@ -820,6 +827,14 @@ user's own requests for thirty seconds behind work they never asked for:
   — 3 requests, **1 provider call** (3 before); an album row with no `cover_md5` asks the provider
   once and writes the hash, so a sleeve that 404'd for the life of the row loads again
   (`test_an_album_that_lost_its_art_hash_finds_its_cover_again`).
+  **An album announced but not out has a picture, and the public API leaves out its address**:
+  `cover: ""`, four null sizes, `md5_image` alone (read on 2026-12-22: 25 titles, `release_date` two
+  months away). `deezerpy.api.fill_covers` writes the addresses back where every answer passes; nobody
+  else has to know. Before, the releases watch stored « no picture » the day it found the release and
+  never looked again: « Nouveautés » drew 10 titles of 12 without one, the two others being library
+  rows (`tests/test_covers_new_album.py`). `_store_releases` now refreshes a known release's picture,
+  and a row stored without one borrows its first title's `/api/cover/<id>` until then: one lookup for
+  the whole release. A title whose answer names no picture takes its album's.
   What the established servers do: Navidrome resolves local art first
   (`CoverArtPriority = "cover.*, folder.*, front.*, embedded, external"`) and precaches it; Lidarr
   keeps `MediaCover/Albums/<id>/cover.jpg` per entity and re-checks the remote before downloading
@@ -835,7 +850,12 @@ change we only learn about at sync time, a download that failed while the server
 Réglages → Compte has the same sweep as a button with live progress; `_sweep_lock` keeps them from
 running twice at once. All of it is gated by `[deezer] archive_library` (default on, checked in
 `backfill.archiving_enabled` so the switch silences the events too) and **only ever adds**.
-`/api/storage` reports archive size, free disk and the two derived caches; `/api/cache/flush` empties
+`/api/storage` reports archive size, free disk and the two derived caches. **No request walks the
+archive** (`neezer/storagemeter.py`): the size is kept in `Meta` (`archive_measured`), measured by one
+reniced thread that yields to listeners, at boot and when older than an hour, and served as it is with
+`measured_at` / `measuring`. It used to stat every file in the request: on a cold disk that passed the
+client's 120 s, failed, and warmed the kernel's cache, so the next opening worked (« une fois sur
+deux »). `/api/cache/flush` empties
 those caches (expiring the protection first, or the button would silently do nothing) and cannot
 touch `archive_dir`.
 
@@ -1015,7 +1035,7 @@ Tests: `tests/test_search_affinity.py` (fails on the plain order).
   empty with a `source` when the person has no history — never the library's styles as theirs), and `POST|GET /api/explorer/discover`
   (`{style, level 1..5}`): only the POST starts a worker (GET polls and answers `idle` when nothing runs), measuring at most 2 playlists / 8 previews at a level-dependent tree distance
   and confidence (0.10/0.60 at level 1 to 0.25/0.45 at level 5: a sibling at 0.20 may pass at 5, the 0.30 cousin never), on a
-  `Throttle` + `renice` worker, cached 24 h in chunked `Meta` rows (60 s for a provider failure) pruned and capped at 512 groups.
+  reniced worker that lets a tapped title pass and nothing else, cached 24 h in chunked `Meta` rows (60 s for a provider failure) pruned and capped at 512 groups.
   A POST that actually starts a worker spends the person's budget (6 / 10 min, 30 / h → `429` + `Retry-After`); both workers busy is
   `503` + `Retry-After: 5`; a body over 8 KiB is `413`. A Deezer outage is
   `ready` + `playlists: []` + `error: "provider"`, never a 500 and never a verdict about the style. Numbers and thresholds:
@@ -1080,6 +1100,12 @@ Tests: `tests/test_search_affinity.py` (fails on the plain order).
   - **One identity** (`artist_identity`): the row, its Deezer id, its `ArtistLink`s, and a row of the same name with
     NO Deezer id. Two different Deezer ids are never one artist, even under one name. Every write answers `keys`,
     all the ids, so a client marks a card whichever id it holds.
+  - **Everywhere the app proposes, never where the person chooses**: Flow, radios, stations, moods, « Pour toi »,
+    playlist suggestions, artist page neighbours, album suggestions, releases (and a foreign title inside one),
+    onboarding, the Explorer's answers (filtered per person at each read: the sweep is shared). Shuffle, search,
+    albums, playlists and the library never. A new route of suggestions asks `dislikes` or it is a bug
+    (`tests/test_artist_dislikes.py`). Clients: `stores.js#wanted` / `NzHearts.muted` drop what is on screen at
+    the tap; a queue the app generated loses their titles, a chosen one those the top-up appended (`picked`).
   - **It excludes the follow**: the dislike ends it (`unfollowed`, given back by the undo's `follow: true`), a
     follow takes the dislike back (`undisliked`). Releases keep a followed artist and drop a merely listened one.
 - **Releases** follow favourites AND each person's most-listened artists (`rel.listened`, 30 by default, Réglages
@@ -1565,7 +1591,9 @@ With `GUNICORN_WORKERS > 1` the inline runner does not start: use `runner = exte
 ended the processing thread and no file was scanned again; the daemon listener, above). A rebuild
 resumed at boot is visible to its status route (`similar.current()`, `webui/neighbors.py`) and the
 button never starts a second one. Jobs that need no provider resume without Deezer configured
-(analysis, genre, similar); `diskmigrate`, `coverstore` and `trackcredits` stay behind it.
+(analysis, genre, similar), and so do `diskmigrate`, `coverstore`, `episodefiles` and `trackcredits` once there is an
+archive folder. The credits of Deezer's titles then count as `waiting` (`Meta credits_wait`, never `credits_backfill`):
+the job used to be marked done without having asked anybody, so a later ARL never completed them.
 
 **The admin pages' static files are `neezer.css` / `neezer.js`** and
 `tests/test_audit_admin_static.py` checks that every file a template names exists: after the

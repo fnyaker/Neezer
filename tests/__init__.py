@@ -6,7 +6,7 @@
 #
 # Distributed under terms of the GNU AGPLv3 license.
 
-import os.path
+import os
 
 
 def _use_fast_password_hashing():
@@ -85,6 +85,100 @@ def _share_compiled_url_builders():
 
 
 _share_compiled_url_builders()
+
+
+def _share_parsed_url_rules():
+    """Parse each distinct URL rule once per process, in tests only.
+
+    The other half of mounting ~480 rules: werkzeug runs a regex over every rule
+    string to cut it into the parts its matcher sorts. The parts depend on the
+    rule string and on the converter CLASSES of the map; the converters
+    themselves hold their map, so each rule still gets its own instances, made
+    in the same order with the same arguments. Measured on ``WebUITestCase``
+    (209 tests): ``add_url_rule`` was 30 ms of the 91 ms of CPU of a test.
+
+    Checked by ``tests.test_harness`` against a fresh werkzeug parse.
+    """
+    try:
+        from werkzeug.routing.rules import Rule
+    except ImportError:  # pragma: no cover - a werkzeug that moved it: run slow
+        return
+    original = getattr(Rule, "_parse_rule", None)
+    if original is None or getattr(original, "_shared", False):
+        return  # pragma: no cover - renamed upstream, or already installed
+
+    parsed = {}
+
+    def _parse_rule(self, rule):
+        key = (rule, tuple(self.map.converters.items()))
+        known = parsed.get(key)
+        if known is None:
+            asked = []
+            get_converter = self.get_converter
+
+            def recording(name, converter, args, kwargs):
+                asked.append((name, converter, args, kwargs))
+                return get_converter(name, converter, args, kwargs)
+
+            before = len(self._trace)
+            self.get_converter = recording
+            try:
+                parts = list(original(self, rule))
+            finally:
+                del self.get_converter
+            parsed[key] = (parts, self._trace[before:], asked)
+            return parts
+        parts, trace, asked = known
+        self._trace.extend(trace)
+        for name, converter, args, kwargs in asked:
+            self._converters[name] = self.get_converter(name, converter, args, kwargs)
+            self.arguments.add(name)
+        return parts
+
+    _parse_rule._shared = True
+    _parse_rule._original = original
+    Rule._parse_rule = _parse_rule
+
+
+_share_parsed_url_rules()
+
+
+def _list_entry_points_once():
+    """Read the installed distributions' entry points once per process, in tests only.
+
+    ``create_application`` asks for two groups, and each question re-reads the
+    metadata of every installed distribution: 15 ms of CPU an app, 209 times in
+    ``WebUITestCase`` alone. Nothing is installed while the suite runs. A test
+    that patches ``metadata.entry_points`` replaces this as it replaced the
+    real one.
+    """
+    from functools import lru_cache
+    from importlib import metadata
+
+    if not hasattr(metadata.entry_points, "cache_info"):
+        metadata.entry_points = lru_cache(maxsize=None)(metadata.entry_points)
+
+
+_list_entry_points_once()
+
+
+def _calm_machine():
+    """Tell the application the machine is idle, in tests only.
+
+    A background job waits while the load per core is above 0.6
+    (``workload.Throttle``), and the load it reads is the suite's own: with one
+    worker per core it is always above. The transcription and backfill tests
+    then slept two seconds at a time until the average came down. Measured on
+    2026-12-22, load 12 on 4 cores: 506 s in, two workers of three had used 75 s
+    and 9 s of CPU, both asleep in ``Throttle.wait``.
+
+    The number is pinned at its source, so the gate itself still runs; a test
+    about a busy machine patches ``os.getloadavg`` over this one.
+    """
+    os.getloadavg = lambda: (0.0, 0.0, 0.0)
+
+
+_calm_machine()
 
 
 def load_tests(loader, tests, pattern):

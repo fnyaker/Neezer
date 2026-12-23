@@ -3,16 +3,19 @@
 #
 # Distributed under terms of the GNU AGPLv3 license.
 
-"""One partest worker: run a batch of tests and report how long each took.
+"""One partest worker: runs the units of tests it is handed, one after the other.
 
-Invoked as ``python -m tools._partest_worker <timings.json> <test id>...``.
-The timings are what lets the next run pack the batches evenly, so they're
-written even when the batch fails.
+Started by ``tools/partest.py`` as ``python -m tools._partest_worker <in> <out>``,
+two pipe descriptors: a line in is a JSON list of test ids, a line out is what
+they took. The next unit is asked for by answering the last one, so a worker
+that had the short ones takes more. The end of the input is the end of the run.
+Never stdin: a program a test starts would inherit it and eat the work.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import unittest
@@ -34,16 +37,19 @@ class _TimingResult(unittest.TextTestResult):
 
 
 def main(argv):
-    out, ids = argv[0], argv[1:]
-    suite = unittest.TestLoader().loadTestsFromNames(ids)
-    runner = unittest.TextTestRunner(resultclass=_TimingResult, verbosity=1)
-    result = runner.run(suite)
-    try:
-        with open(out, "w") as fh:
-            json.dump(result.timings, fh)
-    except OSError:
-        pass
-    return 0 if result.wasSuccessful() else 1
+    work, answers = (int(fd) for fd in argv)
+    for fd in (work, answers):
+        os.set_inheritable(fd, False)
+    ok = True
+    with os.fdopen(work) as units, os.fdopen(answers, "w") as done:
+        for line in units:
+            suite = unittest.TestLoader().loadTestsFromNames(json.loads(line))
+            runner = unittest.TextTestRunner(resultclass=_TimingResult, verbosity=1)
+            result = runner.run(suite)
+            ok = ok and result.wasSuccessful()
+            done.write(json.dumps(result.timings) + "\n")
+            done.flush()
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

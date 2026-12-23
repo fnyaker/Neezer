@@ -414,15 +414,15 @@
   }
   @media (max-width: 640px) {
     .overlay {
+      align-items: flex-end;
       padding: 0;
     }
     .sheet {
       width: 100%;
-      height: 100dvh;
-      max-height: 100dvh;
-      border-radius: 0;
-      border: none;
-      padding: calc(16px + env(safe-area-inset-top, 0px)) 18px calc(16px + env(safe-area-inset-bottom, 0px));
+      max-height: 92dvh;
+      border-radius: 24px 24px 0 0;
+      border-bottom: none;
+      padding: 20px 18px calc(16px + env(safe-area-inset-bottom, 0px));
     }
     .close {
       width: 44px;

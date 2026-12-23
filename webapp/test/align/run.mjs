@@ -84,17 +84,17 @@ const spread = (xs) => (xs.includes(null) ? Infinity : Math.max(...xs) - Math.mi
   const before = await level();
   await page.locator(".vol-wrap").hover();
   await page.mouse.wheel(0, 200);
-  await page.waitForFunction((v) => Math.round(document.querySelector(".vol-wrap input").value * 100) !== v, before, { timeout: 3000 }).catch(() => {});
+  await page.waitForFunction((v) => Math.round(document.querySelector(".vol-wrap input").value * 100) !== v, before, { timeout: 30000 }).catch(() => {});
   check((await level()) === before - 10, "two notches of the wheel are 10 % of volume", `${before} → ${await level()}`);
   await page.locator('.transport button[aria-label="Pause"]').click();
-  await page.waitForFunction(() => document.title === "Neezer", null, { timeout: 3000 }).catch(() => {});
+  await page.waitForFunction(() => document.title === "Neezer", null, { timeout: 30000 }).catch(() => {});
   check((await page.title()) === "Neezer", "a pause gives the tab its name back", await page.title());
 
   await go(page, "/library/playlists", ".pl-section .card");
   check((await page.locator(".pl-section .sec-head").count()) === 0, "playlists: no heading over the only pile");
   check((await page.locator(".tools .count").count()) === 0, "playlists: counted once, in the page's head");
   await page.locator('input[aria-label="Rechercher une playlist"]').fill("Vent");
-  await page.waitForSelector(".tools .count", { timeout: 3000 }).catch(() => {});
+  await page.waitForSelector(".tools .count", { timeout: 30000 }).catch(() => {});
   const kept = await page.locator(".tools .count").allTextContents();
   check(/^\d+ playlists?$/.test((kept[0] || "").replace(/\s/g, " ")), "playlists: a search says how many it kept", kept.join());
   for (const [tab, name, what] of [["artists", "Rechercher un artiste", "artiste"], ["albums", "Rechercher un album", "album"]]) {
@@ -224,6 +224,27 @@ for (const [name, view] of [["phone", PHONE], ["desktop", DESKTOP]]) { // the ho
   check(head.lines <= 34 && head.whole && head.pill < 12, `${name} home: « Nouveautés » and what is new on one line`, JSON.stringify(head));
   check(head.count === (name === "phone" ? "left out" : "whole"), `${name} home: the total whole or not at all`, head.count);
   await shot(page, `home-${name}`);
+  await ctx.close();
+}
+{ // only the exceptions are said, a page that is gone has a way out, a phone's sheets stand on the bottom edge
+  const { ctx, page } = await open(PHONE);
+  await go(page, "/playlist/00000000-0000-0000-0000-000000000000", "main h2");
+  check(await page.locator("main").getByRole("link", { name: "Accueil" }).count() === 1, "a playlist that is gone offers « Accueil »");
+  await go(page, `/playlist/${ids.small}`, ".row.track");
+  const row = page.locator(".row.track").first();
+  for (const [entry, sheet] of [["Étiqueter le genre…", ".sheet .chip"], ["Remplacer le titre…", ".sheet form, .sheet input"]]) {
+    await row.click({ button: "right" });
+    await page.getByRole("menuitem", { name: entry }).click();
+    await page.waitForSelector(sheet);
+    await page.waitForFunction(() => !document.querySelector(".sheet").getAnimations().length);
+    const gap = await page.evaluate(() => {
+      const r = document.querySelector(".sheet").getBoundingClientRect();
+      return [Math.round(innerHeight - r.bottom), Math.round(r.left), Math.round(innerWidth - r.right)];
+    });
+    check(gap.every((x) => Math.abs(x) <= 1), `phone: « ${entry} » stands on the bottom edge`, gap.join(" / "));
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".sheet", { state: "detached" });
+  }
   await ctx.close();
 }
 { // the light theme: text of the job cards against what is painted under it

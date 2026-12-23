@@ -320,6 +320,7 @@ private fun MyDevicesCard(host: LanModel, devices: ScreenState<List<LanDeviceFfi
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun DeviceRow(host: LanModel, device: LanDeviceFfi) {
     var renaming by remember(device.id) { mutableStateOf(false) }
@@ -406,7 +407,7 @@ private fun DeviceRow(host: LanModel, device: LanDeviceFfi) {
             }
         }
         if (confirming) {
-            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
                 NzButton(text = "Annuler", onClick = { confirming = false }, kind = NzButtonKind.Ghost)
                 NzButton(
                     text = "Confirmer la révocation",
@@ -414,7 +415,7 @@ private fun DeviceRow(host: LanModel, device: LanDeviceFfi) {
                         host.revokeDevice(device.id)
                         confirming = false
                     },
-                    kind = NzButtonKind.Primary,
+                    kind = NzButtonKind.Danger,
                 )
             }
         } else if (!device.current && !renaming) {
@@ -483,6 +484,7 @@ private fun FriendsCard(host: LanModel, state: LanModel.State) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun FriendRow(host: LanModel, friend: LanFriendFfi, state: LanModel.State, sharing: Boolean) {
     var confirming by remember(friend.userId) { mutableStateOf(false) }
@@ -514,14 +516,18 @@ private fun FriendRow(host: LanModel, friend: LanFriendFfi, state: LanModel.Stat
                 modifier = Modifier.semantics { contentDescription = "Tout partager avec ${friend.name}" },
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            NzButton(
-                text = if (state.pickerFor == friend.userId) "Fermer les listes" else "Choisir des listes",
-                onClick = {
-                    if (state.pickerFor == friend.userId) host.closePicker() else host.openPicker(friend.userId)
-                },
-                kind = NzButtonKind.Ghost,
-            )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            // Nothing to choose when everything is shared (`LanSettings.svelte`), and
+            // the question needs the line: at 360 dp its red button read « C… ».
+            if (!friend.all && !confirming) {
+                NzButton(
+                    text = if (state.pickerFor == friend.userId) "Fermer les listes" else "Choisir des listes",
+                    onClick = {
+                        if (state.pickerFor == friend.userId) host.closePicker() else host.openPicker(friend.userId)
+                    },
+                    kind = NzButtonKind.Ghost,
+                )
+            }
             if (confirming) {
                 NzButton(text = "Annuler", onClick = { confirming = false }, kind = NzButtonKind.Ghost)
                 NzButton(
@@ -530,12 +536,13 @@ private fun FriendRow(host: LanModel, friend: LanFriendFfi, state: LanModel.Stat
                         host.removeFriend(friend.userId)
                         confirming = false
                     },
-                    kind = NzButtonKind.Primary,
+                    kind = NzButtonKind.Danger,
                 )
             } else {
                 NzButton(text = "Retirer", onClick = { confirming = true }, kind = NzButtonKind.Ghost)
             }
         }
+        fr.neezer.mobile.designsystem.NzBackHandler(enabled = state.pickerFor == friend.userId && !friend.all, onBack = host::closePicker)
         if (state.pickerFor == friend.userId && !friend.all) {
             PlaylistPicker(host, friend, state.playlistChoices)
         }

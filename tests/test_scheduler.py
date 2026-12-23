@@ -114,8 +114,9 @@ class StartTestCase(unittest.TestCase):
                 self.assertTrue(thread.daemon)  # never holds up a shutdown
         return thread, seen
 
-    def test_needs_deezer_and_a_sync_user(self):
-        self.assertIsNone(self._start(_App(None))[0])
+    def test_with_deezer_it_needs_a_sync_user_without_it_an_archive(self):
+        self.assertIsNone(self._start(_App(None, archive_dir=None))[0])
+        self.assertIsNotNone(self._start(_App(None, sync_user=None))[0])
         self.assertIsNone(self._start(_App(_Provider(), sync_user=None))[0])
 
     def test_daily_by_default(self):
@@ -170,6 +171,19 @@ class RunSyncTestCase(TestBase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+
+    def test_without_deezer_the_scan_and_the_sweep_run_and_nothing_is_postponed(self):
+        """No account is not an outage: waiting for one re-ran the scan for hours."""
+        with self.assertNoLogs(scheduler.logger, "WARNING"):
+            self.assertTrue(scheduler._run_sync(_App(None, sync_user=None)))
+        self.assertEqual((self.scans, self.syncs), (["/nowhere"], []))
+        # Nobody named: the first admin's library, every playlist included.
+        self.assertEqual(self.sweeps, ["alice"])
+
+    def test_deezer_without_a_sync_user_only_scans(self):
+        """An ARL saved on a server whose thread was already running."""
+        self.assertTrue(scheduler._run_sync(_App(_Provider(), sync_user=None)))
+        self.assertEqual((self.scans, self.syncs, self.sweeps), (["/nowhere"], [], []))
 
     def tearDown(self):
         self.assertFalse(scheduler.is_syncing(), "the sync lock was left held")

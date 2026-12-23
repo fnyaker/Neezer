@@ -1,0 +1,23 @@
+name: The image's ffmpeg
+description: >-
+  Puts the static ffmpeg the Dockerfile pins on the PATH, with the ffprobe that
+  comes beside it (the image leaves that one out: the server never calls it, some
+  benches do). The encoder the server ships with, and one pull of 60 MB from a
+  registry instead of 81 packages from an apt mirror.
+
+runs:
+  using: composite
+  steps:
+    - name: ffmpeg (static, pinned by the Dockerfile)
+      shell: bash
+      run: |
+        set -euo pipefail
+        ref="$(sed -n 's/^FROM \(mwader\/static-ffmpeg:[^ ]*@sha256:[0-9a-f]\{64\}\) AS ffmpeg$/\1/p' Dockerfile)"
+        [ -n "$ref" ] || { echo "no pinned static ffmpeg in the Dockerfile" >&2; exit 1; }
+        id="$(docker create "$ref")"
+        mkdir -p "$RUNNER_TEMP/ffmpeg"
+        docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
+        docker cp "$id:/ffprobe" "$RUNNER_TEMP/ffmpeg/ffprobe"
+        docker rm "$id" >/dev/null
+        "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n1
+        echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"

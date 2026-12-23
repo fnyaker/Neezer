@@ -18,7 +18,7 @@
   // people labelling it would train it against itself. The whole component is
   // inert for anyone else.
   import { trackKey, trackRef } from "../lib/trackkey.js";
-  import { sheet, veil } from "../lib/motion.js";
+  import { fadeIn, sheet, veil } from "../lib/motion.js";
   import { onDestroy, tick } from "svelte";
   import { api } from "../lib/api.js";
   import { genreTagSheet, closeGenreTag, toasts } from "../lib/stores.js";
@@ -38,6 +38,9 @@
     const rgb = fromHex(hex);
     return contrast(rgb, CHIP_INK_DARK) >= contrast(rgb, CHIP_INK_LIGHT) ? "#0c0c0b" : "#f4f1f5";
   }
+
+  // The placeholder's chips, as wide as genre names are.
+  const WAIT_CHIPS = [112, 84, 138, 96, 122, 76, 150, 104, 90, 130, 82, 116, 98, 142, 88, 108, 126, 80];
 
   let tags = [];
   let counts = {};
@@ -205,7 +208,14 @@
 
       <div class="body">
         {#if loading}
-          <p class="muted pad">Chargement des genres…</p>
+          <!-- The search field and the first rows of chips, at their size: the
+               answer takes this place instead of growing the sheet. -->
+          <div class="wait" aria-busy="true" aria-label="Chargement des genres">
+            <span class="bone field"></span>
+            <div class="grid">
+              {#each [...WAIT_CHIPS, ...WAIT_CHIPS] as w, i (i)}<span class="bone" style={`width:${w}px`}></span>{/each}
+            </div>
+          </div>
         {:else if loadError}
           <div class="pad">
             <LoadFailed inline error={loadError} notFound="Les genres n'ont pas pu être chargés." on:retry={() => load(track)} />
@@ -215,6 +225,7 @@
             Aucun genre dans le vocabulaire.
           </p>
         {:else}
+          <div class="ready" in:fadeIn>
           <div class="q">
             <Icon name="search" size={16} />
             <input
@@ -251,6 +262,7 @@
               <p class="muted pad">Aucun genre ne correspond.</p>
             {/if}
           </div>
+          </div>
         {/if}
       </div>
 
@@ -277,7 +289,9 @@
   }
   .sheet {
     width: min(520px, 100%);
-    max-height: min(78vh, 680px);
+    /* One height: the vocabulary fills it, and neither its arrival nor a search
+       moves the sheet under the finger. */
+    height: min(78vh, 680px);
     display: flex;
     flex-direction: column;
     background: var(--bg-card);
@@ -328,6 +342,17 @@
     overflow-y: auto;
     padding: 0 16px 10px;
     flex: 1;
+  }
+  .bone {
+    height: 38px;
+    border-radius: 999px;
+    background: var(--bg-elev);
+  }
+  .bone.field {
+    display: block;
+    height: 44px;
+    margin-bottom: 18px;
+    border-radius: 12px;
   }
   .q {
     display: flex;
@@ -426,5 +451,25 @@
   }
   .clear:hover {
     color: var(--text);
+  }
+  /* No key to press under a finger. */
+  @media (pointer: coarse) {
+    .chip kbd {
+      display: none;
+    }
+  }
+  /* A phone's sheet stands on the bottom edge, like every other one. */
+  @media (max-width: 640px) {
+    .overlay {
+      place-items: end center;
+      padding: 0;
+    }
+    .sheet {
+      width: 100%;
+      max-height: 92dvh;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      border-radius: 24px 24px 0 0;
+      border-bottom: none;
+    }
   }
 </style>

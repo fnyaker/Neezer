@@ -1988,6 +1988,13 @@ def album_candidates(user, taste, level, rng, n=12, pool=None):
         s = _fit(c, level) * (0.35 + 0.65 * c.rel)
         got = by_album.get(alid)
         by_album[alid] = (s + (got[0] if got else 0.0), c.why, c.dist)
+    if by_album and taste.dislikes.artists:
+        # A title of somebody else on a disliked artist's record is no reason
+        # to offer the record.
+        for (alid,) in Album.select(Album.id).where(
+            Album.artist.in_(list(taste.dislikes.artists))
+        ).tuples():
+            by_album.pop(alid, None)
     out = []
     for alid, (s, why, dist) in by_album.items():
         out.append((s * (0.7 + 0.6 * rng.random()), ("local", alid), why, dist))

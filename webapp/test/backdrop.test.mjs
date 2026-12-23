@@ -40,7 +40,7 @@ test("a refused blob: goes straight to the same-origin copy", async () => {
   const bg = createBackdrop({ fadeMs: 5 });
   requested.length = 0;
   bg.set("blob:http://x/1f11969a", "/api/cover/689582032");
-  await wait(50);
+  for (let i = 0; i < 500 && !get(bg).length; i++) await wait(10); // painted, however busy the machine
   assert.deepEqual(requested, ["blob:http://x/1f11969a", "/api/cover/689582032"]);
   const top = get(bg).at(-1);
   assert.equal(top.src, "/api/cover/689582032");

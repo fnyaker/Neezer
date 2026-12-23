@@ -497,29 +497,6 @@ def archetype_for(label):
 # the kind of unearned certainty this codebase spends the rest of its effort
 # refusing. It is offered to the STUDIO, next to the head's own guess, where a
 # human is looking and the worst case is a suggestion they ignore.
-_centroid_cache = {"key": None, "at": 0.0, "data": None}
-_CENTROID_TTL = 5.0
-
-
-def _labelled_rows() -> list[tuple[str, list[float]]]:
-    """(genre name, embedding) for every manually tagged track that has one.
-
-    The vectors are read from disk, so this is not free — callers go through
-    ``centroids()``, which caches. A track tagged before its embedding existed
-    is simply not a row yet; the next extraction adds it.
-    """
-    from . import embedding as emb
-
-    out = []
-    for tt in TrackTag.select(TrackTag, Track, GenreTag).join(Track).switch(TrackTag).join(GenreTag):
-        vec = emb.common_part(emb.load_embedding(tt.track))
-        if vec is None:
-            continue
-        name = tt.tag.name
-        out.append((name, vec))
-    return out
-
-
 def _unit(vec):
     """L2-normalised, or None for a zero vector.
 
@@ -534,58 +511,12 @@ def _unit(vec):
 
 
 def centroids():
-    """{genre name: {centroid, n}} over the labelled set, or None.
+    """{genre name: {centroid, n}} over the labelled set, or None when there is
+    nothing to say: no label, or no labelled track has a usable vector. Kept
+    from one call to the next, genre by genre (``prototypes``)."""
+    from . import prototypes
 
-    None means "nothing to say" — no labels, or no labelled track has a usable
-    vector. That is different from an empty dict and the caller should keep the
-    two apart.
-    """
-    now = time.monotonic()
-    # The timestamp is the guard, not the payload: caching "there are no labels"
-    # with the same TTL is the difference between a studio page costing one query
-    # and costing a full read of every sidecar on disk.
-    if _centroid_cache["at"] > 0 and now - _centroid_cache["at"] < _CENTROID_TTL:
-        return _centroid_cache["data"]
-
-    rows = _labelled_rows()
-    if not rows:
-        _centroid_cache.update(key=None, at=now, data=None)
-        return None
-    # A cheap signature of WHAT was read — names AND how many tracks back each
-    # one — so a label added a moment ago is picked up without re-reading every
-    # vector, but only when the TTL has lapsed, so the common case stays one dict
-    # lookup. Counts are in the signature because labelling a second track under
-    # an existing genre changes no name but does move that genre's centroid.
-    counts_by_name = {}
-    for name, _vec in rows:
-        counts_by_name[name] = counts_by_name.get(name, 0) + 1
-    key = tuple(sorted(counts_by_name.items()))
-    if _centroid_cache["key"] == key and _centroid_cache["at"] > 0:
-        _centroid_cache["at"] = now
-        return _centroid_cache["data"]
-
-    sums: dict[str, list[float]] = {}
-    counts: dict[str, int] = {}
-    for name, vec in rows:
-        u = _unit(vec)
-        if u is None:
-            continue
-        acc = sums.get(name)
-        if acc is None:
-            sums[name] = list(u)
-        else:
-            for i in range(len(u)):
-                acc[i] += u[i]
-        counts[name] = counts.get(name, 0) + 1
-
-    out = {}
-    for name, acc in sums.items():
-        c = _unit(acc)
-        if c is not None:
-            out[name] = {"centroid": c, "n": counts[name]}
-    data = out or None
-    _centroid_cache.update(key=key, at=now, data=data)
-    return data
+    return prototypes.table()
 
 
 def prototype_predict(vec):
@@ -608,38 +539,27 @@ def prototype_predict(vec):
     return scores[0]
 
 
-def prototype_scores(vec):
+def prototype_scores(vec, wait=True):
     """[(label, similarity)] against EVERY genre prototype, nearest first, or
     None (same space rules as ``prototype_predict``, which is its first row).
 
     The studio ranks its whole vocabulary by these when the head has nothing to
     say about a genre — a genre two tracks old has a prototype long before a
-    head has been trained on it.
+    head has been trained on it. ``wait=False`` is a request's: it never reads
+    the library's vectors itself (``prototypes.table``).
     """
     from . import embedding as emb
+    from . import prototypes
 
     # The prototypes live in the part every head-readable vector shares.
     vec = emb.common_part(vec)
     if vec is None:
         return None
-    table = centroids()
-    if not table:
-        return None
     u = _unit(vec)
-    if u is None:
+    found = None if u is None else prototypes.similarities(u, wait)
+    if not found:
         return None
-    width = len(u)
-    out = []
-    for name, row in table.items():
-        c = row["centroid"]
-        if len(c) != width:
-            continue
-        s = 0.0
-        for i in range(width):
-            s += c[i] * u[i]
-        out.append((name, round(s, 4)))
-    if not out:
-        return None
+    out = [(name, round(s, 4)) for name, s in found]
     out.sort(key=lambda p: p[1], reverse=True)
     return out
 
@@ -724,7 +644,9 @@ def _lift_relatives(rows, last):
 
 
 def invalidate_centroids():
-    _centroid_cache.update(key=None, at=0.0, data=None)
+    from . import prototypes
+
+    prototypes.look_again()
 
 
 # --- the studio's starting vocabulary ---------------------------------------

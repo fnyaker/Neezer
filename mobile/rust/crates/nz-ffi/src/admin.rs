@@ -185,6 +185,11 @@ pub struct AdminStorage {
     pub disk_total: u64,
     pub tracks_archived: u32,
     pub tracks_total: u32,
+    /// Epoch seconds of the last finished measure of the archive; 0 while the
+    /// first one is `measuring`, `archive_bytes` then being its count so far.
+    pub measured_at: u64,
+    pub measuring: bool,
+    pub measuring_files: u64,
 }
 
 impl From<core_admin::StorageView> for AdminStorage {
@@ -200,6 +205,9 @@ impl From<core_admin::StorageView> for AdminStorage {
             disk_total: storage.disk_total,
             tracks_archived: storage.tracks_archived,
             tracks_total: storage.tracks_total,
+            measured_at: storage.measured_at,
+            measuring: storage.measuring,
+            measuring_files: storage.measuring_files,
         }
     }
 }

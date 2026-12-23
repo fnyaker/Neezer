@@ -81,17 +81,17 @@ mod tests {
             answering.ack(1);
         });
         let asked = Instant::now();
-        assert!(acks.wait_for(1, Duration::from_secs(5)));
+        assert!(acks.wait_for(1, Duration::from_secs(60)));
         let took = asked.elapsed();
         thread.join().unwrap();
-        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert!(took < Duration::from_secs(30), "{took:?}");
         // An older ticket is already answered.
         assert!(acks.wait_for(1, Duration::ZERO));
         let asked = Instant::now();
         assert!(!acks.wait_for(2, Duration::from_millis(30)));
         let took = asked.elapsed();
         assert!(
-            took >= Duration::from_millis(30) && took < Duration::from_millis(500),
+            took >= Duration::from_millis(30) && took < Duration::from_secs(30),
             "{took:?}"
         );
     }

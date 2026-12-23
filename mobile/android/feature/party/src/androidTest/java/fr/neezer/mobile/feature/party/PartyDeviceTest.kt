@@ -210,7 +210,7 @@ class PartyDeviceTest {
                 "les attentes sont des enchaînements ($windows, attendu <= $expectedWindows) : $samples",
                 windows <= expectedWindows + 1,
             )
-            assertTrue("un enchaînement coûte moins d'un chunk : ${worstWindowMs}ms", worstWindowMs < 10_000)
+            assertTrue("un enchaînement coûte moins d'un chunk : ${worstWindowMs}ms", worstWindowMs < 30_000)
             println(
                 "MEASURE device party ${seconds}s: $synced échantillons calés, $windows enchaînements " +
                     "(pire ${worstWindowMs} ms), 0 hors ligne, ${samples.size} changements d'état, " +

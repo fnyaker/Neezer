@@ -104,6 +104,9 @@ class RowDragTest {
         host(playing = 1_960)
         // The playing row is 2 rows under the top: what follows is on screen.
         val far = "Titre 1970"
+        // Frame by frame: left to itself, the clock runs the list to its very end
+        // before each gesture comes back (a minute of drawing on a busy machine).
+        rule.mainClock.autoAdvance = false
         grip(far).performTouchInput {
             down(center)
             repeat(10) { moveBy(androidx.compose.ui.geometry.Offset(0f, 60f * density)) }
@@ -112,6 +115,7 @@ class RowDragTest {
         rule.mainClock.advanceTimeBy(6_000)
         assertTrue("the list ran", rule.onAllNodesWithTitle(1_964).isEmpty())
         grip(far).performTouchInput { up() }
+        rule.mainClock.autoAdvance = true
         rule.waitForIdle()
         val (from, to) = moves.single()
         assertEquals(1_970, from)

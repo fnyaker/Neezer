@@ -537,7 +537,10 @@ export const api = {
   saveReleasesSettings: (values) =>
     req("/releases/settings", { method: "PUT", body: body(values) }),
   releasesCheck: () => req("/releases/check", { method: "POST" }),
-  search: (q) => req("/search?q=" + encodeURIComponent(q)),
+  // `lead: false`: the caller asks the main source itself (Search.svelte on a
+  // server led by YouTube), so the library's answer does not wait for it.
+  search: (q, { lead = true } = {}) =>
+    req("/search?q=" + encodeURIComponent(q) + (lead ? "" : "&lead=0")),
 
   // entities
   artist: (id) => req("/artist/" + id),

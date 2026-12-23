@@ -14,6 +14,8 @@ services:
       # The pre-rebrand SUPYSONIC_* names are still read (entrypoint fallback).
       NEEZER_ADMIN_USER: ${NEEZER_ADMIN_USER:-${SUPYSONIC_ADMIN_USER:-admin}}
       NEEZER_ADMIN_PASSWORD: ${NEEZER_ADMIN_PASSWORD:-${SUPYSONIC_ADMIN_PASSWORD:-changeme}}
+      # Where the music is kept, whatever the source (empty = /data/archive).
+      NEEZER_ARCHIVE_DIR: ${NEEZER_ARCHIVE_DIR:-}
       # Deezer proxy: set DEEZER_ARL to enable it (empty = Deezer disabled).
       DEEZER_ARL: ${DEEZER_ARL:-}
       DEEZER_SYNC_USER: ${NEEZER_ADMIN_USER:-${SUPYSONIC_ADMIN_USER:-admin}}

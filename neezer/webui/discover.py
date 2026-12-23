@@ -376,11 +376,21 @@ def _album_cards(entries):
     return out
 
 
+def _release_cover(r):
+    """A release's picture. A row written while the provider named none (an album
+    announced but not out) borrows its first title's, which ``/api/cover`` finds and
+    keeps: ONE id for the whole release, so one lookup however many titles it has."""
+    if r.cover and "://api.deezer.com/" not in r.cover:  # that one is 120 px
+        return r.cover
+    first = next(iter(releases.release_tracks(r)), None)
+    return f"/api/cover/{first['r']}" if first and str(first["r"]).isdigit() else r.cover or None
+
+
 def _release_card(r, subtitle=None, close_to=None, new=False):
     return {
         "deezer_id": r.ref,
         "title": r.title,
-        "cover": r.cover,
+        "cover": _release_cover(r),
         "artist": {"deezer_id": r.artist_ref, "name": r.artist_name},
         "year": (r.released or "")[:4] or None,
         "released": r.released,
@@ -556,21 +566,26 @@ def my_dislikes():
 RELEASE_TRACKS_MAX = 400
 
 
-def _release_tracks(rows, new_refs):
+def _release_tracks(rows, new_refs, disliked):
     """The titles of ``rows`` (ArtistRelease, already ordered newest first),
     each release's in its own order, as track dicts the player streams by
     their Deezer id. A title the library already holds is served from its row
     (archived, its own gain, its own credits); the rest are catalogue titles."""
     out = []
     for r in rows:
+        cover = _release_cover(r)
         meta = {
             "deezer_id": r.ref, "title": r.title, "kind": r.kind, "released": r.released,
-            "nb_tracks": r.nb_tracks, "cover": r.cover,
+            "nb_tracks": r.nb_tracks, "cover": cover,
         }
         for t in releases.release_tracks(r):
             artists = [{"deezer_id": a[0], "name": a[1], "role": "Main" if i == 0 else "Featured"}
                        for i, a in enumerate(t.get("a") or []) if isinstance(a, list) and len(a) == 2]
             main = artists[0] if artists else {"deezer_id": r.artist_ref, "name": r.artist_name}
+            # A followed artist's record may hold somebody else's title (a split,
+            # a remix EP): that title goes, the record stays.
+            if str(t["r"]) in disliked.deezer or disliked.artist_out(main["deezer_id"], main["name"]):
+                continue
             out.append({
                 "deezer_id": str(t["r"]),
                 "title": str(t.get("t") or ""),
@@ -580,7 +595,7 @@ def _release_tracks(rows, new_refs):
                 "artist": {"deezer_id": main["deezer_id"], "name": main["name"]},
                 "artists": artists or [dict(main, role="Main")],
                 "display_artist": ", ".join(a["name"] for a in artists) or main["name"],
-                "album": {"deezer_id": r.ref, "title": r.title, "cover": r.cover},
+                "album": {"deezer_id": r.ref, "title": r.title, "cover": cover},
                 "release": meta,
                 "new": r.ref in new_refs,
             })
@@ -677,7 +692,7 @@ def my_releases():
     return jsonify({
         "releases": items,
         "unseen": unseen,
-        "tracks": _release_tracks(rows, new_refs),
+        "tracks": _release_tracks(rows, new_refs, dislikes.load(request.webuser)),
         "pending": sum(1 for r in rows if r.tracks is None),
     })
 

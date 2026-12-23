@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { loadPlaywright, startServer, login, silence, checker, pressAction } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
-const { base, ids, stop } = await startServer(["--podcasts", "--recap"]);
+const { base, ids, stop } = await startServer(["--podcasts", "--recap", "--report-times"]);
 const WAV = silence();
 const SHOTS = process.env.SHOTS || null;
 const { check, state } = checker();
@@ -51,6 +51,8 @@ const TRACK = [
 const ENTITY_ALBUM = ["Lire", "Lire ensuite", "Ajouter à la file", "Ouvrir", "Télécharger"];
 const ENTITY_PLAYLIST = ["Lire", "Lire ensuite", "Ajouter à la file", "Ouvrir", "Télécharger"];
 const ENTITY_ARTIST = ["Lire", "Ouvrir", "Suivre"];
+// In the person's own library: what is kept can be let go.
+const KEPT_ARTIST = ["Lire", "Ouvrir", "Ne plus suivre"];
 const EPISODE = ["Lire ensuite", "Ajouter à la file", "Marquer comme écouté", "Partager…", "Télécharger", "Ouvrir le podcast"];
 const PODCAST = ["S'abonner et ouvrir", "S'abonner"];
 
@@ -210,7 +212,7 @@ async function runView(width, height, phone) {
       };
     });
   const gone = () =>
-    page.waitForSelector(MENU, { state: "detached", timeout: 3000 }).then(
+    page.waitForSelector(MENU, { state: "detached", timeout: 30000 }).then(
       () => true,
       () => false
     );
@@ -253,7 +255,7 @@ async function runView(width, height, phone) {
         button: "right",
       });
     }
-    await page.waitForSelector(MENU, { timeout: 5000 });
+    await page.waitForSelector(MENU, { timeout: 30000 });
     await page.waitForTimeout(180);
   }
 
@@ -313,7 +315,7 @@ async function runView(width, height, phone) {
     await page.keyboard.press("Shift+F10");
     let opened = true;
     try {
-      await page.waitForSelector(MENU, { timeout: 3000 });
+      await page.waitForSelector(MENU, { timeout: 30000 });
     } catch {
       opened = false;
     }
@@ -365,7 +367,7 @@ async function runView(width, height, phone) {
     });
     let ok = true;
     try {
-      await page.waitForSelector(MENU, { timeout: 3000 });
+      await page.waitForSelector(MENU, { timeout: 30000 });
     } catch {
       ok = false;
     }
@@ -382,7 +384,7 @@ async function runView(width, height, phone) {
   // it): the menu is there, its aria-haspopup is not — noted in the report.
   await surface({ name: "carte playlist", selector: ".card", want: ENTITY_PLAYLIST });
   await goto("#/library/artists", ".tile");
-  await surface({ name: "tuile artiste", selector: ".tile", want: ENTITY_ARTIST, aria: ".tile" });
+  await surface({ name: "tuile artiste", selector: ".tile", want: KEPT_ARTIST, aria: ".tile" });
   await keyboard({ name: "tuile artiste", selector: ".tile", first: "Lire" });
 
   // 3. The search's best result (an artist; the show top result uses the same
@@ -393,7 +395,7 @@ async function runView(width, height, phone) {
   // 4. A show card from the results (Deezer's answer stubbed) and its episodes.
   await goto("#/podcasts", ".search input");
   await page.locator(".search input").first().fill("histoires");
-  await page.waitForSelector(".grid:not(.hidden) .card[role=button]", { timeout: 8000 });
+  await page.waitForSelector(".grid:not(.hidden) .card[role=button]", { timeout: 30000 });
   await page.waitForTimeout(400);
   await surface({
     name: "carte podcast",
@@ -446,7 +448,7 @@ async function runView(width, height, phone) {
   await goto("#/library/history", phone ? ".vlist" : ".ev");
   if (phone) {
     await page.locator(".vlist").scrollIntoViewIfNeeded();
-    await page.waitForSelector(".ev", { timeout: 12000 });
+    await page.waitForSelector(".ev", { timeout: 30000 });
     await page.waitForTimeout(400);
   }
   await surface({ name: "historique (événement)", selector: ".ev", want: TRACK, aria: ".ev" });
@@ -509,7 +511,7 @@ async function runView(width, height, phone) {
   // 8. The editable playlist list (PlaylistTracks, drag and drop included).
   await goto("#/playlist/" + ids.small, ".row.track");
   await pressAction(page, "Modifier");
-  await page.waitForSelector(".list > .row", { timeout: 8000 });
+  await page.waitForSelector(".list > .row", { timeout: 30000 });
   await page.waitForTimeout(400);
   await surface({
     name: "playlist éditable",
@@ -539,7 +541,7 @@ async function runView(width, height, phone) {
   } else {
     await page.locator('button[aria-label="File d\'attente"]').first().click();
   }
-  await page.waitForSelector(".qitem", { timeout: 8000 });
+  await page.waitForSelector(".qitem", { timeout: 30000 });
   await page.waitForTimeout(500);
   await prepared;
   await quiet();
@@ -600,7 +602,7 @@ async function runView(width, height, phone) {
     if ((await remove.count()) === 0) console.log("menu at action:", await texts());
     // The removed row was the upcoming title: the player prepares the new one.
     const preparedAgain = upcomingPrepared();
-    await remove.click({ timeout: 5000 });
+    await remove.click({ timeout: 30000 });
     await page.waitForTimeout(400);
     const after = await page.$$eval(".qitem .qt", (els) => els.map((e) => e.textContent.trim()));
     check(!after.includes(victim), `${tag} file d'attente: « Retirer de la file » removes that title`, victim);
@@ -619,8 +621,8 @@ async function runView(width, height, phone) {
 
   // 10. The home: a followed artist and a recent album (the listen just made).
   await goto("#/", ".artists a.artist");
-  await surface({ name: "accueil (artiste)", selector: ".artists a.artist", want: ENTITY_ARTIST, aria: ".artists a.artist" });
-  await page.waitForSelector(".shortcut", { timeout: 8000 });
+  await surface({ name: "accueil (artiste)", selector: ".artists a.artist", want: KEPT_ARTIST, aria: ".artists a.artist" });
+  await page.waitForSelector(".shortcut", { timeout: 30000 });
   await surface({ name: "accueil (album récent)", selector: ".shortcut", want: ENTITY_ALBUM, aria: ".shortcut" });
 
   // The row's own action, last: it starts playback (and its own requests).
@@ -630,7 +632,7 @@ async function runView(width, height, phone) {
   let toasted = true;
   try {
     await page.waitForFunction(() => document.body.innerText.includes("Sera lu ensuite"), null, {
-      timeout: 3000,
+      timeout: 30000,
     });
   } catch {
     toasted = false;

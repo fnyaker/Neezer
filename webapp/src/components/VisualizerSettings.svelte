@@ -338,7 +338,6 @@
   <div class="block">
     <div class="block-head">
       <span class="block-title">Intensité</span>
-      <span class="block-hint muted">Ampleur du mouvement.</span>
     </div>
     <div class="slider-row">
       <input
@@ -815,9 +814,6 @@
     display: flex;
     align-items: center;
     gap: 14px;
-  }
-  .slider-row input[type="range"] {
-    flex: 1;
   }
   .val {
     min-width: 72px;

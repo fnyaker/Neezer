@@ -71,9 +71,9 @@ class SizingTestCase(unittest.TestCase):
 class QuietWaitTestCase(unittest.TestCase):
     def test_no_foreground_work_means_no_wait(self):
         self.assertFalse(workload.foreground_busy())
-        t0 = time.monotonic()
-        workload.quiet_wait(5.0)
-        self.assertLess(time.monotonic() - t0, 0.1)
+        with mock.patch.object(workload._fg_cond, "wait") as wait:
+            workload.quiet_wait(5.0)
+        wait.assert_not_called()
 
     def test_it_waits_for_the_foreground_to_finish_not_for_the_timeout(self):
         release = threading.Event()
@@ -90,18 +90,21 @@ class QuietWaitTestCase(unittest.TestCase):
         self.assertTrue(workload.foreground_busy())
         threading.Timer(0.15, release.set).start()
         t0 = time.monotonic()
-        workload.quiet_wait(5.0)
+        workload.quiet_wait(60.0)
         waited = time.monotonic() - t0
         t.join(WAIT)
         self.assertGreater(waited, 0.1)  # it did wait...
-        self.assertLess(waited, 2.0)  # ...for the foreground, not the 5 s cap
+        self.assertLess(waited, 30.0)  # ...for the foreground, not the 60 s cap
         self.assertFalse(workload.foreground_busy())
 
     def test_a_wedged_foreground_only_slows_the_bulk_queue_down(self):
         with workload.foreground():
+            t = threading.Thread(target=workload.quiet_wait, args=(0.3,), daemon=True)
             t0 = time.monotonic()
-            workload.quiet_wait(0.3)
-            self.assertLess(abs((time.monotonic() - t0) - 0.3), 0.25)
+            t.start()
+            t.join(WAIT)
+            self.assertFalse(t.is_alive(), "a wedged foreground stops the queue for good")
+            self.assertGreaterEqual(time.monotonic() - t0, 0.25)  # it did yield
 
     def test_an_exception_in_the_foreground_still_releases_it(self):
         with self.assertRaises(ZeroDivisionError):
@@ -434,7 +437,7 @@ class SweepYieldTestCase(unittest.TestCase):
         tracks = [mock.Mock(deezer_id="1"), mock.Mock(deezer_id="2")]
         with mock.patch("neezer.deezer.archive.ensure_archived", ensure_archived):
             with workload.foreground():
-                thread = threading.Thread(target=backfill.run, args=(None, tracks, []))
+                thread = threading.Thread(target=backfill.run, args=(object(), tracks, []))
                 thread.start()
                 with cond:
                     while not calls:

@@ -6,6 +6,7 @@
 //   node test/wire/run.mjs --update     (re)record the contracts from the SPA
 //   node test/wire/run.mjs --only playlists/create
 //   node test/wire/run.mjs --shard 2/4    the 2nd quarter of the actions (CI's matrix)
+//   node test/wire/run.mjs --jobs 3       that many actions at once (default 1)
 //
 // The web app is the reference (the owner's rule): a contract under
 // test/wire/contracts/<area>/<action>.json is what the SPA sends for that action,
@@ -13,7 +14,7 @@
 // seed (`Bench::assert_wire`). When one side changes, one of the two goes red.
 //
 // Each action lives in test/wire/actions/<area>.mjs:
-//   export const actions = [{ name, web, ignore?, loose?, unordered?, server?, setup?(ctx), run(ctx) }]
+//   export const actions = [{ name, web, ignore?, loose?, unordered?, until?, server?, setup?(ctx), run(ctx) }]
 // `ctx` is { page, base, ids, fault(rule) }: `fault` arms one test-only failure
 // of the server (tools/wirelog.py#Faults), for the contracts of a failed write.
 // `web` is the file:line of the SPA entry point the action exercises; `run`
@@ -22,6 +23,8 @@
 // whose value a contract does not compare (an audio element's `Range`, which a
 // browser adds to every media request and a native engine sends only to
 // resume): they are dropped from both halves, here and in `Bench::assert_wire`.
+// `until(line)` ends the recording at the first line it accepts, left out: for
+// an action after which the page starts something else on a timer of its own.
 // After `run`, the page is
 // let go quiet (`quiet()` below: no request of the page in flight for QUIET_MS)
 // and the lines the server logged since the action began are the recording.
@@ -56,6 +59,26 @@ const shard = (() => {
   }
   return { k, n };
 })();
+
+// `--jobs n`: n actions at once, each with its own server, browser and log, so
+// nothing is shared but the CPU. An action is mostly waiting (the SPA's warm,
+// 10 s after the boot, then 1.5 s of silence twice): ~20 s of it on a CI
+// runner, a third of that in CPU.
+const jobsAt = process.argv.indexOf("--jobs");
+const jobs = jobsAt > 0 ? Number(process.argv[jobsAt + 1]) : 1;
+if (!(Number.isInteger(jobs) && jobs >= 1)) {
+  console.error(`--jobs wants a whole number from 1, not ${process.argv[jobsAt + 1]}`);
+  process.exit(2);
+}
+
+// NOTHING LEAVES THE MACHINE. The seed's covers carry made-up hashes, and the
+// page asks Deezer's image CDN for them (`hiResCover`, 1000x1000): a request
+// this server never sees, whose answer depends on somebody else's. One of them
+// hung past QUIET_CAP_MS on CI (job 157884900197) and failed a contract it is
+// no part of. An unknown host now fails at once, as the CDN's 404 did. Not
+// `page.route`: it would switch the page's HTTP cache off, and with it every
+// `If-None-Match` a contract holds.
+const LOCAL_ONLY = ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"];
 
 // The SAME seed as the native side's `Bench::start` (nz-core/tests/common/mod.rs):
 // the two halves of a contract must see the same library.
@@ -177,7 +200,9 @@ process.setMaxListeners(Math.max(10, actions.length + 5));
 
 const { chromium } = await loadPlaywright();
 let failed = 0;
-for (const action of actions) {
+
+/** Runs one action; its verdict is printed in one block, whatever runs beside it. */
+async function runAction(action) {
   // One server per action: a contract never depends on what another action left.
   const work = mkdtempSync(join(tmpdir(), "nz-wire-"));
   const log = join(work, "wire.jsonl");
@@ -185,7 +210,7 @@ for (const action of actions) {
   // server fail ONE request the way a contract about a failed write needs.
   const faults = join(work, "faults.json");
   const srv = await startServer([...SEED, "--request-log", log, "--fault-file", faults, ...(action.server || [])]);
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: LOCAL_ONLY });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
@@ -212,8 +237,9 @@ for (const action of actions) {
     const mark = readLog(log).length;
     await action.run(ctx);
     await quiet();
-    const logged = readLog(log)
-      .slice(mark)
+    const since = readLog(log).slice(mark);
+    const end = action.until ? since.findIndex(action.until) : -1;
+    const logged = (end < 0 ? since : since.slice(0, end))
       .filter((line) => counted(line, action.ignore || []))
       .map((line) => unheaded(line, action.loose || []));
     // `unordered`: reads fired in one tick, logged as their answers leave; the
@@ -238,11 +264,11 @@ for (const action of actions) {
       const want = (contract.unordered ? sortedLines(contract.requests) : contract.requests).map(normalized);
       const have = got.map(normalized);
       const same = want.length === have.length && want.every((line, i) => line === have[i]);
-      console.log(`${same ? "ok  " : "FAIL"} ${action.id}: ${have.length} request(s)`);
-      if (!same) {
-        failed++;
-        console.log("  want:\n    " + want.join("\n    ") + "\n  have:\n    " + have.join("\n    "));
-      }
+      if (!same) failed++;
+      console.log(
+        `${same ? "ok  " : "FAIL"} ${action.id}: ${have.length} request(s)` +
+          (same ? "" : "\n  want:\n    " + want.join("\n    ") + "\n  have:\n    " + have.join("\n    ")),
+      );
     }
   } finally {
     await browser.close();
@@ -250,8 +276,24 @@ for (const action of actions) {
     rmSync(work, { recursive: true, force: true });
   }
 }
+
+// An action that THROWS (a click with no target, a page that never goes quiet)
+// fails alone: the others still run, so one run says all there is to fix.
+const waiting = [...actions];
+await Promise.all(
+  Array.from({ length: Math.min(jobs, waiting.length) }, async () => {
+    for (let action = waiting.shift(); action; action = waiting.shift()) {
+      try {
+        await runAction(action);
+      } catch (e) {
+        failed++;
+        console.log(`FAIL ${action.id}: ${e?.stack || e}`);
+      }
+    }
+  }),
+);
 if (failed) {
-  console.log(`\nFAIL: ${failed} contract(s) differ from what the SPA sends`);
+  console.log(`\nFAIL: ${failed} contract(s) differ from what the SPA sends, or could not be recorded`);
   process.exit(1);
 }
 console.log(update ? "\ncontracts recorded" : "\nall contracts match the SPA");

@@ -58,7 +58,7 @@ async function openPhone() {
   await page.waitForFunction(
     () => document.querySelector("footer.player button.pp")?.getAttribute("aria-label") === "Pause",
     null,
-    { timeout: 15000 }
+    { timeout: 30000 }
   );
   await page.waitForTimeout(2500);
 
@@ -106,10 +106,21 @@ async function openPhone() {
     const u = new URL(r.url());
     if (u.origin === new URL(base).origin) log.push(u.pathname.replace(/\/[0-9a-f-]{6,}(?=\/|$)/gi, "/:id").replace(/\d+/g, "N"));
   });
+  // Until nothing has been asked for 1.5 s: on a loaded machine the page is
+  // still starting when the skip comes, and a fixed wait then cut the skip's own
+  // requests off and counted the start's (« swipe 7, button 6 »).
+  async function quiet() {
+    const deadline = Date.now() + 60000;
+    for (let seen = -1; seen !== log.length && Date.now() < deadline; ) {
+      seen = log.length;
+      await page.waitForTimeout(1500);
+    }
+  }
   async function requestsDuring(fn) {
+    await quiet();
     const from = log.length;
     await fn();
-    await page.waitForTimeout(1500);
+    await quiet();
     return log.slice(from).sort();
   }
   const centerOf = (sel) =>
@@ -131,7 +142,7 @@ const slideX = () =>
 async function closeFull() {
   if (!(await fullOpen())) return;
   await page.keyboard.press("Escape");
-  await page.locator(".m").waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
+  await page.locator(".m").waitFor({ state: "detached", timeout: 30000 }).catch(() => {});
   // The key restored focus to the card's button; a finger would not have.
   await page.evaluate(() => document.activeElement?.blur?.());
   await page.waitForTimeout(300);
@@ -145,7 +156,7 @@ await shot("01-card-rest");
   const a = await centerOf("footer.player .a");
   const hash0 = await page.evaluate(() => location.hash);
   await ptr.tap(a.left + 6, a.y);
-  await page.locator(".m").waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+  await page.locator(".m").waitFor({ state: "visible", timeout: 30000 }).catch(() => {});
   const opened = await fullOpen();
   const hash1 = await page.evaluate(() => location.hash);
   check(opened, "a tap on the artist's name opens the full-screen player");
@@ -161,7 +172,7 @@ await shot("01-card-rest");
   await ptr.down(c.x, c.y);
   await ptr.move(c.x, c.y - 40, 4, 16);
   await ptr.up();
-  await page.locator(".m").waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+  await page.locator(".m").waitFor({ state: "visible", timeout: 30000 }).catch(() => {});
   check(await fullOpen(), "a 40 px swipe up opens the full-screen player");
   await closeFull();
 }
@@ -234,9 +245,10 @@ await shot("05-end");
 // -- 4. the swipe sends what « Suivant » sends ----------------------------------
 // Two fresh phones from the same start (no cache, no prefetch carried over):
 // one skips with the button, the other with a swipe. The sleeves are left out
-// (the page's own, asked for by what is on screen).
+// (the page's own, asked for by what is on screen), and so
+// is what an idle page warms (its playlists, its downloads).
 {
-  const kinds = (list) => list.filter((p) => !p.startsWith("/api/cover/"));
+  const kinds = (list) => list.filter((p) => /^\/api\/(stream|listen|audio|analyses|gains|lyrics)\b/.test(p));
   const a = await openPhone();
   const btn = await a.requestsDuring(async () => {
     const b = await a.centerOf("footer.player button.next");

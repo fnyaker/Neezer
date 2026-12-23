@@ -288,7 +288,7 @@ interface TrackActionPlayer {
 }
 
 /** The queues the server generates (`actions.js`'s `GENERATED`): a dislike there means « not this one ». */
-internal val GENERATED_QUEUES = setOf("flow", "radio", "artist-radio", "reco", "genre-radio")
+internal val GENERATED_QUEUES = setOf("flow", "radio", "artist-radio", "reco", "genre-radio", "mood", "releases", "discover")
 
 /** A port that does nothing, for a process whose core could not be built. */
 object NoTrackActionPlayer : TrackActionPlayer {

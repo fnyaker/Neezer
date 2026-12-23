@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.discovery
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,9 +34,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +61,11 @@ import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzAppear
+import fr.neezer.mobile.designsystem.NzAppearOnMount
+import fr.neezer.mobile.designsystem.NzDur
+import fr.neezer.mobile.designsystem.NzEase
+import fr.neezer.mobile.designsystem.NzSkeletonKind
+import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzBleed
 import fr.neezer.mobile.designsystem.nzCount
@@ -380,7 +391,7 @@ internal fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
                     Text("DÉCOUVERTE PAR STYLE", style = type.labelMono, color = colors.dim)
                     Text(tile.name, style = type.titleSmall, modifier = Modifier.semantics { heading() })
                     Text(
-                        "${tile.countLabel} dans ton historique · playlists et titres vérifiés chez Deezer",
+                        "${tile.countLabel} dans ton historique",
                         style = type.bodySmall,
                         color = colors.dim,
                     )
@@ -410,57 +421,121 @@ internal fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
                 }
             }
             Text(state.aim?.hint.orEmpty(), style = type.bodySmall, color = colors.dim)
+            DiscoverAction(model, state, tile.name)
+            // One place for the answer: the rows found so far stay while the rest
+            // is listened to, a cause replaces them in place (M7).
+            NzSwap(targetState = discoverPhase(state), label = "decouverte") { phase ->
+                Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                    when (phase) {
+                        DISCOVER_BUSY -> {
+                            Text(state.cause.ifEmpty { "Le serveur est occupé." }, style = type.body)
+                            Text(state.busyWait, style = type.label, color = colors.dim)
+                            NzButton(text = "Réessayer", kind = NzButtonKind.Ghost, onClick = model::retryDiscover)
+                        }
+
+                        DISCOVER_ERROR -> {
+                            Text(state.cause, style = type.body)
+                            NzButton(text = "Réessayer", kind = NzButtonKind.Ghost, onClick = model::retryDiscover)
+                        }
+
+                        DISCOVER_EMPTY -> {
+                            Text("Aucune playlist ne correspond à ${tile.name} à ce niveau.", style = type.body)
+                            if (state.level < 5) {
+                                NzButton(
+                                    text = "Essayer un niveau plus large",
+                                    kind = NzButtonKind.Ghost,
+                                    onClick = model::widen,
+                                )
+                            }
+                        }
+
+                        DISCOVER_WAITING -> Skeleton(kind = NzSkeletonKind.List, count = 3)
+
+                        DISCOVER_ROWS -> LazyColumn(
+                            modifier = Modifier.heightIn(max = 320.dp),
+                            contentPadding = PaddingValues(vertical = NzSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                        ) {
+                            items(state.playlists, key = { it.id }) { playlist ->
+                                NzAppearOnMount {
+                                    PlaylistRow(playlist, onPlay = { model.playPlaylist(playlist) })
+                                }
+                            }
+                        }
+
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+}
+
+private const val DISCOVER_IDLE = "idle"
+private const val DISCOVER_WAITING = "waiting"
+private const val DISCOVER_ROWS = "rows"
+private const val DISCOVER_EMPTY = "empty"
+private const val DISCOVER_BUSY = "busy"
+private const val DISCOVER_ERROR = "error"
+
+private fun discoverPhase(state: ExplorerModel.State): String = when (state.phase) {
+    ExplorerModel.Phase.Busy -> DISCOVER_BUSY
+    ExplorerModel.Phase.Error -> DISCOVER_ERROR
+    ExplorerModel.Phase.Empty -> DISCOVER_EMPTY
+    ExplorerModel.Phase.Pending -> if (state.playlists.isEmpty()) DISCOVER_WAITING else DISCOVER_ROWS
+    ExplorerModel.Phase.Ready -> DISCOVER_ROWS
+    ExplorerModel.Phase.Idle -> DISCOVER_IDLE
+}
+
+/**
+ * « Découvrir », and the progress it becomes, in ONE box of the same height: the
+ * sheet does not move when one takes the other's place.
+ */
+@Composable
+private fun DiscoverAction(model: ExplorerModel, state: ExplorerModel.State, style: String) {
+    val colors = Sillon.colors
+    val type = Sillon.type
+    NzSwap(
+        targetState = state.phase == ExplorerModel.Phase.Pending,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        label = "decouvrir",
+    ) { running ->
+        if (running == true) {
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            ) {
+                Text(
+                    state.progressLabel,
+                    style = type.label,
+                    color = colors.dim,
+                    modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                NzButton(text = "Annuler", kind = NzButtonKind.Ghost, onClick = model::cancel)
+            }
+            val at by animateFloatAsState(state.progress, Sillon.motion.displace(NzDur.Sheet, NzEase.Enter), label = "avance")
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(colors.ln)
+                    .semantics {
+                        contentDescription = "Découverte de $style"
+                        progressBarRangeInfo = ProgressBarRangeInfo(state.progress, 0f..1f)
+                    }
+                    // Drawn, never measured: a step of the bar costs no layout.
+                    .drawBehind { drawRect(colors.ac, size = size.copy(width = size.width * at)) },
+            )
+        } else {
             NzButton(
-                text = if (state.phase == ExplorerModel.Phase.Pending) "Recherche…" else "Découvrir",
+                text = "Découvrir",
                 glyph = NzGlyph.Search,
                 onClick = model::discover,
-                enabled = state.phase != ExplorerModel.Phase.Pending && state.phase != ExplorerModel.Phase.Busy,
+                enabled = state.phase != ExplorerModel.Phase.Busy,
                 modifier = Modifier.fillMaxWidth(),
             )
-            when (state.phase) {
-                ExplorerModel.Phase.Pending -> Text(
-                    "Recherche pour ${tile.name}…",
-                    style = type.bodySmall,
-                    color = colors.dim,
-                )
-
-                ExplorerModel.Phase.Busy -> {
-                    Text(state.cause.ifEmpty { "Le serveur est occupé." }, style = type.body)
-                    Text(state.busyWait, style = type.label, color = colors.dim)
-                    NzButton(text = "Réessayer", kind = NzButtonKind.Ghost, onClick = model::retryDiscover)
-                }
-
-                ExplorerModel.Phase.Error -> {
-                    Text(state.cause, style = type.body)
-                    NzButton(text = "Réessayer", kind = NzButtonKind.Ghost, onClick = model::retryDiscover)
-                }
-
-                ExplorerModel.Phase.Empty -> {
-                    Text(
-                        "Aucune playlist Deezer ne correspond à ${tile.name} à ce niveau.",
-                        style = type.body,
-                    )
-                    if (state.level < 5) {
-                        NzButton(
-                            text = "Essayer un niveau plus large",
-                            kind = NzButtonKind.Ghost,
-                            onClick = model::widen,
-                        )
-                    }
-                }
-
-                ExplorerModel.Phase.Ready -> LazyColumn(
-                    modifier = Modifier.heightIn(max = 320.dp),
-                    contentPadding = PaddingValues(vertical = NzSpacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                ) {
-                    items(state.playlists, key = { it.id }) { playlist ->
-                        PlaylistRow(playlist, onPlay = { model.playPlaylist(playlist) })
-                    }
-                }
-
-                ExplorerModel.Phase.Idle -> Unit
-            }
         }
     }
 }

@@ -2,9 +2,11 @@ package fr.neezer.mobile.feature.discovery
 
 import fr.neezer.mobile.bridge.LateStart
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzHearts
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
+import fr.neezer.mobile.bridge.wanted
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -35,7 +37,7 @@ import uniffi.nz_ffi.StyleTileData
  * - **One request at a time, and every answer is checked against the question.**
  *   The POST and the polls share ONE tracked job ([asking]): a poll is never
  *   sent while the previous request is in flight (on a slow link the screen's
- *   2 s beat used to re-arm on `polls++` and stack GETs), the screen's beat
+ *   beat used to re-arm on `polls++` and stack GETs), the screen's beat
  *   waits on [State.asking], and an answer lands only if the sheet is still on
  *   the style, the level and the request that asked (`Ask`). A stale answer
  *   never paints, is never remembered under another (style, level), and a late
@@ -81,6 +83,9 @@ class ExplorerModel(
         /** The same, counting down each `tick()`. */
         val retryLeft: Int = 0,
         val retryMode: String = RETRY_POST,
+        /** How far the sweep is: titles listened to, out of how many. */
+        val checked: Int = 0,
+        val toCheck: Int = 0,
         val polls: Int = 0,
         /**
          * A POST or a poll is in flight: the screen's beat waits for its answer
@@ -95,9 +100,19 @@ class ExplorerModel(
         val allQuery: String = "",
         /** The five notches, and the poll's two numbers (from the core). */
         val levels: List<ExplorerLevelData> = emptyList(),
-        val maxPolls: Int = 60,
-        val pollMs: Long = 2_000L,
+        val maxPolls: Int = 120,
+        val pollMs: Long = 1_000L,
     ) {
+        /** 0..1, never an empty bar: a sweep that just started shows it did. */
+        val progress: Float get() = if (toCheck == 0) 0.04f else 0.08f + 0.92f * checked / toCheck
+
+        val progressLabel: String
+            get() = if (toCheck == 0) {
+                "Recherche des playlists…"
+            } else {
+                "$checked titre${if (checked > 1) "s" else ""} écouté${if (checked > 1) "s" else ""} sur $toCheck"
+            }
+
         val data: ExplorerStylesData? get() = (screen as? ScreenState.Ready)?.data
 
         val tiles: List<StyleTileData> get() = data?.tiles.orEmpty()
@@ -151,6 +166,8 @@ class ExplorerModel(
                 )
             }
         }
+        // An artist disliked elsewhere: the kept answers name them, ask again.
+        scope.launch { NzHearts.muted.collect { remembered.clear() } }
     }
 
     // -- the tiles -----------------------------------------------------------
@@ -274,6 +291,8 @@ class ExplorerModel(
                 retryAfter = 0,
                 retryLeft = 0,
                 retryMode = RETRY_POST,
+                checked = 0,
+                toCheck = 0,
                 polls = 0,
                 asking = true,
             )
@@ -305,6 +324,30 @@ class ExplorerModel(
         val ask = Ask(asked, picked.name, state.level)
         _state.update { it.copy(polls = it.polls + 1, asking = true) }
         asking = scope.launch { answer(ask, RETRY_POLL) { service.explorerPoll(ask.style, ask.level) } }
+    }
+
+    /**
+     * « Annuler »: the sheet is free at once and keeps what was found. The server
+     * is told, and stops if nobody else waits; a lost message costs nothing.
+     */
+    fun cancel() {
+        val state = _state.value
+        val picked = state.picked ?: return
+        if (state.phase != Phase.Pending) return
+        drop()
+        remembered.remove(key(picked.name, state.level))
+        _state.update {
+            it.copy(phase = if (it.playlists.isEmpty()) Phase.Idle else Phase.Ready, polls = 0, asking = false)
+        }
+        scope.launch {
+            try {
+                withContext(io) { service.explorerCancel(picked.name, state.level) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The sweep ends by itself.
+            }
+        }
     }
 
     /** Forgets the request in flight: whatever it answers is stale from now on. */
@@ -379,7 +422,9 @@ class ExplorerModel(
         }
         val player = player.atTap()
         scope.launch {
-            player.playList(withContext(io) { playlist.rows.all() }, 0, CONTEXT_PLAYLIST, playlist.id)
+            val rows = withContext(io) { playlist.rows.all() }.wanted(NzHearts.muted.value)
+            // `discover`: the app's own pick, so « Je n'aime pas » cleans the queue too.
+            player.playList(rows, 0, CONTEXT_DISCOVER, playlist.id)
             close()
         }
     }
@@ -393,7 +438,7 @@ class ExplorerModel(
             "empty" -> Phase.Empty
             "busy" -> Phase.Busy
             "pending" -> Phase.Pending
-            // The core's own failure phase (Deezer unreachable, a sweep that
+            // The core's own failure phase (provider unreachable, a sweep that
             // failed): the cause and « Réessayer », never a silent Idle.
             "error" -> Phase.Error
             else -> Phase.Idle
@@ -402,6 +447,8 @@ class ExplorerModel(
             it.copy(
                 phase = phase,
                 playlists = answer.playlists,
+                checked = answer.checked,
+                toCheck = answer.toCheck,
                 busyStatus = answer.busyStatus,
                 retryAfter = answer.retryAfterS,
                 retryLeft = answer.retryAfterS,
@@ -503,7 +550,7 @@ class ExplorerModel(
     companion object {
         const val RETRY_POST = "post"
         const val RETRY_POLL = "poll"
-        const val CONTEXT_PLAYLIST = "playlist"
+        const val CONTEXT_DISCOVER = "discover"
     }
 }
 

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import fr.neezer.mobile.designsystem.NzMotionLevel
@@ -65,5 +66,13 @@ class SearchKeyTest {
         field.performImeAction()
         field.assertIsNotFocused()
         rule.runOnIdle { assertEquals(emptyList<String>(), asked) }
+    }
+
+    /** W7: any title is replaceable from its menu, one being heard included. */
+    @Test
+    fun theSheetNamesTheTitleAndNeverCallsItUnreadable() {
+        host(loading = false)
+        rule.onNodeWithText("n'est plus lisible", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Sinnerman · ", substring = true).assertExists()
     }
 }

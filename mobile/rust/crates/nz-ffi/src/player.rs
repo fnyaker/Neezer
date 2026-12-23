@@ -317,6 +317,8 @@ pub enum PlayerCommand {
         to: u32,
     },
     ClearUpcoming,
+    /// « Annuler » on « File vidée ».
+    UndoClear,
     SetShuffle {
         on: bool,
     },
@@ -985,6 +987,7 @@ fn core_command(cmd: PlayerCommand) -> core::Command {
         PlayerCommand::Remove { index, key } => core::Command::Remove { index, key },
         PlayerCommand::Move { from, to } => core::Command::Move { from, to },
         PlayerCommand::ClearUpcoming => core::Command::ClearUpcoming,
+        PlayerCommand::UndoClear => core::Command::UndoClear,
         PlayerCommand::SetShuffle { on } => core::Command::SetShuffle { on },
         PlayerCommand::CycleRepeat => core::Command::CycleRepeat,
         PlayerCommand::SetVolume { v } => core::Command::SetVolume { v },
@@ -1668,6 +1671,7 @@ mod tests {
             },
             PlayerCommand::Move { from: 0, to: 2 },
             PlayerCommand::ClearUpcoming,
+            PlayerCommand::UndoClear,
             PlayerCommand::SetShuffle { on: true },
             PlayerCommand::CycleRepeat,
             PlayerCommand::SetVolume { v: 0.3 },
@@ -1714,6 +1718,7 @@ mod tests {
                 core::Command::Remove { index, key } => PlayerCommand::Remove { index, key },
                 core::Command::Move { from, to } => PlayerCommand::Move { from, to },
                 core::Command::ClearUpcoming => PlayerCommand::ClearUpcoming,
+                core::Command::UndoClear => PlayerCommand::UndoClear,
                 core::Command::SetShuffle { on } => PlayerCommand::SetShuffle { on },
                 core::Command::StartRadio { kind, id } => PlayerCommand::StartRadio { kind, id },
                 core::Command::StartTrackRadio { seed } => PlayerCommand::StartTrackRadio {

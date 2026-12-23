@@ -24,7 +24,7 @@ import {
   openFolders,
   notices,
 } from "./stores.js";
-import { downloadTrack, downloadOnce, deferDelay, DEFER_ATTEMPTS, removeTrack, isDownloaded } from "./offline.js";
+import { downloadTrack, downloadOnce, deferDelay, DEFER_ATTEMPTS, removeTrack, removeMany, isDownloaded } from "./offline.js";
 import { primeGains } from "./gaincache.js";
 import { trackEntityRef } from "./entity.js";
 import { counted, formatCount } from "./format.js";
@@ -33,10 +33,10 @@ import { cacheAge } from "./apicache.js";
 import { online } from "./net.js";
 import { whenClear } from "./netyield.js";
 import { containerIds, idsOf, insertAt, orderContainer, orderFolders } from "./playlistfolders.js";
-import { createTrackMenus } from "./trackmenu.js";
+import { createTrackMenus, DL_QUALITIES } from "./trackmenu.js";
 import { laneWrite } from "./writelane.js";
 import { createPendingHearts } from "./pendinghearts.js";
-import { endSet, publishSet, setKey } from "./setdownload.js";
+import { cancelSet, endSet, isCancelled, publishSet, setKey, setMenu } from "./setdownload.js";
 
 // The contextual menus' spec lives in lib/trackmenu.js (one place, every
 // surface); these two re-exports keep the existing importers — routes that
@@ -50,9 +50,11 @@ export { DL_QUALITIES, entityMeta } from "./trackmenu.js";
 // really queued. The native half: ListArchive.kt.
 const LOT = 2000;
 export async function archiveTracks(tracks) {
-  // Only Deezer titles: an upload, an episode or a YouTube fallback is already
-  // on the server's disk — sending them made it queue nothing and say "0 titres".
-  const ids = tracks.filter((t) => !t.local && !t.podcast && t.source !== "youtube").map(trackRef);
+  // Only what a source still has to bring: an upload, an episode or a title of
+  // another source already on the server's disk (it has a bitrate) made it
+  // queue nothing and say "0 titres".
+  const toBring = (t) => !t.local || (!!t.source && t.source !== "local" && !t.bitrate);
+  const ids = tracks.filter((t) => !t.podcast && toBring(t)).map(trackRef);
   if (!ids.length) {
     toasts.push("Rien à archiver (fichiers déjà locaux)");
     return;
@@ -828,7 +830,9 @@ export async function toggleFavorite(track) {
 // "not this one", so it is skipped at once (Pandora's thumbs down). In an album
 // or a playlist the person chose it: the dislike only concerns what is
 // recommended (Deezer, Spotify), and the title plays on.
-const GENERATED = new Set(["flow", "radio", "artist-radio", "reco", "genre-radio"]);
+// « mood », « releases » and « discover » (an Explorer playlist) are the
+// server's picks too: tapping one is not choosing its forty titles.
+const GENERATED = new Set(["flow", "radio", "artist-radio", "reco", "genre-radio", "mood", "releases", "discover"]);
 
 // "Je n'aime pas" / back. Optimistic, with "Annuler" in the toast; a third
 // title of one artist offers to stop recommending the artist (Deezer does).
@@ -895,13 +899,14 @@ function markArtist(keys, on) {
 }
 
 // A queue the server generated loses what is still ahead of this artist, and
-// the title playing if it is theirs. The radio started ON the artist is what
+// the title playing if it is theirs; an album, a playlist or a shuffle keeps its
+// own titles and loses those the top-up put behind them (`picked`). The radio started ON the artist is what
 // the person asked for: it plays on.
 function dropArtistAhead(keys) {
   const s = get(player);
-  if (!GENERATED.has(s.context?.kind)) return false;
-  if (s.context.kind === "artist-radio" && keys.includes(String(s.context.id))) return false;
-  const theirs = (t) => artistIds(t?.artist).some((k) => keys.includes(k));
+  const generated = GENERATED.has(s.context?.kind);
+  if (s.context?.kind === "artist-radio" && keys.includes(String(s.context.id))) return false;
+  const theirs = (t) => (generated || t?.picked) && artistIds(t?.artist).some((k) => keys.includes(k));
   for (let i = s.queue.length - 1; i > s.index; i--) if (theirs(s.queue[i])) player.removeAt(i);
   if (s.index < 0 || !theirs(s.queue[s.index])) return false;
   player.next();
@@ -1035,7 +1040,10 @@ if (typeof document !== "undefined")
   );
 online.subscribe((up) => (up ? pendingHearts.resume() : pendingHearts.pause()));
 
-export async function toggleEntityFavorite(kind, id, on, meta = {}, paint = () => {}) {
+const tellHearts = (kind, id) => (on) => {
+  for (const fn of heartWatchers) fn(kind, id, on);
+};
+export async function toggleEntityFavorite(kind, id, on, meta = {}, paint = tellHearts(kind, id)) {
   if (!CAN_KEEP) {
     toasts.push("Ce lien est en lecture seule", "info");
     return false;
@@ -1308,8 +1316,9 @@ const GAIN_BATCH = 100;
 export async function downloadTracks(tracks, quality = null, opts = {}) {
   const q = quality || get(downloadQuality);
   const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const { set = null, again = false } = opts;
   const list = (tracks || []).filter(
-    (t) => t && trackKey(t) && !isDownloaded(trackKey(t))
+    (t) => t && trackKey(t) && (again ? isDownloaded(trackKey(t)) || !t.unavailable : !isDownloaded(trackKey(t)))
   );
   if (!list.length) {
     toasts.push("Déjà disponible hors ligne");
@@ -1319,13 +1328,14 @@ export async function downloadTracks(tracks, quality = null, opts = {}) {
   let ok = 0;
   // The page's button counts the SET (lib/setdownload.js): what was already
   // here is part of « 6/15 ».
-  const { set = null } = opts;
   const total = tracks.length;
   const said = () => publishSet(set, total - list.length + ok, total);
   said();
+  const fetched = [];
   try {
     const queue = list.map((track) => ({ track, attempts: 0, due: 0, primed: false }));
     while (queue.length) {
+      if (isCancelled(set)) break;
       // The first title that is due; else wait for the soonest one.
       const at = queue.findIndex((item) => item.due <= Date.now());
       if (at < 0) {
@@ -1343,14 +1353,21 @@ export async function downloadTracks(tracks, quality = null, opts = {}) {
         await primeGains(next.map((item) => item.track), { background: true }).catch(() => {});
       }
       const [item] = queue.splice(at, 1);
-      const r = await downloadOnce(item.track, q);
+      const r = await downloadOnce(item.track, q, null, again);
       if (r.ok) {
         ok++;
+        fetched.push(item.track);
         said();
       } else if (r.later && ++item.attempts < DEFER_ATTEMPTS) {
         item.due = Date.now() + deferDelay(item.attempts, r.later);
         queue.push(item);
       }
+    }
+    if (isCancelled(set)) {
+      // Taken back: what this run brought goes with it, not what was here before.
+      if (!again) await removeMany(fetched.map(trackKey));
+      toasts.push("Téléchargement annulé");
+      return;
     }
   } finally {
     endSet(set);
@@ -1359,6 +1376,28 @@ export async function downloadTracks(tracks, quality = null, opts = {}) {
     ok === list.length ? counted(ok, "titre téléchargé", "titres téléchargés") : `${formatCount(ok)}/${counted(list.length, "téléchargé")}`,
     ok ? "info" : "error"
   );
+}
+
+/** Take a set's titles off the device. */
+export async function removeTracks(tracks) {
+  const here = (tracks || []).filter((t) => isDownloaded(trackKey(t)));
+  const gone = await removeMany(here.map(trackKey));
+  toasts.push(
+    gone === here.length ? counted(gone, "titre retiré des téléchargements", "titres retirés des téléchargements") : "Retrait impossible pour certains titres",
+    gone === here.length ? "info" : "error"
+  );
+}
+
+/** The menu of a whole set's download button (lib/setdownload.js#setMenu). */
+export function setDownloadMenu(state, key, tracks, opts = {}) {
+  return setMenu(state, {
+    qualities: DL_QUALITIES,
+    download: () => downloadTracks(tracks, null, { set: key }),
+    again: (q) => downloadTracks(tracks, q, { set: key, again: true }),
+    remove: () => removeTracks(tracks),
+    cancel: () => cancelSet(key),
+    ...opts,
+  });
 }
 
 // Fetch an album/playlist's tracks, then download them all.
@@ -1447,6 +1486,7 @@ const MENUS = createTrackMenus({
   queueEntity,
   downloadEntity,
   toggleEntityFavorite,
+  entityHeart,
   movePlaylistTo,
   subscribeToPodcast,
 });

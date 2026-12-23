@@ -71,6 +71,13 @@ STYLE_LEVELS = {
 STYLE_PLAYLISTS = 2
 STYLE_PREVIEWS = 8
 STYLE_TRACKS_PER_PLAYLIST = 100
+#: Previews fetched and measured side by side for the person who waits. Two:
+#: a measure is one ffmpeg decode and a numpy pass, and the server must keep
+#: cores for the ones who listen.
+STYLE_LANES = 2
+#: The ``Discovery.state`` of a title heard by a per-style discovery: its
+#: verdict is kept, the Flow does not offer it.
+HEARD = "heard"
 #: A batch: this many genres, this many previews from each.
 TARGETS_PER_BATCH = 2
 PREVIEWS_PER_TARGET = 3
@@ -323,7 +330,7 @@ def _playlist_cover(p):
             or p.get("picture_small") or p.get("picture") or p.get("cover"))
 
 
-def style_playlists(api, style, rng, limit=STYLE_PLAYLISTS, pause=time.sleep):
+def style_playlists(api, style, rng, limit=STYLE_PLAYLISTS):
     """Up to ``limit`` Deezer playlists named after ``style``.
 
     The public API's search is the relevance model; the verification of the
@@ -349,8 +356,68 @@ def style_playlists(api, style, rng, limit=STYLE_PLAYLISTS, pause=time.sleep):
     return lists[:limit]
 
 
+def _verdicts(ids):
+    """``{id: (style, confidence)}`` the engine already gave to these titles
+    (a preview is heard once, whoever asked)."""
+    from ..db import Discovery
+
+    out = {}
+    ids = [str(i) for i in ids]
+    for start in range(0, len(ids), 400):
+        for did, style, conf in (
+            Discovery.select(Discovery.deezer_id, Discovery.style, Discovery.confidence)
+            .where(Discovery.deezer_id.in_(ids[start:start + 400]) & Discovery.style.is_null(False))
+            .tuples()
+        ):
+            out[did] = (style, float(conf or 0.0))
+    return out
+
+
+def _owned_ids(ids):
+    from ..db import Track
+
+    out = set()
+    ids = [str(i) for i in ids]
+    for start in range(0, len(ids), 400):
+        out.update(str(r[0]) for r in Track.select(Track.deezer_id)
+                   .where(Track.deezer_id.in_(ids[start:start + 400])).tuples())
+    return out
+
+
+def style_nodes(target, max_dist):
+    """The tree's names within ``max_dist`` of ``target``, itself included."""
+    return {n for n, d in genretree.get().distances(target).items() if d <= max_dist} | {target}
+
+
+def found_already(style, level, limit=60):
+    """``[(id, style, confidence, info)]``, newest first: the titles the engine
+    has already heard in ``style`` at this level's distance. One statement, no
+    outbound call: what the screen shows while the sweep runs."""
+    from ..db import Discovery
+
+    target = _node(style)
+    if target is None:
+        return []
+    max_dist, min_conf = style_limits(level)
+    rows = (
+        Discovery.select(Discovery.deezer_id, Discovery.style, Discovery.confidence, Discovery.payload)
+        .where(Discovery.state.in_(("new", HEARD)) & (Discovery.confidence >= min_conf)
+               & Discovery.style.in_(sorted(style_nodes(target, max_dist))))
+        .order_by(Discovery.id.desc()).limit(limit).tuples()
+    )
+    out = []
+    for did, node, conf, payload in rows:
+        try:
+            info = json.loads(payload) if payload else None
+        except ValueError:
+            info = None
+        if isinstance(info, dict) and info.get("title"):
+            out.append((did, node, float(conf or 0.0), info))
+    return out
+
+
 def discover_style(provider, style, level, gate=None, *, rng=None, analyze=None,
-                   fetch=None, pause=time.sleep, to_payload=None):
+                   fetch=None, to_payload=None, report=None):
     """The Explorer's per-style discovery: playlists, then their previews measured.
 
     Returns ``[{"id", "title", "cover", "nb_tracks", "matched", "tracks"}]``.
@@ -360,9 +427,16 @@ def discover_style(provider, style, level, gate=None, *, rng=None, analyze=None,
     engine hears ``style`` or a neighbour inside the level's tree distance and
     confidence (``verify``). A preview that cannot be fetched or measured is
     skipped, never recorded as a verdict about the title.
-    """
-    import tempfile
 
+    Somebody watches this one, so nothing waits that need not: the playlists
+    are read together, ``STYLE_LANES`` previews are fetched and measured side
+    by side, a title the engine has heard before is not heard again, and
+    ``report(playlists, done, total)`` is called at every step with what is
+    known so far. ``gate.wait()`` False stops it there.
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    from ..db import close_connection
     from . import analysis as ana
 
     target = _node(style)
@@ -375,80 +449,109 @@ def discover_style(provider, style, level, gate=None, *, rng=None, analyze=None,
     fetch = fetch or (lambda url, dest: fetch_preview(provider, url, dest))
     to_payload = to_payload or info_of
     gate = gate or _OpenGate()
+    report = report or (lambda playlists, done, total: None)
 
-    lists = style_playlists(api, target, rng, pause=pause)
+    if not gate.wait():
+        return []
+    lists = style_playlists(api, target, rng)
     # The preview budget is shared by the playlists that actually answered, so
     # one result still measures STYLE_PREVIEWS titles, not half of them.
     per_playlist = max(1, STYLE_PREVIEWS // max(1, len(lists)))
 
-    out = []
-    measured = set()
-    for p in lists:
+    def read(p):
         if not gate.wait():
-            break
-        pause(CALL_PAUSE)
+            return None
         try:
-            raw = api.get_playlist_tracks(p["id"], limit=STYLE_TRACKS_PER_PLAYLIST)
+            return (api.get_playlist_tracks(p["id"], limit=STYLE_TRACKS_PER_PLAYLIST) or {}).get("data", [])
         except Exception as exc:
             if is_transport_failure(exc):
                 raise
             logger.debug("explorer: playlist %s unreadable", p.get("id"), exc_info=True)
-            continue
-        tracks = [
-            t for t in (raw or {}).get("data", [])
-            if isinstance(t, dict) and t.get("id") and t.get("preview")
-        ]
-        known = _known_ids(t["id"] for t in tracks)
-        tracks = [t for t in tracks if str(t["id"]) not in known]
-        rng.shuffle(tracks)
-        kept = []
-        taken = 0
-        for t in tracks:
-            tid = str(t["id"])
-            if taken >= per_playlist:
-                break
-            if tid in measured:
-                continue
-            measured.add(tid)
-            taken += 1
-            if not gate.wait():
-                break
-            t0 = time.monotonic()
-            fd, tmp = tempfile.mkstemp(suffix=".mp3", prefix="ns-style-")
-            os.close(fd)
+            return None
+
+    def shaped():
+        out = []
+        for entry in entries:
+            tracks = [entry["kept"][i] for i in sorted(entry["kept"])]
+            out.append({
+                "id": str(entry["p"]["id"])[:20],
+                "title": str(entry["p"].get("title") or "")[:200],
+                "cover": _playlist_cover(entry["p"]),
+                "nb_tracks": int(entry["p"].get("nb_tracks") or 0),
+                "matched": len(tracks),
+                "tracks": tracks,
+            })
+        return out
+
+    def keep(entry, order, t, node, conf):
+        if conf >= min_conf and genretree.distance(node, target) <= max_dist:
+            entry["kept"][order] = dict(
+                to_payload(t), deezer_id=str(t["id"])[:20], style=node, confidence=round(conf, 3),
+            )
+
+    def measure(t):
+        """The ``analyze`` result, or None: nothing was learnt."""
+        if not gate.wait():
+            return None
+        fd, tmp = tempfile.mkstemp(suffix=".mp3", prefix="ns-style-")
+        os.close(fd)
+        try:
+            return analyze(tmp) if fetch(t.get("preview"), tmp) else None
+        except Exception:
+            logger.debug("explorer: analysis failed for %s", t.get("id"), exc_info=True)
+            return None
+        finally:
             try:
-                if fetch(t.get("preview"), tmp):
-                    try:
-                        res = analyze(tmp)
-                    except Exception:
-                        logger.debug(
-                            "explorer: analysis failed for %s", t.get("id"), exc_info=True
-                        )
-                    else:
-                        ok, node, conf = verify(
-                            target, res, max_dist=max_dist, min_conf=min_conf
-                        )
-                        if ok:
-                            kept.append(dict(
-                                to_payload(t), deezer_id=str(t["id"])[:20],
-                                style=node, confidence=round(conf, 3),
-                            ))
-            finally:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-            gate.spent(time.monotonic() - t0)
-            pause(CALL_PAUSE)
-        out.append({
-            "id": str(p["id"])[:20],
-            "title": str(p.get("title") or "")[:200],
-            "cover": _playlist_cover(p),
-            "nb_tracks": int(p.get("nb_tracks") or 0),
-            "matched": len(kept),
-            "tracks": kept,
-        })
-    return out
+                os.remove(tmp)
+            except OSError:
+                pass
+            close_connection()  # this lane's own, if the analyser opened one
+
+    entries = []
+    pool = ThreadPoolExecutor(STYLE_LANES, thread_name_prefix="explorer-style",
+                              initializer=getattr(gate, "enter", None))
+    try:
+        raws = list(pool.map(read, lists))
+        jobs = []
+        seen = set()
+        for p, raw in zip(lists, raws):
+            if raw is None:
+                continue
+            entry = {"p": p, "kept": {}}
+            entries.append(entry)
+            tracks = [
+                t for t in raw
+                if isinstance(t, dict) and t.get("id") and t.get("preview") and str(t["id"]) not in seen
+            ]
+            seen.update(str(t["id"]) for t in tracks)
+            owned = _owned_ids(t["id"] for t in tracks)
+            tracks = [t for t in tracks if str(t["id"]) not in owned]
+            rng.shuffle(tracks)
+            heard = _verdicts(t["id"] for t in tracks)
+            taken = 0
+            for order, t in enumerate(tracks):
+                got = heard.get(str(t["id"]))
+                if got is not None:
+                    keep(entry, order, t, *got)
+                elif taken < per_playlist:
+                    taken += 1
+                    jobs.append((entry, order, t))
+        report(shaped(), 0, len(jobs))
+        waiting = {pool.submit(measure, t): (entry, order, t) for entry, order, t in jobs}
+        for done, future in enumerate(as_completed(waiting), 1):
+            entry, order, t = waiting[future]
+            res = future.result()
+            if res is not None:
+                _ok, node, conf = verify(target, res, max_dist=max_dist, min_conf=min_conf)
+                if node:
+                    keep(entry, order, t, node, conf)
+                    # Kept for the next person and the next level; HEARD and
+                    # not "new": the Flow's own pool is the batch explorer's.
+                    _record(t, target, HEARD, node, conf, res.get("bpm"), to_payload(t))
+            report(shaped(), done, len(jobs))
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    return shaped()
 
 
 class _OpenGate:
@@ -604,7 +707,7 @@ def prune(keep_rejected=5000, keep_new=POOL_MAX * 2):
              .join(Track, on=(Discovery.deezer_id == Track.deezer_id)).tuples()]
     for start in range(0, len(owned), 400):
         Discovery.delete().where(Discovery.deezer_id.in_(owned[start:start + 400])).execute()
-    for state, cap in (("rejected", keep_rejected), ("new", keep_new)):
+    for state, cap in (("rejected", keep_rejected), ("new", keep_new), (HEARD, keep_rejected)):
         extra = Discovery.select(Discovery.id).where(Discovery.state == state) \
             .order_by(Discovery.id.desc()).offset(cap).tuples()
         ids = [r[0] for r in extra]

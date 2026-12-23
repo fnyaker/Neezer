@@ -71,6 +71,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # File and line in a backtrace, and nothing more: nobody attaches a debugger
+  # here, and full debug info is most of what `target/` weighs in the cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # Deterministic lints: `clippy -D warnings` against a moving `stable` goes red
   # on a toolchain release instead of on a change. Bump deliberately.
   RUST_TOOLCHAIN: "1.99.1"
@@ -165,45 +168,28 @@ jobs:
           ln -sf "$(ldconfig -p | awk '/libvulkan\.so\.1 /{print $NF; exit}')" \
             "$RUNNER_TEMP/vk/lib/libvulkan.so"
           echo "VULKAN_SDK=$RUNNER_TEMP/vk" >> "$GITHUB_ENV"
-      # ggml is compiled with `-march=native` (its `GGML_NATIVE` default), so the
-      # objects in `target/` belong to the CPU that produced them — and this cache
-      # never looked at the CPU: run 44240162634 restored (`full match: false`, a
-      # partial restore) an object built on a runner with AVX-512, and the engine
-      # child died with `SIGILL (signal 4)` on the runner that got it. The
-      # fingerprint is the model and the flags line, hashed: another runner model is
-      # another cache, never a binary that traps.
-      - name: The runner's CPU, as a cache key
-        id: cpu
-        run: |
-          model="$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//')"
-          flags="$(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2 | tr -s ' ' | sed 's/^ *//')"
-          fingerprint="$(printf '%s|%s' "$model" "$flags" | sha256sum | cut -c1-16)"
-          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-          echo "CPU: $model (empreinte $fingerprint)"
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
-          # IN THE PREFIX, not in `key:`: on an exact miss rust-cache falls back to a
-          # broader prefix, and a `key:`-only fingerprint would still restore another
-          # CPU's objects through that fallback.
-          # ... and the floors the three engine children are built for: this
-          # entry cannot be reused after a floor change either (docs/agents/
-          # desktop.md, *The CPU floor*).
-          prefix-key: v0-rust-cpu-${{ steps.cpu.outputs.fingerprint }}-ggml-x86-64-v2-v3-v4
+          # No CPU in the key: `.cargo/config.toml` pins ggml's instruction set
+          # (rust-cache hashes that file too), so an object built on any runner
+          # runs on every other. The key named the CPU until 2026-12-22: six
+          # models over 13 jobs, six copies of up to 1.9 GB, 9 jobs of 12 that
+          # found nothing, and a 10 GB budget that evicted everyone else's.
+          prefix-key: v1-rust-ggml-x86-64-v2-v3-v4
+          # Only master writes: an entry a pull request saves can be read by
+          # that pull request alone.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
     name: cargo test + window
     runs-on: ubuntu-24.04
-    # 60, not 40: since #329 the cache key names the runner's CPU, so a model this
-    # repository has never run on is a COLD build by design (~37 min measured on the
-    # first such run, engine children included). Those children and the CPU-floor
-    # proof moved to the `floor` job on 2026-11-18 (~10 min off this job's path);
-    # the timeout keeps its headroom rather than tracking the warm number, because
-    # a too-tight one turns a cold run into a red one.
-    timeout-minutes: 60
+    # 26 min is the slowest of the last runs, with nothing in the cache: three
+    # times that. A job's limit is for a hang, never for a slow runner.
+    timeout-minutes: 80
     defaults:
       run:
         working-directory: desktop
@@ -231,32 +217,19 @@ jobs:
           ln -sf "$(ldconfig -p | awk '/libvulkan\.so\.1 /{print $NF; exit}')" \
             "$RUNNER_TEMP/vk/lib/libvulkan.so"
           echo "VULKAN_SDK=$RUNNER_TEMP/vk" >> "$GITHUB_ENV"
-      # ggml is compiled with `-march=native` (its `GGML_NATIVE` default), so the
-      # objects in `target/` belong to the CPU that produced them — and this cache
-      # never looked at the CPU: run 44240162634 restored (`full match: false`, a
-      # partial restore) an object built on a runner with AVX-512, and the engine
-      # child died with `SIGILL (signal 4)` on the runner that got it. The
-      # fingerprint is the model and the flags line, hashed: another runner model is
-      # another cache, never a binary that traps.
-      - name: The runner's CPU, as a cache key
-        id: cpu
-        run: |
-          model="$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//')"
-          flags="$(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2 | tr -s ' ' | sed 's/^ *//')"
-          fingerprint="$(printf '%s|%s' "$model" "$flags" | sha256sum | cut -c1-16)"
-          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-          echo "CPU: $model (empreinte $fingerprint)"
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
-          # IN THE PREFIX, not in `key:`: on an exact miss rust-cache falls back to a
-          # broader prefix, and a `key:`-only fingerprint would still restore another
-          # CPU's objects through that fallback.
-          # ... and the floors the three engine children are built for: this
-          # entry cannot be reused after a floor change either (docs/agents/
-          # desktop.md, *The CPU floor*).
-          prefix-key: v0-rust-cpu-${{ steps.cpu.outputs.fingerprint }}-ggml-x86-64-v2-v3-v4
+          # No CPU in the key: `.cargo/config.toml` pins ggml's instruction set
+          # (rust-cache hashes that file too), so an object built on any runner
+          # runs on every other. The key named the CPU until 2026-12-22: six
+          # models over 13 jobs, six copies of up to 1.9 GB, 9 jobs of 12 that
+          # found nothing, and a 10 GB budget that evicted everyone else's.
+          prefix-key: v1-rust-ggml-x86-64-v2-v3-v4
+          # Only master writes: an entry a pull request saves can be read by
+          # that pull request alone.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # The Python server comes FIRST: `cargo test` runs two benches that start
       # `tools/perf_api.py` themselves — `nz-api`'s session round trip (D2,
       # login → me → 401 on a real Flask cookie) and, later, `nz-transcribe`'s
@@ -294,7 +267,14 @@ jobs:
           echo "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e  jfk.wav" \
             | sha256sum -c -
       - name: Test the workspace
-        run: cargo test --workspace --locked
+        # The netns harness has its own step below, with the namespace it needs
+        # and the right to fail: here it could only print that it was skipped,
+        # or take the same 60 s a second time.
+        #
+        # EVERY LATER `cargo test` SAYS `--workspace` TOO, with a filter: `-p x`
+        # picks other features for the shared dependencies and compiles them
+        # again (40 to 79 s a step, then as much for `cargo build`).
+        run: cargo test --workspace --locked -- --skip the_netns_harness_finds_the_other_process
         env:
           NZ_WHISPER_MODEL: ${{ runner.temp }}/whisper/ggml-tiny.bin
           NZ_WHISPER_AUDIO: ${{ runner.temp }}/whisper/jfk.wav
@@ -308,6 +288,10 @@ jobs:
           # names the device index unconditionally (ggml-vulkan.cpp, the
           # `CUDA_VISIBLE_DEVICES` emulation).
           GGML_VK_VISIBLE_DEVICES: "0"
+      # The cache holds other runners' objects: the pin must have reached ggml.
+      - name: No ggml object is built for this runner's own CPU
+        if: always()
+        run: python3 tools/check_cpu_baseline.py target/debug/build/whisper-rs-sys-*/out/build/ggml/src
       # A test that dies without saying why leaves the kernel as the only
       # witness: an OOM kill names the process and its cgroup, and `/proc/
       # pressure/memory` says how much pressure there was. It runs only when the
@@ -335,7 +319,7 @@ jobs:
       - name: Discovery across two processes in a user network namespace
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          cargo test -p nz-lan --test discovery --locked \
+          cargo test --workspace --test discovery --locked \
             the_netns_harness_finds_the_other_process -- --exact --nocapture
         env:
           NZ_LAN_REQUIRE_NETNS: "1"
@@ -350,7 +334,7 @@ jobs:
       # huggingface.co reachable (the fixture fetch above), so it adds no failure
       # mode of its own.
       - name: The pinned model hosts still serve every pinned file
-        run: cargo test -p neezer-desktop --locked the_pinned_hosts_still_serve -- --ignored --nocapture
+        run: cargo test --workspace --lib --bins --locked the_pinned_hosts_still_serve -- --ignored --nocapture
       # `nz-model` is proven against the REAL server's answers, not a sample: the
       # committed fixtures under `crates/nz-model/tests/fixtures/` are regenerated
       # here from THIS commit's server, and the same test then reads what was just
@@ -370,7 +354,8 @@ jobs:
         run: python desktop/tools/transcribe_golden.py --check
         working-directory: ${{ github.workspace }}
       - name: Test nz-model against the freshly regenerated fixtures
-        run: cargo test -p nz-model --locked
+        # The one binary that reads NZ_FIXTURES_DIR; the rest of nz-model ran above.
+        run: cargo test --workspace --test fixtures --locked
         env:
           NZ_FIXTURES_DIR: ${{ runner.temp }}/fixtures
       # `cargo test` builds the test harnesses, not the binaries themselves:
@@ -401,18 +386,15 @@ jobs:
   # sum. EVERY step below is unchanged, on the same binaries, with the same
   # assertions: this is a move, not a lighter check.
   #
-  # It keeps its OWN Rust cache (no `shared-key`): the two jobs hold different
+  # It keeps its OWN Rust cache: the two jobs hold different
   # artifacts (this one adds `target/engine-v3` and `-v4`), and one shared entry
   # would be overwritten by whichever job finished last, so the children would
   # be rebuilt cold half the time. The cost is one cold run, once.
   floor:
     name: CPU floor (engine children)
     runs-on: ubuntu-24.04
-    # 60 like `cargo test + window`, for the same reason: a cache miss on a
-    # runner model this repository has never seen is a COLD build by design
-    # (~37 min measured before the floor work moved here; ~20 min for this job
-    # alone), so the timeout must not turn that into a red run.
-    timeout-minutes: 60
+    # The slowest run measured is 30 min.
+    timeout-minutes: 80
     defaults:
       run:
         working-directory: desktop
@@ -445,42 +427,19 @@ jobs:
           ln -sf "$(ldconfig -p | awk '/libvulkan\.so\.1 /{print $NF; exit}')" \
             "$RUNNER_TEMP/vk/lib/libvulkan.so"
           echo "VULKAN_SDK=$RUNNER_TEMP/vk" >> "$GITHUB_ENV"
-      # ggml is compiled with `-march=native` (its `GGML_NATIVE` default), so the
-      # objects in `target/` belong to the CPU that produced them — and this cache
-      # never looked at the CPU: run 44240162634 restored (`full match: false`, a
-      # partial restore) an object built on a runner with AVX-512, and the engine
-      # child died with `SIGILL (signal 4)` on the runner that got it. The
-      # fingerprint is the model and the flags line, hashed: another runner model is
-      # another cache, never a binary that traps.
-      - name: The runner's CPU, as a cache key
-        id: cpu
-        run: |
-          model="$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//')"
-          flags="$(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2 | tr -s ' ' | sed 's/^ *//')"
-          fingerprint="$(printf '%s|%s' "$model" "$flags" | sha256sum | cut -c1-16)"
-          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-          echo "CPU: $model (empreinte $fingerprint)"
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
-          # IN THE PREFIX, not in `key:`: on an exact miss rust-cache falls back to a
-          # broader prefix, and a `key:`-only fingerprint would still restore another
-          # CPU's objects through that fallback.
-          # ... and the floors the three engine children are built for: this
-          # entry cannot be reused after a floor change either (docs/agents/
-          # desktop.md, *The CPU floor*).
-          prefix-key: v0-rust-cpu-${{ steps.cpu.outputs.fingerprint }}-ggml-x86-64-v2-v3-v4
-          # ONE ENTRY FOR THE TWO DEBUG JOBS, and this is a cache-BUDGET fix, not
-          # a preference: the repository had 30 cache entries for 16.9 GB against
-          # the 10 GB GitHub allows (`gh api /repos/…/actions/caches`), so the
-          # fleet lives in LRU eviction and a run that asks for its cache often
-          # finds it gone. `test` and `floor` build the same debug profile of the
-          # same workspace; sharing the key halves what they store. The price:
-          # `floor` also holds `target/engine-v3|-v4`, so when `test` writes the
-          # entry the children are rebuilt (~6 min, and it is 10 min of the
-          # workflow's critical path only when it is the longest job — it is not).
-          shared-key: test
+          # No CPU in the key: `.cargo/config.toml` pins ggml's instruction set
+          # (rust-cache hashes that file too), so an object built on any runner
+          # runs on every other. The key named the CPU until 2026-12-22: six
+          # models over 13 jobs, six copies of up to 1.9 GB, 9 jobs of 12 that
+          # found nothing, and a 10 GB budget that evicted everyone else's.
+          prefix-key: v1-rust-ggml-x86-64-v2-v3-v4
+          # Only master writes: an entry a pull request saves can be read by
+          # that pull request alone.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # Local transcription is proven on a REAL model, not a stub: eleven seconds
       # of speech (whisper.cpp's `jfk.wav`, at the tag this build vendors) go
       # through `neezer-transcribe file` on the CPU and on `lavapipe` (the
@@ -506,9 +465,10 @@ jobs:
           echo "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e  jfk.wav" \
             | sha256sum -c -
       # The floor binary the census, the emulated run and the dispatch all read.
-      # `cargo test` builds the test harnesses, not the binaries themselves.
-      - name: Build the debug binaries
-        run: cargo build --workspace --locked
+      # ITS crate, not the workspace: GPUI and the window took 7 min 40 to build
+      # here and no step of this job reads them.
+      - name: Build the debug engine
+        run: cargo build -p nz-transcribe --locked
 
       # The x86-64-v3 and x86-64-v4 engine children, beside the floor one: the
       # supervisor starts the best child the CPU can run, and this job is where
@@ -557,7 +517,7 @@ jobs:
     # `release.yaml` builds the same graph on a tag (owner decision 2026-11-24).
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 80
     defaults:
       run:
         working-directory: desktop
@@ -585,32 +545,19 @@ jobs:
           ln -sf "$(ldconfig -p | awk '/libvulkan\.so\.1 /{print $NF; exit}')" \
             "$RUNNER_TEMP/vk/lib/libvulkan.so"
           echo "VULKAN_SDK=$RUNNER_TEMP/vk" >> "$GITHUB_ENV"
-      # ggml is compiled with `-march=native` (its `GGML_NATIVE` default), so the
-      # objects in `target/` belong to the CPU that produced them — and this cache
-      # never looked at the CPU: run 44240162634 restored (`full match: false`, a
-      # partial restore) an object built on a runner with AVX-512, and the engine
-      # child died with `SIGILL (signal 4)` on the runner that got it. The
-      # fingerprint is the model and the flags line, hashed: another runner model is
-      # another cache, never a binary that traps.
-      - name: The runner's CPU, as a cache key
-        id: cpu
-        run: |
-          model="$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//')"
-          flags="$(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2 | tr -s ' ' | sed 's/^ *//')"
-          fingerprint="$(printf '%s|%s' "$model" "$flags" | sha256sum | cut -c1-16)"
-          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-          echo "CPU: $model (empreinte $fingerprint)"
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
-          # IN THE PREFIX, not in `key:`: on an exact miss rust-cache falls back to a
-          # broader prefix, and a `key:`-only fingerprint would still restore another
-          # CPU's objects through that fallback.
-          # ... and the floors the three engine children are built for: this
-          # entry cannot be reused after a floor change either (docs/agents/
-          # desktop.md, *The CPU floor*).
-          prefix-key: v0-rust-cpu-${{ steps.cpu.outputs.fingerprint }}-ggml-x86-64-v2-v3-v4
+          # No CPU in the key: `.cargo/config.toml` pins ggml's instruction set
+          # (rust-cache hashes that file too), so an object built on any runner
+          # runs on every other. The key named the CPU until 2026-12-22: six
+          # models over 13 jobs, six copies of up to 1.9 GB, 9 jobs of 12 that
+          # found nothing, and a 10 GB budget that evicted everyone else's.
+          prefix-key: v1-rust-ggml-x86-64-v2-v3-v4
+          # Only master writes: an entry a pull request saves can be read by
+          # that pull request alone.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           # Same budget fix, release side: `release.yaml`'s `binaries` job builds
           # exactly this graph — same workspace, same `--release`, same two engine
           # children — and kept a second 1.35 GB copy of it. One entry, written by

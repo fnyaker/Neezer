@@ -402,6 +402,12 @@ genres". The heuristic above knows the styles it was written with; this teaches 
   known duration when the stream reports none, and a seek on a not-yet-seekable source is chased
   and landed as soon as the buffer allows rather than being dropped. The preview shares the
   player's volume, with its own slider. The button is in Réglages → Animations → Analyse rythmique.
+- **A genre's prototype is kept, and only the genre that changed is reread** (`deezer/prototypes.py`: memory,
+  then `genre-prototypes.json` in the models directory; a genre is keyed by its tracks' id, embedding version
+  and path). A request reads at most 64 vectors itself and leaves the rest to a thread (`wait=False`): the
+  panel of the playing track answers at once without the prototypes' share rather than late with it. Every
+  opening used to reread every tagged track's vector: 1 500 tagged tracks, 1 571 ms then 884 ms at each
+  opening; now 31 ms then 8 ms, and 153 ms (8 vectors) after a tag.
 - **Tagging is reachable from wherever the track is.** The studio is for a tagging pass; the other
   moment is noticing a wrong genre while listening or scrolling a list, so an admin also gets
   *Étiqueter le genre…* in any track's three-dot menu (`actions.buildTrackMenu` → `openGenreTag`),
@@ -488,15 +494,23 @@ An account with no history gets `styles: []`, `source: "none"`; history with no 
 
 **The Explorer's per-style discovery** (`neezer/deezer/explorer.discover_style`,
 `neezer/webui/explorer.py`, `GET|POST /api/explorer/discover`). For one parent style and a level 1–5 it reads at
-most TWO Deezer playlists named after the style and measures EIGHT 30 s previews with `analysis.analyze_file`,
-1.5 s between calls, under a `workload.Throttle` (duty 0.5, 20 s listen-quiet, load ≤ 0.8) and `renice` — it
-gives way to a person listening or downloading. The tree distance / confidence ladder, measured against the
+most TWO playlists named after the style and measures EIGHT 30 s previews with `analysis.analyze_file`,
+**two at a time, for the person waiting in front of it**: each step yields to a tapped title
+(`workload.quiet_wait`, 5 s at most) on a reniced worker, and nothing else. It used to sit behind the
+background `Throttle` (20 s without anyone listening, load ≤ 0.8, 1.5 s between calls), so with music playing it
+NEVER started: measured on the same box, 90 s with no title before, the first ones at 17 s and the end at 73-88 s
+since (load average 14; 2 CPU s per preview), the next level of the same style at once. A preview already
+measured is a `Discovery` row and is never fetched or measured again (`HEARD`: kept for the next question, not
+offered by the Flow). **What is known answers first**: titles already found or in the library for that style are
+in the POST's own answer (`known: true`, playable), each poll adds the playlists as they are verified with
+`progress {done, total}`, `DELETE` stops the sweep when nobody else waits for it. The provider away: the known
+lists and `offline: true`. The tree distance / confidence ladder, measured against the
 shipped tree (child 0.10, sibling 0.20, cousin 0.30): 1 → (0.10, 0.60), 2 → (0.15, 0.58), 3 → (0.20, 0.55),
 4 → (0.20, 0.50), 5 → (0.25, 0.45). A low level accepts only the shelf itself; level 5 reaches a sibling
 (Gabber for Frenchcore) but the 0.25 ceiling still refuses the cousin (Hardstyle, 0.30). A preview that cannot
-be fetched or measured is skipped, never a verdict; Deezer unreachable answers `state: "ready"` with
+be fetched or measured is skipped, never a verdict; the provider unreachable with nothing known answers `state: "ready"` with
 `playlists: []` and `error: "provider"` (never a 500, never a verdict about the style). The work never runs in
-the request: the first POST answers `pending` and starts one worker, the screen polls every 2 s, and the ready
+the request: the first POST answers `pending` and starts one worker, the screen polls every second, and the ready
 answer is kept 24 h in `Meta` (a provider failure only 60 s) as numbered chunks beside a pointer row — the
 table's key is 32 characters and its value 256, so `explorer_style:<blake2b8 of the folded style>:<level>` names
 it. A restart still answers from that cache.

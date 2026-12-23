@@ -219,12 +219,25 @@ class Registry:
         )
 
     def main(self):
-        """The main source: the first one switched on that can lead (a whole
-        catalogue: search, pages, sound). None when there is none."""
-        for p in self.sound():
-            if p.role == MAIN and self.is_enabled(p.id):
-                return p
-        return None
+        """The main source: the first one switched on that is made to lead (a
+        whole catalogue: search, pages, sound). When none is on, the first one
+        switched on that declares it can lead ALONE (``Provider.leads_alone``).
+        None when there is neither."""
+        on = [p for p in self.sound() if self.is_enabled(p.id)]
+        return next((p for p in on if p.role == MAIN), None) or next(
+            (p for p in on if p.leads_alone), None
+        )
+
+    def can_lead(self, provider_id):
+        """Whether the person may put this source first today: it is made to
+        lead, or it can lead alone and nothing made to lead is on."""
+        return provider_id in self._providers and self._may_go_first(provider_id, None)
+
+    def stands_first(self, provider_id):
+        """Whether it stands as a main source and not as a fallback: made to
+        lead, or leading alone right now."""
+        p = self._providers.get(provider_id)
+        return p is not None and (p.role == MAIN or p is self.main())
 
     def fallbacks(self):
         """The other sources switched on, in the order they are asked when the
@@ -251,12 +264,22 @@ class Registry:
         sound = {p.id: p for p in self.sound()}
         if order is not None:
             ids = list(dict.fromkeys(pid for pid in order if pid in sound))
-            if ids and sound[ids[0]].role != MAIN:
+            if ids and not self._may_go_first(ids[0], enabled):
                 return f"{sound[ids[0]].name} ne peut pas être la source principale"
         for pid in enabled or {}:
             if pid in sound and not sound[pid].switchable:
                 return f"{sound[pid].name} n'a pas d'interrupteur"
         return ""
+
+    def _may_go_first(self, provider_id, enabled):
+        """``can_lead``, counting the switches of this very change."""
+        p = self._providers[provider_id]
+        if p.role == MAIN:
+            return True
+        on = enabled or {}
+        return bool(p.leads_alone) and not any(
+            x.role == MAIN and on.get(x.id, self.is_enabled(x.id)) for x in self.sound()
+        )
 
     def set_sources(self, order=None, enabled=None):
         """What Réglages → Sources saves: the sources in order (main first) and

@@ -11,7 +11,7 @@
   // badge at their head.
   import { trackKey, trackRef } from "../lib/trackkey.js";
   import { push } from "svelte-spa-router";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { fadeIn, swap, motionLevel } from "../lib/motion.js";
   import { tracker, settle, eventTime } from "../lib/gesture.js";
   import { MINI, miniAxis, miniRelease, miniFollow, miniFade } from "../lib/minigesture.js";
@@ -76,8 +76,15 @@
     openFull();
   }
 
-  function openFull() {
-    if ($current) immersiveOpen.set(true);
+  async function openFull() {
+    if (!$current) return;
+    // The flag says "open" and nothing is on screen: `set(true)` would announce
+    // nothing, so the flag goes through `false` first, in a flush of its own.
+    if ($immersiveOpen && !document.querySelector(".player-host")) {
+      immersiveOpen.set(false);
+      await tick();
+    }
+    immersiveOpen.set(true);
   }
 
   // -- the phone card's swipes (lib/minigesture.js) ---------------------------

@@ -8,6 +8,12 @@
 ;database_uri = mysql://neezer:neezer@localhost/neezer
 ;database_uri = postgres://neezer:neezer@localhost/neezer
 
+; Folder where everything the server fetches or is given is kept (every source,
+; and the uploads). Without it: [deezer] archive_dir if set, else the archive the
+; database already knows, else "archive" next to a SQLite database, else
+; ~/.local/share/neezer/archive.
+;archive_dir = /var/neezer/archive
+
 ; Optional, restrict scanner to these extensions. Default: none
 ;scanner_extensions = mp3 ogg
 
@@ -255,8 +261,8 @@ enabled = no
 ; What goes first: oldest_play | least_played | largest | oldest
 ;clean_order = oldest_play
 
-; Folder where fetched FLAC files are permanently archived. Required when
-; enabled. Registered as an additional "Deezer" root library folder.
+; The archive folder under its historical name, still read. Prefer archive_dir in
+; [base]: the archive does not depend on Deezer.
 ;archive_dir = /var/neezer/deezer-archive
 
 ; Optional: the frozen ONNX feature extractor used by the genre studio (needs

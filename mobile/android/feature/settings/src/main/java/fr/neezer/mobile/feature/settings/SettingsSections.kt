@@ -576,11 +576,12 @@ internal fun VizSection(
  * Nothing is copied here: a second version of the same cards would drift.
  */
 @Composable
-internal fun DownloadsSection(@Suppress("UNUSED_PARAMETER") model: SettingsModel, @Suppress("UNUSED_PARAMETER") state: SettingsModel.State) {
+internal fun DownloadsSection(onOpenTracks: () -> Unit) {
     // LN14's « Sur vos appareils » is the offline page's second tab: the tab
     // strip and its content live in MB15's module, the content is LN14's own
     // section (one writer per screen, and no copy of the peers' list here).
     fr.neezer.mobile.feature.offline.OfflineSettingsSection(
+        onOpenDownloads = onOpenTracks,
         peerSets = { fr.neezer.mobile.feature.lan.PeerSetsSection() },
     )
 }

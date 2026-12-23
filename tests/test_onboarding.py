@@ -19,6 +19,7 @@ from unittest import mock
 
 import peewee
 
+from neezer import dislikes
 from neezer.config import DefaultConfig
 from neezer.db import (
     Album,
@@ -884,6 +885,12 @@ class OnboardingApiTestCase(OnboardingTestCase):
         )
         self.assertEqual(related["items"][0]["parent"], "5")
         self.assertEqual(related["items"][0]["via"], "related")
+        # One they do not want is not put forward, and its place is taken.
+        dislikes.set_artist_disliked(User.get(User.name == "alice"), True, pair=("deezer", "501"))
+        self.assertEqual(
+            [item["deezer_id"] for item in self._like(5).get_json()["related"]["items"]],
+            ["500", "502", "503", "504"],
+        )
 
     def test_the_related_route_requires_a_star_and_then_reads_the_cache(self):
         self._install([deezer_card(5)])

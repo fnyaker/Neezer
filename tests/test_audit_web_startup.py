@@ -19,8 +19,8 @@ from neezer import web
 class _App:
     testing = False
 
-    def __init__(self):
-        self.config = {"DEEZER": {"enabled": False}}
+    def __init__(self, archive_dir):
+        self.config = {"DEEZER": {"enabled": False, "archive_dir": archive_dir}}
 
 
 class StartupJobsTestCase(unittest.TestCase):
@@ -47,8 +47,8 @@ class StartupJobsTestCase(unittest.TestCase):
             self.mocks[name] = patch.start()
             self.addCleanup(patch.stop)
 
-    def _boot(self, provider):
-        app = _App()
+    def _boot(self, provider, archive_dir=None):
+        app = _App(archive_dir)
         with mock.patch("neezer.deezer.get_provider", return_value=provider):
             web.setup_deezer(app)
             web.setup_deezer(app)  # an admin saving an ARL calls it again
@@ -59,9 +59,25 @@ class StartupJobsTestCase(unittest.TestCase):
         self.assertIsNone(app.deezer)
         for name in self.LOCAL:
             self.assertEqual(self.mocks[name].call_count, 1, name)
-        # What needs the archive or asks Deezer waits for Deezer.
+        # What looks after the archive needs an archive folder.
         for name in self.ARCHIVE:
             self.assertEqual(self.mocks[name].call_count, 0, name)
+
+    def test_with_an_archive_and_no_deezer_its_jobs_run_too(self):
+        """The nightly scan, the disk repairs, the covers and the credits read
+        files: they never needed a Deezer account, only a folder."""
+        self._boot(None, "/music")
+        for name in self.LOCAL + self.ARCHIVE:
+            self.assertEqual(self.mocks[name].call_count, 1, name)
+
+    def test_the_first_arl_of_a_running_server_offers_the_credits_again(self):
+        app = self._boot(None, "/music")
+        with mock.patch("neezer.deezer.get_provider", return_value=object()):
+            web.setup_deezer(app)
+            web.setup_deezer(app)
+        self.assertEqual(self.mocks["neezer.trackcredits.start_if_needed"].call_count, 2)
+        for name in self.ARCHIVE[1:4]:
+            self.assertEqual(self.mocks[name].call_count, 1, name)
 
     def test_with_deezer_everything_starts_once(self):
         provider = object()

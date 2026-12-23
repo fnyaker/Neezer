@@ -153,3 +153,11 @@ opt-level = 3
 
 [profile.release.package.nz-viz-gl]
 opt-level = 3
+
+# Line numbers in backtraces, nothing more: full debug info was most of the target
+# directory (13 GB here, 15 GB for desktop/) and filled the disk. Dependencies carry none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

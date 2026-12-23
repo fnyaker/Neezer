@@ -271,7 +271,7 @@ impl Item {
             kind: Kind::Track,
             browsable: false,
             playable: true,
-            cover: track.album.cover.clone(),
+            cover: crate::core::covers::sleeve(track),
             id,
             artists: artist_line(track),
             album: track.album.title.clone(),

@@ -40,7 +40,7 @@ jobs:
     # "Playwright does not support chromium on ubuntu26.04-x64" (measured on the
     # first real run, 45893297274). 24.04 is the newest LTS it supports.
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: webapp
@@ -135,7 +135,7 @@ jobs:
     # 35 min sur ce SwiftShader ; §9.6 lui donne 37, donc l'arrêt extérieur passe à
     # 50 pour que la passe finisse (`stopped=budget` disparaît) sans jamais couper
     # le rapport, que `if: always()` téléverse de toute façon.
-    timeout-minutes: 50
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:

@@ -21,9 +21,9 @@ pub const TILES_MAX: usize = 10;
 pub const LEVELS: u32 = 5;
 /// `ExplorerStyles.svelte#MAX_POLLS`: two minutes of polling, then the panel
 /// hands the person a way out instead of an endless skeleton.
-pub const MAX_POLLS: u32 = 60;
+pub const MAX_POLLS: u32 = 120;
 /// `ExplorerStyles.svelte#POLL_MS`.
-pub const POLL_MS: u64 = 2_000;
+pub const POLL_MS: u64 = 1_000;
 
 /// One tile of "Parcourir par style" (`ExplorerStyles.svelte#parentStyles`): the
 /// parent a row is DISPLAYED as, with the titles under it.
@@ -258,7 +258,7 @@ pub const LEVEL_NAMES: [Level; 5] = [
     Level {
         level: 5,
         name: "Large",
-        hint: "Tout ce que Deezer rapproche de ce style.",
+        hint: "Tout ce qui s'approche de ce style.",
     },
 ];
 

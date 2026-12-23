@@ -1422,37 +1422,70 @@ async fn a_track_no_peer_has_goes_straight_to_the_server() {
     peers_are(&b, 1).await;
 
     // A decision over the replica costs NO request, and that is measured on the
-    // decision itself: 1 000 of them in well under a single loopback round trip's
-    // worth of time (a QUIC request is 0.3–1 ms, so 1 000 would be ≥ 300 ms). The
-    // wire counters cannot be the evidence — the driver samples them once a second
+    // decision itself, against the cheapest request there is: a bare UDP round
+    // trip on loopback, taken in turn with it, so the machine's load is in both.
+    // The wire counters cannot be the evidence — the driver samples them once a second
     // and a 1.3 ms loop still straddles a tick (measured in CI).
-    let started = Instant::now();
+    let echo = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let ask = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    ask.connect(echo.local_addr().expect("its address"))
+        .expect("connected");
+    let answering = std::thread::spawn(move || {
+        let mut buffer = [0u8; 16];
+        for _ in 0..1_000 {
+            let (length, from) = echo.recv_from(&mut buffer).expect("asked");
+            echo.send_to(&buffer[..length], from).expect("answered");
+        }
+    });
+    let (mut decisions, mut trips) = (Vec::new(), Vec::new());
     for _ in 0..1_000 {
+        let started = Instant::now();
         assert_eq!(
             b.lan.decide("30000099", Quality::Opus320, Urgency::Play),
             Source::Server(Quality::Opus320)
         );
+        decisions.push(started.elapsed());
+        let started = Instant::now();
+        ask.send(b"?").expect("sent");
+        ask.recv(&mut [0u8; 16]).expect("an answer");
+        trips.push(started.elapsed());
     }
-    let elapsed = started.elapsed();
-    println!("1 000 décisions : {elapsed:?}");
+    answering.join().expect("the echo");
+    decisions.sort();
+    trips.sort();
+    println!(
+        "1 000 décisions : médiane {:?}, un aller-retour local {:?}",
+        decisions[500], trips[500]
+    );
     assert!(
-        elapsed < Duration::from_millis(100),
-        "une décision est en mémoire : {elapsed:?} pour 1 000"
+        decisions[500] < trips[500],
+        "une décision est en mémoire : {:?}, un aller-retour local {:?}",
+        decisions[500],
+        trips[500]
     );
 
     let opens = Opens::default();
     let opener = PeerFirstOpener::new(FileOpener::new(&flac, opens.clone()), b.lan.clone());
     let (engine, mut sink, _events) = offline_engine(&fixture.root.join("b-engine"), opener);
-    let loaded = Instant::now();
-    engine.load("30000099", AudioQuality::Opus320, None);
-    engine.play();
-    first_audible(&engine, &mut sink, Duration::from_secs(3)).expect("le serveur n'a pas servi");
-    assert_eq!(opens.count(), 1, "un seul appel au serveur");
-    println!("titre absent partout → serveur : {:?}", loaded.elapsed());
+    // Asking a peer first would cost its wait EVERY time, a loaded machine only
+    // sometimes: the best of five loads is the opener's own time.
+    let mut best = Duration::MAX;
+    for tap in 1..=5 {
+        let loaded = Instant::now();
+        engine.load("30000099", AudioQuality::Opus320, None);
+        engine.play();
+        first_audible(&engine, &mut sink, Duration::from_secs(30))
+            .expect("le serveur n'a pas servi");
+        assert_eq!(opens.count(), tap, "un seul appel au serveur par lecture");
+        best = best.min(loaded.elapsed());
+        if best <= Duration::from_millis(500) {
+            break;
+        }
+    }
+    println!("titre absent partout → serveur : {best:?}");
     assert!(
-        loaded.elapsed() <= Duration::from_millis(500),
-        "l'ouverture interne doit être immédiate : {:?}",
-        loaded.elapsed()
+        best <= Duration::from_millis(500),
+        "l'ouverture interne doit être immédiate : {best:?} au mieux"
     );
     // LANCER une lecture ne prouve rien sur les compteurs : `Lan::wire()` est
     // échantillonné par le pilote une fois par seconde, donc une lecture de 3 s

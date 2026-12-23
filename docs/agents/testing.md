@@ -233,6 +233,28 @@ its counts: `tests/test_perf_api_recap_clock.py` checks the seed's date and pass
 to `perf_api.py --recap` (red at **148.8 ms** for the 100 ms `/api/recap/years` cap beside the
 3 000-test parallel suite, PR #527); statements, bytes and totals stay asserted.
 
+## No absolute time decides a verdict (owner, 2026-12-22)
+
+« Arrête de mettre des tests aussi limite sur le temps, ça cause que des soucis. » Two reds of one day:
+a menu's blur read **84.7 ms for a limit of 80** on CI and **4 ms** here, and a healthy
+`Rust (fmt, clippy, tests)` was killed by its own **25 min** limit (ten of them an apt mirror at
+112 KB/s). In this order:
+
+1. **A count or an event**, when what is meant is « it does less work » or « it did not wait »: requests
+   for a stream, statements, rows built, a `threading.Event`, a mocked clock.
+2. **A ratio to a control measured in the same run**, taken in turn with it, on the median, with a wide
+   margin: the menu against the same menu without its blur (×2), a queue operation against one pass over
+   the same 4 000 rows (3.8 measured, 40 allowed; one that copies the rows reads 20.7 for 3).
+3. **The fastest of several tries**, when a regression is a wait that comes EVERY time (a debounce, a
+   backoff, a first retransmission): load is in some tries only.
+4. **A guard against a hang**: 2 to 3 times the slowest run measured, jobs included. It says « stuck ».
+
+What is sampled is measured in the samples' own time: `flowfade` counted 50 ms samples and read a 3 s fade
+as 1.7 s on a page that sampled every 80 ms. And every one of these still fails once on the bug put back.
+
+**`Throttle.wait` reads the machine's load, and the suite IS the load**: at 12 on four cores the
+transcription tests had used 9 s of CPU in 506 s. `tests/__init__.py` answers 0 for the load average.
+
 ## CI tests what ships
 
 Owner, 2026-11-25 (« revérifie entièrement les workflows, je ne veux plus voir ce genre de
@@ -250,7 +272,7 @@ artifact in a form CI never ran.
 | Workflow | What ships | What the workflow does on the shipped form |
 |---|---|---|
 | `tests` | the Python server (inside the image and the packages) | `tools/partest.py` on two Python versions (image + minimal), and the migrations replayed on a real PostgreSQL 16 and MySQL 8 (`NS_REQUIRE_DATABASE=1`, so an absent engine fails instead of skipping). Providers' real endpoints are the weekly `network` run. |
-| `webapp` | the SPA build (`neezer/webui/dist`, bundled into the server and the image) | `npm test` (node, the shipped WebAssembly analyser) then `npm run build` — the dist the server serves. Its `phone benches` job runs, on the built SPA and the bench server, `test/{queue,import}/run.mjs --phone`, `test/player`, `test/flow`, `test/remote` (5/34 red on master before the audit of 2026-12: nothing ran it) and `test/flowfade` with the image's ffmpeg. Its `wire contracts k/4` jobs run `test/wire/run.mjs --shard k/4` (~13 s an action, plus ~8 min installing Playwright): one job of ~110 actions passed its 25 min, and inside the phone benches 27 had pushed that job past its 20 min. Add a shard when one nears 15 min. `test/{clicks,ui,requests}/run.mjs` stay by hand. |
+| `webapp` | the SPA build (`neezer/webui/dist`, bundled into the server and the image) | `npm test` (node, the shipped WebAssembly analyser) then `npm run build` — the dist the server serves. The `build` job uploads that dist once, and `wire contracts k/2` (`test/wire/run.mjs --shard k/2 --jobs 3`) and `benches screens/audio` (`test/benches.mjs`, the list and its groups are in it) all start from it, through `.github/actions/spa-bench` (Playwright, the image's static ffmpeg). Before: seven builds a run and 91 machine minutes. `test/{clicks,ui,requests}/run.mjs` stay by hand. |
 | `docker` | `ghcr.io/fnyaker/neezer` (amd64 + arm64) | builds amd64 and runs `docker/smoke.sh` (boot, admin bootstrap, `/app/` serves the SPA, a real `/rest/ping` login, a wrong password refused); then **pulls the published tag back (linux/amd64) and re-runs the same smoke**, so the manifest a person pulls is proven, not a lookalike. |
 | `android` | `neezer.apk` (the WebView app) | release-variant unit tests, lint, the structural verify (signature v1/v2/v3, 4-byte alignment, package id), and now **the release APK installed and driven on a headless emulator**: setup screen → point it at `tools/perf_api.py` over the emulator's `10.0.2.2` bridge → « Se connecter » → MainActivity → the WebView fetches the SPA (a `/app/*.js` request in the server's log), empty crash buffer. The bench server is plain HTTP: this app carries no verifier of its own, so the TLS path is `mobile`'s. |
 | `desktop` | the four release binaries (packaged by `release`) | fmt, clippy, `cargo test --workspace`, the **debug window** under Xvfb + lavapipe, the **release binary's window** (`--self-test-quit-after-first-frame`), and the CPU floors on the engine children those binaries run. |
@@ -286,7 +308,7 @@ needs `apt-get` calls the script, never a bare `sudo apt-get update`.
 never calls it), and `Python 3.13 (image)` runs the suite there. A Python test that inspects an
 encoded file reads it with **mutagen** (the server's tag library: codec, bitrate, length, ID3 frames,
 APIC cover, Ogg Opus) — four share tests called `ffprobe` and failed there on 2026-12-21 while every
-dev machine had it. A browser bench may use `ffprobe`: the webapp phone-benches job copies it from
+dev machine had it. A browser bench may use `ffprobe`: `.github/actions/image-ffmpeg` copies it from
 the same static image.
 
 ## A « 0 request » window opens after the player's own timers (2026-12-21)

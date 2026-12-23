@@ -19,18 +19,19 @@ setUp, so two test cases sharing an interpreter would fight over it. One
 interpreter per batch is the only safe split — and it also means a segfault
 takes out one batch instead of the whole run.
 
-**Exactly `-j` processes, each given a pre-balanced batch** — not one process
-per test class. Importing Flask, peewee and neezer costs a second or two of
-CPU *per interpreter*, and the suite has ~40 test classes: a process each burned
-more CPU on imports than it saved in parallelism (measured: 310s of CPU for a
-185s suite, and barely 1.8x). Paying that cost `-j` times instead is what makes
-the difference.
+**Exactly `-j` processes, which take their work from one queue** — not one
+process per test class. Importing Flask, peewee and neezer costs a second or two
+of CPU *per interpreter*, and the suite has hundreds of test classes: a process
+each burned more CPU on imports than it saved in parallelism (measured: 310s of
+CPU for a 185s suite, and barely 1.8x). Paying that cost `-j` times instead is
+what makes the difference.
 
-Batches are packed longest-first into the emptiest worker (LPT) using per-test
-timings recorded in ``.partest-timings.json``. The first run has no timings and
-packs by test count; from the second run on it packs by measured time, which
-matters because the suite is lopsided — ``tests/base/test_watcher`` alone is a
-third of the wall clock, since its tests wait on real filesystem events.
+The queue is longest-first, by the per-test timings recorded in
+``.partest-timings.json`` (a test never timed counts as 0.4 s). It used to be
+dealt out in `-j` fixed batches before the start: without timings, or with those
+of another machine, one worker then ran alone at the end (measured on CI,
+2026-12-22: 347 s against 243 s for the lightest). Now a wrong estimate costs at
+most the length of one unit.
 """
 
 from __future__ import annotations
@@ -38,11 +39,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import select
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -84,75 +88,116 @@ def collect(targets):
     return classes, errors
 
 
-def pack(classes, timings, jobs):
-    """Balance the test classes into `jobs` batches, longest-first (LPT).
+def units_of(classes, timings, jobs):
+    """The queue: [(estimated seconds, [test ids])], longest first.
 
-    Whole classes are kept together where they fit — their tests share fixtures
-    and warm the same caches. A class heavy enough to unbalance the run on its
-    own is split across batches instead; that is always correct, since each
-    batch is its own interpreter and setUpClass simply runs again.
+    Whole classes are kept together where they are short — their tests share
+    fixtures and warm the same caches. A class longer than a quarter of a
+    worker's share is cut: that is always correct, since setUpClass runs again
+    for each unit, and it is what bounds the time a worker spends alone at the
+    end of the run.
     """
 
     def cost(ids):
         return sum(timings.get(i, DEFAULT_TEST_SECONDS) for i in ids)
 
-    items = sorted(((cost(ids), name, ids) for name, ids in classes.items()), reverse=True)
-    total = sum(c for c, _, _ in items)
-    # Anything above a fair share leaves every other worker idle at the end, so
-    # break it up. The small slack keeps ordinary classes whole while still
-    # splitting the one that would otherwise set the floor for the whole run
-    # (here: the watcher tests, which are nothing but sleeps waiting on real
-    # filesystem events, and so are both the longest class and the easiest to
-    # spread).
-    limit = (total / jobs) * 1.05 if jobs > 1 else float("inf")
-
-    units = []  # (cost, [ids])
-    for c, _name, ids in items:
-        if c <= limit or len(ids) < 2:
-            units.append((c, ids))
-            continue
-        parts = min(int(c // limit) + 1, len(ids))
+    costs = {name: cost(ids) for name, ids in classes.items()}
+    limit = sum(costs.values()) / jobs / 4 if jobs > 1 else float("inf")
+    units = []
+    for name, ids in classes.items():
+        parts = 1
+        if costs[name] > limit:
+            parts = min(int(costs[name] // limit) + 1, len(ids))
         size = -(-len(ids) // parts)
         for i in range(0, len(ids), size):
-            batch = ids[i : i + size]
-            units.append((cost(batch), batch))
+            units.append((cost(ids[i : i + size]), ids[i : i + size]))
     units.sort(reverse=True, key=lambda u: u[0])
-
-    batches = [[0.0, []] for _ in range(jobs)]
-    for c, ids in units:
-        light = min(batches, key=lambda b: b[0])
-        light[0] += c
-        light[1].extend(ids)
-    return [(round(c, 1), ids) for c, ids in batches if ids]
+    return units
 
 
-def run_batch(index, ids, coverage):
-    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as fh:
-        timings_path = fh.name
-    cmd = [sys.executable]
-    if coverage:
-        # -p keeps one data file per process; the caller runs `coverage combine`.
-        cmd += ["-m", "coverage", "run", "-p"]
-    cmd += ["-m", "tools._partest_worker", timings_path, *ids]
-    t0 = time.time()
-    proc = subprocess.run(
-        cmd,
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-    )
-    try:
-        with open(timings_path) as fh:
-            measured = json.load(fh)
-    except (OSError, ValueError):
-        measured = {}
-    finally:
-        try:
-            os.unlink(timings_path)
-        except OSError:
-            pass
-    return index, proc.returncode, proc.stdout + proc.stderr, time.time() - t0, measured
+class Worker:
+    """One interpreter, fed from the shared queue by the thread that calls run()."""
+
+    def __init__(self, coverage):
+        self.tests = 0
+        self.timings = {}
+        self.code = None
+        self.output = ""
+        self.seconds = 0.0
+        self._coverage = coverage
+
+    def run(self, queue):
+        cmd = [sys.executable]
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        if self._coverage:
+            # -p keeps one data file per process; the caller runs `coverage combine`.
+            cmd += ["-m", "coverage", "run", "-p"]
+            # The interpreter's own line events instead of a trace function
+            # called on every line: same lines reported, far less CPU. Python
+            # 3.12 and later have it; a caller's own choice wins.
+            if sys.version_info >= (3, 12):
+                env.setdefault("COVERAGE_CORE", "sysmon")
+        work_out, work_in = os.pipe()
+        done_out, done_in = os.pipe()
+        cmd += ["-m", "tools._partest_worker", str(work_out), str(done_in)]
+        t0 = time.time()
+        lost = False
+        # A file, not a pipe: nobody has to drain it, and a process a test left
+        # behind cannot hold the run open by holding the other end.
+        with tempfile.TemporaryFile() as log:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                pass_fds=(work_out, done_in),
+            )
+            os.close(work_out)
+            os.close(done_in)
+            with os.fdopen(work_in, "w") as work, os.fdopen(done_out, "rb", 0) as done:
+                while proc.poll() is None:
+                    try:
+                        _, ids = queue.popleft()
+                    except IndexError:
+                        break
+                    self.tests += len(ids)
+                    try:
+                        work.write(json.dumps(ids) + "\n")
+                        work.flush()
+                        answer = self._answer(proc, done)
+                    except BrokenPipeError:
+                        answer = None
+                    if answer is None:
+                        lost = True
+                        break
+                    self.timings.update(answer)
+                try:
+                    work.close()
+                except BrokenPipeError:
+                    pass
+            # Gone in the middle of a unit is a failure, whatever the exit code.
+            self.code = proc.wait() or int(lost)
+            log.seek(0)
+            self.output = log.read().decode(errors="replace")
+        self.seconds = time.time() - t0
+        return self
+
+    @staticmethod
+    def _answer(proc, done):
+        """The timings of the unit just sent, or None if the worker died on it."""
+        line = b""
+        while not line.endswith(b"\n"):
+            ready, _, _ = select.select([done], [], [], 0.5)
+            if ready:
+                chunk = done.read(65536)
+                if not chunk:
+                    return None
+                line += chunk
+            elif proc.poll() is not None:
+                return None
+        return json.loads(line)
 
 
 def parse_counts(output):
@@ -181,6 +226,10 @@ def parse_counts(output):
     return tests, fails, errs, skips
 
 
+#: What unittest prints after a unit where everything passed.
+_GREEN = re.compile(r"-{70}\nRan \d+ tests? in [\d.]+s\n\nOK(?: \([^)]*\))?\n")
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -203,32 +252,29 @@ def main():
             timings = json.load(fh)
     except (OSError, ValueError):
         timings = {}
-        print("(no timings yet — this run packs by test count and records them)")
+        print("(no timings yet — this run orders by test count and records them)")
 
-    jobs = args.jobs or (os.cpu_count() or 4)
-    batches = pack(classes, timings, max(1, jobs))
+    jobs = max(1, args.jobs or (os.cpu_count() or 4))
+    units = units_of(classes, timings, jobs)
+    jobs = min(jobs, len(units))
+    queue = deque(units)
     total_tests = sum(len(ids) for ids in classes.values())
-    print(f"{total_tests} tests across {len(batches)} workers\n")
+    print(f"{total_tests} tests across {jobs} workers\n")
 
     t0 = time.time()
-    results = []
     # One thread per worker, each blocking on its subprocess: the work is in the
     # children, so these threads only wait.
-    with ThreadPoolExecutor(max_workers=len(batches)) as pool:
-        futures = [
-            pool.submit(run_batch, i, ids, args.coverage)
-            for i, (_, ids) in enumerate(batches)
-        ]
-        for fut in futures:
-            index, code, output, secs, measured = fut.result()
-            timings.update(measured)
-            results.append((index, code, output, secs))
-            if not args.quiet:
-                mark = "ok  " if code == 0 else "FAIL"
-                print(
-                    f"  {mark} worker {index + 1}: {len(batches[index][1]):3d} tests, "
-                    f"{secs:6.1f}s (estimated {batches[index][0]:.0f}s)"
-                )
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(Worker(args.coverage).run, queue) for _ in range(jobs)]
+        workers = [fut.result() for fut in futures]
+    for index, worker in enumerate(workers):
+        timings.update(worker.timings)
+        if not args.quiet:
+            mark = "ok  " if worker.code == 0 else "FAIL"
+            print(
+                f"  {mark} worker {index + 1}: {worker.tests:3d} tests, "
+                f"{worker.seconds:6.1f}s"
+            )
     wall = time.time() - t0
 
     try:
@@ -239,28 +285,33 @@ def main():
 
     ran = fails = errs = skips = 0
     bad = []
-    for index, code, output, _ in results:
-        t, f, e, s = parse_counts(output)
+    for index, worker in enumerate(workers):
+        t, f, e, s = parse_counts(worker.output)
         ran += t
         fails += f
         errs += e
         skips += s
-        if code != 0:
-            bad.append((index, output))
+        if worker.code != 0:
+            bad.append((index, worker.output))
 
     if bad:
         print("\n" + "=" * 70)
         for index, output in bad:
             print(f"\n---- worker {index + 1} ----")
-            print(output.strip())
+            print(_GREEN.sub("", output).strip())
     for eid in import_errors:
         print(f"\n---- could not import: {eid} ----")
 
-    slowest = max((secs for _, _, _, secs in results), default=0.0)
+    # Every worker died: what is left in the queue was never run.
+    left = sum(len(ids) for _, ids in queue)
+    if left:
+        print(f"\n{left} tests were never run: no worker was left to run them")
+
+    slowest = max((worker.seconds for worker in workers), default=0.0)
     print(f"\nRan {ran} tests in {wall:.1f}s (slowest worker {slowest:.1f}s)")
     if skips:
         print(f"skipped {skips}")
-    ok = not bad and not import_errors
+    ok = not bad and not import_errors and not left
     print("OK" if ok else f"FAILED (failures={fails}, errors={errs + len(import_errors)})")
     return 0 if ok else 1
 

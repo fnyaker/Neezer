@@ -115,7 +115,8 @@ def hit_from_api(t: dict) -> dict:
     }
     if t.get("isrc"):
         hit["isrc"] = str(t["isrc"])
-    url = album.get("cover_xl") or album.get("cover_big") or album.get("cover")
+    url = (album.get("cover_xl") or album.get("cover_big") or album.get("cover")
+           or cover_url(t.get("md5_image")))  # an album's own tracklist names no album
     if url:
         hit["cover_url"] = url
     return hit
@@ -371,6 +372,24 @@ class DeezerAdapter(base.Provider):
         if not data:
             raise ProviderError(f"no cover for {ref}", provider=ID)
         return data
+
+    # -- the archive: the FLAC pipeline and its download pool -------------------
+
+    def archive(self, app, track, ref):
+        from ..deezer import archive
+
+        with self._translated(ref):
+            archive.ensure_archived(self._p(), track)
+
+    def queue_archive(self, app, refs, priority):
+        pool = getattr(app, "deezer_prefetch", None)
+        if pool is None:
+            raise ProviderUnavailable("the Deezer downloader is off", provider=ID)
+        return pool.download_ids(list(refs), priority=priority)
+
+    def archive_pending(self, app):
+        pool = getattr(app, "deezer_prefetch", None)
+        return pool.download_pending if pool else 0
 
     # -- CATALOG ----------------------------------------------------------------
 

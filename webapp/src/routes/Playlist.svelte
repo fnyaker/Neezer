@@ -36,6 +36,8 @@
     playlistFolders,
     playlists,
     openMoveToFolder,
+    dislikedArtists,
+    wanted,
   } from "../lib/stores.js";
   import {
     toggleEntityFavorite,
@@ -46,6 +48,7 @@
     upsertPlaylistLocal,
     removePlaylistLocal,
     downloadTracks,
+    setDownloadMenu,
     movePlaylistTo,
     conflictOf,
     conflictNotice,
@@ -441,6 +444,7 @@
   // playlist open, and hidden in the two modes where the list below is not the
   // playlist's own order (edit mode, search) and for a read-only/remote account.
   let recs = [];
+  $: shownRecs = wanted($dislikedArtists, recs);
   let recsState = "idle"; // idle | loading | ready | failed
   let recsFor = null; // the playlist the rows belong to
   let recBusy = false; // "Tout ajouter" in flight
@@ -590,10 +594,10 @@
   // "Tout ajouter": the visible suggestions, in their order, one request. Never
   // more than what is on screen — the list is what the person is agreeing to.
   async function addAllRecommendations() {
-    if (recBusy || !recs.length || id == null || !data?.playlist) return;
+    if (recBusy || !shownRecs.length || id == null || !data?.playlist) return;
     const plId = id;
     const pl = data.playlist;
-    const batch = recs.slice();
+    const batch = shownRecs.slice();
     recBusy = true;
     data.tracks = [...data.tracks, ...batch];
     data = data;
@@ -1070,7 +1074,7 @@
         bind:this={actions}
         play={{ context: { kind: "playlist", id }, action: playAll }}
         second={{ label: "Mélanger", icon: "shuffle", action: shufflePlay }}
-        download={REMOTE ? null : { state: dl, action: downloadAll, name: "Télécharger la playlist", title: "Télécharger sur l'appareil (hors ligne)" }}
+        download={REMOTE ? null : { state: dl, action: downloadAll, menu: setDownloadMenu(dl, setKey("playlist", id), data?.tracks), name: "Télécharger la playlist", title: "Télécharger sur l'appareil (hors ligne)" }}
         heart={!editable && CAN_KEEP ? { on: fav, action: toggleFav, name: "Favori" } : null}
         extras={editable
           ? [
@@ -1139,7 +1143,7 @@
       <section class="recs" aria-labelledby="recs-title">
         <div class="rec-head">
           <h2 class="section-title" id="recs-title">Titres recommandés</h2>
-          {#if recs.length > 1}
+          {#if shownRecs.length > 1}
             <button class="btn btn-ghost btn-sm" on:click={addAllRecommendations} disabled={recBusy}>
               <Icon name="plus" size={15} /> Tout ajouter
             </button>
@@ -1153,9 +1157,9 @@
               <Icon name="refresh" size={15} /> Réessayer
             </button>
           </div>
-        {:else if recs.length}
+        {:else if shownRecs.length}
           <ul class="rec-list" in:fadeIn>
-            {#each recs as t (trackKey(t))}
+            {#each shownRecs as t (trackKey(t))}
               <li class="rec">
                 <span class="rec-cover">
                   <Cover src={t.album?.cover} alt={t.title} size={40} kind="track" fallbackId={trackRef(t)} />

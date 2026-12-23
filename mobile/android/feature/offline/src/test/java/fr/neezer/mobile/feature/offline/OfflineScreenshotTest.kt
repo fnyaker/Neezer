@@ -77,7 +77,7 @@ class OfflineGoldenTest {
                             .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.l),
                         verticalArrangement = Arrangement.spacedBy(NzSpacing.l),
                     ) {
-                        OfflineSettingsSection()
+                        OfflineSettingsSection(onOpenDownloads = {})
                     }
                 }
             }
@@ -110,7 +110,7 @@ class OfflineGoldenTest {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg).clipToBounds()) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.l)) {
-                        DownloadsPage(model, onBack = {})
+                        DownloadedTracksPage(model = model)
                     }
                 }
             }

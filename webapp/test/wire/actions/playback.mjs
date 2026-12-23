@@ -159,13 +159,17 @@ export const actions = [
     // playing: the station is asked FIRST, and nothing plays until it answers;
     // then the seed, then what sounds like it (`startTrackRadio`). `--archived`
     // gives the library the vectors a station is drawn from; the draw is fresh
-    // on every call, so the contract ends once the seed sounds (the next
-    // title's preload, 3 s later, is `tap`'s), and the bounds are `tap`'s too.
+    // on every call, so the contract ends once the seed sounds: the next
+    // title's preload is `tap`'s, and the bounds are too. That preload starts
+    // 3 s after the title, on a timer: a machine slow enough for the page to
+    // still be busy then had it in the recording (5 lines for 2, at a load of
+    // 20), hence `until` its first request, the next title's head.
     name: "radio",
     web: "webapp/src/lib/actions.js:870 startTrackRadio (lib/trackmenu.js « Lancer la radio »)",
     server: [...server, "--archived"],
     loose,
     ignore: [...ignore, "/api/audio/edges/"],
+    until: (line) => line.p.startsWith("/api/stream/") && line.p.endsWith("/head"),
     setup: openPlaylist,
     async run({ page }) {
       await page.getByRole("main").getByRole("button", { name: "Plus d'options" }).first().click();

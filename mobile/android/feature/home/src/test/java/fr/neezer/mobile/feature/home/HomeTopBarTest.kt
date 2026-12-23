@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -30,7 +32,7 @@ import org.robolectric.annotation.GraphicsMode
  * 1. **The SPA's `TopBar` above the hero.** `HomeTopBar` is drawn in EVERY state
  *    — the loading skeletons, the answer, a failed load — because the bar belongs
  *    to the frame, not to the answer. Its pill opens Explorer (it never types:
- *    the real box is on that screen), its circle starts the Flow.
+ *    the real box is on that screen); the Flow is the hero's.
  * 2. **« Par style » on the bench.** The bench library holds no measured genre,
  *    so `/api/flow/styles` answers `{"styles": []}`; the SPA still draws the
  *    eleven `STYLE_FALLBACK` names there (`StylePicker.svelte`), and the port used
@@ -66,7 +68,7 @@ class HomeTopBarTest {
     }
 
     @Test
-    fun theTopbarIsOnTheLoadingHomeAndItsTwoTargetsAnswerOnce() {
+    fun theTopbarIsOnTheLoadingHomeAndTheFlowIsOfferedOnce() {
         var searches = 0
         var flows = 0
         render(
@@ -75,15 +77,15 @@ class HomeTopBarTest {
         )
 
         rule.composeRule.onNodeWithTag(HOME_TOPBAR_SEARCH_TAG).assertExists()
-        rule.composeRule.onNodeWithTag(HOME_TOPBAR_FLOW_TAG).assertExists()
         rule.composeRule.onNodeWithText("Rechercher").assertExists()
 
         rule.composeRule.onNodeWithTag(HOME_TOPBAR_SEARCH_TAG).performClick()
-        rule.composeRule.onNodeWithTag(HOME_TOPBAR_FLOW_TAG).performClick()
+        // `{#if !home}`: the bar's Flow button would double the hero's (audit W18).
+        rule.composeRule.onAllNodesWithContentDescription("Lancer le Flow").assertCountEquals(1)[0].performClick()
         rule.composeRule.waitForIdle()
 
         assertEquals("la pastille ouvre Explorer une fois", 1, searches)
-        assertEquals("le cercle lance le Flow une fois", 1, flows)
+        assertEquals("le héros lance le Flow une fois", 1, flows)
     }
 
     @Test
@@ -94,7 +96,6 @@ class HomeTopBarTest {
         )
 
         rule.composeRule.onNodeWithTag(HOME_TOPBAR_SEARCH_TAG).assertExists()
-        rule.composeRule.onNodeWithTag(HOME_TOPBAR_FLOW_TAG).assertExists()
         rule.composeRule.onNodeWithTag(HOME_HERO_TAG).assertExists()
         val bar = rule.composeRule.onNodeWithTag(HOME_TOPBAR_SEARCH_TAG)
             .fetchSemanticsNode().boundsInRoot

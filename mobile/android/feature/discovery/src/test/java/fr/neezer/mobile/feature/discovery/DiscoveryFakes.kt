@@ -312,10 +312,10 @@ object DiscoveryFixtures {
             ExplorerLevelData(2u, "Mesuré", "Le style, avec quelques voisins immédiats."),
             ExplorerLevelData(3u, "Équilibré", "Le style et ce qui l'entoure."),
             ExplorerLevelData(4u, "Curieux", "Le style, ses voisins et des passerelles."),
-            ExplorerLevelData(5u, "Large", "Tout ce que Deezer rapproche de ce style."),
+            ExplorerLevelData(5u, "Large", "Tout ce qui s'approche de ce style."),
         ),
-        maxPolls = 60u,
-        pollMs = 2_000u,
+        maxPolls = 120u,
+        pollMs = 1_000u,
     )
 
     fun discover(phase: String, playlists: Int = 2): DiscoverResult = DiscoverResult(
@@ -508,6 +508,12 @@ class FakeDiscoveryService(
         pollReads++
         failure?.let { throw it() }
         return pollAnswers.removeAt(0)
+    }
+
+    var discoverCancels = 0
+
+    override suspend fun explorerCancel(style: String, level: Int) {
+        discoverCancels++
     }
 
     override fun explorerSettings(): ExplorerSettingsData = DiscoveryFixtures.explorerSettings()

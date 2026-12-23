@@ -92,7 +92,7 @@ class ExplorerPollTest {
     private val house = DiscoveryFixtures.explorerStyles().tiles[1]
 
     /**
-     * The screen's 2 s beat fires while the POST, then a GET, are still on the
+     * The screen's beat fires while the POST, then a GET, are still on the
      * wire: nothing is sent behind them. Measured on the old code: 1 POST + 5
      * GETs for these five beats, 5 GETs in flight at once; here 1 POST + 1 GET,
      * never more than 1 request in flight.
@@ -176,7 +176,7 @@ class ExplorerPollTest {
      * answer, until « prend plus de temps que prévu ». Whatever was still on the
      * wire then never turns that error back into a panel. Measured on the old
      * code: the error was reached after 61 beats with 40 GETs still in flight,
-     * and the first late answer painted Ready over it; here 60 GETs (one per
+     * and the first late answer painted Ready over it; here 120 GETs (one per
      * answer, never two at once) and the error stays.
      */
     @Test
@@ -195,7 +195,7 @@ class ExplorerPollTest {
         }
         assertEquals(ExplorerModel.Phase.Error, model.state.value.phase)
         assertEquals(1, service.maxInFlight)
-        assertEquals(60, service.asked.count { it.startsWith("GET") })
+        assertEquals(120, service.asked.count { it.startsWith("GET") })
 
         service.answerAll(DiscoveryFixtures.discover("ready"))
         assertEquals(ExplorerModel.Phase.Error, model.state.value.phase)

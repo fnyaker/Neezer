@@ -18,7 +18,7 @@ from os import makedirs, path
 from .config import IniConfig, app_config_from
 from .cache import Cache
 from .db import init_database, open_connection, close_connection
-from . import logsafe
+from . import archiveroot, logsafe
 from .utils import get_secret_key
 
 logger = logging.getLogger(__package__)
@@ -73,6 +73,10 @@ def setup_deezer(app):
         _wg.resume_if_interrupted(app)
         _wg.relabel_if_stale(app)
 
+        from .deezer import prototypes
+
+        prototypes.warm_at_boot()
+
         from . import similar
 
         similar.resume_if_interrupted(app)
@@ -81,20 +85,17 @@ def setup_deezer(app):
 
         _fi.resume_later(app)
 
-    # The sync thread reads app.deezer on every run, so it survives a swap; it
-    # just must not be started twice.
-    if (
-        app.deezer is not None
-        and not app.testing
-        and not getattr(app, "_deezer_scheduler", None)
-    ):
-        from .deezer.scheduler import maybe_start
+    # The nightly thread and the archive's own repairs look after files on disk:
+    # they run with or without Deezer, once there is an archive folder. The
+    # thread reads app.deezer on every run, so it survives a swap; it just must
+    # not be started twice.
+    has_archive = app.deezer is not None or bool(app.config["DEEZER"].get("archive_dir"))
+    if has_archive and not app.testing:
+        if not getattr(app, "_deezer_scheduler", None):
+            from .deezer.scheduler import maybe_start
 
-        app._deezer_scheduler = maybe_start(app)
+            app._deezer_scheduler = maybe_start(app)
 
-        # What moves the ARCHIVE, or asks Deezer, waits for Deezer. The credits
-        # backfill is here on purpose: run with no provider it would count
-        # every Deezer title as answered and mark itself complete for good.
         if not getattr(app, "_archive_jobs_resumed", False):
             app._archive_jobs_resumed = True
             from .deezer import diskmigrate as _dm
@@ -113,6 +114,17 @@ def setup_deezer(app):
 
             _ef.start_healing(app)
 
+            # The size of the archive, for « Stockage serveur ».
+            from . import storagemeter
+
+            storagemeter.measure_at_boot(app)
+
+        # What the files say of the credits needs nobody; Deezer's titles wait
+        # for a Deezer (trackcredits.WAIT_KEY), so it is offered again when an
+        # admin gives the server its first ARL.
+        served = app.deezer is not None
+        if getattr(app, "_credits_offered", None) not in (True, served):
+            app._credits_offered = served
             from . import trackcredits
 
             trackcredits.start_if_needed(app)
@@ -163,6 +175,11 @@ def create_application(config=None):
         extension = "." + k.lower()
         if extension not in mimetypes.types_map:
             mimetypes.add_type(v, extension, False)
+
+    # The archive folder is the server's, with or without a Deezer account.
+    # Under test only what the test configured counts.
+    archiveroot.settle(app.config, guess=not app.testing, create=True)
+    config.DEEZER = app.config["DEEZER"]
 
     # Initialize Cache objects
     # Max size is MB in the config file but Cache expects bytes

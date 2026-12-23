@@ -77,7 +77,8 @@ Un module `neezer/providers/` (nouveau) :
 
 Un fournisseur déclare un `id` court et stable (`deezer`, `youtube`, `jamendo`… : minuscules,
 chiffres, ≤ 16 caractères — c'est une clé de base), un nom affichable, un **rôle** (`main` ou
-`fallback` : un repli n'est interrogé que si la personne le demande, comme YouTube aujourd'hui) et
+`fallback` : un repli n'est interrogé que si la source principale n'a rien ; avec `leads_alone`, il
+mène quand il est seul, §10 décision 4) et
 un ensemble de **capacités** : un fournisseur n'implémente que ce qu'il sait faire, et l'application
 masque le reste.
 
@@ -330,8 +331,12 @@ Chaque lot qui touche au schéma ou à la configuration le teste :
    `neezer/providers/`.
 3. **La règle d'amélioration de qualité est désactivée par défaut** et l'ordre des fournisseurs est
    l'ordre d'enregistrement (Deezer d'abord, YouTube repli).
-4. **YouTube reste un repli opt-in** (rôle `fallback`), pas un fournisseur de premier rang, même s'il
-   passe par la même interface.
+4. **YouTube mène quand il est seul, et reste un repli sinon** (décision du propriétaire, 22/12/2026,
+   qui remplace « YouTube reste un repli opt-in ») : un serveur connecté à YouTube uniquement, sans
+   Deezer, doit faire marcher toute l'application. Ce n'est pas un cas particulier du code : un
+   fournisseur au rôle `fallback` **déclare** `leads_alone = True`, et `Registry.main()` le retient
+   quand aucune source de rôle `main` n'est active. Dès que Deezer (ou toute source faite pour mener)
+   est configuré, rien ne change par rapport à avant : YouTube n'est demandé qu'en repli.
 5. **Les secrets sont stockés comme aujourd'hui** (clair en base, masqués à l'API, jamais journalisés) ;
    un chiffrement au repos est une option du lot H, pas un prérequis.
 6. **Le premier vrai fournisseur supplémentaire est Jamendo** (API ouverte, licences libres, FLAC

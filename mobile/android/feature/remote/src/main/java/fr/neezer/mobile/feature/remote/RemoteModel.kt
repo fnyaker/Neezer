@@ -4,6 +4,7 @@ import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzLoan
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.pollBeat
+import fr.neezer.mobile.designsystem.NzRowSource
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -23,6 +24,7 @@ import uniffi.nz_ffi.RemoteLevel
 import uniffi.nz_ffi.RemoteListener
 import uniffi.nz_ffi.RemotePhase
 import uniffi.nz_ffi.RemoteStatus
+import uniffi.nz_ffi.TrackRow
 
 /** Where a claim stands (`routes/RemoteClaim.svelte`). */
 enum class ClaimPhase { Idle, Claiming, Connected, Invalid, Offline, Busy }
@@ -81,6 +83,8 @@ class RemoteModel(
     private val toast: (String, (() -> Unit)?) -> Unit = { text, retry ->
         NzToasts.show(text, if (retry != null) "Réessayer" else null, retry)
     },
+    /** A toast with « Annuler ». */
+    private val undoable: (String, () -> Unit) -> Unit = { text, undo -> NzToasts.show(text, "Annuler", undo) },
 ) {
     data class State(
         /** The links onto this device, as last read. */
@@ -432,8 +436,58 @@ class RemoteModel(
     /** A row dragged to another upcoming slot of the owner's queue. */
     fun moveRow(from: Int, to: Int) = edit(RemoteCommand.Move(from.toUInt(), to.toUInt()))
 
-    /** « Vider la file »: what comes after the owner's playing title. */
-    fun clearUpcoming() = edit(RemoteCommand.Clear, done = "File vidée")
+    /**
+     * « Vider la file »: what comes after the owner's playing title, and
+     * « Annuler » sends those rows back to the end of the owner's queue
+     * (`controller.js`: the player being driven has to get them again).
+     */
+    fun clearUpcoming(shown: NzRowSource? = null, index: Int = -1) {
+        writes.launch {
+            val gone = withContext(io) { rowsAfter(shown, index) }
+            try {
+                withContext(io) { service.send(RemoteCommand.Clear) }
+                if (gone.isEmpty()) {
+                    toast("File vidée", null)
+                } else {
+                    undoable("File vidée") { giveBack(gone) }
+                }
+                refreshControl()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(NzErrors.text(e)) { clearUpcoming(shown, index) }
+            }
+        }
+    }
+
+    /** One command per [ADD_MAX] rows (the server's own limit), in order. */
+    private fun giveBack(rows: List<TrackRow>) {
+        writes.launch {
+            var left = rows
+            try {
+                while (left.isNotEmpty()) {
+                    withContext(io) { service.send(RemoteCommand.Add(left.take(ADD_MAX))) }
+                    left = left.drop(ADD_MAX)
+                }
+                refreshControl()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(NzErrors.text(e)) { giveBack(left) }
+            }
+        }
+    }
+
+    private fun rowsAfter(source: NzRowSource?, index: Int): List<TrackRow> = buildList {
+        val len = source?.len() ?: return@buildList
+        var at = (index + 1).coerceAtLeast(0)
+        while (at < len) {
+            val page = source.window(at, minOf(ROWS_PAGE, len - at))
+            if (page.isEmpty()) break
+            addAll(page)
+            at += page.size
+        }
+    }
 
     /**
      * One edit of the owner's queue. Unlike the transport ([send]), an edit is
@@ -441,16 +495,15 @@ class RemoteModel(
      * row are two rows. Optimistic in the core; a refusal says why, with
      * « Réessayer ».
      */
-    private fun edit(command: RemoteCommand, done: String? = null) {
+    private fun edit(command: RemoteCommand) {
         writes.launch {
             try {
                 withContext(io) { service.send(command) }
-                done?.let { toast(it, null) }
                 refreshControl()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                toast(NzErrors.text(e)) { edit(command, done) }
+                toast(NzErrors.text(e)) { edit(command) }
             }
         }
     }
@@ -654,5 +707,9 @@ class RemoteModel(
 
         /** The control screen's own beat (`controller.js#tick`). */
         const val CONTROL_MS = 250L
+
+        /** Rows per `add` (`nz-player`'s `MAX_ADD`), and per read of the shown queue. */
+        const val ADD_MAX = 2_000
+        const val ROWS_PAGE = 500
     }
 }

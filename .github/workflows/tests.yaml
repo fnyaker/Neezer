@@ -31,6 +31,7 @@ on:
       - tests/**
       - tools/partest.py
       - tools/_partest_worker.py
+      - mobile/tools/rust-tests.py
       - ci-requirements.txt
       - .coveragerc
       - pyproject.toml
@@ -54,7 +55,11 @@ on:
       - docker/transcribe/**
       - docker-compose.transcribe.yml
       - tools/fetch-whisper-model.sh
-      - .github/workflows/tests.yaml
+      # tests/test_workflows.py reads every workflow, and the crates' manifests
+      # that mobile.yaml's filter must follow.
+      - .github/workflows/**
+      - mobile/rust/**/Cargo.toml
+      - desktop/**/Cargo.toml
   pull_request:
     paths:
       - neezer/**
@@ -62,6 +67,7 @@ on:
       - tests/**
       - tools/partest.py
       - tools/_partest_worker.py
+      - mobile/tools/rust-tests.py
       - ci-requirements.txt
       - .coveragerc
       - pyproject.toml
@@ -85,7 +91,11 @@ on:
       - docker/transcribe/**
       - docker-compose.transcribe.yml
       - tools/fetch-whisper-model.sh
-      - .github/workflows/tests.yaml
+      # tests/test_workflows.py reads every workflow, and the crates' manifests
+      # that mobile.yaml's filter must follow.
+      - .github/workflows/**
+      - mobile/rust/**/Cargo.toml
+      - desktop/**/Cargo.toml
   workflow_dispatch:
 
 concurrency:
@@ -99,7 +109,7 @@ jobs:
   python:
     name: Python ${{ matrix.python }} (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

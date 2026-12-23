@@ -461,7 +461,7 @@ the person pages cannot drop or repeat an event. « Charger plus » appends the 
 rows already read (one request per click); the filter chips Tout / Écoutes / Sauts refetch one page and
 keep the 30-day summary. Day headers are 44 px and event rows 72 px, and the list is windowed: 6 rows
 mounted at 1440×900, 24 for 100 events after scrolling, 10 on a 390 px phone. The row carries a glyph
-AND a word (Écouté / Passé / Partiel), never colour alone; a failure is `LoadFailed` + « Réessayer »
+and, for the exceptions only, a word (Passé / Partiel: a full listen is the rule and says nothing), never colour alone; a failure is `LoadFailed` + « Réessayer »
 (3.3 s with the API's retry budget), never a spinner. Personal history is never written to
 `localStorage` nor to the offline `/api` cache. Measured 390/641/768/900/1024/1200+panel/1440+panel:
 no sideways overflow; the tops stack under 720 px of content.
@@ -1115,7 +1115,8 @@ so the five 44 px targets still fit a 360 px phone (measured: the doors' `--dim`
 PARENT styles of the caller's own taste (`discover.parent_styles`: Boogie is served as Disco/funk); it never
 puts a style name in the search field. A style opens a discovery sheet with a 1–5 slider. The POST starts
 one worker; the GET only reads (`pending`/`ready`/`idle`) and never starts work, so a page cannot trigger a
-Deezer sweep by opening a URL. Poll every 2 s, stop on `idle`, `error`, `429` or `503`; those two carry
+sweep by opening a URL. The POST's answer already holds the known titles (playable), each poll adds rows and
+moves « n titres écoutés sur N »; « Annuler » is one `DELETE` and keeps what was found. Poll every second, stop on `idle`, `error`, `429` or `503`; those two carry
 `Retry-After` and the sheet counts it down instead of spinning. One POST is one discovery: measured, a
 budget refusal is **1 POST / 0 GET**, a poll refusal is **1 GET** (the retry in `api.get` would have
 replayed it), and an `idle` answer is **1 GET then 0**. The Flow picker (`FlowPicker.svelte` inside
@@ -1124,7 +1125,7 @@ it consumes the existing `flow.js` actions and changes no queue rule.
 
 **A style tile starts a genre station with its disc** (`ExplorerStyles.svelte`, `lib/genrestation.js`,
 `GET /api/radio/genre/<path:style>`, `POST /api/radio/genre/next`). The tile is a card with TWO
-sibling buttons, never a button in a button: the `.open` overlay keeps the Deezer discovery sheet,
+sibling buttons, never a button in a button: the `.open` overlay keeps the discovery sheet,
 and a 44 px play disc (always visible — Spotify's card play button, not a hover secret) starts the
 station through `player.playQueue(..., {kind: "genre-radio", id, title: "Station <style>"})`. One
 request, then the player tops up with `api.genreRadioNext`; an empty branch is one toast, a failure
@@ -1439,9 +1440,27 @@ start again from the careful default.
   « … ») or `items` (« … » everywhere), never a second line. At 360x740 a playlist's first title went
   from y 573 to 359 (mini player: 604), a show's first episode from 1429 to under 500.
 - **A set's download is a state, not a toast** (`lib/setdownload.js`): n/total, then « Téléchargé ».
+- **A whole set's download has ONE menu** (`lib/setdownload.js#setMenu`, opened by
+  `CollectionActions`' button once some of the set is here): fetch the rest, « Retélécharger en » each
+  quality, « Retirer des téléchargements », or « Annuler » while it runs. Playlist, album, show and
+  Favoris give it their key and their titles, nothing more. A title gone from its source does not hold
+  the set back: a long list of favourites was otherwise never « Téléchargés » (`test/late/run.mjs --only sets`).
+- **`Cover.svelte` with no `src` but a `fallbackId` asks the server** for the title's picture; one that
+  every source refused is asked again 15 s then 60 s later, in its turn of the queue, then left alone:
+  three requests in four minutes (`test/late/run.mjs --only covers`). The network's return starts over.
 - **Sizes come from tokens**: `--title-page`, `--title-entity`; Réglages' cards and switches from
   `app.css` (`.settings .card`, `.toggle[role=switch]`), never a component's own.
 - **A block of Réglages that waits for an answer stands in `Hold.svelte`** (its last height on this
   device, a first height in `lib/holdheight.js`): layout shift 0.375 → 0 on a phone's Compte.
 - **The app says « tu »**; « vous » only to somebody who was sent a link (`test/words.test.mjs`).
 - `test/layout/run.mjs` holds all of it: 57 checks red before, none after.
+
+## Exceptions are said, the rule is not (2026-12-22, round 7)
+
+- A list states what is unusual: accounts write Désactivé / Expirée, never « Actif »; an unknown date is left
+  out, not drawn as « — ». A read whose verdict is « introuvable » wears the « Page introuvable » face with
+  its « Accueil » link (`LoadFailed.svelte`).
+- A card of something the person KEEPS says « Retirer des favoris » / « Ne plus suivre »: `item.starred` (the
+  library's lists) or the heart just moved (`entityHeart`) decides, and the library drops the card at once.
+- A phone's sheet stands on the bottom edge, at most 92 dvh: ExportSheet, GenreTagSheet, GenreBulkSheet and
+  ReplaceSheet floated, MoveToFolderSheet filled the screen (`test/align/run.mjs`).

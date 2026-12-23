@@ -251,7 +251,6 @@
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 14px;
-    margin-top: 16px;
   }
   /* Three side by side need 3 x 145 + 28 = 463 px; below that the cards stack
      instead of shrinking to 96 px (404 px of content at a 900 px window, 484

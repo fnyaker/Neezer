@@ -18,7 +18,7 @@ python tools/partest.py tests.test_invites tests.test_admin_users tests.test_onb
                                                      # invites, guarded accounts, artist onboarding, account/import
 python -m unittest tests.net.suite                   # network tests (hit real services; weekly in CI)
 
-# Same suite across processes — ~12s on 4 cores. Takes the same test ids. What CI runs.
+# Same suite across processes, 3 300 tests in ~8 min on 4 busy cores. Takes the same test ids. What CI runs.
 python tools/partest.py                              # whole suite
 python tools/partest.py -j8 tests.test_webui
 python tools/partest.py --coverage && coverage combine
@@ -86,7 +86,8 @@ cd webapp && node test/ui/run.mjs                    # the lists' main-thread co
                                                      # open the favourites, type into them, sort, open a 4000-track playlist
 cd webapp && node test/queue/run.mjs [--phone]       # the queue's editing in headless Chromium on a 4000-track queue: drag a row (mouse, or real touch
                                                      # events), drag to the far end with the list scrolling under the finger, the keyboard, clear
-                                                     # (`--phone` is one of the two benches CI runs: the `phone-benches` job)
+                                                     # (`--phone` is what CI runs)
+cd webapp && node test/benches.mjs screens|audio|<bench> [--lanes n]   # what CI runs, one or all, red lines at the end
 cd webapp && node test/theme/run.mjs                 # the sleeve change is a 600 ms walk, not a cut: accent at 60 Hz, no
                                                      # uncovered ground on one or two skips, reduced-motion;
                                                      # DIST=<dir> serves a build made elsewhere so it never replaces neezer/webui/dist
@@ -123,6 +124,7 @@ cd webapp && node test/screens/run.mjs --check       # every reference is presen
 python mobile/tools/judge/precheck.py <evidence>     # the judge's countable checks on a mobile-journey-evidence directory: one line per
                                                      # check, `precheck: ok=<n> fail=<n>`, exit 0 whatever the result
 gh run download <run-id> --name mobile-journey-evidence --dir /tmp/judge-<n>   # the artifact the judge reads (14 days)
+mobile/tools/rust-tests.py [--lanes 2]                        # the core's `cargo test --workspace`, its binaries side by side (what CI runs)
 ANDROID_SDK_ROOT=<sdk> mobile/tools/kotlin-local.sh          # compile + JVM tests + goldens without the NDK (~10 min; Gradle args as arguments)
 gradle -p mobile/android :feature:nowplaying:recordRoborazziDebug -PskipRust   # re-record the T3 goldens committed under
                                                      # mobile/android/screenshots (verification is `-Proborazzi.test.verify=true`, what the `apk` job runs)
@@ -200,6 +202,7 @@ cd webapp && node test/admin/run.mjs                 # Réglages → Utilisateur
                                                      # 1 GET per search/page, 1 POST/PATCH/DELETE per mutation, the once-shown link,
                                                      # the last-admin 409, the member's 0 request + 403, 390/641/1280 geometry
 cd webapp && node test/late/run.mjs [--only name]     # answers held until the person moved on: replace, radio, session, show, hearts, pending, podcasts, studio, training, worker, onboarding
+cd webapp && node test/door/run.mjs [--fuzz-only]      # the full-screen player always opens: exceptions while it is built, then a seeded walk (SEEDS, STEPS, SHOTS, VERBOSE; the log names every step)
 cd webapp && node test/podcast/run.mjs               # a show with chapters and transcripts: 0/1/0 chapter requests, 1 panel GET,
                                                      # 0 per segment, 200 lines, a hit seek, 1 poll per 10 s, the 100-chapter sheet,
                                                      # 390/641/1440 and the admin mark/progress card
@@ -337,9 +340,9 @@ The rule, then: **the number of entries and their size are part of the design.**
 the same thing share one entry (`shared-key`), and a job that only reads a cache should not write a
 second copy of it.
 
-- `desktop.yaml`'s `floor` shares the `test` job's entry (`shared-key: test`) — same debug profile,
-  same workspace. It also holds `target/engine-v3|-v4`, so when `test` writes the entry the children
-  are rebuilt: ~6 min, on a job that is not the workflow's longest.
+- **Only `master` saves a desktop Rust cache** (`save-if`): an entry a pull request saves is readable by
+  that pull request alone, and each was up to 1.9 GB. The key no longer names the CPU: ggml's instruction
+  set is pinned, and `check_cpu_baseline.py` reads the restored objects.
 - `desktop.yaml`'s `build` and `release.yaml`'s `binaries` share one release entry
   (`shared-key: desktop-release`) instead of keeping 1.35 GB each.
 
@@ -352,13 +355,10 @@ second copy of it.
   installed, `NS_REQUIRE_DATABASE=1` and `tests/test_schema_external.py`). A test that needs
   ffmpeg or numpy must RUN in the image job — a skip there is the suite testing less than it
   claims.
-- `webapp.yaml` — `npm ci`, `npm test`, `npm run build`, and the **`phone-benches` job**: a build, then
-  `node test/queue/run.mjs --phone` and `node test/import/run.mjs --phone`. It installs Playwright's
-  Chromium globally (`test/harness.mjs` resolves it through `npm root -g`, so it stays out of the app's
-  lockfile) and pip-installs `ci-requirements.txt`, because `test/harness.mjs` starts
-  `tools/perf_api.py` on the runner's `python3`. Two benches nothing used to run: the phone
-  Escape-under-a-finger and the 412 px import row had been red for weeks. `test/menu/run.mjs` joined
-  them on 2026-12-21 for the same reason (5 red checks, ~2.3 min).
+- `webapp.yaml` — `test`, `build` (uploads the dist and `measure.wasm`), then from that artifact
+  `wire-contracts` (2 shards of `test/wire/run.mjs --jobs 3`) and `benches` (`node test/benches.mjs
+  screens --lanes 2`, `node test/benches.mjs audio`: one after the other, they are heard). A bench is
+  added in `test/benches.mjs`, never as a step. Its runner puts the red lines together at the end.
 - `desktop.yaml` — the GPUI workspace in **independent jobs** (`fmt`, `clippy`, `test`, `floor`,
   `build`, `audit`, no `needs` between them): the workflow lasts its LONGEST job, never the sum, so
   work that shares nothing with the suite gets its own job rather than a place at the end of
@@ -406,8 +406,7 @@ second copy of it.
   run in flight — and **a cancelled run never reaches its cache's post-save step**, which is exactly
   why run 44278965693 logged `Cache not found for input keys: mobile-apk-…` and recompiled 8 min of
   Rust. A push to `master` is the commit a release comes from: it runs to the end.
-  **Every job is bounded in time** (`rust` 15 min for a measured median 331 s, `apk` 45 for a max
-  29.7 min and p90 24.9, `emulator` 30 for p90 908 s): without a ceiling a stuck emulator held
+  **Every job is bounded in time** (2 to 3 times the slowest run measured: a limit is for a hang): without a ceiling a stuck emulator held
   4 vCPU to GitHub's 6 h. The five app-link probes are skipped on a PR — 5 × ~14.4 s, all
   `opened=0` until MB2's `resolve_link` — and still run on `master` and tags.
   The rest of this workflow's cost is not in this file: the repository's Actions cache budget is

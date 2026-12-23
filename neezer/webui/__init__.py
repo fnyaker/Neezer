@@ -70,8 +70,9 @@ from deezerpy.errors import is_transport_failure
 from ..deezer.provider import TrackUnavailable
 from ..managers.user import UserManager
 from ..numparse import read_float, read_int
-from ..ratelimit import auth_limiter
-from .. import access, dislikes, playlist_access as placcess, radio, similar
+from ..providers.errors import ProviderError
+from ..ratelimit import WindowLimiter, auth_limiter
+from .. import access, archiver, archiveroot, dislikes, playlist_access as placcess, radio, similar, sources
 from . import refs, uploadquota
 from ..utils import like_term
 from .refs import cover_url_for
@@ -359,8 +360,13 @@ def _artist(ar):
     }
 
 
-def _tracks(items):
-    return flag_unavailable([x for x in (_track(t) for t in (items or [])) if x])
+def _tracks(items, cover=None):
+    """Gateway tracks as the pages serve them. ``cover``: the page's own album art,
+    for a title whose answer names none."""
+    out = [x for x in (_track(t) for t in (items or [])) if x]
+    for x in out:
+        x["album"]["cover"] = x["album"]["cover"] or cover
+    return flag_unavailable(out)
 
 
 # Tracks we already know can't be played are flagged in every list we serve, so
@@ -458,7 +464,9 @@ def _track_api(t):
         "album": {
             "deezer_id": str(alb.get("id")),
             "title": alb.get("title", ""),
-            "cover": _pic(alb, "cover_medium", "cover_big", "cover"),
+            # An album's own tracklist names no album: the title has its hash.
+            "cover": _pic(alb, "cover_medium", "cover_big", "cover")
+            or _image("cover", t.get("md5_image")),
         },
     }
 
@@ -1112,7 +1120,7 @@ def _not_from_podcasts():
             PodcastEpisode.path.is_null(False)
         )
     )
-    archive_dir = (current_app.config.get("DEEZER") or {}).get("archive_dir")
+    archive_dir = archiveroot.of(current_app)
     if archive_dir:
         from ..deezer.library import PODCAST_DIR_NAME, podcast_root_path
 
@@ -1612,10 +1620,13 @@ def _db_album_response(alb: Album) -> dict:
 def _related_artists(ar: Artist, limit: int = 20) -> list:
     """The artists whose tracks sound closest to this one's, as cards: the
     stored neighbours (``similar.artist_neighbors``), read from the database
-    alone and only those the caller may see (an upload is its owner's)."""
+    alone and only those the caller may see (an upload is its owner's), never
+    one they asked not to be offered (dislikes.py)."""
     near = similar.artist_neighbors(ar.id, limit)
     if not near:
         return []
+    out = dislikes.load(request.webuser).artists
+    near = [n for n in near if n[0] not in out]
     ids = [aid for aid, _ in near]
     seen = {
         r[0]
@@ -2294,6 +2305,88 @@ def _podcast_card(p):
     }
 
 
+# One person's searches on the source that leads: each is an outbound call from
+# the server's own address (the same bound as /api/youtube/search).
+_lead_limiter = WindowLimiter(60, 60)
+
+
+def _lead_search(query, limit):
+    """What the source that leads finds for these words, as API tracks, on a
+    server where that is not Deezer. ``[]`` when it is not to be asked (switched
+    off, not this person's, ``lead=0``: the client asks it itself) or did not
+    answer: the library's own hits go out either way."""
+    registry = getattr(current_app, "providers", None)
+    if registry is None or getattr(current_app, "deezer", None) is not None:
+        return []
+    lead = registry.main()
+    if (
+        lead is None
+        or request.args.get("lead") == "0"
+        or "search" not in lead.capabilities
+        or not access.can(request.webuser, lead.id, "search")
+    ):
+        return []
+    text = query[: youtube.MAX_QUERY]
+    if not _lead_limiter.allow(str(request.webuser.id))[0]:
+        return []
+    try:
+        hits = lead.search(text, ("track",), limit).get("tracks") or []
+    except ProviderError:
+        logger.info("The search on %s failed", lead.id, exc_info=True)
+        return []
+    return _hits_as_tracks(lead, hits)
+
+
+def _hits_as_tracks(source, hits):
+    """A source's hits in the API's track shape, under the id their row has or
+    will have; a hit whose row exists answers as that row."""
+    from ..deezer import ids as entity_ids
+
+    keyed = {entity_ids.entity_uuid(source.id, "track", h["ref"]): h for h in hits if h.get("ref")}
+    rows = {
+        t.id: t
+        for t in Track.select(Track, Album, Artist)
+        .join(Album)
+        .switch(Track)
+        .join(Artist)
+        .where(Track.id << list(keyed))
+    } if keyed else {}
+    return [
+        _local_track(rows[tid]) if tid in rows else _hit_track(source, tid, h)
+        for tid, h in keyed.items()
+    ]
+
+
+def _hit_track(source, tid, hit):
+    """No artist or album id: there is no page to open for them yet."""
+    names = [a.get("name") for a in hit.get("artists") or [] if a.get("name")] or ["[unknown]"]
+    artists = [{"deezer_id": "", "name": n, "role": "Main"} for n in names]
+    title = hit.get("title") or str(hit["ref"])
+    out = {
+        "deezer_id": str(tid),
+        "local": True,
+        "source": source.id,
+        "bitrate": 0,
+        "title": title,
+        "duration": int(hit.get("duration") or 0),
+        "explicit": bool(hit.get("explicit")),
+        "unavailable": False,
+        "gain": None,
+        "artist": {"deezer_id": "", "name": names[0]},
+        "artists": artists,
+        "display_artist": ", ".join(names),
+        "album": {
+            "deezer_id": "",
+            "title": (hit.get("album") or {}).get("name") or title,
+            "cover": f"/api/cover/{tid}",
+        },
+    }
+    column = sources.LEGACY_COLUMNS.get(source.id)
+    if column and column != "deezer_id":
+        out[column] = str(hit["ref"])
+    return out
+
+
 @webapi.route("/search")
 @login_required
 def search():
@@ -2342,8 +2435,11 @@ def search():
         except Exception:
             logger.warning("Local search failed", exc_info=True)
             artists, albums = [], []
+        tracks = local()
+        have = {t["deezer_id"] for t in tracks}
+        tracks += [t for t in _lead_search(query, limit) if t["deezer_id"] not in have]
         return jsonify(
-            _by_affinity({**empty, "tracks": local(), "artists": artists, "albums": albums})
+            _by_affinity({**empty, "tracks": tracks, "artists": artists, "albums": albums})
         )
     # The five searches run side by side (they were five round trips one after
     # the other), and the database is read on this thread while they are out.
@@ -2677,7 +2773,7 @@ def album(album_id):
                     songs = ((page or {}).get("SONGS") or {}).get("data", [])
                 alb_out = _album(data)
                 alb_out["is_favorite"] = _starred("album", deezer_id=album_id)
-                return jsonify({"album": alb_out, "tracks": _tracks(songs)})
+                return jsonify({"album": alb_out, "tracks": _tracks(songs, alb_out["cover"])})
     if not _valid_id(album_id):
         return jsonify({"error": "not found"}), 404
     return _deezer_missing(exc)
@@ -2712,7 +2808,7 @@ def album_on_deezer(album_id):
     except Exception as exc:
         _log_deezer_failure("album %s tracks failed", did, exc=exc)
         return _deezer_missing(exc)
-    tracks = [t for t in _tracks(songs) if t]
+    tracks = _tracks(songs, cover_url_for(alb.id) if alb is not None else None)
     return jsonify({"tracks": _not_in_library(Track, tracks)})
 
 
@@ -4980,60 +5076,91 @@ def reorder_playlist(playlist_id):
 _DOWNLOAD_BATCH_MAX = 2000
 
 
+def _download_pairs(raw):
+    """``(provider id, ref)`` of what the ids name, each once, capped: a bare
+    number is a Deezer id (the historical contract), anything else a row — or a
+    remembered search hit, which becomes its row here. An upload is already a
+    file and names nothing to fetch."""
+    # De-duplicate (order-preserving) and cap the batch. Each entry means a full
+    # download, so one POST carrying a hundred thousand ids would pin the
+    # archiver for days and fill the disk — available to any logged-in account.
+    # A whole playlist still fits in one request; anything larger is a client
+    # bug or an attack.
+    texts = list(dict.fromkeys(str(x) for x in raw[: _DOWNLOAD_BATCH_MAX * 2]))
+    # One IN for all the rows, however many.
+    named = [x for x in texts if not _valid_id(x)]
+    rows = dict(zip(named, refs.resolve_tracks(named))) if named else {}
+    for x in named:
+        if rows[x] is None:
+            rows[x] = refs.resolve_track(x, materialize=True) if youtube.known_hit(x) else None
+    owner = archiver.owners([t for t in rows.values() if t is not None])
+    pairs = []
+    for x in texts:
+        if _valid_id(x):
+            pairs.append(("deezer", x))
+        elif rows[x] is not None and rows[x].id in owner:
+            pairs.append(owner[rows[x].id])
+    return list(dict.fromkeys(pairs))[:_DOWNLOAD_BATCH_MAX]
+
+
+def _source_refusal(provider_id):
+    """Why this person cannot have a title fetched from that source now, as the
+    response to send, or None."""
+    if provider_id == "deezer":
+        # Its own refusals (disabled, denied, needs an account) are a contract.
+        return _need_provider()[1]
+    source = archiver.provider(current_app._get_current_object(), provider_id)
+    name = source.name if source is not None else provider_id
+    if not access.can(request.webuser, provider_id, "stream"):
+        return jsonify({"error": f"Tu n'as pas accès à {name} sur ce serveur"}), 403
+    registry = getattr(current_app, "providers", None)
+    if registry is not None and registry.get(provider_id) and not registry.is_enabled(provider_id):
+        return jsonify({"error": f"{name} est désactivé sur ce serveur"}), 503
+    return None
+
+
 @webapi.route("/download", methods=["POST"])
 @login_required
 def download():
-    """Pre-archive a set of tracks now (don't wait for playback)."""
-    provider, err = _need_provider()
-    if err:
-        return err
+    """Pre-archive a set of tracks now (don't wait for playback), each from its
+    own source."""
     raw = (_json_object()).get("ids") or []
     if not isinstance(raw, list):
         return jsonify({"error": "no ids"}), 400
-    # De-duplicate (order-preserving) and cap the batch. The queue behind this is
-    # unbounded and each entry means a full FLAC download, so one POST carrying
-    # a hundred thousand ids would pin the archiver for days and fill the disk —
-    # available to any logged-in account. A whole playlist still fits in one
-    # request; anything larger is a client bug or an attack.
-    from . import refs
-
-    texts = [str(x) for x in raw[: _DOWNLOAD_BATCH_MAX * 2]]
-    # A row UUID of a Deezer track names that track: one IN for all of them.
-    guids = [x for x in texts if not _valid_id(x)]
-    mapped = {}
-    if guids:
-        mapped = {
-            x: str(row.deezer_id)
-            for x, row in zip(guids, refs.resolve_tracks(guids))
-            if row is not None and row.deezer_id
-        }
-    seen, ids = set(), []
-    for x in texts:
-        x = mapped.get(x, x)
-        if _valid_id(x) and x not in seen:
-            seen.add(x)
-            ids.append(x)
-            if len(ids) >= _DOWNLOAD_BATCH_MAX:
-                break
-    if not ids:
-        return jsonify({"error": "no ids"}), 400
-    pf = getattr(current_app, "deezer_prefetch", None)
-    if pf is None:
-        return jsonify({"error": "downloader unavailable"}), 503
     # WHY this was asked for, not how urgent the client thinks it is: the track
     # the player is about to need ("prefetch") goes ahead of the two thousand a
     # "download this playlist" (the default) queued behind it. An unknown or
     # missing reason is treated as bulk, so nothing can claim the front by
     # accident.
-    from ..deezer.workload import priority_from_name
+    from ..deezer.workload import Priority, priority_from_name
 
-    reason = (_json_object()).get("why")
-    queued = pf.download_ids(ids, priority=priority_from_name(reason))
-    if queued < len(ids):
+    priority = priority_from_name((_json_object()).get("why"))
+    app = current_app._get_current_object()
+    pairs = _download_pairs(raw)
+    if not pairs:
+        return jsonify({"error": "no ids"}), 400
+    refused, allowed = None, []
+    for pid in dict.fromkeys(pid for pid, _ref in pairs):
+        # A player preloading is not a person downloading: it may only ask what
+        # an automatic pass may (a fallback is fetched by the play itself).
+        unasked = priority == Priority.PREFETCH and not archiver.automatic(app, pid)
+        why = _source_refusal(pid)
+        if why is not None:
+            refused = refused or why
+        elif not unasked:
+            allowed.append(pid)
+    pairs = [pair for pair in pairs if pair[0] in allowed]
+    if not pairs:
+        return refused if refused is not None else jsonify({"ok": True, "queued": 0})
+    try:
+        queued = archiver.queue_refs(app, pairs, priority)
+    except ProviderError:
+        return jsonify({"error": "downloader unavailable"}), 503
+    if queued < len(pairs):
         # The archive queue is bounded (see prefetch.py): tell the client how
         # much actually got in rather than pretending the whole batch is coming.
         return jsonify(
-            {"ok": True, "queued": queued, "dropped": len(ids) - queued, "busy": True}
+            {"ok": True, "queued": queued, "dropped": len(pairs) - queued, "busy": True}
         ), 202
     return jsonify({"ok": True, "queued": queued})
 
@@ -5041,11 +5168,10 @@ def download():
 @webapi.route("/download/status")
 @login_required
 def download_status():
-    pf = getattr(current_app, "deezer_prefetch", None)
-    return jsonify({"pending": pf.download_pending if pf else 0})
+    return jsonify({"pending": archiver.pending(current_app._get_current_object())})
 
 
-# A manual "refresh from Deezer" — the same job the auto-sync scheduler runs,
+# A manual "refresh" — the same job the auto-sync scheduler runs,
 # triggered on demand. Admin-only (it touches the shared account) and run in a
 # background thread so the request returns immediately; at most one at a time.
 _sync_thread: threading.Thread | None = None
@@ -5056,12 +5182,14 @@ _sync_lock = threading.Lock()
 @login_required
 @admin_required
 def trigger_sync():
-    provider, err = _need_provider()
-    if err:
-        return err
-    if not current_app.config["DEEZER"].get("sync_user"):
+    if getattr(current_app, "deezer", None) is None:
+        # What is left of a sync without Deezer: the scan of dropped files and
+        # the sweep of the main source. Both need the archive folder.
+        if not archiveroot.of(current_app):
+            return _deezer_disabled()
+    elif not current_app.config["DEEZER"].get("sync_user"):
         return jsonify({"error": "no sync user configured"}), 503
-    if _dz_live() is None:
+    elif _dz_live() is None:
         # The sync would postpone itself and the thread would exit, leaving the
         # UI to report a run that never happened. Say what is actually wrong.
         return _deezer_unreachable()
@@ -5103,7 +5231,7 @@ def upload():
 
     Non-admin users are capped at a per-user byte quota (admins are unlimited):
     files that would push them over the limit are skipped, not saved."""
-    archive_dir = current_app.config["DEEZER"].get("archive_dir")
+    archive_dir = archiveroot.of(current_app)
     if not archive_dir:
         return jsonify({"error": "archive directory not configured"}), 503
     files = request.files.getlist("files")
@@ -5256,7 +5384,7 @@ def delete_local(track_id):
 @login_required
 def upload_usage():
     """This user's upload usage and their cap (0 quota = unlimited)."""
-    archive_dir = current_app.config["DEEZER"].get("archive_dir")
+    archive_dir = archiveroot.of(current_app)
     admin = _is_admin()
     gb = _quota_gb()
     quota_bytes = int(gb * 1024**3) if (gb > 0 and not admin) else 0
@@ -5301,7 +5429,7 @@ def _deezer_settings() -> dict:
         "arl_source": "database" if override else ("config" if configured else None),
         "arl_hint": _arl_hint(configured),
         "enabled": provider is not None,
-        "archive_dir_set": bool(current_app.config["DEEZER"].get("archive_dir")),
+        "archive_dir_set": bool(archiveroot.of(current_app)),
     }
 
 
@@ -5362,14 +5490,14 @@ def set_settings():
         else:
             if not valid_arl(arl):
                 return jsonify({"error": "ARL invalide (format inattendu)"}), 400
-            if not current_app.config["DEEZER"].get("archive_dir"):
+            if not archiveroot.of(current_app):
                 return (
                     jsonify({"error": "archive_dir n'est pas configuré sur le serveur"}),
                     400,
                 )
             # Try it BEFORE storing it: saving a dead credential would knock the
             # whole proxy out until someone noticed.
-            probe = DeezerProvider(arl, current_app.config["DEEZER"]["archive_dir"])
+            probe = DeezerProvider(arl, archiveroot.of(current_app))
             status = probe.check_login(force=True)
             if not status["ok"]:
                 message = (
@@ -6178,7 +6306,7 @@ def _album_cover_response(cid, vetted):
 
 def _cover_archive_dir():
     """The archive root that holds ``Covers/`` (no provider object needed)."""
-    return (current_app.config.get("DEEZER") or {}).get("archive_dir")
+    return archiveroot.of(current_app)
 
 
 def _safe_cover_path(path, provider, cache):
@@ -6230,7 +6358,11 @@ def cover_response(cid, *, vetted=False):
         if track is not None and not vetted and not _may_access_track(track):
             return jsonify({"error": "not found"}), 404
     if track is not None and os.path.isfile(track.path):
-        return _serve_embedded_cover(track)
+        found = _serve_embedded_cover(track)
+        if not isinstance(found, tuple):
+            return found
+        # No picture in the file nor beside it: its album's.
+        return _album_cover_response(track.album_id, vetted) or found
     if track is None and not _valid_id(cid):
         resp = _album_cover_response(cid, vetted)
         if resp is not None:

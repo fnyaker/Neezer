@@ -24,6 +24,7 @@ from flask import current_app
 from PIL import Image
 from zipstream import ZipStream
 
+from .. import archiveroot
 from ..cache import CacheMiss
 from ..db import Track, Album, Artist, Folder, PodcastEpisode, User, now
 from ..covers import EXTENSIONS
@@ -109,7 +110,7 @@ def _ensure_youtube_archived(res):
     from ..deezer import youtube as yt
     from ..webui.youtube import enabled
 
-    archive_dir = (current_app.config.get("DEEZER") or {}).get("archive_dir")
+    archive_dir = archiveroot.of(current_app)
     if not archive_dir or not enabled():
         raise ServerError("YouTube fallback is not enabled")
     if not _may_use("youtube", "stream"):
@@ -764,7 +765,7 @@ def cover_art():
                 getattr(current_app, "deezer", None),
                 cache,
                 eid,
-                (current_app.config.get("DEEZER") or {}).get("archive_dir"),
+                archiveroot.of(current_app),
             ),
             _provider_cover_roots(),
         )

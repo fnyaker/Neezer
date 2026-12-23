@@ -77,8 +77,8 @@
   $: usingBlob = !!(blob && !blobFailed);
   $: shown = usingBlob
     ? blob
-    : usingProxy && proxyUrl
-      ? proxyUrl
+    : (usingProxy || !src) && proxyUrl
+      ? bust(proxyUrl, late && retries)
       : hiUrl || bust(baseCover(src), retries);
   // A cache-busted variant of a failed URL, so the retry is a real re-fetch
   // instead of the browser replaying its cached failure. No-op on blob: URLs.
@@ -91,7 +91,10 @@
   // (not from `shown`), so a retry's cache-buster doesn't re-download it and a
   // local blob / proxy fallback simply skips it.
   $: low = usingBlob || usingProxy || lowFailed ? null : loResCover(baseCover(src));
-  $: onSrcChange(src);
+  // A title that names no picture is still a title: the server finds its album's
+  // (an album just announced has none in its rows, and drew placeholders only).
+  $: source = src || (fallbackId ? `#${fallbackId}` : null);
+  $: onSrcChange(source);
   // A blob that arrives while this cover is still queued costs no request, so
   // it must not keep waiting for a turn it does not need. AFTER onSrcChange,
   // which is what resets `admitted` for a new source.
@@ -129,11 +132,14 @@
     clearTimeout(stallTimer);
     stallTimer = null;
     cancelProxy();
+    cancelLate();
+    late = 0;
     // A recycled row is a different picture: whatever turn the previous one was
     // waiting for belongs to nobody now.
     release();
     admitted = false;
     if (!s) return;
+    usingProxy = !src;
     // Above-the-fold art and art already on the device cost nothing to show, so
     // they never queue. Everything else asks for a turn, and the loader gives
     // the next one to whichever cover is closest to what you are looking at.
@@ -200,13 +206,68 @@
     proxyLoader = null;
   }
 
+  // A picture nothing gave is asked again while its tile is there: twice, in its
+  // turn, behind the placeholder, which leaves only for a picture that is there.
+  const LATE_MS = [15000, 60000];
+  let late = 0;
+  let lateTimer = null;
+  let lateLoader = null;
+  function armLate() {
+    if (late >= LATE_MS.length) return;
+    lateTimer = setTimeout(() => {
+      lateTimer = null;
+      late += 1;
+      if (navigator.onLine === false) return; // the network's return starts over
+      const n = retries + 1;
+      const tries = [src && [bust(baseCover(src), n), false], proxyUrl && [bust(proxyUrl, n), true]];
+      turn = requestCover(
+        () => tile,
+        () => tryLate(tries.filter(Boolean), n)
+      );
+    }, LATE_MS[late]);
+  }
+  function tryLate([next, ...rest], n) {
+    if (!next) {
+      lateLoader = null;
+      retries = n;
+      release();
+      armLate();
+      return;
+    }
+    const im = new Image();
+    im.decoding = "async";
+    lateLoader = im;
+    im.onload = () => {
+      if (lateLoader !== im) return;
+      lateLoader = null;
+      release(true);
+      retries = n;
+      usingProxy = next[1];
+      loaded = false;
+      failed = false;
+    };
+    im.onerror = () => {
+      if (lateLoader === im) tryLate(rest, n);
+    };
+    im.src = next[0];
+  }
+  function cancelLate() {
+    clearTimeout(lateTimer);
+    lateTimer = null;
+    if (!lateLoader) return;
+    lateLoader.onload = null;
+    lateLoader.onerror = null;
+    lateLoader.removeAttribute("src");
+    lateLoader = null;
+  }
+
   let wasOnline = true;
   function onConnectivity(up) {
     const recovered = up && !wasOnline;
     wasOnline = up;
     // Only worth redoing when we actually gave up on (or fell back from) the
     // network art — a happily displayed cover is left alone.
-    if (recovered && src && (failed || usingProxy || retries)) onSrcChange(src);
+    if (recovered && source && (failed || usingProxy || retries)) onSrcChange(source);
   }
 
   // Ask for the hi-res art only once the base is on screen, and only where it
@@ -258,6 +319,7 @@
   onDestroy(() => {
     cancelHi();
     cancelProxy();
+    cancelLate();
     release();
     clearTimeout(stallTimer);
     clearTimeout(retryTimer);
@@ -334,7 +396,8 @@
       loaded = false;
     } else {
       failed = true;
-      release(); // no further attempt: the slot belongs to another cover now
+      release(); // the slot belongs to another cover now
+      armLate();
     }
   }
 

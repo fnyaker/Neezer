@@ -308,7 +308,7 @@ private fun HostBody(model: PartyModel, data: PartyStateData?) {
         NzButton(
             text = if (state.confirmEnd) PartyCopy.END_CONFIRM else PartyCopy.END,
             onClick = { model.end() },
-            kind = NzButtonKind.Ghost,
+            kind = if (state.confirmEnd) NzButtonKind.Danger else NzButtonKind.Ghost,
             glyph = NzGlyph.LogOut,
             enabled = !state.busy,
             modifier = Modifier.fillMaxWidth(),

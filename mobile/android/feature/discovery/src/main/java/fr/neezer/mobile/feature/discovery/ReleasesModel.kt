@@ -2,12 +2,15 @@ package fr.neezer.mobile.feature.discovery
 
 import fr.neezer.mobile.bridge.LateStart
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzLibrary
+import fr.neezer.mobile.bridge.NzShelf
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.heartWrite
 import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.said
 import fr.neezer.mobile.bridge.screenFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +91,24 @@ class ReleasesModel(
     val state: StateFlow<State> = _state.asStateFlow()
 
     private var loading: Job? = null
+
+    init {
+        // « Je n'aime pas » accepted: the server filters the feed, read it again
+        // behind what is drawn (a 304 costs nothing, a failure changes nothing).
+        scope.launch { NzLibrary.changes(NzShelf.Dislikes).collect { reread() } }
+    }
+
+    private suspend fun reread() {
+        if (_state.value.screen !is ScreenState.Ready) return
+        val fresh = try {
+            withContext(io) { service.releases() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        _state.update { it.copy(screen = ScreenState.Ready(fresh), groupRows = emptyMap(), opened = emptySet()) }
+    }
 
     /** Reads the feed: the device's copy, then the server's own answer. */
     fun load() {
@@ -250,6 +271,23 @@ class ReleaseShelfModel(
      * (audit 2026-12-03, finding 15).
      */
     private val handleLock = Mutex()
+
+    init {
+        scope.launch {
+            NzLibrary.changes(NzShelf.Dislikes).collect {
+                if (_state.value.page == null) return@collect
+                val page = try {
+                    withContext(io) { freshPage() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@collect
+                }
+                _state.update { it.copy(screen = ScreenState.Ready(page)) }
+                refresh()
+            }
+        }
+    }
 
     fun load() {
         if (loading?.isActive == true) return

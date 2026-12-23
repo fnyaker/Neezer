@@ -1810,10 +1810,11 @@ mod tests {
         let frame = cx.update(|_, cx| screen.read(cx).list.frame_summary());
         if let Some((p50, p95, max, samples)) = frame {
             println!("list_paint_us p50={p50:.0} p95={p95:.0} max={max:.0} n={samples}");
-            // The 240 Hz panel's budget is 4.17 ms; the list's own work must
-            // leave the frame almost all of it.
-            assert!(p95 < 4_170., "p95 {p95} µs");
         }
+        // What a frame costs is the rows it builds: still a screenful after 40
+        // pages, never the 4 000 (the microseconds above are for the log).
+        let built = cx.update(|_, cx| screen.read(cx).list.visible().len());
+        assert!(built < 60, "scrolled, the list builds {built} rows");
         runtime.shutdown_background();
         stub.stop();
     }

@@ -23,6 +23,33 @@ QUOTA_RETRY_DELAY = 5.0
 MEMO_TTL = 60.0
 MEMO_TTL_PLAYLIST = 20.0
 
+COVER_SIZES = {"cover_small": 56, "cover_medium": 250, "cover_big": 500, "cover_xl": 1000}
+COVER_URL = "https://cdn-images.dzcdn.net/images/cover/{md5}/{w}x{w}-000000-80-0-0.jpg"
+
+def fill_covers(answer):
+    """Give every album of an answer its picture's addresses.
+
+    An album announced but not out yet (its singles are) comes with ``cover: ""``,
+    the four sizes null and its ``md5_image``: the picture exists, only its address
+    is left out. Written back here, where every answer passes, so no reader has to
+    know (a new album had no picture anywhere but on its already released titles).
+    """
+    todo = [answer]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, dict):
+            md5 = str(item.get("md5_image") or "")
+            if "cover_xl" in item and md5.strip("0"):
+                for key, width in COVER_SIZES.items():
+                    if not item.get(key):
+                        item[key] = COVER_URL.format(md5=md5, w=width)
+                if not item.get("cover"):
+                    item["cover"] = item["cover_big"]
+            todo.extend(v for v in item.values() if isinstance(v, (dict, list)))
+        elif isinstance(item, list):
+            todo.extend(v for v in item if isinstance(v, (dict, list)))
+    return answer
+
 class SearchOrder():
     """Possible values for order parameter in search"""
     RANKING       = "RANKING"
@@ -108,7 +135,7 @@ class API:
                 if result_json['error']['code'] == 800: raise DataException(f"DataException: {method} {result_json['error']['message'] if 'message' in result_json['error'] else ''}")
                 if result_json['error']['code'] == 901: raise IndividualAccountChangedNotAllowedException(f"IndividualAccountChangedNotAllowedException: {method} {result_json['error']['message'] if 'message' in result_json['error'] else ''}")
             raise APIError(json.dumps(result_json['error']))
-        return result_json
+        return fill_covers(result_json)
 
     def get_album(self, album_id):
         return self.api_call(f'album/{str(album_id)}')

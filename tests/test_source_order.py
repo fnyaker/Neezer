@@ -71,6 +71,27 @@ class RegistryOrderTestCase(unittest.TestCase):
         self.assertEqual(self.ids(self.reg.fallbacks()), ["low"])
         self.assertEqual(self.ids(self.reg.sound()), ["lead", "hi", "low"])  # still listed
 
+    def test_a_source_that_can_lead_alone_leads_only_when_alone(self):
+        """A server with YouTube and nothing else is a whole server; with a
+        source made to lead on, it stays the fallback it always was."""
+        alone = FakeProvider("alone", role=base.FALLBACK)
+        alone.leads_alone = True
+        self.reg.register(alone)
+        self.assertEqual(self.reg.main().id, "lead")
+        self.assertIn("alone", [p.id for p in self.reg.fallbacks()])
+        self.assertFalse(self.reg.stands_first("alone"))
+        self.assertFalse(self.reg.can_lead("alone"))
+        self.assertTrue(self.reg.check_sources(["alone", "lead"]))
+        # ... in one gesture: the main one off and this one first.
+        self.assertEqual(self.reg.check_sources(["alone"], {"lead": False}), "")
+        for p in self.reg.all():
+            if p.role != base.FALLBACK:
+                self.reg.set_enabled(p.id, False)
+        self.assertEqual(self.reg.main().id, "alone")
+        self.assertTrue(self.reg.stands_first("alone"))
+        self.assertTrue(self.reg.can_lead("alone"))
+        self.assertNotIn("alone", [p.id for p in self.reg.fallbacks()])
+
     def test_with_the_main_one_off_the_next_that_can_lead_leads(self):
         other = self.reg.register(FakeProvider("other", ceiling=OPUS))
         self.reg.set_sources(order=["lead", "other", "hi", "low"], enabled={"lead": False})

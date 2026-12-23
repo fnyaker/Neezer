@@ -261,6 +261,8 @@ def local_statements(track) -> dict[str, dict[str, list[str]]]:
 #: ``Meta`` keys (32 characters at most).
 CURSOR_KEY = "credits_cursor"
 DONE_KEY = "credits_backfill"
+#: What the disk says is stored; Deezer's titles wait for a Deezer to ask.
+WAIT_KEY = "credits_wait"
 #: Tracks asked of Deezer in one gateway call.
 BATCH = 50
 #: Between two Deezer calls (the gateway is shared with whoever is listening).
@@ -274,7 +276,7 @@ _counts: dict = {}
 
 
 def _new_counts():
-    return {"local": 0, "deezer": 0, "none": 0, "unreachable": 0}
+    return {"local": 0, "deezer": 0, "none": 0, "unreachable": 0, "waiting": 0}
 
 
 class _Backfill:
@@ -307,7 +309,8 @@ class _Backfill:
             self.counts["local" if any(local.values()) else "none"] += 1
             return None
         if self.provider is None:
-            self.counts["none" if not local else "local"] += 1
+            # Nobody to ask is not an answer: the title waits for a Deezer.
+            self.counts["waiting"] += 1
             return None
         self.pending.append(track)
         return None
@@ -436,10 +439,15 @@ def running() -> bool:
 
 
 def _mark_done():
-    row = Meta.get_or_none(Meta.key == DONE_KEY)
+    _stamp(DONE_KEY)
+    Meta.delete().where(Meta.key == WAIT_KEY).execute()
+
+
+def _stamp(key):
+    row = Meta.get_or_none(Meta.key == key)
     stamp = str(int(time.time()))
     if row is None:
-        Meta.create(key=DONE_KEY, value=stamp)
+        Meta.create(key=key, value=stamp)
     else:
         row.value = stamp
         row.save()
@@ -453,7 +461,10 @@ def _run(app, job):
             # A run cut short, or one Deezer did not answer in full, runs again
             # at the next start; a complete one never does.
             if snap.get("finished") and not _counts.get("unreachable"):
-                _mark_done()
+                if _counts.get("waiting"):
+                    _stamp(WAIT_KEY)
+                else:
+                    _mark_done()
         except Exception as exc:
             logger.warning("Credits backfill crashed", exc_info=True)
             job.job.crash(exc)
@@ -484,14 +495,16 @@ def start(app, force=False, *, wait=False):
 
 def start_if_needed(app):
     """After a start: run the backfill the library never completed (an
-    upgrade, a run cut short by a restart, one Deezer did not answer)."""
+    upgrade, a run cut short by a restart, one Deezer did not answer). A run that
+    only waits for a Deezer is not redone until there is one."""
 
     def go():
         time.sleep(RESUME_DELAY)
         with app.app_context():
             try:
                 open_connection(reuse=True)
-                needed = Meta.get_or_none(Meta.key == DONE_KEY) is None
+                marks = (DONE_KEY,) if getattr(app, "deezer", None) else (DONE_KEY, WAIT_KEY)
+                needed = not Meta.select().where(Meta.key << marks).exists()
             except Exception:
                 logger.debug("Could not read the credits mark", exc_info=True)
                 return

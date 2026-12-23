@@ -72,7 +72,7 @@ impl Resolved {
                 id,
                 title: track.title.clone(),
                 artist: display_artist(track),
-                cover: track.album.cover.clone(),
+                cover: crate::core::covers::sleeve(track),
                 duration_s: track.duration,
                 explicit: track.explicit,
                 added_at: super::now_ms(),

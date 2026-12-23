@@ -111,16 +111,23 @@ def _protected_ids(settings) -> set:
     return keep
 
 
-def candidates(app, settings=None) -> list:
-    """Deletable archived tracks, best-to-delete first.
+def _stale_before(settings):
+    return now() - timedelta(days=int(settings.get("clean_stale_days") or 0))
+
+
+def _estimate(track) -> int:
+    """What the file weighs, from its measured rate and length (0 = unknown)."""
+    return int((track.bitrate or 0) * 125 * (track.duration or 0))
+
+
+def _eligible(app, settings):
+    """Deletable archived tracks, best-to-delete first, from the database alone.
 
     "Deletable" is: re-fetchable from Deezer, actually on disk, not protected,
     and not played within the staleness window. Ordering is the admin's
     priority setting.
     """
-    settings = settings or rules.load(app)
-    stale_days = int(settings.get("clean_stale_days") or 0)
-    cutoff = now() - timedelta(days=stale_days)
+    cutoff = _stale_before(settings)
 
     # deezer_id NOT NULL is the load-bearing condition: it is what makes the
     # audio re-fetchable. Uploads (NULL) can never match, by construction.
@@ -148,25 +155,32 @@ def candidates(app, settings=None) -> list:
     elif order == "oldest":
         query = query.order_by(Track.created.asc())
     elif order == "largest":
-        pass  # size isn't in the DB; sorted below, after stat()
+        # The size isn't in the DB; its measured rate times its length is close,
+        # and ``candidates`` sorts again on what stat() says.
+        query = query.order_by((Track.bitrate * Track.duration).desc())
     else:  # oldest_play — a plain LRU
         query = query.order_by(
             never_first.asc(), Track.last_play.asc(), Track.play_count.asc()
         )
 
     keep = _protected_ids(settings)
+    return [track for track in query if track.id not in keep]
+
+
+def candidates(app, settings=None) -> list:
+    """``(row, size)`` of every deletable file, best-to-delete first. One stat()
+    per file: a run's price, never a request's (see ``preview``)."""
+    settings = settings or rules.load(app)
     out = []
-    for track in query:
-        if track.id in keep:
-            continue
+    for track in _eligible(app, settings):
         try:
             size = os.path.getsize(track.path)
         except OSError:
             continue  # already gone: nothing to free
         out.append((track, size))
 
-    out.extend(_episode_candidates(settings, cutoff))
-    if order == "largest":
+    out.extend(_episode_candidates(settings, _stale_before(settings)))
+    if settings.get("clean_order") == "largest":
         out.sort(key=lambda pair: pair[1], reverse=True)
     return out
 
@@ -256,17 +270,34 @@ def preview(app, limit: int = 50) -> dict:
     With a deficit, the list is what the run would take (it stops at the floor).
     Without one, it is the head of the eligible queue — "this is what would go
     first, if it came to that".
+
+    Only the files the list SHOWS are looked at on the disk: a stat() per
+    eligible track made this request a walk of the archive, minutes long on a
+    slow disk. The rest of the total is what their rate and length weigh.
     """
     settings = rules.load(app)
     need = deficit(app, settings)
-    rows = candidates(app, settings) if settings.get("clean_on") else []
+    rows = []
+    if settings.get("clean_on"):
+        rows = [(track, None) for track in _eligible(app, settings)]
+        rows += _episode_candidates(settings, _stale_before(settings))
+        if settings.get("clean_order") == "largest":
+            rows.sort(key=lambda r: _estimate(r[0]) if r[1] is None else r[1], reverse=True)
 
-    freed, picked = 0, []
+    freed, picked, gone = 0, [], 0
     for track, size in rows:
         if need and freed >= need:
             break
         if not need and len(picked) >= limit:
             break
+        if size is None and len(picked) >= limit:
+            size = _estimate(track)
+        if not size:
+            try:
+                size = os.path.getsize(track.path)
+            except OSError:
+                gone += 1
+                continue  # already gone: nothing to free
         freed += size
         if len(picked) < limit:
             picked.append(_card(track, size))
@@ -276,7 +307,7 @@ def preview(app, limit: int = 50) -> dict:
         "enabled": bool(settings.get("clean_on")),
         "free_bytes": free_bytes(archive_dir) if archive_dir else 0,
         "needed_bytes": need,
-        "eligible": len(rows),
+        "eligible": len(rows) - gone,
         "would_free": freed if need else 0,
         "tracks": picked,
         "running": is_running(),

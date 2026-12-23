@@ -256,10 +256,12 @@ Play: local queue, 0 requests, context `{kind:"artist", id}` both. Heart: `POST 
 ### B1 Explorer style tiles — see S1 (`GET /explorer/styles`). SAME.
 
 ### B2 « Découvrir » on a style (sweep start) and its poll
-1. Web: `ExplorerStyles.svelte:552 discover` → raw `fetch` (NOT `api.req`): `POST /api/explorer/discover {style, level}` (30 s deadline, never retried), then `GET /api/explorer/discover?style=<enc>&level=<n>` every `POLL_MS=2000`, ≤ `MAX_POLLS=60`, 15 s deadline, **one attempt per poll**, `Accept: application/json`; `429/503 + Retry-After` = wait state.
+1. Web: `ExplorerStyles.svelte:552 discover` → raw `fetch` (NOT `api.req`): `POST /api/explorer/discover {style, level}` (30 s deadline, never retried), then `GET /api/explorer/discover?style=<enc>&level=<n>` every `POLL_MS=1000`, ≤ `MAX_POLLS=120`, 15 s deadline, **one attempt per poll**, `Accept: application/json`; `429/503 + Retry-After` = wait state.
 2. Native: `Core::explorer_discover` (discovery/mod.rs:1027) `POST /explorer/discover {style, level}`; `Core::explorer_poll` (:1055) `GET /explorer/discover?style=&level=` via `send(GET)` = **single attempt** (`was_online=false` ⇒ 1 try, client.rs:1565); constants `POLL_MS`/`MAX_POLLS` exported (explorer.rs). Busy ↔ `DiscoverPhase::Busy`.
 3. Status: **SAME** (routes, bodies, poll cadence, no retry); deadlines 12 s vs 30 s/15 s (G2).
-4. Proven by: fake `discovery/testing.rs`; none real.
+4. « Annuler »: both send ONE `DELETE /explorer/discover?style=&level=` and stop polling; each poll paints the
+   playlists found so far and `progress {done,total}`. Proven by: `a_discovery_is_one_post_then_polls`,
+   `ExplorerModelTest.aSweepShowsWhatItHasAndCanBeCancelled`; the sweep itself by a fake (`discovery/testing.rs`).
 
 ### B3 Start a genre station (tile, « toutes les stations » row)
 Web: `startStation` (ExplorerStyles.svelte:622) → `GET /api/radio/genre/<encodeURIComponent(style)>` (no `d`), context `{kind:"genre-radio", id:<canonical>, title:"Station <name>"}` (genrestation.js:16). Native: `Core::genre_station` (discovery/mod.rs:1109) `GET /radio/genre/<enc>`; context kind `genre-radio` (explorer.rs `STATION_KIND`); also `PlayEntity("genre")` → `genre_radio(id, None)` (player/flow.rs). Status **SAME**. Proven by: fake; none real.

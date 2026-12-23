@@ -262,6 +262,16 @@ class PersonTest(_Case):
         self.assertEqual(self.client.get(f"/api/artist/{artist_id}").get_json()["credited"], 1)
 
 
+class _Inline:
+    """A thread that runs where it is started."""
+
+    def __init__(self, target=None, args=(), **_kw):
+        self.target, self.args = target, args
+
+    def start(self):
+        self.target(*self.args)
+
+
 class BackfillTest(_Case):
     def _archive(self, sid, payload=None):
         with self.app.app_context():
@@ -350,6 +360,44 @@ class BackfillTest(_Case):
             trackcredits._run(self.app, trackcredits._job)
             self.assertTrue(trackcredits.status()["completed"])
             self.assertEqual(trackcredits.stored(t.id), {"deezer": {"composer": ["Ann"]}})
+
+    def test_without_deezer_its_titles_wait_and_the_job_is_not_declared_done(self):
+        """It was: a server started once without its ARL never asked Deezer for
+        its credits again."""
+        from unittest import mock
+
+        t = self._archive(1410)
+        disk = self._archive(1411, {"SNG_CONTRIBUTORS": {"author": ["Bob"]}})
+        starts = []
+
+        def offered(provider):
+            starts.clear()
+            self.app.deezer = provider
+            with mock.patch.object(trackcredits, "RESUME_DELAY", 0), mock.patch.object(
+                trackcredits, "start", lambda app, *a, **k: starts.append(1)
+            ), mock.patch.object(trackcredits.threading, "Thread", _Inline):
+                trackcredits.start_if_needed(self.app)
+            return bool(starts)
+
+        with self.app.app_context():
+            Meta.delete().where(Meta.key == trackcredits.DONE_KEY).execute()
+            trackcredits._job = trackcredits.BackfillJob(None)
+            trackcredits._run(self.app, trackcredits._job)
+            snap = trackcredits.status()
+        self.assertEqual((snap["counts"]["waiting"], snap["counts"]["none"]), (1, 0))
+        self.assertEqual(snap["failed"], 0, "nobody to ask is not a failure")
+        self.assertFalse(snap["completed"])
+        with self.app.app_context():
+            self.assertEqual(trackcredits.stored(disk.id), {"deezer": {"author": ["Bob"]}})
+        self.assertFalse(offered(None), "nothing new to learn without a Deezer")
+        ok = FakeProvider({"1410": {"composer": ["Ann"]}})
+        self.assertTrue(offered(ok), "the first ARL is when they are asked")
+        with self.app.app_context():
+            trackcredits._job = trackcredits.BackfillJob(ok)
+            trackcredits._run(self.app, trackcredits._job)
+            self.assertTrue(trackcredits.status()["completed"])
+            self.assertEqual(trackcredits.stored(t.id), {"deezer": {"composer": ["Ann"]}})
+        self.assertFalse(offered(ok))
 
     def test_it_yields_to_the_person_listening(self):
         """Every Deezer call of the backfill first waits for the foreground."""

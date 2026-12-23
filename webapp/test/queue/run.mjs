@@ -158,7 +158,7 @@ check(/4\s?0\d\d|39\d\d/.test(await counting()) || (await counting()).includes("
   await page.waitForFunction(
     () => Number(document.querySelector(".qitem.after")?.dataset.qi) > 30,
     null,
-    { timeout: 20000 }
+    { timeout: 60000 }
   );
   const seen = (await rows()).filter((r) => r.i > 30).length;
   check(seen > 0, "holding at the edge scrolls the list", `${seen} rows past #30 mounted`);

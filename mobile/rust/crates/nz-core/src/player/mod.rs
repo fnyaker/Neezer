@@ -318,6 +318,7 @@ impl TrackRef {
             source: self.source.clone().filter(|source| !source.is_empty()),
             youtube_id: None,
             bitrate: None,
+            picked: false,
         })
     }
 }
@@ -559,6 +560,8 @@ pub enum Command {
         to: u32,
     },
     ClearUpcoming,
+    /// « Annuler » on « File vidée »: the rows the last clearing dropped.
+    UndoClear,
     SetShuffle {
         on: bool,
     },
@@ -938,6 +941,13 @@ impl Machine {
                 self.effects(nz_player::Command::move_to(from as usize, to as usize), now)
             }
             Command::ClearUpcoming => self.effects(nz_player::Command::clear_upcoming(), now),
+            Command::UndoClear => {
+                let effects = self.state.undo_clear(now);
+                if !effects.is_empty() {
+                    self.bump();
+                }
+                Action::Effects(effects)
+            }
             Command::SetShuffle { on } => {
                 if self.state.shuffle() == on {
                     Action::Effects(Vec::new())
@@ -1994,10 +2004,19 @@ impl Player {
     /// « Je n'aime pas cet artiste » (`actions.js#dropArtistAhead`): a queue the
     /// server GENERATED loses what is still ahead of the artist any of `ids`
     /// names, and the title playing if it is theirs (then `true`: skipped). A
-    /// queue the person chose is left alone, and so is the radio they started ON
-    /// the artist.
+    /// queue the person chose keeps its own titles and loses those a top-up put
+    /// behind them; the radio they started ON the artist is left alone.
     pub fn drop_artist(&self, ids: &[String]) -> bool {
-        const GENERATED: [&str; 5] = ["flow", "radio", "artist-radio", "reco", "genre-radio"];
+        const GENERATED: [&str; 8] = [
+            "flow",
+            "radio",
+            "artist-radio",
+            "reco",
+            "genre-radio",
+            "mood",
+            "releases",
+            "discover",
+        ];
         let named = |id: &str| !id.is_empty() && ids.iter().any(|own| own == id);
         let theirs = |entry: &Entry| {
             entry.artist.as_ref().is_some_and(|artist| {
@@ -2009,15 +2028,14 @@ impl Player {
         };
         let (ahead, playing) = {
             let machine = self.lock();
-            let Some(context) = machine.state.context() else {
-                return false;
-            };
-            if !GENERATED.contains(&context.kind.as_str()) {
-                return false;
-            }
-            if matches!(radio_seed(context), Some(Seed::Artist(seed)) if named(&seed)) {
+            let context = machine.state.context();
+            let generated = context.is_some_and(|c| GENERATED.contains(&c.kind.as_str()));
+            if context
+                .is_some_and(|c| matches!(radio_seed(c), Some(Seed::Artist(seed)) if named(&seed)))
+            {
                 return false;
             }
+            let theirs = |entry: &Entry| (generated || entry.picked) && theirs(entry);
             let Ok(index) = usize::try_from(machine.state.index()) else {
                 return false;
             };

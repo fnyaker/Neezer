@@ -1464,3 +1464,57 @@ html[data-still="1"] :not([data-motion="status"])::after {
     min-height: 44px;
   }
 }
+
+/* The slider of Réglages (« Lecture & son », « Animations »): one drawing, the filled
+   share in `--p`. The browser's own blue one showed wherever a screen forgot it. */
+.slider-row input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: content-box;
+  height: 6px;
+  padding: 19px 0;
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.slider-row input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0 var(--p, 0%),
+    var(--bg) var(--p, 0%)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx) 12%, transparent);
+}
+.slider-row input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0 var(--p, 0%),
+    var(--bg) var(--p, 0%)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx) 12%, transparent);
+}
+.slider-row input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
+  cursor: pointer;
+}
+.slider-row input[type="range"]::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
+  cursor: pointer;
+}

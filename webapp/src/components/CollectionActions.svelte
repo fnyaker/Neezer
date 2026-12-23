@@ -19,7 +19,8 @@
   export let play;
   /** The second verb (Mélanger, Radio): `{ label, icon, action, disabled? }`. */
   export let second = null;
-  /** `{ state, action, name, label?, done?, title?, disabled? }`, `state` from lib/setdownload.js. */
+  /** `{ state, action, menu?, name, label?, done?, title?, disabled? }`, `state` from lib/setdownload.js,
+   *  `menu` (actions.js#setDownloadMenu) what the button opens once some of the set is here. */
   export let download = null;
   /** `{ on, action, name, title? }` */
   export let heart = null;
@@ -73,7 +74,10 @@
     openMenuAt(e, rows);
   }
 
-  function openMore(e) {
+  $: dlRows = download?.menu || [];
+  $: dlMenu = dlRows.length > 0;
+  const openMore = (e) => openUnder(e, rows);
+  function openUnder(e, rows) {
     const r = e.currentTarget.getBoundingClientRect();
     openMenu(
       { preventDefault() {}, stopPropagation() {}, currentTarget: e.currentTarget, clientX: r.left, clientY: r.bottom + 4 },
@@ -127,8 +131,9 @@
         class:btn-ghost={!phone}
         class:btn-icon={phone}
         class:done={st.phase === "done"}
-        on:click={download.action}
+        on:click={(e) => (dlMenu ? openUnder(e, dlRows) : download.action(e))}
         disabled={download.disabled}
+        aria-haspopup={dlMenu ? "menu" : undefined}
         aria-busy={st.phase === "busy"}
         aria-label={st.phase === "busy" ? `${download.name} : ${st.done} sur ${st.total}` : download.name}
         title={st.phase === "done" ? download.done || "Téléchargée" : download.title}

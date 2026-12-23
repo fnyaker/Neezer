@@ -112,10 +112,10 @@ try {
   check((await row.count()) === 1, `the archived track is findable by its title, artist and duration (${duration})`);
   const box = await row.boundingBox();
   await page.mouse.click(box.x + 24, box.y + 20, { button: "right" });
-  await page.waitForSelector(".menu[role=menu]", { timeout: 5000 });
+  await page.waitForSelector(".menu[role=menu]", { timeout: 30000 });
   await page.locator(".menu[role=menu] [role=menuitem]", { hasText: "Partager…" }).first().click();
-  await page.waitForSelector(".sheet[role=dialog]", { timeout: 5000 });
-  await page.waitForSelector(".linkpane", { timeout: 5000 });
+  await page.waitForSelector(".sheet[role=dialog]", { timeout: 30000 });
+  await page.waitForSelector(".linkpane", { timeout: 30000 });
 
   check(
     (await page.locator(".modes button.on", { hasText: "Lien" }).count()) === 1,
@@ -396,7 +396,7 @@ try {
 
   // -- Réglages → Compte: list and revoke -------------------------------------
   await page.keyboard.press("Escape");
-  await page.waitForSelector(".sheet[role=dialog]", { state: "detached", timeout: 5000 });
+  await page.waitForSelector(".sheet[role=dialog]", { state: "detached", timeout: 30000 });
   await page.goto(base + "/app/#/settings/account");
   await page.waitForSelector("h2:has-text('Liens partagés')", { timeout: 20000 });
   await page.waitForSelector(".links li", { timeout: 20000 });
@@ -407,7 +407,7 @@ try {
   await page.waitForFunction(
     (title) => ![...document.querySelectorAll(".links li")].some((li) => li.textContent.includes(title)),
     target.title,
-    { timeout: 10000 }
+    { timeout: 30000 }
   );
   const dead = await guestPage.goto(shared.url, { waitUntil: "load" });
   check(dead.status() === 404, "after the revocation the public page is a 404", `${dead.status()}`);

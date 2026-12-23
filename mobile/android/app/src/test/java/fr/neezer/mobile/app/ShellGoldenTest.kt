@@ -13,6 +13,9 @@ import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.feature.nowplaying.MiniPlayer
+import fr.neezer.mobile.feature.nowplaying.NoPlayerPort
+import fr.neezer.mobile.feature.nowplaying.PlayerFeed
+import fr.neezer.mobile.feature.nowplaying.PlayerPort
 import fr.neezer.mobile.testkit.ScreenGoldenRule
 import org.junit.Rule
 import org.junit.Test
@@ -32,6 +35,7 @@ class ShellGoldenTest {
 
     @Test
     fun onItsSide() {
+        PlayerFeed.install(Playing, subscribe = null)
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
                 ShellFrame(
@@ -50,5 +54,19 @@ class ShellGoldenTest {
             }
         }
         rule.capture("app-coquille-640x360dp-f1.0.png")
+    }
+
+    /** A title is playing: with none, the mini player draws nothing. */
+    private object Playing : PlayerPort by NoPlayerPort {
+        override fun snapshot() = NoPlayerPort.snapshot().copy(
+            state = uniffi.nz_ffi.PlayState.PLAYING,
+            current = uniffi.nz_ffi.NowPlaying(
+                key = "1", id = "1", title = "Le chant des sirènes", artists = "Fauve", album = "Vieux frères",
+                albumId = null, artistId = null, cover = null, durationS = 215.0, isEpisode = false,
+                quality = "320", source = "deezer", liked = false,
+            ),
+            index = 0u,
+            len = 1u,
+        )
     }
 }

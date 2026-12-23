@@ -405,11 +405,13 @@ class NeverOnTheClickTest(Base):
     def test_queueing_does_not_wait_and_never_touches_the_network(self):
         release = threading.Event()
         started = threading.Event()
+        ended = threading.Event()
         calls = []
 
         def slow(track, **kw):
             started.set()
-            release.wait(10)
+            release.wait(60)
+            ended.set()
             return "done", "isrc", None
 
         main = threading.get_ident()
@@ -423,17 +425,16 @@ class NeverOnTheClickTest(Base):
         with mock.patch.object(eq, "_under_test", lambda: False), \
                 mock.patch.object(eq, "enrich_track", slow), \
                 mock.patch.object(requests.Session, "request", spy):
-            t0 = time.monotonic()
             self.assertTrue(eq.queue_track(t.id))
-            self.assertTrue(started.wait(5))
+            self.assertTrue(started.wait(30))
             # the worker is parked on the (slow) third party; the caller is not
             for _ in range(50):
                 eq.queue_track(t.id)
-            elapsed = time.monotonic() - t0
+            waited_for_it = ended.is_set()
             while not eq._queue.empty():  # the worker must not outlive the test's database
                 eq._queue.get_nowait()
             release.set()
-        self.assertLess(elapsed, 5)  # far below the 10 s the worker was held for
+        self.assertFalse(waited_for_it, "queueing waited for the third party")
         self.assertNotIn(main, calls)
 
     def test_a_full_queue_drops_instead_of_blocking(self):
@@ -560,6 +561,7 @@ class RelatedArtistsTest(Base):
             n = self.artist_of(f"A{i}", str(70 + i), i)
             TrackNeighbor.create(track=me, neighbor=n, score=1 - i / 10, rank=i)
         self._login()
+        self.client.get(f"/api/artist/{me.artist.id}")  # what is kept in memory is loaded
         with mock.patch.object(type(self.app.deezer), "available", side_effect=AssertionError):
             with count_statements() as c:
                 self.client.get(f"/api/artist/{me.artist.id}")

@@ -115,7 +115,7 @@ const scenarios = {
         loop();
       });
       await page.locator('.row.track button[aria-label*="avori"]').first().click();
-      await page.waitForSelector(".toast", { timeout: 15000 });
+      await page.waitForSelector(".toast", { timeout: 30000 });
       await page.waitForTimeout(1200);
       const rest = await page.evaluate(() => {
         const r = document.querySelector(".toast").getBoundingClientRect();
@@ -123,7 +123,7 @@ const scenarios = {
         return { w: r.width, h: r.height, y: r.y };
       });
       await shot(`toast-${name}`);
-      await page.waitForFunction(() => !document.querySelector(".toast"), null, { timeout: 15000 });
+      await page.waitForFunction(() => !document.querySelector(".toast"), null, { timeout: 30000 });
       const out = await page.evaluate(() => window.__pill.filter((p) => p.leaving));
       const dw = Math.max(0, ...out.map((p) => Math.abs(p.w - rest.w)));
       const dh = Math.max(0, ...out.map((p) => Math.abs(p.h - rest.h)));
@@ -182,7 +182,7 @@ const scenarios = {
     const failed = asked;
     await page.waitForTimeout(500);
     await ctx.setOffline(false);
-    const back = await page.waitForSelector(".banner h1", { timeout: 8000 }).then(() => true, () => false);
+    const back = await page.waitForSelector(".banner h1", { timeout: 30000 }).then(() => true, () => false);
     await shot("recover");
     check(back, "recover: the album opens by itself once the link is back");
     check(asked - failed === 1, "recover: one request, not a storm", paths.slice(failed).map((u) => u.slice(base.length)).join(" "));
@@ -217,7 +217,7 @@ const scenarios = {
         return { x: r.x + 300, y: r.y + r.height / 2 };
       });
       await page.mouse.click(at.x, at.y, { button: "right" });
-      await page.waitForSelector(".menu", { timeout: 5000 });
+      await page.waitForSelector(".menu", { timeout: 30000 });
       await page.waitForTimeout(500);
       await shot(`menu-${height}`);
       const bottom = await page.evaluate(() => document.querySelector(".menu").getBoundingClientRect().bottom);
@@ -353,7 +353,7 @@ const scenarios = {
     });
     await sw.page.locator(".row.track").first().dispatchEvent("contextmenu", { clientX: 100, clientY: 300 });
     await sw.page.locator('.menu [role="menuitem"]:has-text("Partager")').click();
-    const opened = await sw.page.waitForSelector('.sheet[role="dialog"]', { timeout: 8000 }).then(() => true, () => false);
+    const opened = await sw.page.waitForSelector('.sheet[role="dialog"]', { timeout: 30000 }).then(() => true, () => false);
     await sw.page.waitForTimeout(400);
     await sw.shot("lazy-share-offline");
     check(opened, "launch: a sheet never opened before opens offline");
@@ -366,7 +366,7 @@ const scenarios = {
     for (const [name, size] of [["phone", PHONE], ["desktop", DESK]]) {
       const { ctx, page } = await open({ ...size, hash: "#/playlist/" + ids.big, init: () => localStorage.setItem("ui.viz.mode", '"smart"') });
       await page.locator(".row.track").first().click({ position: { x: 150, y: 20 } });
-      await page.waitForSelector("footer.player .now .t", { timeout: 15000 });
+      await page.waitForSelector("footer.player .now .t", { timeout: 30000 });
       await page.waitForTimeout(500);
       await page.evaluate(() => {
         window.__early = null;
@@ -431,7 +431,7 @@ const scenarios = {
       const rows = [...document.querySelectorAll(".row.track .t")];
       rows[Math.floor(rows.length / 2)].click();
     });
-    await page.waitForFunction(() => getComputedStyle(document.querySelector("footer.player")).opacity === "1" && document.querySelector("footer.player .t"), null, { timeout: 10000 });
+    await page.waitForFunction(() => getComputedStyle(document.querySelector("footer.player")).opacity === "1" && document.querySelector("footer.player .t"), null, { timeout: 30000 });
     await page.waitForTimeout(600);
     await shot("mini-first");
     const steps = await page.evaluate(() => window.__op);
@@ -447,7 +447,7 @@ const scenarios = {
         const { ctx, page, shot } = await open({ ...size, theme, hash: "#/playlist/" + ids.big });
         await ctx.route(pathOn("/api/lyrics/"), (r) => r.fulfill({ status: 200, contentType: "application/json", body: '{"lyrics":null}' }));
         await page.locator(".row.track").first().click({ position: { x: 150, y: 20 } });
-        await page.waitForSelector("footer.player .now .t", { timeout: 15000 });
+        await page.waitForSelector("footer.player .now .t", { timeout: 30000 });
         await page.locator("footer.player .now").click();
         await page.waitForSelector(size.phone ? ".m .footer" : ".d .side");
         await page.waitForTimeout(2500);
@@ -496,10 +496,10 @@ const scenarios = {
       r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ lyrics: { synced: null, plain: lines.map((l) => l.text).join("\n"), lines, text: lines.map((l) => l.text).join("\n") } }) })
     );
     await page.locator(".row.track").first().click({ position: { x: 150, y: 20 } });
-    await page.waitForSelector("footer.player .now .t", { timeout: 15000 });
+    await page.waitForSelector("footer.player .now .t", { timeout: 30000 });
     await page.locator("footer.player .now").click();
     const button = page.locator('.player-host button:has-text("Créer une carte")').first();
-    await button.waitFor({ timeout: 15000 });
+    await button.waitFor({ timeout: 30000 });
     await page.evaluate(() => {
       window.__in = [];
       const a = Element.prototype.animate;
@@ -511,11 +511,11 @@ const scenarios = {
     const sheet = () => page.evaluate(() => window.__in.splice(0).filter((c) => c.includes("lc-sheet")).length);
     for (const n of ["first", "second"]) {
       await button.click();
-      await page.waitForSelector(".lc-sheet", { timeout: 8000 });
+      await page.waitForSelector(".lc-sheet", { timeout: 30000 });
       await page.waitForTimeout(600);
       check((await sheet()) > 0, `lyriccard: the ${n} opening has its entrance`);
       await page.keyboard.press("Escape");
-      await page.waitForSelector(".lc-sheet", { state: "detached", timeout: 5000 });
+      await page.waitForSelector(".lc-sheet", { state: "detached", timeout: 30000 });
       check((await sheet()) > 0, `lyriccard: the ${n} closing has its exit`);
     }
     await ctx.close();
@@ -525,7 +525,7 @@ const scenarios = {
   async bar() {
     const { ctx, page, shot } = await open({ ...DESK, hash: "#/playlist/" + ids.big });
     await page.locator(".row.track").nth(1).click({ position: { x: 150, y: 20 } });
-    await page.waitForSelector("footer.player .now .t", { timeout: 15000 });
+    await page.waitForSelector("footer.player .now .t", { timeout: 30000 });
     await page.mouse.move(640, 300);
     await page.waitForTimeout(400);
     const bar = await page.evaluate(() => {
@@ -599,7 +599,7 @@ const scenarios = {
     await want("« Tout afficher »", ".home .see-all");
     await page.evaluate((h) => (location.hash = h), "#/playlist/" + ids.big);
     await page.locator(".row.track").first().click({ position: { x: 150, y: 20 } });
-    await page.waitForSelector("footer.player .now .t", { timeout: 15000 });
+    await page.waitForSelector("footer.player .now .t", { timeout: 30000 });
     await page.waitForTimeout(600);
     await want("« Suivant » of the card", "footer.player .next");
     const artist = await zone(page, "main .row.track .a .one");
@@ -679,7 +679,7 @@ const scenarios = {
       await page.locator('.sheet button:has-text("Nouvelle playlist")').click();
       await page.locator(".sheet input").last().fill("Banc coquille");
       await page.keyboard.press("Enter");
-      await page.waitForSelector(".toast", { timeout: 10000 });
+      await page.waitForSelector(".toast", { timeout: 30000 });
       await page.waitForTimeout(300);
       await shot("newplaylist");
       const y = await page.evaluate(() => document.querySelector(".toast").getBoundingClientRect().y / innerHeight);

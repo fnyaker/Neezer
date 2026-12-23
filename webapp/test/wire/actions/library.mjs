@@ -211,18 +211,18 @@ export const actions = [
     },
   },
   {
-    // [A3] « Télécharger la liste » of the favourites: `POST /download`, by lots.
+    // [A3] « Archiver sur le serveur » of the favourites: `POST /download`, by lots.
     name: "archive-favorites",
     web: "webapp/src/routes/Library.svelte archiveFavorites → actions.js#archiveTracks",
     ignore: ["/api/cover/"],
     async setup({ page, base }) {
       await page.goto(base + "/app/#/library/favorites");
-      await page.getByRole("button", { name: "Télécharger la liste" }).waitFor();
+      await page.getByRole("button", { name: "Archiver sur le serveur" }).waitFor();
       await page.waitForLoadState("networkidle");
     },
     async run({ page }) {
       const sent = answered(page, "POST", "/api/download");
-      await page.getByRole("button", { name: "Télécharger la liste" }).click();
+      await page.getByRole("button", { name: "Archiver sur le serveur" }).click();
       await sent;
     },
   },

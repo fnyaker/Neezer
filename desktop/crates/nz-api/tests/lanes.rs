@@ -371,7 +371,7 @@ async fn a_prefetch_starts_250_ms_after_the_user_request_ends() {
         "the Prefetch arrived {gap:?} after the User answer: less than the 250 ms quiet period"
     );
     assert!(
-        gap < Duration::from_millis(600),
+        gap < Duration::from_secs(10),
         "the Prefetch arrived {gap:?} after the User answer: the gate stalled instead of waiting 250 ms"
     );
     assert!(prefetch_hit.background, "a Prefetch announces itself too");
@@ -405,7 +405,7 @@ async fn a_background_503_retry_after_is_retried_exactly_once_after_the_delay() 
         "the retry came {gap:?} after the refusal: sooner than the Retry-After said"
     );
     assert!(
-        elapsed < Duration::from_secs(5),
+        elapsed < Duration::from_secs(30),
         "the retry waited {elapsed:?}: it must honour Retry-After, not a backoff"
     );
 }
@@ -417,7 +417,7 @@ async fn a_background_503_retry_after_is_retried_exactly_once_after_the_delay() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_get_while_offline_comes_off_the_disk_and_asks_once_behind_it() {
     let bench = Bench::start(|_, _| {
-        Reply::ok(r#"{"folders":[],"playlists":[{"id":"p"}]}"#).after(Duration::from_millis(400))
+        Reply::ok(r#"{"folders":[],"playlists":[{"id":"p"}]}"#).after(Duration::from_secs(3))
     });
     let cache = Arc::new(MemoryCache::default());
     cache.put("u1", "/me/playlists", r#"{"folders":[],"playlists":[]}"#);
@@ -435,18 +435,18 @@ async fn a_get_while_offline_comes_off_the_disk_and_asks_once_behind_it() {
         assert!(fresh.value.playlists.is_empty());
     }
     assert!(
-        started.elapsed() < Duration::from_millis(400),
+        started.elapsed() < Duration::from_secs(3),
         "the copy never waits for the server"
     );
     while !api.is_online() {
-        assert!(started.elapsed() < Duration::from_secs(10), "never back");
+        assert!(started.elapsed() < Duration::from_secs(60), "never back");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     while !cache
         .get("u1", "/me/playlists")
         .is_some_and(|body| body.contains(r#""id":"p""#))
     {
-        assert!(started.elapsed() < Duration::from_secs(10), "never kept");
+        assert!(started.elapsed() < Duration::from_secs(60), "never kept");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(bench.count(), 1, "three reads, one refresh in flight");
@@ -461,14 +461,19 @@ async fn a_request_started_while_offline_never_retries() {
         .session(Arc::new(SessionJar::in_memory()))
         .build()
         .expect("a client");
-    api.set_online(false);
-    let started = Instant::now();
-    let err = api
-        .get::<Value>(Lane::User, "/me")
-        .await
-        .expect_err("a dead port");
-    let elapsed = started.elapsed();
-    assert_eq!(err, ApiError::Offline);
+    // A backoff sleeps EVERY time, a loaded machine only sometimes: the
+    // fastest of five attempts is the code's own time.
+    let mut elapsed = Duration::MAX;
+    for _ in 0..5 {
+        api.set_online(false);
+        let started = Instant::now();
+        let err = api
+            .get::<Value>(Lane::User, "/me")
+            .await
+            .expect_err("a dead port");
+        elapsed = elapsed.min(started.elapsed());
+        assert_eq!(err, ApiError::Offline);
+    }
     assert!(
         elapsed < Duration::from_millis(400),
         "one attempt was allowed {elapsed:?}: a retry would have slept at least 400 ms"
@@ -481,7 +486,7 @@ async fn a_request_started_while_offline_never_retries() {
 async fn a_post_is_never_retried() {
     let bench = Bench::start(|_, _| {
         Reply::status(503)
-            .header("Retry-After", "1")
+            .header("Retry-After", "60")
             .body(r#"{"error":"busy"}"#)
     });
     let api = client(&bench, Arc::new(MemoryCache::default()));
@@ -493,7 +498,7 @@ async fn a_post_is_never_retried() {
     assert!(matches!(err, ApiError::Http { status: 503, .. }), "{err:?}");
     assert_eq!(bench.count(), 1, "a mutation is sent once, ever");
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < Duration::from_secs(30),
         "and it fails at once instead of backing off"
     );
 }

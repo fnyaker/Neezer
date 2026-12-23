@@ -128,19 +128,19 @@ class GenreTreeBenchTest {
         draw(5)
         val big = draw(40)
 
-        val smallP95 = percentile(small, 0.95)
-        val bigP95 = percentile(big, 0.95)
+        val smallMedian = percentile(small, 0.5)
+        val bigMedian = percentile(big, 0.5)
         println(
-            "acceptance: tree 1 000 rows p95=${"%.2f".format(bigP95 / 1e6)} ms " +
-                "(40 rows p95=${"%.2f".format(smallP95 / 1e6)} ms, ${big.size} frames drawn)",
+            "acceptance: tree 1 000 rows median=${"%.2f".format(bigMedian / 1e6)} ms " +
+                "(40 rows median=${"%.2f".format(smallMedian / 1e6)} ms, ${big.size} frames drawn)",
         )
         // The 1 000-row tree costs what the 40-row one costs, plus noise: the
         // window keeps only what is on screen, so the SIZE of the tree cannot be
         // what a frame spends.
         assertTrue(
             "a 1 000-row tree must not cost more than the paint " +
-                "(1 000: $bigP95 ns, 40: $smallP95 ns)",
-            bigP95 <= smallP95 * 3 + 4_000_000,
+                "(1 000: $bigMedian ns, 40: $smallMedian ns)",
+            bigMedian <= smallMedian * 3 + 4_000_000,
         )
         scope.cancel()
     }

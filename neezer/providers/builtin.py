@@ -23,3 +23,13 @@ def register_builtin(registry, get_deezer):
     registry.register(AcoustidProvider())
     registry.register(LrclibProvider())
     return registry
+
+
+def unregistered(app, provider_id):
+    """A built-in sound adapter over ``app`` for a registry that does not hold it
+    (under test the server registers the fake provider only), or None."""
+    made = {
+        "deezer": lambda: DeezerAdapter(lambda: getattr(app, "deezer", None)),
+        "youtube": YoutubeAdapter,
+    }.get(provider_id)
+    return made() if made is not None else None
