@@ -160,7 +160,7 @@ jobs:
       - id: scope
         run: python3 tools/ci_scope.py mobile
       - name: No source named without a reason
-        run: python3 -m unittest tests.test_client_names
+        run: python3 tests/test_client_names.py
 
   # No crate reads the Kotlin side: a change that stays in `mobile/android` skips it.
   rust:

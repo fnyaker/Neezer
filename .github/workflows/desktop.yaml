@@ -142,7 +142,7 @@ jobs:
       - id: scope
         run: python3 tools/ci_scope.py desktop
       - name: No source named without a reason
-        run: python3 -m unittest tests.test_client_names
+        run: python3 tests/test_client_names.py
 
   # A change to the Python server alone reaches the desktop through `test`, whose
   # benches start it: no Rust line moved, so nothing here has anything to say.

@@ -87,7 +87,7 @@ jobs:
       - id: scope
         run: python3 tools/ci_scope.py webapp
       - name: No source named without a reason
-        run: python3 -m unittest tests.test_client_names
+        run: python3 tests/test_client_names.py
 
   test:
     name: npm test

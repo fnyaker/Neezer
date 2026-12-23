@@ -186,7 +186,7 @@ class PathsTestCase(unittest.TestCase):
     def test_the_clients_names_are_read_where_they_change(self):
         for name in ("webapp", "mobile", "desktop"):
             text = (WORKFLOWS / f"{name}.yaml").read_text(encoding="utf-8")
-            self.assertIn("python3 -m unittest tests.test_client_names", text, name)
+            self.assertIn("python3 tests/test_client_names.py", text, name)
 
     def test_a_crate_starts_every_workspace_that_builds_it(self):
         for workflow, top in (("mobile", "mobile/rust"), ("desktop", "desktop")):
