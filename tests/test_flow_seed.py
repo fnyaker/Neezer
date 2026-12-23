@@ -7,6 +7,7 @@
 the list's own titles first, a guest from time to time and only when it belongs
 there, then more of the same once the list was heard."""
 
+import itertools
 import random
 import unittest
 from unittest import mock
@@ -72,7 +73,15 @@ class FlowSeedTestCase(_HardLibrary):
     def test_it_is_not_a_shuffle(self):
         # Two sound corners in one list: what follows a title is mostly of its
         # own corner. The control is the same list shuffled.
-        own = self.by_genre["Techno"][:15] + self.by_genre["Lo-fi"][:15]
+        # Many artists on each side: with three, the space kept between two
+        # titles of one artist makes it change corner by itself.
+        def corner(genre):
+            by = {}
+            for t in self.by_genre[genre]:
+                by.setdefault(t.artist_id, []).append(t)
+            return [t for turn in itertools.zip_longest(*by.values()) for t in turn if t][:15]
+
+        own = corner("Techno") + corner("Lo-fi")
         got = self.ids(self.play(self.playlist(own).id, 26))
         calm = [self.genre_of[t] in CALM for t in got]
         turns = sum(a != b for a, b in zip(calm, calm[1:]))

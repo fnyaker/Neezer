@@ -174,9 +174,9 @@ fi
 if [[ -z "$apk" || ! -f "$apk" ]]; then
     note "no APK built yet: assembling the release one (the workflow hands it over as an artifact)"
     if native_artifacts_present; then
-        nz_gradle_android :app:assembleRelease -PskipRust >/dev/null
+        nz_gradle_android_build :app:assembleRelease -PskipRust >/dev/null
     else
-        nz_gradle_android :app:assembleRelease >/dev/null
+        nz_gradle_android_build :app:assembleRelease >/dev/null
     fi
     apk="$(nz_android_project)/app/build/outputs/apk/release/app-universal-release.apk"
 fi
@@ -674,7 +674,7 @@ else
         build_tasks+=("$module:assembleDebugAndroidTest")
     done
     step "build the test APKs (no device work yet)"
-    nz_gradle_android "${build_tasks[@]}" "${gradle_args[@]}"
+    nz_gradle_android_build "${build_tasks[@]}" "${gradle_args[@]}"
     # Only on a CI runner: elsewhere the pattern would kill other lots' Kotlin
     # daemons on a shared machine (emu.sh: never pkill).
     [[ -z ${CI:-} ]] || pkill -f 'KotlinCompileDaemon' 2>/dev/null || true

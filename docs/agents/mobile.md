@@ -7364,6 +7364,9 @@ type, le reste hors ligne). La règle n'a pas bougé : plafond = mesuré (`maste
 deux références dans l'en-tête de `size-guard.sh`. À la prochaine fois : vérifier que la croissance vient
 de fonctions livrées (diff des lots), mesurer ce qui se coupe sans perte, puis seulement re-mesurer.
 
+**2026-12-23.** +5,2 % en un lot : appareils, préréglages du compte, blocs de son, et 419 KB pour WAV, AIFF, ALAC
+et Vorbis dans le moteur. Les plafonds arm sont déduits de la mesure x86_64 : les re-mesurer au premier `master`.
+
 **Règles qu'une mesure a apprises** (chacune a coûté un build):
 
 - **Avec `codegen-units = 1`, `lto = "fat"` ne change RIEN**: +384 B et 3,5× le temps de lien. Le

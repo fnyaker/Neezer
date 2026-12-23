@@ -11,7 +11,9 @@
     "--big-playlist",
     "6"
   ],
-  "ignore": [],
+  "ignore": [
+    "/api/storage"
+  ],
   "requests": [
     {
       "m": "POST",

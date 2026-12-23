@@ -7,6 +7,7 @@ reads it, Opus by the others (``webui/readable.py``). Real files, real ffmpeg.""
 
 import io
 import os
+import shutil
 import struct
 import subprocess
 import unittest
@@ -20,7 +21,6 @@ from .test_archiver import ServerCase
 #: What the native apps say (``nz_api::READS``).
 NATIVE = {readable.HEADER: "aiff, alac"}
 OPUS = b"OggS"
-
 
 
 
@@ -42,6 +42,7 @@ def dsf(seconds=1, rate=2822400):
     return struct.pack("<4sQQQ", b"DSD ", 28, 28 + len(fmt) + len(data), 0) + fmt + data
 
 
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
 class UploadFormats(ServerCase):
     def files(self):
         tmp = os.path.dirname(self.archive)

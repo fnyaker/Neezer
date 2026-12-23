@@ -24,6 +24,7 @@ from flask import current_app, has_request_context, jsonify, request, send_file
 from .. import access, archiver, archiveroot
 from ..db import Album, Artist, Meta, Track
 from ..deezer import youtube as yt
+from ..loggable import loggable
 from . import _json_object, admin_required, coldplay, login_required, sourcesearch, webapi
 
 logger = logging.getLogger(__name__)
@@ -186,10 +187,10 @@ def youtube_video():
         try:
             hit = yt.video_hit(video_id)
         except yt.YoutubeUnavailable:
-            logger.info("YouTube video %s is not available", sourcesearch.loggable(video_id))
+            logger.info("YouTube video %s is not available", loggable(video_id))
             return jsonify({"error": "Cette vidéo n'est pas disponible.", "code": VIDEO_GONE}), 404
         except yt.YoutubeError:
-            logger.info("YouTube lookup of %s failed", sourcesearch.loggable(video_id), exc_info=True)
+            logger.info("YouTube lookup of %s failed", loggable(video_id), exc_info=True)
             return sourcesearch.refusal(_source(), "unreachable", "YouTube est injoignable")
         yt.remember(hit, _store())
     if hit is None:

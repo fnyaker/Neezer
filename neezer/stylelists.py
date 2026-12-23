@@ -29,6 +29,7 @@ import unicodedata
 from flask import current_app
 
 from . import genretree, matching
+from .loggable import loggable
 from .providers.errors import ProviderError, ProviderUnavailable
 
 logger = logging.getLogger(__name__)
@@ -203,7 +204,7 @@ def kept(provider_id, style):
         if data["style"] == style and 0 <= time.time() - float(data["at"]) <= KEPT:
             return data["lists"]
     except Exception:
-        logger.debug("unreadable playlists of %s", style, exc_info=True)
+        logger.debug("unreadable playlists of %s", loggable(style), exc_info=True)
     return None
 
 

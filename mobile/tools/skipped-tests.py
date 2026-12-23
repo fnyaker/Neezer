@@ -12,7 +12,7 @@ a skip that KNOWN does not hold, and on one of KNOWN that ran after all.
 
 import re
 import sys
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml -- Gradle's own reports of this build
 from pathlib import Path
 
 #: Skipped on CI's emulator, and why. Nothing else may be.
@@ -45,7 +45,7 @@ def check(module, kind):
     """What is wrong with one module, as sentences."""
     ran, skipped = set(), set()
     for report in module.glob(REPORTS[kind]):
-        for case in ET.parse(report).iter("testcase"):
+        for case in ET.parse(report).iter("testcase"):  # nosemgrep: python.lang.security.use-defused-xml-parse.use-defused-xml-parse -- the same
             name = case.get("classname").rsplit(".", 1)[-1]
             ran.add(name)
             if case.find("skipped") is not None:

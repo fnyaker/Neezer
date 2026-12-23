@@ -289,6 +289,8 @@ the same run**.
   jobs (they start 45 to 180 s after the boot: `background_sql`), and the warm that follows the opening
   (measured whole, as a gesture of its own). Real covers: one nobody has is asked again 15 s and 60 s
   later, in the middle of another gesture. A gesture that costs more on purpose: `--record`, and say why.
+  A file the service worker reads from its own cache is not a request (the idle warm of the lazy sheets
+  is 29 of them). Record on a quiet machine: a busy one draws fewer frames, so fewer layouts (447 for 700).
 - **Server**: `tools/perf_api.py --serve --load` answers `GET /__load` (`tools/loadmeter.py`): requests,
   bytes, statements, CPU seconds, memory, disk. Read twice, subtracted.
 - **Native**: `mobile/tools/load.py` prints CPU seconds, PSS, bytes read and written, frames drawn and

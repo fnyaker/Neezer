@@ -96,7 +96,10 @@ class Cache:
             or (os.altsep and os.altsep in key)
         ):
             raise ValueError(f"Invalid cache key: {key!r}")
-        return os.path.join(self._cache_dir, key)
+        path = os.path.normpath(os.path.join(self._cache_dir, key))
+        if not path.startswith(self._cache_dir + os.sep):
+            raise ValueError(f"Invalid cache key: {key!r}")
+        return path
 
     def _make_space(self, required_space, key=None):
         """Delete files to free up the required space (or close to it)

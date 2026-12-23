@@ -752,3 +752,11 @@ lives in the full-screen player footers next to the quality chip: one tap away, 
 in the transport row. `effectiveMode` returns `"off"` for it, and **"off" means no canvas anywhere**,
 the settings preview included — a preview that kept a canvas alive to show what was just switched
 off would be precisely the waste the setting exists to stop.
+
+## The bars: an empty band is not « at its usual height »
+
+A bar shows how far its band stands from its own recent past, so a band that holds NOTHING equals its past
+and stood at a third of the row: one 6 kHz tone lit the bass end more (3.26) than the treble (2.21). Any
+« relative to itself » measure needs its own floor (`viz_bars.rs#EMPTY`, 0.06 of the analyser's range).
+After touching `viz_bars.rs`, `viz_scope.rs` or the bands: `npm run wasm`, then `node webapp/rhythm/oracle.mjs`,
+which writes what the shipped binary draws for `desktop/crates/nz-viz` to match (1.8e-7 apart on 2026-12-23).

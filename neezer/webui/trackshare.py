@@ -1064,11 +1064,9 @@ transition:opacity .22s,transform .22s var(--e),visibility 0s .22s}
 color:var(--onac);font-weight:650;cursor:pointer}
 .toast button[hidden]{display:none}
 .toast:not(:has(button:not([hidden]))){padding-right:16px}
-body.embed{padding:8px;place-items:stretch}
+body.embed{padding:8px;place-items:stretch;overflow:hidden}
 body.embed .card{grid-template-columns:112px minmax(0,1fr);gap:14px;padding:12px 14px;
-border-radius:20px;align-items:center}
-body.embed{overflow:hidden}
-body.embed .card{max-width:680px;justify-self:center}
+border-radius:20px;max-width:680px;justify-self:center}
 body.embed .art{border-radius:13px;width:auto;margin:0}
 body.embed .brand,body.embed .alb,body.embed .dl,body.embed .chip span{display:none}
 body.embed h1{font-size:1.04rem;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1081,15 +1079,6 @@ body.embed .ib,body.embed .chip{height:38px}
 body.embed .ib{width:38px}
 body.embed .chip{width:38px;padding:0}
 body.embed .menu{bottom:calc(100% + 6px);max-height:calc(100vh - 66px);overflow:auto}
-.dead .card,.gone{display:block;max-width:420px;text-align:center;padding:36px 28px}
-.dead p,.gone p{margin:8px 0 0;color:var(--dim)}
-.dead .brand{margin-bottom:26px}
-.deadmark{display:block;width:60px;height:60px;margin:0 auto 18px;border-radius:50%;
-background:var(--s2);border:1px solid var(--ln);position:relative}
-.deadmark:before,.deadmark:after{content:"";position:absolute;left:18px;right:18px;top:29px;
-height:2px;border-radius:2px;background:var(--dim);transform:rotate(45deg)}
-.deadmark:after{transform:rotate(-45deg)}
-.dead h1,.gone h1{font-size:1.4rem}
 @media(max-width:640px){body{padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom))}
 .card{grid-template-columns:1fr;gap:20px;padding:18px 18px 14px;border-radius:26px}
 .art{border-radius:16px;width:clamp(150px,calc(100vh - 424px),100%);
@@ -1099,6 +1088,17 @@ width:clamp(150px,calc(100dvh - 424px),100%);margin:0 auto}
 @media(max-width:520px){.dl span{display:none}.dl{width:44px;padding:0}}
 @media(pointer:coarse){input[type=range]{height:44px}.times{margin-top:-6px}}
 @media(prefers-reduced-motion:reduce){*,:after{animation:none!important;transition:none!important}}
+"""
+
+# What only a title that cannot be heard shows: sent with it alone.
+_GONE_STYLE = """
+.card{display:block;max-width:420px;text-align:center;padding:36px 28px}
+.deadmark{display:block;width:60px;height:60px;margin:0 auto 18px;border-radius:50%;
+background:var(--s2);border:1px solid var(--ln);position:relative}
+.deadmark:before,.deadmark:after{content:"";position:absolute;left:18px;right:18px;top:29px;
+height:2px;border-radius:2px;background:var(--dim);transform:rotate(45deg)}
+.deadmark:after{transform:rotate(-45deg)}
+h1{font-size:1.4rem;text-wrap:balance}
 """
 
 # The dead page's own sheet: the ground, the card and the mark — not the
@@ -1157,6 +1157,7 @@ src=a.getAttribute('data-src'),total=+a.getAttribute('data-duration')||0,
 gv=a.getAttribute('data-gain'),gain=gv===null||gv===''?null:+gv,N=__NORM__,
 P='neezer.public.',started=false,off=0,pend=0,drag=false,ctx=null,ng=null,vg=null,
 AC=window.AudioContext||window.webkitAudioContext,ms=navigator.mediaSession,tmr=0,pos=0;
+function ev(o,n,f){o.addEventListener(n,f)}
 function get(k,f){try{var v=localStorage.getItem(P+k);return v===null?f:v}catch(e){return f}}
 function put(k,v){try{localStorage.setItem(P+k,String(v))}catch(e){}}
 var level=get('norm',N.def),vol=+get('volume',1),muted=get('muted','0')==='1';
@@ -1224,36 +1225,36 @@ if(e&&e.name==='NotAllowedError'){busy(false);state()}})}
 function seekable(r){var s=isFinite(a.duration)?a.seekable:a.buffered;for(var i=0;i<s.length;i++)if(s.start(i)<=r&&r<=s.end(i))return true;return false}
 function seek(T){T=Math.max(0,total?Math.min(T,total-.25):T);if(!started){pend=T;paint();return}
 var r=T-off,go=!a.paused;if(r>=0&&seekable(r))a.currentTime=r;else{load(T);if(go){busy(true);a.play().catch(function(){})}}paint()}
-b.addEventListener('click',toggle);
-a.addEventListener('playing',function(){busy(false);state()});
-a.addEventListener('play',function(){wake();state()});
-a.addEventListener('pause',function(){busy(false);state()});
-a.addEventListener('waiting',function(){busy(true)});
-a.addEventListener('timeupdate',function(){if(F&&a.currentTime>1)F.played(q||'OPUS');paint()});
-a.addEventListener('loadedmetadata',function(){if(from){try{a.currentTime=from}catch(e){}from=0}});
-a.addEventListener('ended',function(){started=false;pend=0;off=0;busy(false);state();paint()});
-a.addEventListener('error',fail);
-sk.addEventListener('input',function(){drag=true;fill(sk);cu.textContent=fmt(sk.value*total/1000)});
-sk.addEventListener('change',function(){drag=false;seek(sk.value*total/1000)});
-vo.addEventListener('input',function(){vol=vo.value/100;muted=false;apply()});
-vo.addEventListener('change',function(){put('volume',vol);put('muted',0)});
-mu.addEventListener('click',function(){if(!vol){vol=.5;muted=false}else muted=!muted;
+ev(b,'click',toggle);
+ev(a,'playing',function(){busy(false);state()});
+ev(a,'play',function(){wake();state()});
+ev(a,'pause',function(){busy(false);state()});
+ev(a,'waiting',function(){busy(true)});
+ev(a,'timeupdate',function(){if(F&&a.currentTime>1)F.played(q||'OPUS');paint()});
+ev(a,'loadedmetadata',function(){if(from){try{a.currentTime=from}catch(e){}from=0}});
+ev(a,'ended',function(){started=false;pend=0;off=0;busy(false);state();paint()});
+ev(a,'error',fail);
+ev(sk,'input',function(){drag=true;fill(sk);cu.textContent=fmt(sk.value*total/1000)});
+ev(sk,'change',function(){drag=false;seek(sk.value*total/1000)});
+ev(vo,'input',function(){vol=vo.value/100;muted=false;apply()});
+ev(vo,'change',function(){put('volume',vol);put('muted',0)});
+ev(mu,'click',function(){if(!vol){vol=.5;muted=false}else muted=!muted;
 apply();put('muted',muted?1:0);put('volume',vol)});
 function menu(open){me.classList.toggle('open',open);nb.setAttribute('aria-expanded',open?'true':'false');
 if(open){var c=me.querySelector('[aria-checked=true]');if(c)c.focus()}}
-nb.addEventListener('click',function(e){e.stopPropagation();menu(!me.classList.contains('open'))});
-me.addEventListener('click',function(e){var t=e.target.closest('button');if(!t)return;
+ev(nb,'click',function(e){e.stopPropagation();menu(!me.classList.contains('open'))});
+ev(me,'click',function(e){var t=e.target.closest('button');if(!t)return;
 level=t.getAttribute('data-l');put('norm',level);apply();menu(false);nb.focus()});
-d.addEventListener('click',function(e){if(!me.contains(e.target))menu(false)});
-me.addEventListener('keydown',function(e){var it=[].slice.call(me.querySelectorAll('button')),
+ev(d,'click',function(e){if(!me.contains(e.target))menu(false)});
+ev(me,'keydown',function(e){var it=[].slice.call(me.querySelectorAll('button')),
 i=it.indexOf(d.activeElement);if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();
 it[(i+(e.key==='ArrowDown'?1:it.length-1))%it.length].focus()}});
-rt.addEventListener('click',function(){hush();toggle()});
-if(dl)dl.addEventListener('click',function(e){if(dl.getAttribute('data-go')){dl.removeAttribute('data-go');return}
+ev(rt,'click',function(){hush();toggle()});
+if(dl)ev(dl,'click',function(e){if(dl.getAttribute('data-go')){dl.removeAttribute('data-go');return}
 e.preventDefault();dl.classList.add('busy');ask(dl.href,function(w){dl.classList.remove('busy');
 if(w){say(w[0],0);return}dl.setAttribute('data-go','1');dl.click();dl.classList.add('done');
 setTimeout(function(){dl.classList.remove('done')},2600)})});
-d.addEventListener('keydown',function(e){if(e.ctrlKey||e.metaKey||e.altKey)return;
+ev(d,'keydown',function(e){if(e.ctrlKey||e.metaKey||e.altKey)return;
 var g=e.target.tagName,k=e.key,rng=g==='INPUT';
 if(k==='Escape'){menu(false);return}
 if((k===' '||k==='k')&&g!=='BUTTON'&&g!=='A'){e.preventDefault();toggle()}
@@ -1261,7 +1262,7 @@ else if(!rng&&(k==='ArrowLeft'||k==='ArrowRight')&&!me.classList.contains('open'
 else if(!rng&&(k==='ArrowUp'||k==='ArrowDown')&&!me.classList.contains('open')){e.preventDefault();
 vol=Math.max(0,Math.min(1,Math.round(vol*20+(k==='ArrowUp'?1:-1))/20));muted=false;apply();put('volume',vol)}
 else if(k==='m'){mu.click()}});
-d.addEventListener('visibilitychange',function(){if(!d.hidden&&started&&!a.paused)wake()});
+ev(d,'visibilitychange',function(){if(!d.hidden&&started&&!a.paused)wake()});
 if(ms){try{ms.metadata=new MediaMetadata({title:a.getAttribute('data-title')||'',
 artist:a.getAttribute('data-artist')||'',album:a.getAttribute('data-album')||'',
 artwork:a.getAttribute('data-cover')?[{src:a.getAttribute('data-cover'),sizes:'400x400',type:'image/jpeg'}]:[]})}catch(e){}
@@ -1269,7 +1270,7 @@ var H={play:toggle,pause:toggle,seekto:function(e){seek(e.seekTime)},
 seekbackward:function(e){seek(now()-(e.seekOffset||10))},seekforward:function(e){seek(now()+(e.seekOffset||10))}};
 for(var h in H){try{ms.setActionHandler(h,H[h])}catch(e){}}}
 apply(true);paint();
-if(F&&src){F.init(a);window.addEventListener('load',function(){setTimeout(function(){
+if(F&&src){F.init(a);ev(window,'load',function(){setTimeout(function(){
 if(F.mayMeasure())F.measure(src.replace(/[/]track[/].*$/,'/probe'));
 var f=F.pick('OPUS_128',{});if(F.whole(f))prep(f,function(){})},300)})}
 })();
@@ -1298,6 +1299,7 @@ def _norm_json():
 # is safe (a declaration's ``;``/``}``, a list's ``,``), so the page is not
 # paying for its own indentation.
 _STYLE = _STYLE.replace("\n", "")
+_GONE_STYLE = _GONE_STYLE.replace("\n", "")
 _DEAD_STYLE = _DEAD_STYLE.replace("\n", "")
 _SCRIPT = _SCRIPT.replace("\n", "").replace("__NORM__", _norm_json())
 
@@ -1327,8 +1329,8 @@ _BACKGROUND = string.Template(
     "<div class=bg aria-hidden='true'><i style=\"background-image:url('$src')\"></i></div>"
 )
 _NO_STREAM = (
-    "<div class=gone><span class=deadmark></span>"
-    "<h1>Ce titre n’est pas disponible pour l’instant.</h1></div>"
+    "<span class=deadmark></span>"
+    "<h1>Ce titre n’est pas disponible pour l’instant.</h1>"
 )
 _DOWNLOAD = string.Template(
     "<a id=dl class='chip dl' href='$href' download aria-label='Télécharger'>"
@@ -1589,10 +1591,7 @@ def track_page(token):
         f"?w={PAGE_COVER_WIDTH}"
     )
     background = _render(_BACKGROUND, src=page_cover) if has_cover else ""
-    if not streamable:
-        body_class = "dead"
-    else:
-        body_class = "embed" if embed else ("hasart" if has_cover else "")
+    body_class = "embed" if embed and streamable else ""
     body = _page_body(track, share, embed=embed) if streamable else _Markup(_NO_STREAM)
     palette = _palette_style(track) if has_cover else ""
     page = _render(
@@ -1607,7 +1606,7 @@ def track_page(token):
         twitter_image=twitter_image,
         embed_url=embed_url,
         oembed_url=oembed_url,
-        style=_Markup(_STYLE),
+        style=_Markup(_STYLE if streamable else _STYLE + _GONE_STYLE),
         body_class=body_class,
         palette=palette,
         background=background,
@@ -1615,7 +1614,7 @@ def track_page(token):
         icons=_Markup(_ICONS if streamable else ""),
         nonce=nonce,
         formats=f"{request.script_root.rstrip('/')}/app/screen/formats.js",
-        script=_Markup(_SCRIPT),
+        script=_Markup(_SCRIPT if streamable else ""),
     )
     _touch_used(share)
     resp = make_response(page)

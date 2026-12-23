@@ -655,6 +655,7 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         self.assertEqual(source.first_play(app, self.track, self.SID).wait_start(60, tail=False), "done")
         self.assertTrue(os.path.isfile(self.track.path))
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_the_interface_gives_the_rest_to_the_queue_when_the_listener_leaves(self):
         from neezer.deezer.workload import Priority
 

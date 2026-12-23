@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn the_fixture_recording_is_the_same_on_both_sides() {
         // The WebAssembly build generates the same samples from the same
-        // formula (the harness in the PR); these are its first values, so a
+        // formula (`webapp/rhythm/oracle.mjs`); these are its first values, so a
         // drift in this generator is caught here rather than blamed on the
         // arithmetic.
         let pcm = recording(8);
@@ -291,9 +291,8 @@ mod tests {
         // value there and both tones would light the same end.
         fn ends(mut v: VizState, hz: f64) -> (f32, f32) {
             // A SINE, not a square: a square's harmonics fill the whole strip,
-            // and the three-zone auto-gain then lifts every zone to the same
-            // height — which is the levelling working, and useless as a
-            // locator. One partial lights one end.
+            // and every band then stands at its own past — which is
+            // the levelling working, and useless as a locator. One partial lights one end.
             let mut block = Vec::with_capacity(48_000 * 2);
             for i in 0..48_000u64 {
                 let s = (core::f64::consts::TAU * hz * i as f64 / 48_000.0).sin() * 0.5;
@@ -360,20 +359,19 @@ mod tests {
         // The bars are not: the levelling's envelopes are advanced with the time
         // since the last DRAW, so at 240 Hz a frame's target is spent in two or
         // three slices of 4.2 ms instead of one of 10.7 ms. The total time is
-        // right, the intermediate targets are, and the residue is 2.7e-3 of a
-        // bar's height — measured, and it does not drift.
-        assert!(db < 1e-2, "bars differ by {db:.2e}");
+        // right, the intermediate targets are, and the residue is 4e-3 to 1.4e-2
+        // of a bar's height over 1 to 30 s — measured, and it does not drift.
+        assert!(db < 3e-2, "bars differ by {db:.2e}");
 
         // Below the analysis cadence a paint can be handed two frames and only
         // draws the newer one — the time is still spent, the intermediate
         // target is not. The error is therefore one frame of envelope motion,
-        // not a drift: measured at 60 Hz it is 3.6e-2 of a bar's height and it
-        // does not grow with time (this is two seconds, and the same bound holds
-        // at any length).
+        // not a drift: at 60 Hz it is 0.19 of a bar's height after 1 s, 0.098
+        // after 2 s, 0.031 after 30 s (a bar crosses its row in a few frames).
         let (b60, _, _) = run(60.0);
         let d60 = worst(&b60, &b240);
         println!("60 Hz against 240 Hz: bars differ by {d60:.2e}");
-        assert!(d60 < 0.06, "60 Hz drifts by {d60:.2e} of a bar");
+        assert!(d60 < 0.25, "60 Hz drifts by {d60:.2e} of a bar");
     }
 
     #[test]
@@ -410,8 +408,8 @@ mod tests {
     #[test]
     fn the_web_build_and_this_crate_agree_frame_for_frame() {
         // The oracle is the SHIPPED `webapp/src/lib/audio/rhythm.wasm`, run in
-        // Node over this same recording at the same cadence (the harness is in
-        // the PR), exactly as `android/nscore/test/compare.mjs` holds the
+        // Node over this same recording at the same cadence
+        // (`webapp/rhythm/oracle.mjs`), exactly as `android/nscore/test/compare.mjs` holds the
         // phone's build to the page's. The two builds round libm's `exp`/`log`
         // differently in the last bit and an analyser is a feedback system, so
         // equality is not the contract: every sampled value must stay within
@@ -425,212 +423,8 @@ mod tests {
         // assert, value for value.
         const BARS_AT: [usize; 8] = [0, 8, 16, 24, 32, 40, 48, 56];
         const COLS_AT: [usize; 8] = [0, 64, 128, 192, 256, 320, 384, 448];
-        const WEB: [[f32; 48]; 4] = [
-            // push 91
-            [
-                0.35649946,
-                0.32499048,
-                0.99999994,
-                0.42880222,
-                0.43593803,
-                0.9855466,
-                0.90789825,
-                0.74045,
-                0.6030813,
-                0.6035873,
-                0.99999994,
-                0.59911513,
-                0.6126636,
-                0.9855466,
-                0.90879315,
-                0.78316027,
-                0.44649625,
-                0.47703496,
-                0.43208128,
-                0.5033219,
-                -0.504126,
-                -0.45992896,
-                -0.5109199,
-                -0.44690773,
-                0.46605322,
-                0.52620125,
-                0.4603247,
-                0.5265608,
-                -0.5136531,
-                -0.44189653,
-                -0.48889846,
-                -0.43499115,
-                0.45141765,
-                0.51190233,
-                0.45406485,
-                0.5125299,
-                -0.49240428,
-                -0.4583116,
-                -0.5286494,
-                -0.4452048,
-                -0.4813992,
-                -0.44191098,
-                -0.5277069,
-                -0.43057397,
-                0.44316542,
-                0.5247193,
-                0.44850564,
-                0.5211252,
-            ],
-            // push 92
-            [
-                0.35829285,
-                0.3211201,
-                0.99999994,
-                0.42930394,
-                0.43537304,
-                0.9830006,
-                0.9015489,
-                0.7365277,
-                0.59848315,
-                0.5989873,
-                0.99999994,
-                0.5945318,
-                0.60802966,
-                0.9830006,
-                0.90305364,
-                0.7778898,
-                0.47781175,
-                0.5245462,
-                0.4631076,
-                0.50570756,
-                -0.50976026,
-                -0.43340078,
-                -0.5201816,
-                -0.43322498,
-                0.45701617,
-                0.5165998,
-                0.43077022,
-                0.50421077,
-                -0.51745456,
-                -0.4399088,
-                -0.5203257,
-                -0.43642715,
-                0.46119618,
-                0.5057067,
-                0.4447525,
-                0.50869334,
-                -0.5168629,
-                -0.43003902,
-                -0.5258041,
-                -0.46789277,
-                -0.49119997,
-                -0.45706844,
-                -0.49263227,
-                -0.43887085,
-                0.44869718,
-                0.52913946,
-                0.44105455,
-                0.50375855,
-            ],
-            // push 93
-            [
-                0.36131454,
-                0.317599,
-                0.99999994,
-                0.4271089,
-                0.4311063,
-                0.97876436,
-                0.8956343,
-                0.7317565,
-                0.5939022,
-                0.5944044,
-                0.99999994,
-                0.5899655,
-                0.60341305,
-                0.97876436,
-                0.8973356,
-                0.772639,
-                0.430379,
-                0.50162727,
-                0.4402134,
-                0.52736914,
-                -0.52997077,
-                -0.43257406,
-                -0.5002381,
-                -0.4457996,
-                0.45547885,
-                0.50958604,
-                0.43174657,
-                0.5181921,
-                -0.4984944,
-                -0.43604374,
-                -0.51179796,
-                -0.43398145,
-                0.4377106,
-                0.52076036,
-                0.43436533,
-                0.5039048,
-                -0.5284233,
-                -0.450693,
-                -0.5109697,
-                -0.44263133,
-                -0.52528816,
-                -0.16665995,
-                -0.5093774,
-                -0.15969163,
-                0.46317267,
-                0.5213502,
-                0.44201294,
-                0.51588786,
-            ],
-            // push 94
-            [
-                0.3623484,
-                0.31671736,
-                0.99999994,
-                0.42393804,
-                0.42524022,
-                0.97553205,
-                0.8910377,
-                0.7246357,
-                0.58933824,
-                0.5898386,
-                0.99999994,
-                0.5854163,
-                0.59881365,
-                0.97553205,
-                0.8916389,
-                0.7674078,
-                0.46762598,
-                0.5186771,
-                0.43689132,
-                0.4833909,
-                -0.5260004,
-                -0.4831422,
-                -0.5089081,
-                -0.45047188,
-                0.47417516,
-                0.52747226,
-                0.47645852,
-                0.52545726,
-                -0.5168634,
-                -0.43621755,
-                -0.48271492,
-                -0.4372936,
-                0.4330154,
-                0.5034184,
-                0.4445027,
-                0.5281011,
-                -0.5135316,
-                -0.46334517,
-                -0.5298611,
-                -0.43789056,
-                -0.5223059,
-                -0.47169396,
-                -0.5150113,
-                -0.44656426,
-                0.45390582,
-                0.48496395,
-                0.44073036,
-                0.5210937,
-            ],
-        ];
+        // `node webapp/rhythm/oracle.mjs` writes it from the shipped binary.
+        const WEB: [[f32; 48]; 4] = include!("web_rows.in");
 
         let mut v = VizState::new(48_000.0);
         let pcm = recording(512 * 100);

@@ -42,6 +42,7 @@ from ..onboarding import (
     valid_uuid,
 )
 from ..ratelimit import WindowLimiter
+from ..loggable import loggable
 from ..numparse import read_int
 from . import login_required, same_origin_guard
 from .remote import NEVER, POLICY
@@ -575,7 +576,7 @@ def onboarding_like():
     except Exception:
         # A failure is not a verdict: « introuvable » made the app uncheck the
         # like for good when it was Deezer, or the database, that did not answer.
-        logger.warning("onboarding: like failed for %r", raw, exc_info=True)
+        logger.warning("onboarding: like failed for %s", loggable(raw), exc_info=True)
         raise _unavailable("deezer-unreachable", "Artiste indisponible pour l'instant.")
     try:
         StarredArtist.create(user=user, starred=row, date=now())

@@ -14,8 +14,8 @@
   var d = document;
   var w = window;
   var body = d.body;
-  var API = body.getAttribute("data-api");
-  var ROOT = body.getAttribute("data-root");
+  var API = encodeURI(body.getAttribute("data-api") || "");
+  var ROOT = encodeURI(body.getAttribute("data-root") || "");
   var F = w.NzFormats;
   var $ = function (id) {
     return d.getElementById(id);

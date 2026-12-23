@@ -58,6 +58,10 @@ async function openAccount(ctx) {
   await read;
 }
 
+// While the server measures its archive, the page asks for the storage card every
+// 2 s: not a request of the person's action.
+const CARD = ["/api/storage"];
+
 /** Réglages → Serveur, its cards painted. */
 async function openServer(ctx) {
   await openSettings(ctx);
@@ -158,7 +162,7 @@ export const actions = [
       const sent = answered(page, "POST", "/api/me/accounts/source/" + ids.linkable.id);
       const read = answered(page, "GET", "/api/me/accounts");
       await form.getByRole("button", { name: "Relier" }).click();
-      await form.locator("input").fill(ids.linkable.secret);
+      await form.locator("input").fill("fake-token");
       await form.locator("input").press("Enter");
       await sent;
       await read;
@@ -304,6 +308,7 @@ export const actions = [
     // `{upload_quota_gb}`, its answer shown, nothing re-read.
     name: "server-quota",
     web: "webapp/src/routes/Settings.svelte:699 saveQuota → api.setSettings",
+    ignore: CARD,
     async setup(ctx) {
       await openSettings(ctx);
       await category(ctx.page, "Serveur").click();
@@ -365,6 +370,7 @@ export const actions = [
     // (not a `clean*` key, so no cleanup preview either).
     name: "server-rule",
     web: "webapp/src/routes/Settings.svelte:602 saveRule → api.setArchiveRules",
+    ignore: CARD,
     setup: openServer,
     async run({ page }) {
       const sent = answered(page, "POST", "/api/archive/rules");
@@ -377,6 +383,7 @@ export const actions = [
     // `{max_minutes}`, whose answer IS the card.
     name: "transcribe-save",
     web: "webapp/src/components/TranscribeSettings.svelte:228 save(max_minutes) → api.saveTranscribeSettings",
+    ignore: CARD,
     setup: openServer,
     async run({ page }) {
       const sent = answered(page, "PUT", "/api/transcribe/settings");

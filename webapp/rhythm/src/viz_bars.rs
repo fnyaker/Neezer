@@ -49,6 +49,9 @@ const REF_FALL: f64 = 12.0;
 const REF_MIN: f64 = 0.05;
 /// Under this level the row fades to rest (a gap, a run-out groove).
 const GATE: f64 = 0.03;
+/// Under this, in band units, a bar's band is empty: an empty band equals its
+/// own past, and would otherwise stand at REST (a tone alone lit the whole row).
+const EMPTY: f64 = 0.06;
 /// What a passage far under the recent peak keeps.
 const QUIET: f64 = 0.45;
 
@@ -203,7 +206,8 @@ impl Bars {
             let base = Self::at(&self.mean, t) * (1.0 - OWN) + self.own[i] * OWN;
             let span = Self::at(&self.dev, t) * REACH + DEV_FLOOR;
             let v = (REST + (self.grouped[i] as f64 - base) / span).fmax(0.0).fmin(1.0);
-            let v = v.powf(GAMMA) * loud;
+            let there = ((self.grouped[i] as f64).fmax(self.own[i]) / EMPTY).fmin(1.0);
+            let v = v.powf(GAMMA) * loud * there;
             let s = smooth[i] as f64;
             let s = if v > s { approach(s, v, 0.035, dt) } else { approach(s, v, 0.16, dt) };
             smooth[i] = s as f32;
@@ -289,6 +293,21 @@ mod tests {
         let rows = play(0.2, 0.0, 0.0);
         assert!(rows.iter().flatten().all(|&v| v < 1e-3));
         assert!(play(0.6, 1.0, 1.0).iter().flatten().all(|&v| (0.0..=1.0).contains(&v)));
+    }
+
+    #[test]
+    fn a_band_with_nothing_in_it_stays_down() {
+        let mut bars = Bars::new();
+        bars.set_count(N);
+        for _ in 0..400 {
+            for b in 0..120 {
+                unsafe { *bars.input_ptr().add(b) = if b >= 100 { 0.6 } else { 0.0 } };
+            }
+            bars.update(120, 0.4, DT);
+        }
+        let row = unsafe { core::slice::from_raw_parts(bars.output_ptr(), N) };
+        assert!(row[..18].iter().all(|&v| v < 1e-3), "{row:?}");
+        assert!(row[21] > 0.2, "{row:?}");
     }
 
     #[test]

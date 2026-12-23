@@ -309,11 +309,13 @@ class WebUITestCase(unittest.TestCase):
     def setUp(self):
         # Process memory a previous test may have left: first-play lyrics, and the
         # albums said to have no art (their ids are the same in every test).
+        from deezerpy._circuit import breaker
         from neezer.deezer import archive as _archive
         from neezer.deezer import lyrics as _lyrics
 
         _lyrics._cold.clear()
         _archive._no_art.clear()
+        breaker.reset()  # a Deezer host that a test before could not reach
         self.__db = tempfile.mkstemp()
         self.__dir = tempfile.mkdtemp()
         self.archive = tempfile.mkdtemp()

@@ -8,6 +8,7 @@
 
 import http.client
 import os
+import shutil
 import threading
 import unittest
 from unittest import mock
@@ -62,6 +63,7 @@ class SharedTrackTestCase(_Reading, unittest.TestCase):
     _local_track = _Tracks["_local_track"]
     _make_link = _Tracks["_make_link"]
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_a_revoked_title_stops(self):
         track = self._local_track("Alpha")
         os.truncate(track.path, SIZE)

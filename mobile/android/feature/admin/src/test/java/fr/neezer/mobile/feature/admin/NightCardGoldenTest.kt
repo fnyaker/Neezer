@@ -40,7 +40,8 @@ class NightCardGoldenTest {
 
     @Test
     fun theThreeJobsAreStatesNotButtons() {
-        val service = FakeAdminService()
+        // Idle: a running job is polled, and the picture fell before or after the answer.
+        val service = FakeAdminService().apply { analysis = AdminFixtures.analysis(running = false) }
         val model = AdminModel(
             service = service,
             scope = CoroutineScope(Dispatchers.Unconfined),

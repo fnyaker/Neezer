@@ -77,6 +77,7 @@ from .. import (
 )
 from . import refs, uploadquota
 from ..utils import like_term
+from ..loggable import loggable
 from .refs import cover_url_for
 
 logger = logging.getLogger(__name__)
@@ -2021,7 +2022,7 @@ def _resolve_tracks(provider, raw_ids) -> list:
                 made[sid] = row
                 out.append(row)
             except Exception:
-                logger.warning("could not materialize Deezer track %s", sid, exc_info=True)
+                logger.warning("could not materialize Deezer track %s", loggable(sid), exc_info=True)
             continue
         # A search hit: its row is made from the search's answer.
         row = archiver.materialize(current_app._get_current_object(), sid)

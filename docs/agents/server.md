@@ -1709,7 +1709,7 @@ settle (a folder two albums share, a file that is gone) goes through the row's o
 - **A number a client sent goes through `numparse.read_int` / `read_float`**, never `int()` / `float()`: `1e999`, `NaN`,
   400 digits and `true` are a `ValueError`, so the route's 400 or its default.
 - **A Subsonic `p=` password just accepted is remembered 5 minutes** (`managers/passmemory.py`, `try_auth(repeated=True)`,
-  that path ONLY: never a login, a confirmation or HTTP Basic): 137 ms of CPU a request became 0.75. The key is an HMAC
+  that path ONLY: never a login, a confirmation or HTTP Basic): 137 ms of CPU a request became ~3. The key is a 2 ms scrypt
   over the stored hash read on this request, so a changed password needs no invalidation in any worker; refusals are never
   kept; a disabled account always pays argon2, or a quick refusal would say the password was right.
 - **The JSON a client sent goes through `neezer/jsonbody.py`**: `request.get_json` does by itself, a module reading

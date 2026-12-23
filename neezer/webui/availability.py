@@ -43,6 +43,7 @@ from deezerpy.errors import is_transport_failure
 from ..deezer.provider import DeezerError, TrackUnavailable
 from ..matching import PLAUSIBLE, _artist_names, _core_title, _fold, closeness, match_score  # noqa: F401
 from .. import archiver
+from ..loggable import loggable
 from . import (
     _json_object,
     DEEZER_DISABLED,
@@ -191,7 +192,7 @@ def probe_track(track_id):
         # available so the player keeps its normal retry behaviour — unless
         # Deezer cannot be reached at all, which every unarchived title of the
         # queue would meet the same way (`cause`, as above).
-        logger.debug("Probe of %s was inconclusive", track_id, exc_info=True)
+        logger.debug("Probe of %s was inconclusive", loggable(track_id), exc_info=True)
         if is_transport_failure(exc):
             return jsonify({"available": True, "reason": "unknown", "cause": DEEZER_UNREACHABLE})
         return jsonify({"available": True, "reason": "unknown"})

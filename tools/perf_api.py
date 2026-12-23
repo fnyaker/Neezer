@@ -210,7 +210,12 @@ class WorkDir:
         if self.released:
             return
         self.released = True
-        shutil.rmtree(self.path, ignore_errors=True)
+        # A worker thread may still be writing there: emptied until it stays gone.
+        for _ in range(20):
+            shutil.rmtree(self.path, ignore_errors=True)
+            if not os.path.exists(self.path):
+                return
+            time.sleep(0.1)
 
     def _on_signal(self, signum, _frame):
         self.release()
@@ -608,11 +613,11 @@ def seed_linkable_source(app):
     offers its form, and ``POST /me/accounts/source/<id>`` answers without a
     network. Opt-in (``--seed-linkable-source``), as the row above."""
     from neezer.providers import base
-    from neezer.providers.fake import SECRET, FakeProvider
+    from neezer.providers.fake import FakeProvider  # its credential: SECRET there, typed by the bench
 
     mine = {kind: [] for kind in ("artists", "tracks", "albums", "playlists")}
     app.providers.register(FakeProvider.with_library(mine, id="shelf", name="Shelf", role=base.FALLBACK))
-    return {"id": "shelf", "name": "Shelf", "secret": SECRET}
+    return {"id": "shelf", "name": "Shelf"}
 
 
 def seed_admin(app, users, invite_count):

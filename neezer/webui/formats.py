@@ -74,7 +74,7 @@ def _encode(cache, key, path, kind, rate, behind, visitor=False):
         workload.quiet_wait()
     try:
         with cache.set_fileobj(key) as f:
-            proc = subprocess.Popen(  # nosec B603 - "ffmpeg", an argument list, no shell
+            proc = subprocess.Popen(  # nosec B603 B607 - "ffmpeg" from the PATH, as everywhere; an argument list, no shell
                 [
                     "ffmpeg", "-v", "0", "-nostdin", "-y", "-i", path,
                     "-map", "0:a:0", "-map_metadata", "-1", "-vn", "-ac", "2",

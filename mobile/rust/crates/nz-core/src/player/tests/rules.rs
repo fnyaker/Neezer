@@ -717,8 +717,10 @@ fn a_queue_of_4000_rows_costs_less_than_4_mb_counted() {
         bytes <= 4 * 1024 * 1024,
         "the queue counts {bytes} B, past the 4 MB the note holds it to"
     );
+    // Measured 2.6 to 7.8 on a CI runner that shares its caches: the bound is
+    // far above, and far under what one pass over the queue PER row would cost.
     assert!(
-        ratio < 6.0,
+        ratio < 30.0,
         "enqueuing 4 000 rows costs {ratio:.2} copies of them: {ratios:.2?}"
     );
     // …and the app's own total reports it, a moment later: `NzCore::memory()`

@@ -100,7 +100,7 @@ class CiGradleRetryTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             calls = os.path.join(tmp, "calls")
             for name, body in (
-                ("gradle", f'echo x >> "{calls}"\ncat <<\'LOG\'\n{log_text}\nLOG\nexit 1\n'),
+                ("gradle", f'echo "$*" >> "{calls}"\ncat <<\'LOG\'\n{log_text}\nLOG\nexit 1\n'),
                 ("sleep", "exit 0\n"),
             ):
                 path = os.path.join(tmp, name)
@@ -116,7 +116,8 @@ class CiGradleRetryTestCase(unittest.TestCase):
                 env=env, capture_output=True, text=True, timeout=60,
             )
             with open(calls) as f:
-                return proc.returncode, len(f.read().splitlines())
+                self.asked = f.read().splitlines()
+            return proc.returncode, len(self.asked)
 
     def test_a_failing_test_beside_a_429_is_not_retried(self):
         code, calls = self.run_with(
@@ -133,6 +134,7 @@ class CiGradleRetryTestCase(unittest.TestCase):
                     "Could not resolve org.robolectric:android-all"
                 )
                 self.assertEqual((code, calls), (1, 3))
+                self.assertEqual(["maven-mirror" in a for a in self.asked], [False, True, True])
 
     def test_a_404_that_maven_did_not_say_is_not_retried(self):
         code, calls = self.run_with("the server answered status code 404")
@@ -152,7 +154,7 @@ class CiRetryTestCase(unittest.TestCase):
                         f'#!/bin/sh\necho x >> "{calls}"\n'
                         f'[ "$(wc -l < "{calls}")" -gt {fails} ] && echo id && exit 0\nexit 7\n'
                     )
-                os.chmod(path, 0o755)
+                os.chmod(path, 0o700)
             proc = subprocess.run(
                 ["bash", str(ROOT / "tools/ci-retry.sh"), *command],
                 env={"PATH": tmp + os.pathsep + os.environ["PATH"], "NZ_RETRY_S": "0"},

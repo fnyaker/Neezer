@@ -30,15 +30,20 @@
 # under armeabi-v7a's ceiling. Before the measure moved, 197 KB of code repeated
 # per type went (« A generic `async fn` holds only its decoding », mobile.md).
 #
-# Artifact                        2026-12-14    2026-12-22    ceiling B
+# 2026-12-23 (run 51310716167, a pull request: x86_64 alone is measured, the two
+# others are that growth applied to them, « ~ »): +5,2 % for the devices, the
+# account's presets, the sound blocks, and WAV/AIFF/ALAC/Vorbis in the engine
+# (419 KB on a host build), without which an uploaded file did not play.
+#
+# Artifact                        2026-12-22    2026-12-23    ceiling B
 # ------------------------------  ----------    ----------    ---------
-# libnz_ffi.so arm64-v8a          17 121 752    18 141 976    19 050 000
-# libnz_ffi.so armeabi-v7a        12 060 424    12 777 968    13 420 000
-# libnz_ffi.so x86_64             21 753 376    22 979 552    24 130 000
-# app-arm64-v8a-release.apk       22 307 903    23 491 960    24 670 000
-# app-armeabi-v7a-release.apk     17 197 447    18 078 827    18 980 000
-# app-x86_64-release.apk          26 890 375    28 280 392    29 690 000
-# app-universal-release.apk       57 022 350    60 132 688    63 140 000
+# libnz_ffi.so arm64-v8a          18 141 976    ~19 093 752   20 050 000
+# libnz_ffi.so armeabi-v7a        12 777 968    ~13 448 334   14 130 000
+# libnz_ffi.so x86_64             22 979 552    24 185 120    25 400 000
+# app-arm64-v8a-release.apk       23 491 960    ~24 660 221   25 900 000
+# app-armeabi-v7a-release.apk     18 078 827    ~18 977 892   19 930 000
+# app-x86_64-release.apk          28 280 392    29 686 783    31 180 000
+# app-universal-release.apk       60 132 688    ~63 123 102   66 280 000
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,13 +70,13 @@ done
 
 ceiling_of() {
     case "$1" in
-        libnz_ffi.so:arm64-v8a) printf '%s\n' 19050000 ;;
-        libnz_ffi.so:armeabi-v7a) printf '%s\n' 13420000 ;;
-        libnz_ffi.so:x86_64) printf '%s\n' 24130000 ;;
-        app-arm64-v8a-release.apk) printf '%s\n' 24670000 ;;
-        app-armeabi-v7a-release.apk) printf '%s\n' 18980000 ;;
-        app-x86_64-release.apk) printf '%s\n' 29690000 ;;
-        app-universal-release.apk) printf '%s\n' 63140000 ;;
+        libnz_ffi.so:arm64-v8a) printf '%s\n' 20050000 ;;
+        libnz_ffi.so:armeabi-v7a) printf '%s\n' 14130000 ;;
+        libnz_ffi.so:x86_64) printf '%s\n' 25400000 ;;
+        app-arm64-v8a-release.apk) printf '%s\n' 25900000 ;;
+        app-armeabi-v7a-release.apk) printf '%s\n' 19930000 ;;
+        app-x86_64-release.apk) printf '%s\n' 31180000 ;;
+        app-universal-release.apk) printf '%s\n' 66280000 ;;
         *) printf '' ;;
     esac
 }

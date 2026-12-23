@@ -25,6 +25,9 @@ const FACTOR = 1.5;
 // What moves by itself from one run to the next, below which a rise means nothing.
 // (`kb`: the warm finds the 4 000-title list in the HTTP cache or not, 620 or 1 000.)
 const SLACK = { requests: 4, covers: 40, kb: 400, sql: 20, layouts: 25, styles: 60, nodes: 600, heapMb: 6 };
+// The scroll's layouts and styles follow the frames drawn while its 300 covers land:
+// 447 / 1 006 had been recorded on a machine at a load of 60, which drew fewer; that
+// same commit, built again and run alone, does 700 to 702 / 1 464 to 1 489.
 const QUIET_MS = 1200; // longer than the app's own chained timers (cover queue: 1 s)
 const IDLE_MS = 8000;
 
@@ -82,6 +85,11 @@ const landed = (e) => {
   flying.delete(e.requestId);
   last = Date.now();
 };
+// Read from this device's own copy of the build: no link, no server. The idle warm
+// of the lazy sheets (lib/lazychunk.js) is 29 of them and not one byte.
+cdp.on("Network.responseReceived", (e) => {
+  if (e.response.serviceWorkerResponseSource === "cache-storage") requests--;
+});
 cdp.on("Network.loadingFinished", landed);
 cdp.on("Network.loadingFailed", landed);
 /** Nothing asked for QUIET_MS; a stream left open does not hold the bench. */

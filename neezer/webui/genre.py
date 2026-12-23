@@ -42,6 +42,7 @@ from ..db import (
     db,
     now,
 )
+from ..loggable import loggable
 from ..numparse import read_int
 from . import _json_object
 from . import _is_admin, _valid_id, admin_required, login_required, webapi
@@ -554,7 +555,7 @@ def _resolve(ident):
         # whole transaction — not a query that returns nothing.
         return None
     except Exception:
-        logger.warning("genre: could not resolve %r", ident, exc_info=True)
+        logger.warning("genre: could not resolve %s", loggable(ident), exc_info=True)
         return None
 
 

@@ -8,7 +8,8 @@
 Those clients send the password with every request, each cover included, and a
 verification is 64 MB and ~140 ms of CPU. What is kept for five minutes is a
 fact, « this password opens this stored hash », under
-HMAC-SHA256(a random key of this process, user id | stored hash | password).
+scrypt(user id | stored hash | password, salt: a random key of this process),
+~2 ms: cheap for a request, still slow for who would guess from a memory dump.
 
 * The stored hash is the one the request itself read: a password changed, in any
   worker or by hand in the database, is another key, so nothing to invalidate.
@@ -20,7 +21,6 @@ HMAC-SHA256(a random key of this process, user id | stored hash | password).
 """
 
 import hashlib
-import hmac
 import os
 import secrets
 import threading
@@ -43,12 +43,11 @@ class PassMemory:
         self._checking = {}  # digest -> the Event of who verifies it
 
     def _digest(self, *fields):
-        mac = hmac.new(self._key, digestmod=hashlib.sha256)
+        said = b""
         for field in fields:
             raw = field.encode("utf-8", "surrogatepass")
-            mac.update(len(raw).to_bytes(8, "big"))
-            mac.update(raw)
-        return mac.digest()
+            said += len(raw).to_bytes(8, "big") + raw
+        return hashlib.scrypt(said, salt=self._key, n=1024, r=8, p=1, dklen=32)
 
     def _known(self, digest):
         """Under the lock."""

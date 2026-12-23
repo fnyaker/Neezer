@@ -1503,7 +1503,8 @@ start again from the careful default.
 - **Sizes come from tokens**: `--title-page`, `--title-entity`; Réglages' cards and switches from
   `app.css` (`.settings .card`, `.toggle[role=switch]`), never a component's own.
 - **A block of Réglages that waits for an answer stands in `Hold.svelte`** (its last height on this
-  device, a first height in `lib/holdheight.js`): layout shift 0.375 → 0 on a phone's Compte.
+  device, a first height in `lib/holdheight.js`): layout shift 0.375 → 0 on a phone's Compte. A new `Hold`
+  gets its first height there, a card that changes is measured again: « Travaux de nuit » had none, 0.478 → 0.
 - **The app says « tu »**; « vous » only to somebody who was sent a link (`test/words.test.mjs`).
 - `test/layout/run.mjs` holds all of it: 57 checks red before, none after.
 

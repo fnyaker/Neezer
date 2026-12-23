@@ -35,6 +35,7 @@ from ..db import (
     db,
     now,
 )
+from ..loggable import loggable
 from ..playlist_access import bump_version
 from . import ids, library
 
@@ -147,7 +148,7 @@ class DeezerImporter:
             if preserved:
                 logger.info(
                     "Playlist %s: keeping %d archived track(s) Deezer no longer returns",
-                    name,
+                    loggable(name),
                     len(preserved),
                 )
 

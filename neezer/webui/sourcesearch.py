@@ -27,6 +27,7 @@ from ..providers.base import SEARCH
 from ..providers.errors import ProviderError
 from ..ratelimit import WindowLimiter
 from ..sources import LEGACY_COLUMNS
+from ..loggable import loggable
 from . import login_required, webapi
 
 logger = logging.getLogger(__name__)
@@ -116,11 +117,6 @@ def too_many(retry_in):
     resp.status_code = 429
     resp.headers["Retry-After"] = str(max(1, int(retry_in)))
     return resp
-
-
-def loggable(text) -> str:
-    """What a person typed, safe in one log line."""
-    return str(text).replace("\r", " ").replace("\n", " ")[:200]
 
 
 def allowed_now(source_id) -> tuple:

@@ -121,16 +121,15 @@ const scenarios = {
         loop();
       });
       await page.locator('.row.track button[aria-label*="avori"]').first().click();
-      await page.waitForSelector(".toast", { timeout: 30000 });
-      await still(page);
-      const rest = await page.evaluate(() => {
-        const r = document.querySelector(".toast").getBoundingClientRect();
-        window.__pill.length = 0;
-        return { w: r.width, h: r.height, y: r.y };
-      });
+      // Read from the frames themselves: asked for afterwards, the pill had left
+      // before a loaded machine answered (its life is 2 to 4 s).
+      await page.waitForFunction(() => window.__pill.some((p) => !p.leaving), null, { timeout: 30000 });
       await shot(`toast-${name}`);
       await page.waitForFunction(() => !document.querySelector(".toast"), null, { timeout: 30000 });
-      const out = await page.evaluate(() => window.__pill.filter((p) => p.leaving));
+      const pill = await page.evaluate(() => window.__pill);
+      const at = pill.findLastIndex((p) => !p.leaving);
+      const rest = pill[at];
+      const out = pill.slice(at + 1);
       const dw = Math.max(0, ...out.map((p) => Math.abs(p.w - rest.w)));
       const dh = Math.max(0, ...out.map((p) => Math.abs(p.h - rest.h)));
       const dy = Math.max(0, ...out.map((p) => Math.abs(p.y - rest.y)));

@@ -1101,7 +1101,7 @@ class DeezerTestCase(TestBase):
                 self.d = d
 
             def set(self, k, v):
-                p = os.path.join(self.d, k.replace("/", "_"))
+                p = os.path.join(self.d, f"cover-{len(os.listdir(self.d))}")
                 with open(p, "wb") as fh:
                     fh.write(v)
                 return p

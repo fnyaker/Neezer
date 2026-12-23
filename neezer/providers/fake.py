@@ -23,7 +23,7 @@ from .errors import Gone, NotFound, ProviderAuth, ProviderUnavailable
 # by the providers that have them; the fake is about sound and the catalogue).
 ALL = base.CAPABILITIES - {base.INFO, base.LIBRARY}
 # Its account, for a test that declares LIBRARY (``FakeProvider.with_library``).
-SECRET = "fake-token"
+SECRET = "fake-token"  # nosec B105 - the account of a made-up source, for the tests
 
 # A track the fake knows by default.
 DEFAULT_OFFER = {"quality": 100, "fmt": "wav", "bitrate": 1411, "lossless": True}
