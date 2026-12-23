@@ -543,3 +543,7 @@ the escaped form `\(s\)`), `tests/` and the Kotlin tests for the old wording, th
 real, unseen while the refusal came at once; on 2026-12-23 MusicBrainz answered « wait », each slept its 30 s and a
 worker stood still for 15 minutes. Give the code a fake; a test that walks through everything calls
 `no_network(self)`, meets a dead network at once. The circuit breaker belongs to the process: each test starts with it closed (`_forget_who_is_away`). `.test` hosts pass: a test resolves them to its own server.
+
+**A page's fake clock moves one second at a time, answers in between** (`late/run.mjs` `pass`): a jump of 16 s timed
+out the requests under way on a loaded runner. **A patch of `window.setTimeout` is switched off by a flag, never
+put back**: restoring it removes whatever was patched over it (the wire bench lost its 6 s toasts that way).
