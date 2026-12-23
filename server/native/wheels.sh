@@ -9,6 +9,10 @@ out="$(realpath -m "${1:?usage: wheels.sh OUT [ARCH...]}")"
 shift
 [ $# -gt 0 ] || set -- x86_64 aarch64
 cd "$(dirname "$0")"
+# The version alone: read as a file, it also asks for rustfmt and clippy, which
+# rustup then failed to add to CI's minimal toolchain.
+RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+export RUSTUP_TOOLCHAIN
 python -m pip install --quiet maturin==1.17.0 ziglang==0.17.1
 for arch in "$@"; do
     rustup target add "$arch-unknown-linux-gnu"

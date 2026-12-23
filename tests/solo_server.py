@@ -30,6 +30,10 @@ PEOPLE = {
     "UCdaftpunk00": "Daft Punk", "UCjustice000": "Justice", "UCair0000000": "Air",
     **{f"UCautre{n:05}": f"Artiste {n}" for n in range(1, 98)},  # a chart, long enough to be taken
 }
+#: Close to somebody and in no chart. The first screen draws 36 artists of the
+#: chart: when everybody close was among them, a like had nobody to bring.
+CLOSE = {f"UCproche{n:04}": f"Voisin {n}" for n in range(1, 4)}
+PEOPLE.update(CLOSE)
 ALBUMS = {
     "MPREb_disco": ("Discovery", "UCdaftpunk00", "2001-03-12"),
     "MPREb_hyper": ("Hyperdrama", "UCjustice000", TODAY),
@@ -99,7 +103,7 @@ def _youtube(tell):
             tell(f"youtube:charts {country}")
             return {"artists": [
                 {"title": name, "browseId": ref, "subscribers": "7.24M", "rank": str(n), "thumbnails": image(ref)}
-                for n, (ref, name) in enumerate(PEOPLE.items(), 1)
+                for n, (ref, name) in enumerate(PEOPLE.items(), 1) if ref not in CLOSE
             ]}
 
         def get_artist(self, ref):
@@ -114,7 +118,7 @@ def _youtube(tell):
                 "singles": {"browseId": None, "results": []},
                 "related": {"browseId": None, "results": [
                     {"title": name, "browseId": other, "subscribers": "8.66M", "thumbnails": image(other)}
-                    for other, name in list(PEOPLE.items())[:12] if other != ref]},
+                    for other, name in [*CLOSE.items(), *list(PEOPLE.items())[:9]] if other != ref]},
             }
 
         def get_album(self, ref):
