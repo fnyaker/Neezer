@@ -210,6 +210,13 @@ process.setMaxListeners(Math.max(10, actions.length + 5));
 const { chromium } = await loadPlaywright();
 let failed = 0;
 
+/** A toast's « Annuler » stays 6 s (`stores.js#toasts`), less than a loaded
+ *  runner takes to go quiet before the click: here it stays until it is used. */
+function keepToastActions() {
+  const later = window.setTimeout;
+  window.setTimeout = (fn, ms, ...rest) => later(fn, ms === 6000 ? 600_000 : ms, ...rest);
+}
+
 /** Runs one action; its verdict is printed in one block, whatever runs beside it. */
 async function runAction(action) {
   // One server per action: a contract never depends on what another action left.
@@ -225,6 +232,7 @@ async function runAction(action) {
     const page = await context.newPage();
     await login(page, srv.base);
     await context.addInitScript(installSessionPrefix);
+    await context.addInitScript(keepToastActions);
     const warmed = warmWatch(page);
     // The session cookie is set by login()'s fetch: a reload is what makes the
     // SPA start signed in (a hash change alone keeps its sign-in screen).

@@ -2896,6 +2896,25 @@ impl Player {
         }
     }
 
+    /// The generation of the last press that opened a row.
+    #[cfg(test)]
+    pub(crate) fn load_generation(&self) -> u64 {
+        *self.load_gen.borrow()
+    }
+
+    /// The open asked under generation `at` starts at `position`: told to
+    /// whoever reads the playhead, unless a newer press opened another row
+    /// since. Checked and written under the lock a press takes: written bare, a
+    /// press between the check and the write gave « b » the 30 s asked for « a »
+    /// (seen once in 216 618 reads).
+    pub(crate) fn aim(&self, at: u64, position: f64) {
+        let _machine = self.lock();
+        if *self.load_gen.borrow() == at {
+            self.target
+                .store(position.max(0.0).to_bits(), Ordering::SeqCst);
+        }
+    }
+
     /// Opens a row on the engine, with the quality the ladder earns, the gains
     /// and bounds the server already answered, and the offset it was asked for.
     fn load(
@@ -2959,8 +2978,7 @@ impl Player {
                 && (machine.pending_start - position).abs() < 0.001
         };
         if !collapses {
-            self.target
-                .store(position.max(0.0).to_bits(), Ordering::SeqCst);
+            self.aim(at, position);
         }
         if collapses {
             tracing::debug!(id = %reference, position, "load collapsed into the pending one");
@@ -4487,12 +4505,16 @@ impl Player {
                         .store(self.engine.max_generation(), Ordering::SeqCst);
                     {
                         let mut machine = self.lock();
+                        // A press since the check above opens its own row.
+                        if machine.outdated(&id) {
+                            return;
+                        }
                         machine.pending_load = Some(id.clone());
                         machine.pending_start = head.at_s;
                         machine.state.set_position(head.at_s);
                         machine.bump();
+                        self.target.store(head.at_s.to_bits(), Ordering::SeqCst);
                     }
-                    self.target.store(head.at_s.to_bits(), Ordering::SeqCst);
                     tracing::debug!(id = %id, at = head.at_s, "head kept to its end: the stream goes on from it");
                     self.engine.load_from(&id, head.quality, head.at_s);
                     return;
