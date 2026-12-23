@@ -36,6 +36,49 @@ object NzLoan {
         sender = null
     }
 
+    /** What the account's device driven from here (« Appareils ») plays. */
+    data class Driven(
+        /** The current row's queue key, `null` when it has nothing. */
+        val key: String? = null,
+        val playing: Boolean = false,
+        val contextKind: String? = null,
+        val contextId: String? = null,
+    )
+
+    /**
+     * The player every command of the app reaches while another device is driven,
+     * `null` when that is this phone's own. A button that decides on what plays
+     * (« Lire » or « Pause », seek or start) decides on THIS one: this phone's
+     * queue waits, paused, and its list may well be the page's.
+     */
+    @Volatile
+    var driven: Driven? = null
+        private set
+
+    private val watchers = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    /** Runs [changed] each time [driven] moves, for the life of the process. */
+    fun onDriven(changed: () -> Unit) {
+        watchers += changed
+    }
+
+    /** Another device is driven from now on, or no longer. */
+    fun drive(on: Boolean) = move(if (on) driven ?: Driven() else null)
+
+    /** What it plays, as last read; nothing once it is no longer driven. */
+    fun hear(now: Driven) {
+        if (driven != null) move(now)
+    }
+
+    private fun move(next: Driven?) {
+        if (next == driven) return
+        driven = next
+        watchers.forEach { it() }
+    }
+
+    /** The queue key a command would act on: the driven player's, else [own]. */
+    fun playingKey(own: String?): String? = driven.let { if (it == null) own else it.key }
+
     /** Titles for the owner's queue: right after the playing one when [next]. */
     fun send(tracks: List<TrackRow>, next: Boolean): Boolean {
         val door = sender ?: return false

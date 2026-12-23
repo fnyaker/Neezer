@@ -94,4 +94,28 @@ class LanServerCardTest {
         c.onNodeWithText("Échanger entre les appareils de ce serveur").assertExists()
         rule.capture("lan-serveur-desactive-360dp-f1.0.png")
     }
+
+    /**
+     * A key that ran out by itself comes back when its device enrols again: like
+     * the web's folded list, it may still be revoked for good, behind the same
+     * second tap. One already revoked offers nothing.
+     */
+    @Test
+    fun anExpiredDeviceCanStillBeRevoked() {
+        val port = FakeLanPort().apply {
+            devicesValue = listOf(
+                sampleDevice("self", "Téléphone", current = true),
+                sampleDevice("old", "Vieux téléphone", current = false, revoked = "2026-11-01T10:00:00Z", expired = true),
+                sampleDevice("lost", "Téléphone perdu", current = false, revoked = "2026-11-01T10:00:00Z"),
+            )
+        }
+        host(port)
+        val c = rule.composeRule
+        c.onNodeWithText("2 appareils révoqués ou expirés").performScrollTo().performClick()
+        c.onNodeWithText("· expiré", substring = true).assertExists()
+        c.onNodeWithText("Révoquer").performScrollTo().performClick()
+        c.onNodeWithText("Confirmer la révocation").performScrollTo().performClick()
+        c.waitForIdle()
+        assertEquals(listOf("revoke:old"), port.calls.filter { it.startsWith("revoke:") })
+    }
 }

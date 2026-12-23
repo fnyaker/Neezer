@@ -401,10 +401,13 @@ impl NzCore {
         // ONE per process (MB3c): `PlayerApi` owns the `Player`, its engine and
         // the engine's ONE sink, and the media service, the screens and the
         // tests must all speak to the same one.
-        Arc::clone(
-            self.player
-                .get_or_init(|| PlayerApi::open(Arc::clone(&self.core))),
-        )
+        Arc::clone(self.player.get_or_init(|| {
+            let player = PlayerApi::open(Arc::clone(&self.core));
+            if let Some(player) = player.player() {
+                nz_core::playlist::watch(&self.core, player);
+            }
+            player
+        }))
     }
 
     pub fn offline(&self) -> Arc<OfflineApi> {

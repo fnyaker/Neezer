@@ -19,6 +19,7 @@ good.
 from __future__ import annotations
 
 import logging
+import os.path
 import threading
 import uuid as uuidlib
 from datetime import timedelta
@@ -41,6 +42,8 @@ from deezerpy.errors import is_transport_failure
 
 from ..deezer.provider import DeezerError, TrackUnavailable
 from ..matching import PLAUSIBLE, _artist_names, _core_title, _fold, closeness, match_score  # noqa: F401
+from .. import archiver
+from ..loggable import loggable
 from . import (
     _json_object,
     DEEZER_DISABLED,
@@ -55,7 +58,9 @@ from . import (
     _track_api,
     _valid_id,
     _visible_tracks,
+    coldplay,
     login_required,
+    sourcesearch,
     webapi,
 )
 
@@ -97,10 +102,8 @@ def _resolve_local(track_id):
     except (ValueError, AttributeError):
         return None
     if row is None:
-        # A YouTube search hit, offered as a replacement: made from the hit.
-        from .youtube import materialize
-
-        row = materialize(track_id)
+        # A search hit, offered as a replacement: made from the hit.
+        row = archiver.materialize(current_app._get_current_object(), track_id)
     return row
 
 
@@ -124,12 +127,13 @@ def probe_track(track_id):
     if track is not None and not _may_access_track(track):
         return jsonify({"error": "not found"}), 404
 
-    # A YouTube fallback track: on disk, or not yet fetched. Never asks YouTube
-    # here — the stream itself is the one request it gets, and a verdict comes
-    # only from YouTube answering that the video is gone.
-    if track is not None and track.youtube_id and not track.deezer_id:
-        import os.path
-
+    # Another source's title: on disk, or not yet fetched. Nobody is asked here —
+    # the stream itself is the one request it gets, and a verdict comes only from
+    # the source answering that the title is gone.
+    source = ref = None
+    if track is not None and not track.deezer_id:
+        source, ref = coldplay.source_of(track)
+    if source is not None:
         if os.path.isfile(track.path):
             clear_unavailable(track)
             # What the file really holds: the player shows it when the quality
@@ -139,9 +143,7 @@ def probe_track(track_id):
             )
         if track.unavailable is not None and not is_stale(track):
             return jsonify({"available": False, "reason": "unavailable"})
-        from .youtube import play_cause
-
-        why = play_cause(track.youtube_id)
+        why = coldplay.cause(source, ref)
         if why is not None:
             # What the stream refuses with (`X-NS-Error`), which an <audio>
             # element cannot read: never a verdict about the title.
@@ -153,8 +155,6 @@ def probe_track(track_id):
 
     # A local file: available iff it is on disk. No Deezer involved.
     if track is not None and not track.deezer_id:
-        import os.path
-
         ok = bool(track.path and os.path.isfile(track.path))
         if ok:
             clear_unavailable(track)
@@ -164,8 +164,6 @@ def probe_track(track_id):
 
     # Already archived means already playable, whatever Deezer thinks today.
     if track is not None and track.path:
-        import os.path
-
         if os.path.isfile(track.path):
             clear_unavailable(track)
             return jsonify({"available": True, "reason": None})
@@ -194,7 +192,7 @@ def probe_track(track_id):
         # available so the player keeps its normal retry behaviour — unless
         # Deezer cannot be reached at all, which every unarchived title of the
         # queue would meet the same way (`cause`, as above).
-        logger.debug("Probe of %s was inconclusive", track_id, exc_info=True)
+        logger.debug("Probe of %s was inconclusive", loggable(track_id), exc_info=True)
         if is_transport_failure(exc):
             return jsonify({"available": True, "reason": "unknown", "cause": DEEZER_UNREACHABLE})
         return jsonify({"available": True, "reason": "unknown"})
@@ -303,38 +301,24 @@ YOUTUBE_SHOWN = 5
 QUERY_MAX = 200
 
 
-def _youtube_closest(track, query, seen, n=YOUTUBE_SHOWN, ranked=True) -> list:
-    """YouTube's songs for ``query``: the ``n`` closest to the dead track, or —
-    ``ranked=False``, a query somebody TYPED — YouTube's own first ``n``, since
-    what they typed is what the results should be close to."""
-    from .youtube import search_tracks
-
-    hits = [t for t in search_tracks(query) if t["deezer_id"] not in seen and not t.get("unavailable")]
+def _closest(source, track, query, seen, n=YOUTUBE_SHOWN, ranked=True) -> list:
+    """A source's songs for ``query``: the ``n`` closest to the dead track, or —
+    ``ranked=False``, a query somebody TYPED — its own first ``n``, since what
+    they typed is what the results should be close to. [] on any failure: a
+    fallback that fails must not take the rest of the answer down."""
+    found = sourcesearch.quietly(source, query)
+    hits = [t for t in found if t["deezer_id"] not in seen and not t.get("unavailable")]
     if ranked:
         hits.sort(key=lambda t: -closeness(track, t))
     return hits[:n]
-
-
-# How each fallback source is searched for a stand-in. A source without an
-# entry here is skipped until it gets one.
-FALLBACK_SEARCH = {"youtube": _youtube_closest}
 
 
 def _fallbacks():
     """The sources switched on, in the admin's order (Réglages → Sources), that
     can be searched for a stand-in once Deezer had nothing: the fallbacks, and
     the one that leads alone when there is no Deezer to have asked."""
-    reg = getattr(current_app, "providers", None)
-    ordered = []
-    if reg is not None:
-        lead = reg.main()
-        asked = ([lead] if lead is not None else []) + reg.fallbacks()
-        ordered = [p.id for p in asked if p.id in FALLBACK_SEARCH]
-    # One the registry does not know at all (a registry without the built-ins,
-    # as under test) is asked after them, as before the order: its own switch
-    # decides.
-    known = {p.id for p in reg.all()} if reg is not None else set()
-    return ordered + [pid for pid in FALLBACK_SEARCH if pid not in known]
+    app = current_app._get_current_object()
+    return [p for p in sourcesearch.chain(app) if sourcesearch.on_its_own(p)]
 
 
 def _fallback_closest(track, query, seen, n=YOUTUBE_SHOWN, ranked=True, enough=None):
@@ -342,10 +326,10 @@ def _fallback_closest(track, query, seen, n=YOUTUBE_SHOWN, ranked=True, enough=N
     ``(hits, source id)``, or ``([], None)``. ``enough(hits)`` says what counts
     as something (any hit, by default). One source at a time: a slow mobile link
     pays for the next only when the one before had nothing."""
-    for pid in _fallbacks():
-        hits = FALLBACK_SEARCH[pid](track, query, seen, n=n, ranked=ranked)
+    for source in _fallbacks():
+        hits = _closest(source, track, query, seen, n=n, ranked=ranked)
         if hits and (enough is None or enough(hits)):
-            return hits, pid
+            return hits, source.id
     return [], None
 
 

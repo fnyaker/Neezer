@@ -29,11 +29,13 @@ import uuid as uuidlib
 
 from flask import current_app, has_app_context, jsonify, request
 
-from .. import archiveroot
+from .. import archiver, archiveroot, hits
 from ..db import Meta, Track, now
 from ..deezer import audiomatch
 from ..deezer import automatch as am
-from . import _json_object, admin_required, login_required, webapi
+from ..providers import keep
+from ..providers.base import AUDIO, SEARCH
+from . import _json_object, admin_required, login_required, sourcesearch, webapi
 
 logger = logging.getLogger(__name__)
 
@@ -63,13 +65,12 @@ def enabled() -> bool:
     return row is None or row.value != "0"
 
 
-def _youtube_enabled() -> bool:
-    try:
-        from .youtube import enabled as yt_enabled
-
-        return yt_enabled()
-    except Exception:
-        return False
+def _others(app) -> list:
+    """The sources a stand-in is looked for in once Deezer has none, in order."""
+    return [
+        p for p in sourcesearch.chain(app)
+        if p.id != "deezer" and p.has(SEARCH) and p.has(AUDIO) and archiver.is_on(app, p)
+    ]
 
 
 #: Why nothing could be compared on a server without Deezer (AutomatchPanel).
@@ -97,15 +98,14 @@ def _target_row(app, provider, c: am.Candidate):
         return Track.get_or_none(Track.id == uuidlib.UUID(c.id))
     if c.source == "deezer":
         return archive.find_local_track(c.id) or archive.import_track(provider, c.id)
-    from ..deezer import youtube as yt
-
-    archive_dir = archiveroot.of(app)
-    row = yt.find_track(c.id) or yt.upsert_track(c.hit, archive_dir)
+    source = archiver.provider(app, c.source)
+    row = keep.track_of(c.source, c.id) or hits.upsert(source, hits.clean(source, c.hit), archiveroot.of(app))
     try:
         # It was downloaded to be heard: archived from that file, no second fetch.
-        row = yt.ensure_archived(row, archive_dir, c.hit, produced=c.path)
+        source.adopt(app, row, c.id, c.path)
+        row = Track.get_by_id(row.id)
     except Exception:
-        logger.info("Archiving the YouTube stand-in %s failed", c.id, exc_info=True)
+        logger.info("Archiving the stand-in %s:%s failed", c.source, c.id, exc_info=True)
     finally:
         if c.path and os.path.exists(c.path):
             os.remove(c.path)
@@ -150,8 +150,7 @@ def process(app, track_id) -> dict:
     }
     v = am.decide(
         provider, track, provider.archive_dir,
-        youtube_enabled=_youtube_enabled(),
-        store=getattr(app, "cache", None),
+        others=_others(app),
         dead=frozenset(dead),
     )
     out = {
@@ -339,7 +338,7 @@ def automatch_status():
         "enabled": enabled(),
         "switched_off": row is not None and row.value == "0",
         "threshold": audiomatch.THRESHOLD,
-        "youtube": _youtube_enabled(),
+        "youtube": any(p.id == "youtube" for p in _others(current_app._get_current_object())),  # what an older app reads
         "job": job,
         "last": last,
         "recent": recent,

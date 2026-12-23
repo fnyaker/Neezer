@@ -76,8 +76,6 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.kotlinx.coroutines.android)
-    // `PARTY_QR`: the link as a QR code, drawn on Compose's canvas.
-    implementation("com.google.zxing:core:3.5.3")
 
     // --- JVM tests -----------------------------------------------------------
     testImplementation(libs.junit)

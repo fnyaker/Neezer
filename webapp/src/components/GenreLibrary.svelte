@@ -3,6 +3,7 @@
   // at which step, one button, and the nightly window. The server does the work
   // behind a gate that stops it whenever somebody listens (workload.Throttle),
   // so nothing here is a speed dial — only "now" or "tonight".
+  import { push } from "svelte-spa-router";
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
   import { api } from "../lib/api.js";
   import { toasts } from "../lib/stores.js";
@@ -32,10 +33,8 @@
   // A field the admin is editing is theirs until the server has it: a poll
   // (1.5 s while a run goes, 15 s otherwise) used to put the server's copy back
   // over it — a typed « Titres en parallèle » reverted before « Analyser
-  // maintenant », and a schedule change could be lost through the debounce
-  // (audit webcomp02-I). `scheduleDirty` counts the edits not yet saved;
-  // `workersDirty` holds until the run that carries the value is started.
-  let scheduleDirty = 0;
+  // maintenant » (audit webcomp02-I). `workersDirty` holds until the run that
+  // carries the value is started.
   let workersDirty = false;
   // Bumped by every edit: a poll ASKED before an edit answers with the old
   // value even if it lands after the save, so it may not repaint the field.
@@ -86,7 +85,7 @@
     if (p.status === "fulfilled" && p.value) {
       plan = p.value;
       planError = null;
-      if (p.value.schedule && !scheduleDirty && fresh) schedule = p.value.schedule;
+      if (p.value.schedule) schedule = p.value.schedule;
       if (p.value.where && !cj.running) where = p.value.where;
     } else if (p.status === "rejected" && !plan) {
       // Nothing painted yet: say why instead of « Chargement… » for ever.
@@ -150,29 +149,6 @@
     }
   }
 
-  let saving = null;
-  let saveSeq = 0;
-  function saveSchedule() {
-    clearTimeout(saving);
-    scheduleDirty++;
-    editGen++;
-    const mine = ++saveSeq;
-    saving = setTimeout(async () => {
-      // What is sent is read HERE, at send time: the edit, never a poll's copy
-      // (a poll cannot overwrite `schedule` while it is dirty).
-      const sent = { ...schedule };
-      try {
-        const r = await api.analysisSchedule(sent);
-        // A later edit is on its way: its own answer will settle the fields.
-        if (mine === saveSeq && r?.schedule) schedule = r.schedule;
-      } catch (e) {
-        toasts.push(e?.message || "enregistrement impossible", "error");
-      } finally {
-        if (mine === saveSeq) scheduleDirty = 0;
-      }
-    }, 400);
-  }
-
   function saveExplorer() {
     clearTimeout(explorerSave);
     explorerSave = setTimeout(async () => {
@@ -195,7 +171,6 @@
   onDestroy(() => {
     dead = true;
     clearTimeout(timer);
-    clearTimeout(saving);
     clearTimeout(explorerSave);
   });
 
@@ -281,7 +256,9 @@
         {/if}
       </div>
     {:else if !onClient && plan.todo && schedule.enabled}
-      <p class="st-dim line"><Icon name="moon" size={14} /> Prochaine analyse automatique à {schedule.at}, pendant {schedule.hours} h au plus.</p>
+      <button class="st-dim line night" on:click={() => push("/settings/server")}>
+        <Icon name="moon" size={14} /> Prochaine analyse automatique à {schedule.at}, pendant {schedule.hours} h au plus.
+      </button>
     {/if}
     {#if job?.error && !running}
       <div class="st-note bad"><Icon name="alert" size={16} /><span>{job.error}</span></div>
@@ -312,25 +289,6 @@
         </li>
       {/each}
     </ol>
-  </section>
-
-  <section class="st-card" in:fadeIn>
-    <h2><Icon name="moon" size={18} /> Analyse automatique</h2>
-    <div class="sched">
-      <label class="switch">
-        <input type="checkbox" bind:checked={schedule.enabled} on:change={saveSchedule} />
-        <span>Chaque nuit</span>
-      </label>
-      <label class="fld" class:dim={!schedule.enabled}>
-        à <input type="time" bind:value={schedule.at} on:change={saveSchedule} disabled={!schedule.enabled} />
-      </label>
-      <label class="fld" class:dim={!schedule.enabled}>
-        pendant
-        <select bind:value={schedule.hours} on:change={saveSchedule} disabled={!schedule.enabled}>
-          {#each [1, 2, 3, 4, 6, 8, 10, 12] as h}<option value={h}>{h} h</option>{/each}
-        </select>
-      </label>
-    </div>
   </section>
 
   {#if explorer}
@@ -396,6 +354,8 @@
   .bar i { display: block; width: 100%; height: 100%; background: var(--accent, #22d3ee); transform-origin: left center; transform: scaleX(var(--p, 0)); transition: transform var(--dur-base) linear; }
   .live p, .line, .foot { font-size: 0.84rem; margin: 8px 0 0; }
   .line { display: flex; align-items: center; gap: 7px; margin-top: 14px; }
+  .night { border-radius: 8px; text-align: left; }
+  .night:hover { color: var(--tx); }
   .pause { display: flex; align-items: center; gap: 7px; color: #fbbf24; }
   .bad { color: var(--danger); }
 
@@ -415,7 +375,6 @@
   .where button { flex: 1; justify-content: center; white-space: nowrap; display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; border: 0; border-radius: 9px; background: transparent; color: inherit; font: inherit; cursor: pointer; transition: background-color var(--dur-instant) var(--ease-standard), color var(--dur-instant) var(--ease-standard); }
   .where button.on { background: var(--ac); color: var(--onac); font-weight: 600; }
   .where button:disabled { cursor: default; opacity: 0.6; }
-  .sched { display: flex; align-items: center; gap: 14px 22px; flex-wrap: wrap; }
   .switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; min-height: 40px; }
   .switch input { width: 18px; height: 18px; accent-color: var(--accent, #22d3ee); }
   .switch.top { align-items: flex-start; padding: 6px 0; }
@@ -423,8 +382,7 @@
   .switch.top > span { display: grid; gap: 2px; }
   .switch.dim { opacity: 0.5; }
   .fld { display: inline-flex; align-items: center; gap: 8px; }
-  .fld.dim { opacity: 0.45; }
-  .fld input, .fld select { font: inherit; color: inherit; background: var(--surface-2, #1b1d21); border: 1px solid var(--border, #2a2d33); border-radius: 10px; padding: 8px 10px; min-height: 40px; }
+  .fld input { font: inherit; color: inherit; background: var(--surface-2, #1b1d21); border: 1px solid var(--border, #2a2d33); border-radius: 10px; padding: 8px 10px; min-height: 40px; }
   .fld input[type="number"] { width: 70px; }
 
   .adv summary { cursor: pointer; font-weight: 600; min-height: 28px; }

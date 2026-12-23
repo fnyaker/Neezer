@@ -1,5 +1,9 @@
 package fr.neezer.mobile.feature.settings
 
+import org.junit.Assert.assertTrue
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,7 +55,7 @@ class SharedLinksCardTest {
         }
     }
 
-    private fun render(port: Port): SettingsModel {
+    private fun render(port: Port, page: Boolean = false): SettingsModel {
         val model = SettingsModel(
             service = FakeSettingsService(),
             scope = CoroutineScope(Dispatchers.Unconfined),
@@ -66,7 +70,7 @@ class SharedLinksCardTest {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, accent = null, motion = NzMotionLevel.Full) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
-                    Column(
+                    if (page) SharedLinksPage(model, model.state, onBack = {}) else Column(
                         modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(NzSpacing.l),
                     ) {
@@ -103,6 +107,29 @@ class SharedLinksCardTest {
     fun anEmptyListSaysSo() {
         render(Port(emptyList()))
         rule.composeRule.onNodeWithText("Aucun lien pour l'instant").assertExists()
+    }
+
+    private fun many() = Port(List(400) { i -> sharedLink("l$i", title = "Titre $i", artist = if (i == 250) "Zébulon" else "Artiste") })
+
+    /** 400 links: four on the card, and the page composes only what is on screen. */
+    @Test
+    fun fourHundredLinksAreAPageNotAnEndlessCard() {
+        render(many())
+        rule.composeRule.onAllNodesWithContentDescription("Révoquer le lien").assertCountEquals(4)
+        rule.composeRule.onNodeWithText("Voir les 400 liens").assertExists()
+    }
+
+    @Test
+    fun thePageComposesAScreenfulAndFindsOne() {
+        val model = render(many(), page = true)
+        assertEquals(400, model.state.links.data?.size)
+        val drawn = rule.composeRule.onAllNodesWithContentDescription("Révoquer le lien").fetchSemanticsNodes().size
+        assertTrue("$drawn rows composed", drawn in 2..20)
+        rule.capture("settings-liens-page-360dp-f1.0.png")
+        rule.composeRule.onNode(hasSetTextAction()).performTextInput("zebulon")
+        rule.composeRule.waitForIdle()
+        rule.composeRule.onNodeWithText("Titre 250").assertExists()
+        rule.composeRule.onAllNodesWithContentDescription("Révoquer le lien").assertCountEquals(1)
     }
 
     @Test

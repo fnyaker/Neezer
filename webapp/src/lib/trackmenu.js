@@ -33,7 +33,7 @@ import {
 import { isDownloaded } from "./offline.js";
 import { addMarkerAt } from "./markers.js";
 import { getEpisodeProgress, markEpisodeFinished, markEpisodeUnplayed } from "./podcastProgress.js";
-import { credits } from "./format.js";
+import { credits, isLocalId } from "./format.js";
 import { entityRef, trackEntityRef } from "./entity.js";
 import { trackKey, trackRef } from "./trackkey.js";
 
@@ -161,6 +161,7 @@ export function createTrackMenus(ops) {
   // Build the context-menu item list for a track. `nav` is svelte-spa-router push.
   // `options.surface === "queue"` with `index` / `currentIndex` makes it the
   // queue's own menu (no "queue this again", plus "remove from the queue").
+  // `options.remove` takes the title out of the playlist its row stands in.
   function buildTrackMenu(track, nav, options = {}) {
     if (track.podcast) return buildEpisodeMenu(track, nav, options);
     const fav = get(favorites).has(trackKey(track));
@@ -207,6 +208,9 @@ export function createTrackMenus(ops) {
         action: () => openPlaylistPicker(track),
       });
     }
+    // The playlist this row stands in, where the person may edit it.
+    if (options.remove)
+      items.push({ label: "Retirer de la playlist", icon: "minusCircle", action: options.remove });
     if (admin) {
       // Swap this track for another one everywhere it appears. Always offered —
       // a track can also be simply *wrong* (bad master, wrong version), not only
@@ -319,6 +323,8 @@ export function createTrackMenus(ops) {
         { label: "Lire ensuite", icon: "next", action: () => ops.queueEntity(kind, routeId, true) },
         { label: "Ajouter à la file", icon: "queue", action: () => ops.queueEntity(kind, routeId, false) }
       );
+    if (kind === "playlist" && isLocalId(String(item.id)) && ops.flowFrom)
+      items.push({ label: "Lancer en Flow", icon: "radio", action: () => ops.flowFrom(String(item.id)) });
     items.push({ label: "Ouvrir", icon: "open", action: () => nav(route + routeId) });
     if (kind === "playlist" && CAN_KEEP) {
       const mine = (get(playlists) || []).find((p) => String(p.id) === String(item.id));

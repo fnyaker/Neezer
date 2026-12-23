@@ -161,6 +161,9 @@ pub struct MenuContext {
     /// the end: « Marquer comme écouté » or « … non écouté ». `None` offers
     /// neither (a surface that would not show the change).
     pub episode_heard: Option<bool>,
+    /// The surface is a playlist this person may edit: the title can be taken
+    /// out of it from here.
+    pub removable: bool,
     /// This phone is driving another person's player (a remote-control loan),
     /// named by its owner. The phone keeps its OWN queue (MB19: the loan is a
     /// screen, never a rebound player), so the owner's queue gets entries of its
@@ -225,6 +228,8 @@ pub enum MenuAction {
     AddToLastPlaylist { playlist_id: String, title: String },
     /// Open the searchable picker.
     OpenPlaylistPicker,
+    /// Take the title out of the playlist it is drawn in: the surface's own act.
+    RemoveFromPlaylist,
     /// The replacement sheet, with the dead title already in hand.
     OpenReplace,
     /// Download at the default quality, or at `quality` (a [`DL_QUALITIES`] id).
@@ -440,6 +445,13 @@ fn track_menu(row: &Row, ctx: &MenuContext) -> Vec<MenuEntry> {
             "Ajouter à une playlist…",
             "music",
             MenuAction::OpenPlaylistPicker,
+        )));
+    }
+    if ctx.removable {
+        entries.push(item(MenuItem::new(
+            "Retirer de la playlist",
+            "minusCircle",
+            MenuAction::RemoveFromPlaylist,
         )));
     }
 
@@ -723,6 +735,24 @@ mod tests {
         for absent in ["Aller à l'album", "Lancer la radio", "Ajouter aux favoris"] {
             assert!(!labels_of(&entries).contains(&absent), "{absent}");
         }
+    }
+
+    /// « Retirer de la playlist » is one press away on a playlist the person may
+    /// edit, right under « Ajouter à une playlist… » (`trackmenu.js`), and
+    /// nowhere else.
+    #[test]
+    fn a_title_is_taken_out_of_its_playlist_from_its_menu() {
+        let mut ctx = MenuContext::own_list();
+        assert!(!labels_of(&build(&row(2, "Voiture"), &ctx)).contains(&"Retirer de la playlist"));
+        ctx.removable = true;
+        let entries = build(&row(2, "Voiture"), &ctx);
+        let labels = labels_of(&entries);
+        let at = |label: &str| labels.iter().position(|seen| *seen == label);
+        assert_eq!(
+            at("Retirer de la playlist"),
+            at("Ajouter à une playlist…").map(|index| index + 1),
+            "{labels:?}"
+        );
     }
 
     /// A surface that shows whether an episode was heard (the show page) offers

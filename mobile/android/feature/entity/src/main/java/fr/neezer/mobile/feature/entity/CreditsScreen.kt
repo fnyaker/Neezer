@@ -32,6 +32,7 @@ import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.itemKey
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberNzListPlace
 import fr.neezer.mobile.designsystem.rememberPaneEnter
@@ -170,7 +171,7 @@ fun CreditsScreen(
             // every row below a removal a new item, so `animateItem` has nothing to
             // move (measured in X5). A person's credits list holds each title once,
             // so it is unique; a page that has not landed draws `pending-<index>`.
-            items(count = count, key = { index -> window?.rowAt(index)?.key ?: "pending-$index" }) { index ->
+            items(count = count, key = { index -> window?.itemKey(index) ?: "skeleton:$index" }) { index ->
                 val row = window?.rowAt(index)
                 if (row == null) {
                     Skeleton(

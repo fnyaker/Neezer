@@ -155,17 +155,21 @@ try {
   // visualizer's stage) is really open: a missed click would read as « 0 asked ».
   await p2.waitForSelector(".d", { timeout: 10000 });
   await p2.waitForTimeout(500);
-  let covers = 0;
+  // Per cover: the page behind and the queue ask for each of theirs once, the
+  // thing to catch is ONE cover asked again and again.
+  const asked = {};
   let missing = 0;
   p2.on("response", (r) => {
     if (!r.url().includes("/api/cover/")) return;
-    covers++;
+    const { pathname } = new URL(r.url());
+    asked[pathname] = (asked[pathname] || 0) + 1;
     if (r.status() === 404) missing++;
   });
   await p2.waitForTimeout(3000);
-  console.log(`cover requests in 3 s of the full-screen player: ${covers} (${missing} missing)`);
+  const covers = Math.max(0, ...Object.values(asked));
+  console.log(`cover requests in 3 s of the full-screen player: ${Object.keys(asked).length} covers, ${covers} at most for one (${missing} missing)`);
   if (covers > MAX_COVERS) {
-    console.log(`FAIL: more than ${MAX_COVERS} — something asks for the artwork on every tick`);
+    console.log(`FAIL: more than ${MAX_COVERS} — something asks for the artwork on every tick: ${JSON.stringify(asked)}`);
     failed = true;
   } else {
     console.log("ok");

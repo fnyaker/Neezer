@@ -139,6 +139,45 @@ test("09: « Vider la file » (player.clearUpcoming) is sent", async () => {
   assert.ok(sent[1].args.tracks.length > 0, "the rows that were cleared");
 });
 
+const rows = (n) => Array.from({ length: n }, (_, i) => ({ id: `r${(i * 7) % n}`, title: `R${i}`, duration: 200 }));
+const show = (queue, index = 0) => player.update((s) => ({ ...s, queue, index }));
+
+test("« Annuler » sends a long queue back whole, in its order, after the clearing, once", async () => {
+  const queue = rows(4001);
+  show(queue);
+  sent.length = 0;
+  // A slow link: the clearing is still on its way when « Annuler » is tapped.
+  let land;
+  slowCmd = () => new Promise((ok) => (land = () => ok(json({ seq: ++seq }))));
+  const undo = player.clearUpcoming();
+  await settle();
+  undo();
+  undo();
+  assert.equal(get(player).queue.length, 4001, "shown at once");
+  await settle();
+  assert.deepEqual(ops(), ["clear"], "nothing overtakes the clearing");
+  slowCmd = null;
+  land();
+  await settle();
+  assert.deepEqual(ops(), ["clear", "add", "add"]);
+  assert.deepEqual(
+    sent.flatMap((c) => c.args.tracks || []).map((t) => t.id),
+    queue.slice(1).map((t) => t.id)
+  );
+});
+
+test("« Annuler » puts nothing behind another title", async () => {
+  show(rows(5));
+  sent.length = 0;
+  const undo = player.clearUpcoming();
+  await settle();
+  show([{ id: "z1", title: "Z", duration: 9 }]);
+  undo();
+  await settle();
+  assert.deepEqual(ops(), ["clear"]);
+  assert.equal(get(player).queue.length, 1);
+});
+
 test("09: skipNext is the same command as next", () => {
   assert.deepEqual(commandFor("skipNext", [], { queue: hostQueue, index: 0 }), { op: "next", args: {} });
 });

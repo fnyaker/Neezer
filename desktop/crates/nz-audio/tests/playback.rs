@@ -165,6 +165,41 @@ fn two_files_play_back_to_back_with_no_gap_and_no_click() {
     assert_eq!(out[96_000 * 2 + 1], 0.0);
 }
 
+/// The same seam in AAC, as an album bought or ripped with iTunes or ffmpeg has it:
+/// the encoder's delay and its padding are cut (`gapless.rs`). Before, 1 024 silent
+/// samples opened the second title and the first one ended up to a block late.
+#[test]
+fn two_aac_files_of_an_album_meet_on_the_sample() {
+    let dir = scratch("gapless-aac");
+    let (first, second, _) = split_cosine(&dir, 440.0, 48_000);
+    let (a, b) = (dir.join("a.m4a"), dir.join("b.m4a"));
+    encoded(&first, "aac", &a);
+    encoded(&second, "aac", &b);
+    let (engine, mut sink, events) = loaded(
+        &dir,
+        TestOpener::default().with_file("a", &a).with_file("b", &b),
+        "a",
+        Quality::Flac,
+    );
+    engine.preload_next("b", Quality::Flac);
+    pump_for(&mut sink, 0.15);
+    engine.play();
+    let out = pump_for(&mut sink, 2.05);
+    drop(events);
+    // One second and another, to the sample.
+    let last = (0..out.len() / 2).rfind(|frame| out[frame * 2] != 0.0);
+    assert_eq!(last, Some(96_000 - 1), "the two seconds' last frame");
+    // In step with the waveform on both sides, away from the edges of each file,
+    // where a cosine cut dead is not what a lossy codec gives back.
+    let mut worst = 0.0f64;
+    for frame in (4_800..43_200).chain(52_800..91_200) {
+        let expected = 0.5 * (std::f64::consts::TAU * 440.0 * frame as f64 / 48_000.0).cos();
+        worst = worst.max((f64::from(out[frame * 2]) - expected).abs());
+    }
+    println!("aac seam: worst {worst:.6}");
+    assert!(worst < 0.02, "a title is out of step: {worst}");
+}
+
 /// Click to first sample, from a local file: the whole path — loader thread,
 /// probe, decode thread, ring, mixer — must deliver sound in under 50 ms.
 ///
@@ -216,12 +251,52 @@ fn click_to_first_sample_from_a_local_file_is_under_50_ms() {
 fn seek_in_a_finished_file_lands_within_20_ms() {
     let dir = scratch("seek-local");
     let file = dir.join("ramp.flac");
-    let freq = 440.0;
-    cosine_flac(&file, freq, 10.0, 48_000);
+    cosine_flac(&file, 440.0, 10.0, 48_000);
+    let max_error = seek_to_six_seconds(&dir, &file, 440.0, 0);
+    println!("seek content error = {max_error:.6}");
+    assert!(
+        max_error < 0.001,
+        "the decoded samples must be the file at 6 s, max error {max_error}"
+    );
+}
 
+/// Every format a person uploads that the server sends as it is
+/// (`neezer/webui/readable.py`) plays, whole, and seeks like the FLAC: the
+/// sound at 6 s is the file's own. A bare AAC stream keeps its encoder's delay (one
+/// block, 21 ms): nothing in it says how long that is.
+#[test]
+fn every_uploaded_format_plays_and_seeks() {
+    for (name, codec, tolerance, late) in [
+        ("pcm16.wav", "pcm_s16le", 0.001, 0),
+        ("pcm24.wav", "pcm_s24le", 0.001, 0),
+        ("float.wav", "pcm_f32le", 0.001, 0),
+        ("low.wav", "pcm_u8", 0.01, 0),
+        ("pcm16.aiff", "pcm_s16be", 0.001, 0),
+        ("pcm24.aif", "pcm_s24be", 0.001, 0),
+        ("sowt.aifc", "pcm_s16le", 0.001, 0),
+        ("alac.m4a", "alac", 0.001, 0),
+        ("vorbis.ogg", "libvorbis", 0.02, 0),
+        ("aac.m4a", "aac", 0.02, 0),
+        ("nu.aac", "aac", 0.02, 1024),
+        ("mp3.mp3", "libmp3lame", 0.02, 0),
+    ] {
+        let dir = scratch(&format!("format-{name}"));
+        let flac = dir.join("whole.flac");
+        cosine_flac(&flac, 440.0, 10.0, 48_000);
+        let file = dir.join(name);
+        encoded(&flac, codec, &file);
+        let max_error = seek_to_six_seconds(&dir, &file, 440.0, late);
+        println!("{name}: seek content error = {max_error:.6}");
+        assert!(max_error < tolerance, "{name} at 6 s: {max_error}");
+    }
+}
+
+/// Plays `file` (ten seconds of a cosine at `freq`), seeks to 6 s, and answers
+/// how far the sound is from the cosine there, `late` samples behind.
+fn seek_to_six_seconds(dir: &std::path::Path, file: &std::path::Path, freq: f64, late: u32) -> f64 {
     let (engine, mut sink, events) = loaded(
-        &dir,
-        TestOpener::default().with_file("t", &file),
+        dir,
+        TestOpener::default().with_file("t", file),
         "t",
         Quality::Flac,
     );
@@ -263,15 +338,11 @@ fn seek_in_a_finished_file_lands_within_20_ms() {
     let block = render(&mut sink, 480);
     let mut max_error = 0.0f64;
     for frame in 0..480 {
-        let time = block_position + frame as f64 / 48_000.0;
+        let time = block_position + (frame as f64 - f64::from(late)) / 48_000.0;
         let expected = 0.5 * (std::f64::consts::TAU * freq * time).cos();
         max_error = max_error.max((f64::from(block[frame * 2]) - expected).abs());
     }
-    println!("seek content error = {max_error:.6}");
-    assert!(
-        max_error < 0.001,
-        "the decoded samples must be the file at 6 s, max error {max_error}"
-    );
+    max_error
 }
 
 /// Opus is always 48 kHz, but its Ogg container carries an encoder pre-skip and

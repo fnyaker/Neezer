@@ -124,6 +124,17 @@
     grid-template-columns: 1fr;
     gap: 6px;
   }
+  .bar button,
+  .retry {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--bg-hover);
+    border-radius: 999px;
+    font-weight: 600;
+  }
   .bar .progress {
     margin: 0;
   }
@@ -151,6 +162,9 @@
     accent-color: var(--accent, #22d3ee);
   }
   @media (pointer: coarse) {
+    .bar button {
+      min-height: 44px;
+    }
     .check {
       min-height: 44px;
       margin-block: -10px;

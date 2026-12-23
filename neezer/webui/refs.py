@@ -18,8 +18,10 @@ carry a Deezer id of their own), however long the list.
 import re
 import uuid
 
+from flask import current_app
 from peewee import JOIN
 
+from .. import archiver
 from ..db import EntityRef, Track, TrackSource
 from ..deezer import ids
 from ..providers.base import ID_RE, REF_MAX
@@ -144,17 +146,15 @@ def resolve_tracks(raws):
 
 def resolve_track(raw, *, materialize=False):
     """The row behind one id, or ``None``. With ``materialize`` an id that names
-    a remembered YouTube hit gets its row made from what the search said (no
-    request to YouTube)."""
+    a remembered search hit gets its row made from what the search said (its
+    source is not asked)."""
     row = resolve_tracks([raw])[0]
     if row is not None or not materialize:
         return row
     u, _ = _classify(raw)
     if u is None:
         return None
-    from .youtube import materialize as make
-
-    row = make(u)
+    row = archiver.materialize(current_app._get_current_object(), u)
     return row if row is not None and _may_access(row) else None
 
 

@@ -21,6 +21,7 @@ import uniffi.nz_ffi.PlaylistData
 import uniffi.nz_ffi.PlaylistExportFormats
 import uniffi.nz_ffi.PlaylistExportJob
 import uniffi.nz_ffi.PlaylistImportStatus
+import uniffi.nz_ffi.PlaylistLeft
 import uniffi.nz_ffi.PlaylistMember
 import uniffi.nz_ffi.PlaylistMembersWrite
 import uniffi.nz_ffi.PlaylistMeta
@@ -33,7 +34,6 @@ import uniffi.nz_ffi.PlaylistSharedData
 import uniffi.nz_ffi.PlaylistVersionProbe
 import uniffi.nz_ffi.PlaylistWrite
 import uniffi.nz_ffi.Screens
-import uniffi.nz_ffi.SearchScope
 import uniffi.nz_ffi.SharedChoices
 import uniffi.nz_ffi.SharedFailure
 import uniffi.nz_ffi.SharedSaved
@@ -171,6 +171,12 @@ data class PlaylistReordered(
     val conflict: PlaylistConflict?,
 )
 
+/** The list's order drawn anew: its rows, and what puts the former order back. */
+data class PlaylistReshuffled(
+    val order: PlaylistReordered,
+    val undo: ULong?,
+)
+
 fun PlaylistOrder.toReordered(): PlaylistReordered =
     PlaylistReordered(HandleRows(tracks), version = version.toLong(), conflict = conflict)
 
@@ -214,6 +220,15 @@ interface PlaylistService : ExportService {
     /** Appends in memory (0 requests); the write follows with [saveAppend]. */
     suspend fun append(id: String, tracks: List<TrackRow>): PlaylistReordered
 
+    /** A removal undone, in memory: [track] back at the place [at]. [saveAppend] sends it. */
+    suspend fun putBack(id: String, track: TrackRow, at: Int): PlaylistReordered
+
+    /** The stored order shuffled for good (or put back: [undo]), one request. */
+    suspend fun shuffleOrder(id: String, undo: ULong?): PlaylistReshuffled
+
+    /** Where the person left the open list; `null` when it starts from its top. 0 requests. */
+    suspend fun left(id: String): PlaylistLeft? = null
+
     /** `POST /api/playlist/<id>/tracks` for what [append] added. */
     suspend fun saveAppend(id: String): PlaylistWritten
 
@@ -247,6 +262,9 @@ interface PlaylistService : ExportService {
     // link) are [ExportService]'s: the favourites export through the same port.
 
     suspend fun importStart(url: String): String
+
+    /** Whether the server uses this source. No request. */
+    fun sourceIsOn(id: String): Boolean = true
 
     suspend fun importStatus(job: String): PlaylistImportStatus
 
@@ -320,6 +338,16 @@ class NZPlaylistService(private val screens: Screens) : PlaylistService {
     override suspend fun append(id: String, tracks: List<TrackRow>): PlaylistReordered =
         screens.playlistAppend(id, tracks).toReordered()
 
+    override suspend fun putBack(id: String, track: TrackRow, at: Int): PlaylistReordered =
+        screens.playlistPutBack(id, track, at.toUInt()).toReordered()
+
+    override suspend fun shuffleOrder(id: String, undo: ULong?): PlaylistReshuffled =
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Playlists) {
+            screens.playlistShuffle(id, undo).let { PlaylistReshuffled(it.order.toReordered(), it.undo) }
+        }
+
+    override suspend fun left(id: String): PlaylistLeft? = screens.playlistLeft(id)
+
     override suspend fun saveAppend(id: String): PlaylistWritten =
         fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Playlists) { screens.playlistSaveAppend(id).toWritten() }
 
@@ -375,6 +403,8 @@ class NZPlaylistService(private val screens: Screens) : PlaylistService {
     override suspend fun exportArchive(kind: String, id: String, fmt: String, path: String): ULong =
         screens.playlistExportArchive(kind, id, fmt, path)
 
+    override fun sourceIsOn(id: String): Boolean = screens.sourceIsOn(id)
+
     override suspend fun importStart(url: String): String = screens.playlistImportStart(url)
 
     override suspend fun importStatus(job: String): PlaylistImportStatus =
@@ -384,7 +414,8 @@ class NZPlaylistService(private val screens: Screens) : PlaylistService {
         screens.playlistImportSave(job, title, keep.map { it.toUInt() })
 
     override suspend fun searchTracks(term: String): List<TrackRow> {
-        val answer = screens.search(term, SearchScope.LIBRARY, false)
+        // All of it: this sheet asks once, it never comes back for the source's half.
+        val answer = screens.searchWhole(term, false)
         val handle = answer.tracks
         val out = ArrayList<TrackRow>()
         var start = 0
@@ -425,6 +456,10 @@ interface PlaylistPlayer : LatePlayer<PlaylistPlayer> {
     /** Replaces the queue with [tracks] under a context the player keeps. */
     fun play(tracks: List<TrackRow>, contextKind: String, contextId: String, start: Int = 0)
 
+    /** [tracks] in their own order from the second [atS] of row [start] (a resume). */
+    fun playAt(tracks: List<TrackRow>, contextKind: String, contextId: String, start: Int, atS: Int) =
+        play(tracks, contextKind, contextId, start)
+
     /** Queues [tracks] shuffled, same context. */
     fun shuffle(tracks: List<TrackRow>, contextKind: String, contextId: String)
 
@@ -433,6 +468,9 @@ interface PlaylistPlayer : LatePlayer<PlaylistPlayer> {
      * ([next], « Lire ensuite ») or at the end (« Ajouter à la file »).
      */
     fun queue(tracks: List<TrackRow>, next: Boolean) = Unit
+
+    /** « Lancer en Flow »: the player asks the server for this list's own Flow. */
+    fun flowFrom(id: String) = Unit
 }
 
 /** A port that does nothing, for a process whose core could not be built. */
@@ -466,6 +504,22 @@ class NZPlaylistPlayer(
         )
     }
 
+    override fun playAt(tracks: List<TrackRow>, contextKind: String, contextId: String, start: Int, atS: Int) {
+        if (tracks.isEmpty()) return
+        // One command: here or on the player being driven, whose own shuffle and
+        // queue are the ones that count (`stores.js#playQueue`'s `at`).
+        player.send(
+            choice,
+            PlayerCommand.PlayAt(
+                tracks = tracks.map(::ref),
+                start = start.coerceAtLeast(0).toUInt(),
+                atS = atS.coerceAtLeast(0).toDouble(),
+                context = PlayContext(kind = contextKind, id = contextId),
+            ),
+            0uL,
+        )
+    }
+
     override fun shuffle(tracks: List<TrackRow>, contextKind: String, contextId: String) {
         if (tracks.isEmpty()) return
         // `stores.js#shufflePlay`, the player's own: the whole list shuffled from
@@ -485,6 +539,10 @@ class NZPlaylistPlayer(
         if (tracks.isEmpty()) return
         val refs = tracks.map(::ref)
         player.send(choice, if (next) PlayerCommand.PlayNext(tracks = refs) else PlayerCommand.AddToQueue(tracks = refs), 0uL)
+    }
+
+    override fun flowFrom(id: String) {
+        player.send(choice, PlayerCommand.PlayEntity(kind = "flow-from", id = id, shuffle = false), 0uL)
     }
 
     private fun ref(row: TrackRow): TrackRef = TrackRef(

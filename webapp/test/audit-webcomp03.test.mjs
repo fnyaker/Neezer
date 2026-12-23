@@ -37,7 +37,7 @@ test("the phone player's À propos panel unmounts after the delay its caller ask
 
 test("the carousel's slots are rebuilt only when the queue or the index changes", () => {
   const src = script(read("components/MobileNowPlaying.svelte"));
-  assert.match(src, /\$: if \(q !== slotsQ \|\| idx !== slotsIdx\)/);
+  assert.match(src, /\$: if \(q !== slotsQ \|\| idx !== slotsIdx \|\| sense !== slotsSense\)/);
   assert.doesNotMatch(src, /\$: slots = \(\(\) =>/);
 });
 

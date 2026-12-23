@@ -238,10 +238,14 @@ class CarPrefs(context: Context) {
         get() = sp.getInt(KEY_LETTERS, 3).coerceIn(2, 4)
         set(v) = sp.edit().putInt(KEY_LETTERS, v.coerceIn(2, 4)).apply()
 
-    /** Invert the ultra-button's left/right gestures (for RTL habits). */
-    var invertSwipe: Boolean
-        get() = sp.getBoolean(KEY_INVERT, false)
-        set(v) = sp.edit().putBoolean(KEY_INVERT, v).apply()
+    /**
+     * The page's « Inverser le glissement des titres », for the dot's swipes too.
+     * A NEW key: the retired `invertSwipe` meant the opposite (it was turned on to
+     * get left = next, which is now the default), so it is never read.
+     */
+    var swipeInverted: Boolean
+        get() = sp.getBoolean(KEY_SWIPE, false)
+        set(v) = sp.edit().putBoolean(KEY_SWIPE, v).remove("invertSwipe").apply()
 
     /** Pinned playlists, in display order. The Favoris tile is implicit, never stored. */
     var pins: List<PinnedPlaylist>
@@ -341,7 +345,7 @@ class CarPrefs(context: Context) {
         private const val KEY_PACKAGES = "gpsPackages"
         private const val KEY_LAYOUT = "keyboardLayout"
         private const val KEY_LETTERS = "maxLetters"
-        private const val KEY_INVERT = "invertSwipe"
+        private const val KEY_SWIPE = "swipeInverted"
         private const val KEY_PINS = "pins"
 
         val LAYOUTS = setOf("auto", "azerty", "qwerty", "qwertz", "abc")

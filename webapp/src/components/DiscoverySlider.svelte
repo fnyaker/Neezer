@@ -1,8 +1,9 @@
 <script>
-  // How far from what you already play the Flow reaches. A continuous value
-  // with four named steps under it; a tap on a step name lands on it. The
+  // How far from what you already play the Flow reaches. Four named
+  // steps: the thumb glides to the nearest one, a tap on a name goes there. The
   // value is the person's, kept by the server (lib/discovery.js).
   import { onMount } from "svelte";
+  import Slider from "./Slider.svelte";
   import { discoveryLevel, loadDiscovery, setDiscovery, stepOf, STEPS } from "../lib/discovery.js";
 
   export let compact = false;
@@ -14,29 +15,29 @@
   });
 
   $: step = stepOf($discoveryLevel);
-  $: pct = Math.round($discoveryLevel * 100);
+  // The names' notches. A level kept before they existed (0.35 by default) is
+  // drawn on the notch of its name, never beside it.
+  const REST = STEPS.map((s, i) => (i === 0 ? 0 : s.from + 0.125));
 </script>
 
-<div class="disc" class:compact class:bare style="--p: {pct}%">
+<div class="disc" class:compact class:bare>
   <div class="head">
     <span class="label">{bare ? "Niveau" : "Découverte"}</span>
     <span class="step">{step.name}</span>
   </div>
-  <input
-    type="range"
-    min="0"
-    max="1"
-    step="0.01"
-    value={$discoveryLevel}
-    aria-label="Niveau de découverte du Flow"
-    aria-valuetext={step.name}
-    on:input={(e) => setDiscovery(+e.target.value)}
+  <Slider
+    presets={REST}
+    dots
+    value={REST[STEPS.indexOf(step)]}
+    label="Niveau de découverte du Flow"
+    text={(v) => stepOf(v).name}
+    on:input={(e) => setDiscovery(e.detail)}
   />
   <div class="ticks">
     {#each STEPS as s, i}
       <button
         class:on={step === s} aria-pressed={step === s}
-        on:click={() => setDiscovery(i === 0 ? 0 : s.from + 0.125)}
+        on:click={() => setDiscovery(REST[i])}
         type="button">{s.name}</button
       >
     {/each}
@@ -68,58 +69,13 @@
     font-weight: 700;
     font-size: 0.95rem;
   }
-  input[type="range"] {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 100%;
-    height: 32px; /* the touch target; the track itself is drawn thin */
-    margin: 4px 0 0;
-    background: transparent;
-    cursor: pointer;
-  }
-  input[type="range"]::-webkit-slider-runnable-track {
-    height: 6px;
-    border-radius: 999px;
-    background: linear-gradient(90deg, var(--ac-mark) 0, var(--ac-mark) var(--p), var(--bg-hover) var(--p));
-  }
-  input[type="range"]::-moz-range-track {
-    height: 6px;
-    border-radius: 999px;
-    background: var(--bg-hover);
-  }
-  input[type="range"]::-moz-range-progress {
-    height: 6px;
-    border-radius: 999px;
-    background: var(--ac-mark);
-  }
-  input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 22px;
-    height: 22px;
-    margin-top: -8px;
-    border-radius: 50%;
-    background: var(--ac-mark);
-    border: 0;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-  }
-  input[type="range"]::-moz-range-thumb {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: var(--ac-mark);
-    border: 0;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-  }
-  input[type="range"]:focus-visible {
-    outline: none;
-  }
-  input[type="range"]:focus-visible::-webkit-slider-thumb {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--ac-text) 45%, transparent);
-  }
+  /* Inset by half the slider's thumb (20 px): each column is centred on its
+     notch. Drawn up into the slider's 44 px box, under the thumb's reach. */
   .ticks {
+    position: relative;
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    margin: 0 -6px;
+    margin: -8px 10px 0;
   }
   .ticks button {
     min-height: 36px;
@@ -133,11 +89,8 @@
   }
   .ticks button:first-child {
     text-align: left;
-    padding-left: 6px;
-  }
-  .ticks button:last-child {
-    text-align: right;
-    padding-right: 6px;
+    margin-left: -10px;
+    padding-left: 0;
   }
   .ticks button:hover {
     color: var(--text);

@@ -1,5 +1,6 @@
 package fr.neezer.mobile.car
 
+import fr.neezer.mobile.bridge.NzSwipe
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -300,10 +301,9 @@ class CarPrefs(context: Context) {
         get() = sp.getBoolean(KEY_BUBBLE, false)
         set(v) = sp.edit().putBoolean(KEY_BUBBLE, v).apply()
 
-    /** Invert the left/right skip gestures of the three sizes (for RTL habits). */
-    var invertSwipe: Boolean
-        get() = sp.getBoolean(KEY_INVERT, false)
-        set(v) = sp.edit().putBoolean(KEY_INVERT, v).apply()
+    /** The phone's one option for the swipes that change the title ([NzSwipe]). */
+    val invertSwipe: Boolean
+        get() = NzSwipe.inverted(app)
 
     /** Pinned playlists, in display order. The Favoris tile is implicit, never stored. */
     var pins: List<PinnedPlaylist>
@@ -413,7 +413,6 @@ class CarPrefs(context: Context) {
         private const val KEY_PACKAGES = "gpsPackages"
         private const val KEY_LAYOUT = "keyboardLayout"
         private const val KEY_LETTERS = "maxLetters"
-        private const val KEY_INVERT = "invertSwipe"
         private const val KEY_BUBBLE = "titleBubble"
         private const val KEY_PINS = "pins"
 

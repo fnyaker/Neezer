@@ -108,6 +108,20 @@ class HomeGoldenTest {
         rule.capture("home-nouveautes-60-360dp-f1.3.png")
     }
 
+    /** The Flow's settings, unfolded inside its card. */
+    @Test
+    fun theSettingsInsideTheHeroAt360() {
+        render(defaultState().copy(tuneOpen = true))
+        rule.capture("home-flow-reglages-360dp-f1.0.png")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w600dp-h900dp-xhdpi", fontScale = 1.3f)
+    fun theSettingsInsideTheHeroAt600At130Percent() {
+        render(defaultState().copy(tuneOpen = true), 1.3f)
+        rule.capture("home-flow-reglages-600dp-f1.3.png")
+    }
+
     private fun shot(width: Int, scale: Float) {
         render(defaultState(), scale)
         // The 1.3 proof (plan T3): the hero's own text height is printed at both
@@ -150,16 +164,18 @@ class HomeGoldenTest {
      */
     /**
      * A chosen style's « × » pill under « Flow autour de » keeps its 36 dp look,
-     * but its TARGET is the app's minimum (48 dp): it was 36 dp before.
+     * but its TARGET is the app's minimum (48 dp): it was 36 dp before. Only for
+     * a sub-genre: the chips above already show « Techno » ticked.
      */
     @Test
     fun aChosenStylesRemovePillIsAFullTarget() {
-        render()
+        render(defaultState().copy(tuneOpen = true, chosen = listOf("Techno", "Detroit")))
         rule.composeRule.waitForIdle()
+        rule.composeRule.onAllNodes(hasContentDescription("Retirer Techno")).assertCountEquals(0)
         val pill = rule.composeRule
-            .onNode(hasClickAction() and hasContentDescription("Retirer Techno"))
+            .onNode(hasClickAction() and hasContentDescription("Retirer Detroit"))
             .getUnclippedBoundsInRoot()
-        println("MEASURE pill Techno: ${pill.width.value}x${pill.height.value}dp")
+        println("MEASURE pill Detroit: ${pill.width.value}x${pill.height.value}dp")
         assertTrue("height ${pill.height.value}", pill.height.value >= 48f - 0.5f)
         assertTrue("width ${pill.width.value}", pill.width.value >= 48f - 0.5f)
     }
@@ -170,14 +186,14 @@ class HomeGoldenTest {
         rule.composeRule.waitForIdle()
         val bar = rule.composeRule.onNodeWithTag(HOME_TOPBAR_SEARCH_TAG).getUnclippedBoundsInRoot()
         val hero = rule.composeRule.onNodeWithTag(HOME_HERO_TAG).getUnclippedBoundsInRoot()
-        val resume = rule.composeRule.onNodeWithTag(HOME_RESUME_TAG).getUnclippedBoundsInRoot()
+        val next = rule.composeRule.onNodeWithTag(HOME_RELEASES_TAG).getUnclippedBoundsInRoot()
         println(
             "MEASURE s2 accueil: topbar.top=${bar.top.value}dp hero.top=${hero.top.value}dp " +
-                "hero.bottom=${hero.bottom.value}dp resume.top=${resume.top.value}dp",
+                "hero.bottom=${hero.bottom.value}dp next.top=${next.top.value}dp",
         )
         assertEquals("la marge haute de la page est celle du SPA (20 dp)", 20f, bar.top.value, 1f)
         assertEquals("la barre et le héros sont à 32 dp", 32f, hero.top.value - bar.bottom.value, 1f)
-        assertEquals("deux sections sont à 28 dp (`.home`'s gap on a phone)", 28f, resume.top.value - hero.bottom.value, 1f)
+        assertEquals("deux sections sont à 28 dp (`.home`'s gap on a phone)", 28f, next.top.value - hero.bottom.value, 1f)
     }
 
     /**
@@ -202,16 +218,16 @@ class HomeGoldenTest {
             }
         }
         rule.composeRule.onNodeWithTag(HOME_SKELETON_TAG).assertExists()
-        rule.composeRule.onNodeWithTag(HOME_RESUME_TAG).assertDoesNotExist()
+        rule.composeRule.onNodeWithTag(HOME_RELEASES_TAG).assertDoesNotExist()
 
         state = defaultState()
         rule.composeRule.waitForIdle()
         rule.composeRule.onNodeWithTag(HOME_SKELETON_TAG).assertDoesNotExist()
-        rule.composeRule.onNodeWithTag(HOME_RESUME_TAG).assertExists()
+        rule.composeRule.onNodeWithTag(HOME_RELEASES_TAG).assertExists()
 
         tick++
         rule.composeRule.waitForIdle()
-        rule.composeRule.onAllNodesWithTag(HOME_RESUME_TAG).assertCountEquals(1)
+        rule.composeRule.onAllNodesWithTag(HOME_RELEASES_TAG).assertCountEquals(1)
 
         val full = inPlaceSpecs(NzMotion(NzMotionLevel.Full))
         assertEquals(NzDur.Fast, (full.fade as TweenSpec<*>).durationMillis)

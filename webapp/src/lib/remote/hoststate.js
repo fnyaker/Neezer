@@ -32,3 +32,10 @@ export async function startHosting() {
 export async function cutAll() {
   return (await load()).cutAll();
 }
+
+/** One of the account's own devices was driving: take this player back from it.
+ * The links that were lent stay. The next look says whether any is left. */
+export async function takeBack() {
+  await api.remoteTakeBack(deviceId());
+  (await load()).startRemoteHost();
+}

@@ -128,6 +128,9 @@ pub struct ExplorerStyleRow {
     pub leaf: bool,
     #[serde(default)]
     pub children: u32,
+    /// The sleeve that stands for the tile's genre; an older server sends none.
+    #[serde(default)]
+    pub picture: Option<String>,
 }
 
 /// `/api/explorer/styles` — the ten parent styles plus the scale behind them.

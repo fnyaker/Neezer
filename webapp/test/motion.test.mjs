@@ -676,10 +676,7 @@ const WALKS = [
 // duration from lib/motion.js too. `duration: 0` is the plan's own instant path
 // (a cache hit, a row that must not animate on mount — M4/M6/M7) and is allowed;
 // any other number is a literal.
-const WALK_DIRECTIVES = [
-  ["routes/Party.svelte", "in:fade", 420,
-    "the party guest's ground is the shell ground's own 220 + 420 ms walk (webapp.md): this is the walk's second half, and it must match it"],
-];
+const WALK_DIRECTIVES = [];
 
 test("no transition or animation declaration carries a literal duration", () => {
   // M15, the second half: a duration or a distance comes from lib/motion.js or

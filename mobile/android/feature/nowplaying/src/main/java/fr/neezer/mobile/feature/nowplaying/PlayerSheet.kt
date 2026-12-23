@@ -3,7 +3,6 @@ package fr.neezer.mobile.feature.nowplaying
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -50,12 +49,6 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.input.pointer.PointerInputScope
-import androidx.compose.ui.graphics.drawscope.inset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.State
@@ -66,7 +59,6 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import fr.neezer.mobile.designsystem.NzArtistLine
 import fr.neezer.mobile.designsystem.NzDur
 import androidx.compose.ui.graphics.graphicsLayer
@@ -95,6 +87,7 @@ import fr.neezer.mobile.designsystem.NzGlyphSwap
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSeekSlider
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
@@ -334,7 +327,7 @@ private fun PlayerColumn(
                 // holds everything above the page's bottom edge, and a 360 dp phone
                 // keeps the transport within the thumb's arc.
                 if (visible && liveReads && !wide && roomy) {
-                    StripViz(playing = state.playing)
+                    StripViz(playing = state.playing, cover = state.current?.cover)
                 } else {
                     Spacer(Modifier.height(if (lying) 0.dp else if (roomy) NzSpacing.xl else NzSpacing.s))
                 }
@@ -531,17 +524,19 @@ private const val CUR_LYRIC_LINES = 3
 internal const val CUR_LYRIC_TAG = "player-current-lyric"
 
 /**
- * The bars under the transport — `MobileNowPlaying.svelte`'s `stripViz`: a 40 dp
- * band, drawn only when the visualiser's mode is `bars` (eco resolves it to `off`,
- * so eco draws nothing), in ONE flat colour from the theme (`bars.js#flat`).
+ * The effect under the transport: `MobileNowPlaying.svelte`'s `stripViz`, a 40 dp
+ * band. BOTH effects the person can choose show here (`modes.js#inStrip`): the
+ * oscilloscope was offered in Réglages and drew nothing in the player. Eco
+ * resolves the mode to `off`, so eco draws nothing. The colours are the sleeve's
+ * ([fr.neezer.mobile.feature.viz.VizSleeve]).
  *
  * The mode is read once per opening, off the main thread: it is one local read in
  * `nz-viz`, and a change in Réglages is seen the next time the sheet opens. With
- * no native core (a JVM test) or any other mode, the space stays the spacer it
- * was, so the column is unchanged.
+ * no native core (a JVM test) or « Aucune », the space stays the spacer it was,
+ * so the column is unchanged.
  */
 @Composable
-private fun StripViz(playing: Boolean) {
+private fun StripViz(playing: Boolean, cover: String?) {
     val service = remember { fr.neezer.mobile.feature.viz.VizCore.service() }
     // The last answer paints the first frame (`NowPlayingHost` reads it once at
     // start, [StripVizMemo]): a band that appeared a moment after the player opened
@@ -549,16 +544,17 @@ private fun StripViz(playing: Boolean) {
     // every opening, so a change in Réglages is seen the next time.
     LaunchedEffect(service) { StripVizMemo.refresh(service) }
     val read = StripVizMemo.settings
-    if (service == null || read == null || read.mode != "bars") {
+    if (service == null || read == null || read.mode !in STRIP_MODES) {
         Spacer(Modifier.height(NzSpacing.xl))
         return
     }
+    fr.neezer.mobile.feature.viz.VizSleeve(cover, service)
     Spacer(Modifier.height(NzSpacing.s))
     fr.neezer.mobile.feature.viz.VizSurface(
-        mode = "bars",
+        mode = read.mode,
         modifier = Modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(fr.neezer.mobile.feature.viz.VIZ_STRIP_DP.dp)
             .padding(horizontal = NzSpacing.s),
         service = service,
         intensity = read.intensity.toFloat(),
@@ -569,6 +565,9 @@ private fun StripViz(playing: Boolean) {
     )
     Spacer(Modifier.height(NzSpacing.s))
 }
+
+/** `modes.js#inStrip`: the effects the player's row draws. */
+private val STRIP_MODES = setOf("bars", "scope")
 
 /**
  * The visualiser settings the strip needs, read off the main thread and KEPT for
@@ -996,9 +995,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.chapterTicks(
     }
 }
 
-/** Half the thumb: what the rail keeps at each end, so a title at 0:00 has its thumb clear of the time. */
-private val THUMB_RADIUS = 7.5.dp
-
 /**
  * The rail: played on the accent, buffered in a lighter ink, the rest a hairline.
  *
@@ -1006,8 +1002,9 @@ private val THUMB_RADIUS = 7.5.dp
  * playhead re-draws one node, it re-composes and re-lays out nothing; the two times
  * re-compose when their second changes. And it is read as often as the drawing can
  * change ([railReadMs]), not once per frame: a 3 min 35 title moves its playhead by
- * about 4 px a second, for 60 to 120 reads. A finger does not wait for a read:
- * [scrubbing] is drawn on the frame of its move.
+ * about 4 px a second, for 60 to 120 reads. The rail is the app's one slider
+ * ([NzSeekSlider]): the times follow the finger at once ([scrubbing]), the seek is
+ * sent once, when it leaves.
  */
 @Composable
 private fun SeekRail(
@@ -1045,6 +1042,12 @@ private fun SeekRail(
         }
     }
 
+    val share = { position.value.let { if (duration > 0.0) (playhead() / duration).toFloat() else 0f } }
+    // Its own state: the read that moves the thumb must not redraw the rail twice.
+    val ahead = remember(duration) {
+        derivedStateOf { if (duration > 0.0) (position.value.bufferedS / duration).toFloat() else 0f }
+    }
+
     Row(
         Modifier.fillMaxWidth().height(NzMinTouchTarget),
         verticalAlignment = Alignment.CenterVertically,
@@ -1056,66 +1059,20 @@ private fun SeekRail(
         } else {
             emptyList()
         }
-        Box(
-            Modifier
+        NzSeekSlider(
+            value = share,
+            onScrub = { scrubbing.value = it?.times(duration.toFloat()) },
+            onSeek = { model.seek(it * duration) },
+            modifier = Modifier
                 .weight(1f)
-                .height(NzMinTouchTarget)
                 .onSizeChanged { railPx = it.width }
-                .railSemantics(second, duration, model)
-                .pointerInput(duration) {
-                    if (duration <= 0.0) return@pointerInput
-                    detectTapGestures { offset -> model.seek(railShare(offset.x) * duration) }
-                }
-                .pointerInput(duration) {
-                    if (duration <= 0.0) return@pointerInput
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset -> scrubbing.value = (railShare(offset.x) * duration).toFloat() },
-                        onDragEnd = {
-                            scrubbing.value?.let { model.seek(it.toDouble()) }
-                            scrubbing.value = null
-                        },
-                        onDragCancel = { scrubbing.value = null },
-                    ) { change, _ ->
-                        scrubbing.value = (railShare(change.position.x) * duration).toFloat()
-                    }
-                }
-                .drawBehind {
-                    val now = position.value
-                    val played = if (duration > 0.0) (playhead() / duration).toFloat() else 0f
-                    val buffered = if (duration > 0.0) {
-                        (now.bufferedS / duration).toFloat().coerceIn(played, 1f)
-                    } else {
-                        played
-                    }
-                    val thumb = THUMB_RADIUS.toPx()
-                    val run = size.width - 2 * thumb
-                    val groove = 6.dp.toPx()
-                    fun bar(end: Float, ink: Color) = drawRoundRect(
-                        color = ink,
-                        topLeft = Offset(0f, (size.height - groove) / 2f),
-                        size = Size(end, groove),
-                        cornerRadius = CornerRadius(groove / 2f),
-                    )
-                    bar(size.width, colors.ln)
-                    bar(if (buffered >= 1f) size.width else thumb + run * buffered, colors.tx.copy(alpha = 0.42f))
-                    bar(thumb + run * played, colors.acMark)
-                    if (chapters.isNotEmpty()) {
-                        inset(thumb, (size.height - 8.dp.toPx()) / 2f) {
-                            chapterTicks(chapters, duration, colors.dim, colors.bg)
-                        }
-                    }
-                    // The thumb's centre follows the position (the SPA's 15 px thumb).
-                    drawCircle(colors.tx, thumb, Offset(thumb + run * played, size.height / 2f))
-                },
+                .railSemantics(second, duration, model),
+            enabled = duration > 0.0,
+            buffered = { ahead.value },
+            marks = { chapterTicks(chapters, duration, colors.dim, colors.bg) },
         )
         TimeEnd(second, duration)
     }
-}
-
-/** The share of the title under [x], on the thumb's own run. */
-private fun PointerInputScope.railShare(x: Float): Float {
-    val thumb = THUMB_RADIUS.toPx()
-    return ((x - thumb) / (size.width - 2 * thumb).coerceAtLeast(1f)).coerceIn(0f, 1f)
 }
 
 /**

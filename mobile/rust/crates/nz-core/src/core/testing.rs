@@ -267,6 +267,9 @@ impl RealBench {
             "4",
             "--big-playlist",
             "4",
+            // No timing of the routes (five rounds of 27 by default).
+            "--runs",
+            "0",
             "--serve",
             "--port",
             "0",
@@ -586,6 +589,11 @@ fn repo_root() -> PathBuf {
 /// The first interpreter that can `import neezer`, or `None` — in which case a
 /// test uses the controlled server and says so.
 fn python() -> Option<String> {
+    static FOUND: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(find_python).clone()
+}
+
+fn find_python() -> Option<String> {
     let candidates: Vec<String> = std::env::var("NZ_PYTHON")
         .ok()
         .into_iter()

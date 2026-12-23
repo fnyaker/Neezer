@@ -354,6 +354,40 @@ def stream(background=False):
     return _Stream(background=background)
 
 
+class _Counted:
+    """A body counted as an open stream from its first byte to its last, or to
+    its ``close()``, which reaches the body under it: a generator around it would
+    leave the file open until the garbage collector (for good on a HEAD, where it
+    never starts)."""
+
+    def __init__(self, body):
+        self.body, self.chunks, self.stream = body, iter(body), None
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.stream is None:
+            self.stream = _Stream().__enter__()
+        try:
+            return next(self.chunks)
+        except BaseException:
+            self.stream.__exit__()
+            raise
+
+    def close(self):
+        if self.stream is not None:
+            self.stream.__exit__()
+        close = getattr(self.body, "close", None)
+        if close is not None:
+            close()
+
+    def __del__(self):
+        # Dropped unclosed: still counted, it would hold the upkeep for good.
+        if self.stream is not None:
+            self.stream.__exit__()
+
+
 def counted_response(response, background=False):
     if response is None or background:
         return response
@@ -362,15 +396,7 @@ def counted_response(response, background=False):
     original = getattr(response, "response", None)
     if original is None:
         return response
-
-    def body():
-        note_stream_open()
-        try:
-            yield from original
-        finally:
-            note_stream_close()
-
-    response.response = body()
+    response.response = _Counted(original)
     return response
 
 

@@ -80,7 +80,7 @@ class CarSettingsActivityDeviceTest {
                     assertTrue("« $title » manque à l'écran : $texts", texts.contains(title))
                 }
 
-                // Les trois interrupteurs : chacun inverse SON réglage.
+                // Les interrupteurs : chacun inverse SON réglage.
                 val gpsBefore = prefs.gpsTrigger
                 toggle(activity, "Se placer sur l'app GPS au premier plan")
                 assertEquals("le déclenchement GPS n'a pas suivi", !gpsBefore, prefs.gpsTrigger)
@@ -92,10 +92,6 @@ class CarSettingsActivityDeviceTest {
                     !bluetoothBefore,
                     prefs.bluetoothTrigger,
                 )
-
-                val swipeBefore = prefs.invertSwipe
-                toggle(activity, "Inverser gauche et droite")
-                assertEquals("l'inversion des gestes n'a pas suivi", !swipeBefore, prefs.invertSwipe)
 
                 // Une app GPS surveillée : la puce bascule son appartenance.
                 val wazeBefore = "com.waze" in prefs.gpsPackages

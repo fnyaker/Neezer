@@ -924,7 +924,7 @@ impl Guest {
                 .map(|state| {
                     norm_gain(
                         state.track.as_ref().and_then(|track| track.gain),
-                        &state.norm,
+                        nz_audio::Normalization::join(&state.norm, &state.norm_step),
                     )
                 })
                 .unwrap_or(1.0);

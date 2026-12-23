@@ -152,6 +152,8 @@ pub struct LanDeviceFfi {
     pub created: Option<String>,
     pub last_seen: Option<String>,
     pub revoked: Option<String>,
+    /// Its key ran out by itself: it may still be revoked for good.
+    pub expired: bool,
     /// `true` for the device the app is running on.
     pub current: bool,
 }
@@ -606,6 +608,7 @@ impl From<lan::NodeDevice> for LanDeviceFfi {
             created: device.created,
             last_seen: device.last_seen,
             revoked: device.revoked,
+            expired: device.expired,
             current: device.current,
         }
     }

@@ -40,6 +40,12 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
+# `bash` by its name adds `pipefail`: without it a step is green whatever the left
+# side of a `|` did (tests/test_workflows.py). A job's own `defaults` REPLACES this.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     name: Build, smoke-test and push image
@@ -120,6 +126,7 @@ jobs:
 
       - name: Image size
         run: |
+          set -o pipefail
           docker image inspect neezer:smoke --format '{{.Size}}' \
             | awk '{printf "Uncompressed image size: %.0f MB\n", $1 / 1e6}' \
             | tee -a "$GITHUB_STEP_SUMMARY"

@@ -3,7 +3,7 @@
   // finds each title (your library first, then Deezer, then YouTube), and the
   // result plays at once. It is TEMPORARY until "Enregistrer" makes it one of
   // your playlists. See neezer/webui/playlist_import.py.
-  import { nameOf } from "../lib/sources.js";
+  import { isOn, nameOf, sources } from "../lib/sources.js";
   import { onDestroy } from "svelte";
   import { push } from "svelte-spa-router";
   import { api, failureCause } from "../lib/api.js";
@@ -229,7 +229,7 @@
       <p class="err" role="alert" in:fadeIn><Icon name="alert" size={16} /> {error || job.error}</p>
     {/if}
     <ul class="sources muted">
-      <li>Deezer</li>
+      {#if isOn($sources, "deezer")}<li>Deezer</li>{/if}
       <li>Spotify</li>
       <li>YouTube et YouTube Music</li>
       <li>Apple Music</li>
@@ -265,7 +265,7 @@
 {:else}
   <div in:fadeIn>
     <GradientHeader>
-      <div class="art"><Cover src={job.cover || tracks[0]?.album?.cover} alt={job.name} kind="playlist" eager /></div>
+      <div class="art"><Cover src={job.cover || tracks[0]?.album?.cover} fallbackId={tracks[0]?.deezer_id || null} alt={job.name} kind="playlist" eager /></div>
       <div class="meta">
         <span class="kind">
           {job.state === "saved" ? "Playlist enregistrée" : "Playlist importée"} · {job.source_label}

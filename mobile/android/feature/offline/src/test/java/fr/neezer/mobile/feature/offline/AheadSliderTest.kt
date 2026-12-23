@@ -95,22 +95,22 @@ class AheadSliderTest {
     fun aScreenReaderSetsACountAndTheSameCountWritesNothing() {
         show()
         val slider = rule.onNodeWithContentDescription(AHEAD_LABEL)
-        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(AheadScale.fraction(4)) }
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(3f / 9f) }
         rule.waitForIdle()
         assertEquals(listOf("setPrefetch:true:4"), writes())
 
         // Landing back on the stored count is no write at all.
-        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(AheadScale.fraction(4) + 0.01f) }
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(3f / 9f + 0.01f) }
         rule.waitForIdle()
         assertEquals(listOf("setPrefetch:true:4"), writes())
     }
 
     @Test
-    fun everyCountHasItsOwnStop() {
-        assertEquals((1..DownloadsModel.PREFETCH_MAX).toList(), (1..DownloadsModel.PREFETCH_MAX).map { AheadScale.count(AheadScale.fraction(it)) })
-        assertEquals(1, AheadScale.count(0f))
-        assertEquals(DownloadsModel.PREFETCH_MAX, AheadScale.count(1f))
-        assertEquals(0f, AheadScale.fraction(0), 0f)
-        assertEquals(1f, AheadScale.fraction(42), 0f)
+    fun theLimitIsASliderOverTheSameSizes() {
+        show()
+        rule.onNodeWithContentDescription("Limite du cache")
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
+        rule.waitForIdle()
+        assertEquals(listOf("setPlayCacheCap:${DownloadsModel.CACHE_CAPS.last()}"), port.calls.filter { it.startsWith("setPlayCacheCap") })
     }
 }

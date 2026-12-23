@@ -1,19 +1,24 @@
+<script context="module">
+  // The settings stay as they were left while the app is open: the home is
+  // rebuilt at every visit.
+  let leftOpen = false;
+</script>
+
 <script>
   // The home's opening: the day's greeting, one question ("Quelle humeur ce
-  // soir ?", by the hour), the six Flow notches in one tap, and the person's own listening
-  // beside it (DESIGN §6). Full accent because it is the one decision the home
-  // asks for; everything below is what that decision feeds.
-  import { get } from "svelte/store";
-  import { user, toasts, current } from "../lib/stores.js";
-  import { startFlow } from "../lib/flow.js";
+  // soir ?", by the hour), the six Flow notches in one tap, and everything else
+  // the Flow can be told, folded in the same card (DESIGN §6). Full accent
+  // because it is the one decision the home asks for; everything below is what that decision feeds.
+  import { user, toasts } from "../lib/stores.js";
+  import { startFlow, startStyles } from "../lib/flow.js";
   import { discoveryLevel, stepOf } from "../lib/discovery.js";
   import Icon from "./Icon.svelte";
   import EnergyPicker from "./EnergyPicker.svelte";
-  import ResumeCard from "./ResumeCard.svelte";
   import DiscoverySlider from "./DiscoverySlider.svelte";
-  // I10: the discovery panel is the hero's one "suggestion" that can swap in —
-  // it enters (M7), and the Flow button's glyph is replaced in place (swap).
-  import { fadeIn, swap } from "../lib/motion.js";
+  import StylePicker, { loadStyleRows } from "./StylePicker.svelte";
+  // The card grows and shrinks around its settings (collapse, M10); the Flow
+  // button's glyph is replaced in place (swap).
+  import { collapse, swap } from "../lib/motion.js";
 
   // The greeting and the question follow the hour (the native home's
   // HomeGreeting.kt says the same words): « ce matin » at midnight read wrong.
@@ -22,14 +27,16 @@
   $: weekday = new Date().toLocaleDateString("fr-FR", { weekday: "long" });
   $: who = $user?.name || "";
   $: hello = `${greeting(hour)}${who ? `, ${who}` : ""} · ${weekday}`;
-  // The discovery level is set once in a while, not on every visit: one chip
-  // that opens it (progressive disclosure, NN/g), beside the Flow it steers.
-  let tuneOpen = false;
-  $: step = stepOf($discoveryLevel);
-
-  // Something to resume, or no card: decided when the screen opens, so a title
-  // started from here never narrows the hero under the finger that started it.
-  const resume = !!get(current);
+  // The level and the styles are set once in a while, not on every visit: one
+  // chip that says both and opens them (progressive disclosure, NN/g).
+  let tuneOpen = leftOpen;
+  $: leftOpen = tuneOpen;
+  $: aim = [
+    stepOf($discoveryLevel).name,
+    $startStyles.length && $startStyles[0] + ($startStyles.length > 1 ? ` +${$startStyles.length - 1}` : ""),
+  ].filter(Boolean).join(" · ");
+  // The names are there before the card opens: it opens at its own height.
+  loadStyleRows();
 
   let flowLoading = false;
   async function playFlow() {
@@ -46,20 +53,20 @@
 </script>
 
 <div class="hero-wrap">
-  <div class="hero-row" class:alone={!resume}>
-    <section class="hero" aria-labelledby="hero-title">
-      <svg class="rings" viewBox="0 0 360 360" aria-hidden="true">
-        <g fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="180" cy="180" r="170" />
-          <circle cx="180" cy="180" r="140" />
-          <circle cx="180" cy="180" r="110" />
-          <circle cx="180" cy="180" r="80" />
-          <circle cx="180" cy="180" r="50" />
-        </g>
-      </svg>
-      <p class="hello">{hello}</p>
-      <h1 id="hero-title">{moodQuestion(hour)}</h1>
-      <EnergyPicker />
+  <section class="hero" aria-labelledby="hero-title">
+    <svg class="rings" viewBox="0 0 360 360" aria-hidden="true">
+      <g fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="180" cy="180" r="170" />
+        <circle cx="180" cy="180" r="140" />
+        <circle cx="180" cy="180" r="110" />
+        <circle cx="180" cy="180" r="80" />
+        <circle cx="180" cy="180" r="50" />
+      </g>
+    </svg>
+    <p class="hello">{hello}</p>
+    <h1 id="hero-title">{moodQuestion(hour)}</h1>
+    <EnergyPicker />
+    <div class="foot">
       <div class="go">
         <button class="flow" on:click={playFlow} disabled={flowLoading}>
           {#if flowLoading}
@@ -76,31 +83,27 @@
         <button
           class="tune"
           aria-expanded={tuneOpen}
+          aria-controls="hero-steer"
+          aria-label={`Réglages du Flow : ${aim}`}
           on:click={() => (tuneOpen = !tuneOpen)}
-          title="Régler la découverte du Flow et des suggestions"
+          title="Réglages du Flow"
         >
-          <Icon name="sliders" size={13} /> {step.name}
+          <Icon name="sliders" size={13} /> <span class="aim">{aim}</span>
         </button>
       </div>
-    </section>
-    {#if resume}<ResumeCard />{/if}
-  </div>
-  {#if tuneOpen}
-    <div class="tune-panel" in:fadeIn>
-      <DiscoverySlider />
+      {#if tuneOpen}
+        <div class="steer" id="hero-steer" transition:collapse>
+          <DiscoverySlider />
+          <StylePicker />
+        </div>
+      {/if}
     </div>
-  {/if}
+  </section>
 </div>
 
 <style>
   .hero-wrap {
     container-type: inline-size;
-  }
-  .hero-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
-    align-items: stretch;
   }
   .hero {
     position: relative;
@@ -113,6 +116,8 @@
     border-radius: 24px;
     background: var(--ac);
     color: var(--onac);
+    --hero-ac: var(--ac);
+    --hero-on: var(--onac);
   }
   .rings {
     position: absolute;
@@ -142,14 +147,17 @@
     line-height: 1;
     letter-spacing: -0.03em;
   }
-  .go {
+  .foot {
     position: relative;
+    min-width: 0;
+  }
+  .go {
     display: flex;
     align-items: center;
     gap: 12px;
-    flex-wrap: wrap;
   }
   .flow {
+    flex: none;
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -197,6 +205,9 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    /* One line always: the longest aim is cut, a style picked never moves what
+       is under the buttons. */
+    min-width: 0;
     height: 34px;
     padding: 0 13px;
     border-radius: 999px;
@@ -220,12 +231,35 @@
   .tune:focus-visible {
     outline-color: var(--onac);
   }
-  .tune-panel {
-    display: flex;
-    margin-top: 14px;
+  .aim {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .tune-panel :global(.disc) {
-    max-width: 420px;
+  /* The settings are drawn on the accent: the components inside keep their own
+     rules and read the card's two colours instead of the page's. */
+  .steer {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+    padding-top: 20px;
+    --ac: var(--hero-on);
+    --onac: var(--hero-ac);
+    --ac-mark: var(--hero-on);
+    --ac-text: var(--hero-on);
+    --tx: var(--hero-on);
+    --text: var(--hero-on);
+    --dim: color-mix(in srgb, var(--hero-on) 78%, var(--hero-ac));
+    --text-dim: var(--dim);
+    --ln: color-mix(in srgb, var(--hero-on) 32%, transparent);
+    --bg-hover: color-mix(in srgb, var(--hero-on) 24%, transparent);
+    --s1: color-mix(in srgb, var(--hero-on) 7%, transparent);
+    --s2: color-mix(in srgb, var(--hero-on) 13%, transparent);
+    --bg-card: transparent;
+  }
+  .steer :global(.disc) {
+    max-width: 520px;
+    padding: 0;
   }
   @media (pointer: coarse) {
     .tune {
@@ -237,9 +271,6 @@
     outline-color: var(--onac);
   }
   @container (min-width: 860px) {
-    .hero-row:not(.alone) {
-      grid-template-columns: minmax(0, 1.9fr) minmax(280px, 1fr);
-    }
     h1 {
       font-size: 56px;
     }
@@ -251,6 +282,22 @@
     }
     h1 {
       font-size: 34px;
+    }
+    /* The row of styles runs to the card's edge: cut at the padding, it read as
+       a chip broken in two. */
+    .steer {
+      margin-inline: -20px;
+      padding-inline: 20px;
+    }
+    .steer :global(.chips) {
+      margin-inline: -20px;
+      padding-inline: 20px;
+    }
+    .go {
+      gap: 8px;
+    }
+    .flow {
+      padding: 0 20px;
     }
   }
 </style>

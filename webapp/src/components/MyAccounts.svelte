@@ -27,6 +27,8 @@
   let busy = false;
   let linking = false; // the ARL form is open
   let arl = "";
+  let opened = ""; // the other source whose form is open
+  let secret = "";
   let picker = null; // account the picker is open on
   let poll = null;
   const native = nativeDeezerLoginAvailable();
@@ -245,6 +247,23 @@
     busy = false;
   }
 
+  const close = () => ((opened = ""), (secret = ""));
+
+  async function linkOther(source) {
+    const v = secret.trim();
+    if (!v || busy) return;
+    busy = true;
+    try {
+      await api.linkSource(source.id, v);
+      toasts.push(`Compte ${source.name} relié`);
+      await load();
+      close();
+    } catch (e) {
+      toasts.push(e?.message || "Échec", "error");
+    }
+    busy = false;
+  }
+
   async function linkNative() {
     try {
       const got = await nativeDeezerLogin();
@@ -396,6 +415,29 @@
         {/if}
       </article>
     {/if}
+
+    {#each data.linkable || [] as s (s.id)}
+      <article class="acc add">
+        <header>
+          <span class="glyph"><Icon name="music" size={18} /></span>
+          <span class="txt">
+            <span class="nm">{s.name}</span>
+          </span>
+          {#if opened !== s.id}
+            <button class="pill" on:click={() => ((opened = s.id), (secret = ""))}>Relier</button>
+          {/if}
+        </header>
+        {#if opened === s.id}
+          <form class="arl" on:submit|preventDefault={() => linkOther(s)}>
+            <input type="password" bind:value={secret} autocomplete="off" spellcheck="false"
+              placeholder={s.label} aria-label={`${s.label} ${s.name}`} />
+            <button class="pill" type="submit" disabled={busy || !secret.trim()}>{busy ? "Vérification…" : "Relier"}</button>
+            <button class="ghost-btn quiet" type="button" on:click={close}>Annuler</button>
+          </form>
+          {#if s.help}<p class="fine muted">{s.help}</p>{/if}
+        {/if}
+      </article>
+    {/each}
 
     {#if !hasYoutube}
       <p class="fine muted yt">

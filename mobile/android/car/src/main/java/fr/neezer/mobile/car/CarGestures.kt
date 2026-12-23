@@ -1,5 +1,6 @@
 package fr.neezer.mobile.car
 
+import fr.neezer.mobile.bridge.NzSwipe
 import kotlin.math.abs
 
 /**
@@ -45,12 +46,13 @@ object CarGesture {
     }
 
     /**
-     * true = next, false = previous, null = not a skip. [invert] is the
-     * settings' « Inverser gauche et droite », for all three sizes.
+     * true = next, false = previous, null = not a skip. The app's one rule
+     * ([NzSwipe]): the finger drags the titles, left is the next one, unless
+     * the person inverted it for the whole phone.
      */
     fun skipsForward(swipe: CarSwipe, invert: Boolean): Boolean? = when (swipe) {
-        CarSwipe.RIGHT -> !invert
-        CarSwipe.LEFT -> invert
+        CarSwipe.RIGHT -> NzSwipe.forward(left = false, inverted = invert)
+        CarSwipe.LEFT -> NzSwipe.forward(left = true, inverted = invert)
         else -> null
     }
 

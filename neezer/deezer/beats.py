@@ -96,11 +96,26 @@ def available() -> bool:
 # --- 1. the onset detection function ---------------------------------------------
 
 
+def output(seconds=None):
+    """The ffmpeg output options of the signal tracked here."""
+    limit = ["-t", str(seconds)] if seconds else []
+    return [*limit, "-vn", "-ac", "1", "-ar", str(SR), "-f", "f32le"]
+
+
+def chunks_of(stream):
+    """The arrays ``detection_function`` takes, off a pipe of that signal."""
+    while True:
+        buf = stream.read(CHUNK * 4)
+        if not buf:
+            break
+        yield np.frombuffer(buf[: len(buf) // 4 * 4], dtype="<f4")
+
+
 def _decode(path, seconds=MAX_SECONDS):
     """ffmpeg's 44.1 kHz mono float32 PCM, as a stream of arrays."""
     cmd = [
         "ffmpeg", "-v", "error", "-nostdin", "-t", str(seconds), "-i", path,
-        "-vn", "-ac", "1", "-ar", str(SR), "-f", "f32le", "-",
+        *output(), "-",
     ]
     proc = subprocess.Popen(  # nosec B603 - fixed argv, the media path is one element, no shell
         cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -108,11 +123,7 @@ def _decode(path, seconds=MAX_SECONDS):
     timer.daemon = True
     timer.start()
     try:
-        while True:
-            buf = proc.stdout.read(CHUNK * 4)
-            if not buf:
-                break
-            yield np.frombuffer(buf[: len(buf) // 4 * 4], dtype="<f4")
+        yield from chunks_of(proc.stdout)
     finally:
         timer.cancel()
         if proc.poll() is None:
@@ -461,17 +472,18 @@ def const_bpm(regions, sr):
 # --- the whole pass ------------------------------------------------------------------------
 
 
-def analyse(path, seconds=MAX_SECONDS):
+def analyse(path, seconds=MAX_SECONDS, detected=None):
     """{bpm, confidence, beats (seconds), first_beat, df_mean} for a file, or
     None when numpy is missing or the file yields too little to track.
 
     ``confidence`` is how much of the beat span the constant tempo was taken
     from (Mixxx's regions that agree in tempo and phase): 1.0 is a track on a
     click from end to end, a few tenths is a beat found here and there.
+    ``detected``: the detection function, when the file is already decoded.
     """
     if np is None:
         return None
-    df, low, bass = detection_function(_decode(path, seconds))
+    df, low, bass = detected or detection_function(_decode(path, seconds))
     # Mixxx: drop trailing zeros and the first two values (the noise the
     # first frames' empty history reads as an onset).
     nz = len(df)

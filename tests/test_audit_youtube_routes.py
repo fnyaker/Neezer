@@ -8,7 +8,7 @@
 * A transcode generated as it is sent says so (no byte range, not cacheable),
   like every other generated stream: the client believed it could seek in it.
 * One account cannot make the server query YouTube without limit: a search
-  is refused past ``SEARCH_PER_MINUTE``, and a query longer than
+  is refused past ``sourcesearch.PER_MINUTE``, and a query longer than
   ``MAX_QUERY`` characters is not a search.
 """
 
@@ -17,7 +17,7 @@ import shutil
 import unittest
 
 from neezer.db import Track
-from neezer.webui import youtube as Y
+from neezer.webui import sourcesearch
 
 from . import test_youtube
 
@@ -66,11 +66,11 @@ class GeneratedStreamTestCase(_Case):
 class SearchBoundTestCase(_Case):
     def setUp(self):
         _Youtube["setUp"](self)
-        Y._search_limiter.clear()
+        sourcesearch._limiter.clear()
 
     def test_one_account_cannot_search_without_limit(self):
         self._login()
-        cap = Y.SEARCH_PER_MINUTE
+        cap = sourcesearch.PER_MINUTE
         codes = [
             self.client.get("/api/youtube/search", query_string={"q": f"titre {n}"}).status_code
             for n in range(cap + 5)

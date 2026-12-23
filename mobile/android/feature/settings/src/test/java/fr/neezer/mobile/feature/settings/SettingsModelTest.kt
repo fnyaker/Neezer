@@ -846,6 +846,31 @@ class SettingsModelTest {
         assertEquals(listOf("linkDeezer", "linkDeezer"), service.calls.filter { it == "linkDeezer" })
     }
 
+    /**
+     * Any other source's account (`MyAccounts.svelte#linkOther`): the credential
+     * goes to the server, trimmed, and stays out of the state, refused or not;
+     * the form closes on a link only.
+     */
+    @Test
+    fun aSourceIsLinkedWithACredentialTheStateNeverHolds() = runTest {
+        val service = FakeSettingsService()
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        var linked = 0
+        service.failLinkSource = IllegalStateException("Ma discothèque refuse cet identifiant.")
+        model.linkSource(SettingsFixtures.shelf, " s3cret ") { linked++ }
+        assertEquals(0, linked)
+        assertEquals(1, toasts.size)
+        service.failLinkSource = null
+        model.linkSource(SettingsFixtures.shelf, " s3cret ") { linked++ }
+        assertEquals(1, linked)
+        assertEquals("Compte Ma discothèque relié", toasts.last())
+        assertEquals(List(2) { "shelf" to "s3cret" }, service.secrets)
+        model.linkSource(SettingsFixtures.shelf, "  ")
+        assertEquals("a blank one sends nothing", 2, service.secrets.size)
+        assertTrue("s3cret" !in model.state.toString() && toasts.none { "s3cret" in it })
+    }
+
     /** « Se connecter avec mon compte Deezer » on the admin card: the server's ARL, then a forced check. */
     @Test
     fun theAdminLoginBecomesTheServersArl() = runTest {

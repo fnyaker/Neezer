@@ -1,5 +1,5 @@
-//! Audio effects: the equalizer, the bass lift, mono and balance, the output's
-//! verdict and the volume warning — the SPA's `AudioEffects.svelte` and the rules
+//! Audio effects: the equalizer, the bass lift, the gain and its forecast, mono
+//! and balance, the output's verdict — the SPA's `AudioEffects.svelte` and the rules
 //! behind it, on the phone's own player.
 //!
 //! Owned by **MB12** (docs/agents/mobile.md, "Module and file ownership").
@@ -8,8 +8,9 @@
 //!
 //! - The SOUND is `nz-audio`'s chain — the same `nscore::dsp::Chain` the desktop
 //!   uses (`docs/agents/playback.md`, D6). Nothing here filters a sample: this
-//!   module owns the SETTINGS (what the person chose, persisted), the attribution
-//!   (whether the equalizer is the cause of a warning), and the meter's session.
+//!   module owns the SETTINGS (what the person chose, persisted) and the meter's
+//!   session. Whether they can saturate is `nz_audio`'s forecast, the page's
+//!   formula (`docs/agents/playback.md`, « La prévision de saturation »).
 //! - The SETTINGS the player already persists live in `player.audio()`
 //!   (`AudioSettings`, MB3b) and are written through it, never around it: one
 //!   copy, applied by the player's worker, so a fader reaches the sound without
@@ -30,20 +31,20 @@
 //! 3. the screen is answered with the state it should draw, computed from what
 //!    was written.
 
+pub mod account;
 pub mod meter;
 pub mod output;
 pub mod pan;
 pub mod presets;
-pub mod risk;
 
 use std::sync::{Arc, Mutex};
 
 use crate::core::Core;
-use crate::player::{AudioSettings, Player, TRIM_DB, TRIM_DB_MAX, TRIM_DB_MIN};
+use crate::player::{AudioSettings, Normalization, Player, TRIM_DB, TRIM_DB_MAX, TRIM_DB_MIN};
 
+pub use account::Synced;
 pub use meter::{
-    BAND_CEIL_DB, BAND_FLOOR_DB, BANDS, CHANGE_HOLD_MS, EQ_FREQS, MeterFrame, MeterSession,
-    MeterSink, TICK_MS, Warning,
+    BAND_CEIL_DB, BAND_FLOOR_DB, BANDS, EQ_FREQS, MeterFrame, MeterSession, MeterSink,
 };
 pub use output::{
     Glitch, Mode, Path, Plan, Route, Verdict, Verdicts, Why, kind_label, normalize_route,
@@ -53,14 +54,21 @@ pub use presets::{
     AppliedChain, Builtin, Chain, EQ_BAND_COUNT, EQ_MAX_DB, EQ_MIN_DB, Preset, active_preset_id,
     apply_preset, is_builtin, preset_items, preset_needs_update, save_preset, updated_preset,
 };
-pub use risk::{Shown, Tone, classify_risk, db_to_gain, eq_risk, fmt_db, volume_cut_db};
 
 /// The device's own keys, the SPA's spelling (`stores.js`, `pan.js`,
 /// `output.js`). A key outside this list is never written.
 pub const KEY_EQ_ENABLED: &str = "fx.eq.enabled";
 pub const KEY_EQ_BANDS: &str = "fx.eq.bands";
 pub const KEY_BASS: &str = "fx.bass";
+/// The « Gain » bar in dB, and « Gain automatique ».
+pub const KEY_GAIN: &str = "fx.gain";
+pub const KEY_GAIN_AUTO: &str = "fx.gainAuto";
+/// The level every version knows; an in-between is stored as its lower
+/// neighbour here plus its own name in [`KEY_NORMALIZE_STEP`].
 pub const KEY_NORMALIZE: &str = "fx.normalize";
+pub const KEY_NORMALIZE_STEP: &str = "fx.normalizeStep";
+/// The notch the switch comes back to (`stores.js#lastNormalization`).
+pub const KEY_NORMALIZE_LAST: &str = "fx.normalizeLast";
 pub const KEY_MONO: &str = "audio.mono";
 pub const KEY_BALANCE: &str = "audio.balance";
 pub const KEY_FADE_ENABLED: &str = "fade.enabled";
@@ -71,15 +79,36 @@ pub const KEY_TRIM: &str = "fade.trim";
 pub const KEY_TRIM_DB: &str = "fade.trimDb";
 pub const KEY_OUTPUT: &str = "audio.output";
 pub const KEY_PRESETS: &str = "fx.presets";
+/// When each preset was last chosen on this phone (id → ms): the sheet's order.
+pub const KEY_PRESETS_USED: &str = "fx.presetsUsed";
 pub const KEY_VERDICTS: &str = "audio.glitchRoutes";
 
 /// The bass lift's ceiling: the SPA stores 0..1 and the graph asks for
 /// `bass * 12` dB of shelf (`graph.js#bassDb`).
 pub const BASS_MAX_DB: f32 = 12.0;
+/// The « Gain » bar: ±20 dB by half decibels (`loudness.js#clampPreamp`).
+pub const GAIN_MAX_DB: f32 = 20.0;
+pub fn clamp_gain(db: f32) -> f32 {
+    if db.is_finite() {
+        ((db * 2.0).round() / 2.0).clamp(-GAIN_MAX_DB, GAIN_MAX_DB)
+    } else {
+        0.0
+    }
+}
 /// The crossfade's range in seconds (`AudioEffects.svelte`'s slider: 0..12).
 pub const CROSSFADE_MAX_S: f32 = 12.0;
 /// …and the skip fade's: 0..5 (`crossfadeSkipSeconds`).
 pub const SKIP_FADE_MAX_S: f32 = 5.0;
+
+/// Unique across devices, and across two saves of the same millisecond.
+fn new_preset_id() -> String {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let salt = std::hash::BuildHasher::hash_one(
+        &std::collections::hash_map::RandomState::new(),
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    );
+    format!("p{}{:05x}", now_ms() as u64, salt & 0xf_ffff)
+}
 
 /// The audio-effects settings, resolved: every field is a real value, the SPA's
 /// default when the person never chose one.
@@ -92,7 +121,11 @@ pub struct FxSettings {
     pub bands: Vec<f32>,
     /// The bass lift, 0..1 (`fx.bass`).
     pub bass: f32,
-    /// `off` | `low` | `medium` | `high` (`fx.normalize`).
+    /// The « Gain » bar, in dB (`fx.gain`), kept while the automatic one holds it.
+    pub gain_db: f32,
+    /// « Gain automatique » (`fx.gainAuto`).
+    pub gain_auto: bool,
+    /// `off` or one of the five notches, `low` … `high` (`loudness.js#NORM_NOTCHES`).
     pub normalization: String,
     /// The mono fold (`audio.mono`).
     pub mono: bool,
@@ -121,6 +154,8 @@ impl Default for FxSettings {
             eq_enabled: false,
             bands: vec![0.0; BANDS],
             bass: 0.0,
+            gain_db: 0.0,
+            gain_auto: false,
             normalization: "off".to_owned(),
             mono: false,
             balance: 0.0,
@@ -153,6 +188,7 @@ impl FxSettings {
         } else {
             0.0
         };
+        self.gain_db = clamp_gain(self.gain_db);
         self.balance = pan::clamp_balance(f64::from(self.balance)) as f32;
         self.crossfade_s = if self.crossfade_s.is_finite() {
             self.crossfade_s.clamp(0.0, CROSSFADE_MAX_S)
@@ -164,12 +200,9 @@ impl FxSettings {
         } else {
             0.0
         };
-        if !matches!(
-            self.normalization.as_str(),
-            "off" | "low" | "medium" | "high"
-        ) {
-            self.normalization = "off".to_owned();
-        }
+        self.normalization = Normalization::parse(&self.normalization)
+            .as_str()
+            .to_owned();
         self.trim_db = if self.trim_db.is_finite() {
             self.trim_db.round().clamp(TRIM_DB_MIN, TRIM_DB_MAX)
         } else {
@@ -187,6 +220,8 @@ impl FxSettings {
             eq: self.eq_enabled,
             bands: &self.bands,
             bass: self.bass,
+            gain: self.gain_db,
+            gain_auto: self.gain_auto,
             norm: &self.normalization,
         }
     }
@@ -208,9 +243,11 @@ impl FxSettings {
             eq_db: self.effective_bands(),
             eq_preset: None,
             bass_db: self.bass * BASS_MAX_DB,
+            gain_db: self.gain_db,
+            gain_auto: self.gain_auto,
             mono: self.mono,
             balance: self.balance,
-            normalization: current_normalization(&self.normalization),
+            normalization: Normalization::parse(&self.normalization),
             crossfade_s: if self.crossfade_enabled {
                 self.crossfade_s
             } else {
@@ -228,23 +265,22 @@ impl FxSettings {
     }
 }
 
-/// `fx.normalize` → the player's own level.
-fn current_normalization(id: &str) -> crate::player::Normalization {
-    match id {
-        "low" => crate::player::Normalization::Low,
-        "medium" => crate::player::Normalization::Medium,
-        "high" => crate::player::Normalization::High,
-        _ => crate::player::Normalization::Off,
-    }
+/// `(fx.normalize, fx.normalizeStep)` for an effective level.
+pub fn split_norm(level: &str) -> (&'static str, &'static str) {
+    let (base, step) = Normalization::parse(level).audio().split();
+    (base.as_str(), step)
 }
 
-fn normalization_id(level: crate::player::Normalization) -> &'static str {
-    match level {
-        crate::player::Normalization::Low => "low",
-        crate::player::Normalization::Medium => "medium",
-        crate::player::Normalization::High => "high",
-        crate::player::Normalization::Off => "off",
-    }
+/// The effective level behind a stored or received pair.
+pub fn join_norm(level: &str, step: &str) -> &'static str {
+    nz_audio::Normalization::join(level, step).as_str()
+}
+
+/// The stored level, `None` when the person never chose one on this device.
+fn stored_norm(kv: &nz_cache::Kv<'_>) -> Option<String> {
+    let level = kv.get::<String>(KEY_NORMALIZE)?;
+    let step = kv.get::<String>(KEY_NORMALIZE_STEP).unwrap_or_default();
+    Some(join_norm(&level, &step).to_owned())
 }
 
 /// The state the card draws, all in one record: what it costs one read.
@@ -255,6 +291,8 @@ pub struct FxState {
     pub presets: Vec<Preset>,
     /// The preset the chain matches, if any.
     pub active_preset: Option<String>,
+    /// When each was last chosen on this phone (id → ms).
+    pub presets_used: std::collections::BTreeMap<String, i64>,
     /// The route playing now, and what the app decided to do with it.
     pub route: Route,
     pub plan: Plan,
@@ -263,6 +301,13 @@ pub struct FxState {
     /// The silence threshold the server is asked to measure at, dBFS (the
     /// settings' own, whole dB).
     pub trim_db: i32,
+    /// The notch the normalisation's switch comes back to.
+    pub normalization_last: String,
+    /// What the « Gain » bar holds for the title playing, dB: its own value, or
+    /// the automatic one.
+    pub gain_shown: f64,
+    /// `none` | `possible` | `sure`.
+    pub risk: &'static str,
 }
 
 /// The audio-effects service, over the core and the ONE player.
@@ -301,9 +346,10 @@ impl AudioFx {
             eq_enabled: stored_enabled,
             bands,
             bass: kv.get::<f64>(KEY_BASS).unwrap_or(0.0) as f32,
-            normalization: kv
-                .get::<String>(KEY_NORMALIZE)
-                .unwrap_or_else(|| normalization_id(audio.normalization).to_owned()),
+            gain_db: kv.get::<f64>(KEY_GAIN).unwrap_or(audio.gain_db.into()) as f32,
+            gain_auto: kv.get::<bool>(KEY_GAIN_AUTO).unwrap_or(audio.gain_auto),
+            normalization: stored_norm(&kv)
+                .unwrap_or_else(|| audio.normalization.as_str().to_owned()),
             mono: kv.get::<bool>(KEY_MONO).unwrap_or(audio.mono),
             balance: kv.get::<f64>(KEY_BALANCE).unwrap_or(audio.balance as f64) as f32,
             crossfade_enabled: kv
@@ -402,13 +448,17 @@ impl AudioFx {
     pub(crate) fn stored_chain(kv: &nz_cache::Kv<'_>, audio: AudioSettings) -> AudioSettings {
         let enabled = kv.get::<bool>(KEY_EQ_ENABLED);
         let bass = kv.get::<f64>(KEY_BASS);
-        let level = kv.get::<String>(KEY_NORMALIZE);
+        let level = stored_norm(kv);
+        let gain = kv.get::<f64>(KEY_GAIN);
+        let gain_auto = kv.get::<bool>(KEY_GAIN_AUTO);
         let chain = FxSettings {
             eq_enabled: enabled.unwrap_or(false),
             bands: kv
                 .get::<Vec<f32>>(KEY_EQ_BANDS)
                 .unwrap_or_else(|| vec![0.0; BANDS]),
             bass: bass.unwrap_or(0.0) as f32,
+            gain_db: gain.unwrap_or(audio.gain_db.into()) as f32,
+            gain_auto: gain_auto.unwrap_or(audio.gain_auto),
             normalization: level.clone().unwrap_or_default(),
             ..FxSettings::default()
         }
@@ -417,6 +467,8 @@ impl AudioFx {
         AudioSettings {
             eq_db: enabled.map_or(audio.eq_db, |_| chain.eq_db),
             bass_db: bass.map_or(audio.bass_db, |_| chain.bass_db),
+            gain_db: chain.gain_db,
+            gain_auto: chain.gain_auto,
             normalization: level.map_or(audio.normalization, |_| chain.normalization),
             ..audio
         }
@@ -432,7 +484,14 @@ impl AudioFx {
         let _ = kv.set(KEY_EQ_ENABLED, &settings.eq_enabled);
         let _ = kv.set(KEY_EQ_BANDS, &settings.bands);
         let _ = kv.set(KEY_BASS, &f64::from(settings.bass));
-        let _ = kv.set(KEY_NORMALIZE, &settings.normalization);
+        let _ = kv.set(KEY_GAIN, &f64::from(settings.gain_db));
+        let _ = kv.set(KEY_GAIN_AUTO, &settings.gain_auto);
+        let (level, step) = split_norm(&settings.normalization);
+        let _ = kv.set(KEY_NORMALIZE, &level);
+        let _ = kv.set(KEY_NORMALIZE_STEP, &step);
+        if level != "off" {
+            let _ = kv.set(KEY_NORMALIZE_LAST, &settings.normalization);
+        }
         let _ = kv.set(KEY_MONO, &settings.mono);
         let _ = kv.set(KEY_BALANCE, &f64::from(settings.balance));
         let _ = kv.set(KEY_FADE_ENABLED, &settings.crossfade_enabled);
@@ -447,6 +506,15 @@ impl AudioFx {
         let audio = settings.to_audio(&self.player.audio());
         self.player.set_audio(audio);
         settings
+    }
+
+    /// The notch the normalisation's switch comes back to.
+    pub fn last_normalization(&self) -> String {
+        let stored = self.core.cache().kv().get::<String>(KEY_NORMALIZE_LAST);
+        match stored.as_deref().map(Normalization::parse) {
+            None | Some(Normalization::Off) => "medium".to_owned(),
+            Some(level) => level.as_str().to_owned(),
+        }
     }
 
     /// The whole card's state, including the presets and the output's verdict.
@@ -465,10 +533,12 @@ impl AudioFx {
             &verdicts,
             now_ms(),
         );
+        let (risk, gain_shown) = self.player.sound_forecast();
         FxState {
             settings,
             presets: items,
             active_preset: active,
+            presets_used: self.presets_used(),
             route,
             plan,
             verdicts: verdicts
@@ -477,37 +547,110 @@ impl AudioFx {
                 .map(|(_, v)| v)
                 .collect(),
             trim_db,
+            normalization_last: self.last_normalization(),
+            gain_shown,
+            risk: risk.as_str(),
         }
     }
 
     /// This device's own presets, in the card's order.
     pub fn custom_presets(&self) -> Vec<Preset> {
-        // The card keeps JSON text; the SPA's store, and so a migration, the list.
-        let stored = self
-            .core
-            .cache()
-            .kv()
-            .get::<serde_json::Value>(KEY_PRESETS)
-            .map(|stored| match stored {
-                serde_json::Value::String(text) => text,
-                list => list.to_string(),
-            });
-        presets::parse_presets(stored.as_deref())
+        account::stored(self.core.cache())
     }
 
     pub fn write_presets(&self, custom: &[Preset]) {
-        let _ = self
-            .core
-            .cache()
-            .kv()
-            .set(KEY_PRESETS, &presets::presets_json(custom));
+        account::write(self.core.cache(), custom, now_ms() as i64);
+    }
+
+    /// Exchange the presets with the account (`account::exchange`). A remote
+    /// control's loan is not a person: nothing leaves, nothing comes.
+    pub async fn sync_presets(&self) -> Result<Synced, crate::core::CoreError> {
+        let Some(me) = self.core.me().filter(|me| me.remote.is_none()) else {
+            return Ok(Synced::default());
+        };
+        account::exchange(self.core.cache(), &*self.core.api()?, &me.user.id).await
+    }
+
+    /// Does the account miss something this phone changed?
+    pub fn presets_unsent(&self) -> bool {
+        account::waiting(self.core.cache()).is_some()
+    }
+
+    /// When each preset was last chosen here.
+    pub fn presets_used(&self) -> std::collections::BTreeMap<String, i64> {
+        let kv = self.core.cache().kv();
+        kv.get(KEY_PRESETS_USED).unwrap_or_default()
+    }
+
+    /// The preset was chosen: first in the sheet. Forgets the deleted ones.
+    pub fn use_preset_now(&self, id: &str) {
+        let custom = self.custom_presets();
+        let mut used = self.presets_used();
+        used.retain(|k, _| custom.iter().any(|p| &p.id == k));
+        if custom.iter().any(|p| p.id == id) {
+            used.insert(id.to_owned(), now_ms() as i64);
+        }
+        let _ = self.core.cache().kv().set(KEY_PRESETS_USED, &used);
+    }
+
+    /// « Renommer »: the same preset, under a name nobody else has.
+    pub fn rename_preset(&self, id: &str, name: &str) -> bool {
+        let mut custom = self.custom_presets();
+        let Some(index) = custom.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        if name.trim().is_empty() {
+            return false;
+        }
+        let others: Vec<Preset> = custom.iter().filter(|p| p.id != id).cloned().collect();
+        custom[index].name = presets::free_name(name, &others);
+        self.write_presets(&custom);
+        true
+    }
+
+    pub fn favourite_preset(&self, id: &str, on: bool) -> bool {
+        let mut custom = self.custom_presets();
+        let Some(preset) = custom.iter_mut().find(|p| p.id == id) else {
+            return false;
+        };
+        preset.fav = on;
+        self.write_presets(&custom);
+        true
+    }
+
+    /// « Dupliquer »: a built-in's copy is a preset of mine.
+    pub fn copy_preset(&self, id: &str) -> Option<Preset> {
+        let mut custom = self.custom_presets();
+        let items = preset_items(&custom);
+        let source = items.iter().find(|p| p.id == id)?;
+        let copy = Preset {
+            id: new_preset_id(),
+            name: presets::free_name(&source.name, &items),
+            fav: false,
+            builtin: false,
+            bass: source.bass.or(Some(0.0)),
+            gain: source.gain.or(Some(0.0)),
+            ..source.clone()
+        };
+        custom.push(copy.clone());
+        self.write_presets(&custom);
+        Some(copy)
+    }
+
+    /// « Annuler » after « Supprimer »: the row as it was, where it was.
+    pub fn restore_preset(&self, preset: Preset, index: usize) {
+        let mut custom = self.custom_presets();
+        if custom.iter().all(|p| p.id != preset.id) {
+            custom.insert(index.min(custom.len()), preset);
+            self.write_presets(&custom);
+        }
     }
 
     /// "Enregistrer comme…": the whole chain, under a name.
     pub fn save_preset(&self, name: &str) -> Option<Preset> {
         let mut custom = self.custom_presets();
         let settings = self.settings();
-        let id = format!("p{}", now_ms() as u64);
+        let id = new_preset_id();
         let saved = {
             let chain = settings.chain();
             presets::save_preset(&mut custom, name, chain, &id)
@@ -561,6 +704,8 @@ impl AudioFx {
         settings.bands = applied.bands;
         settings.bass = applied.bass;
         settings.normalization = applied.norm;
+        settings.gain_db = applied.gain;
+        settings.gain_auto = applied.gain_auto.unwrap_or(settings.gain_auto);
         Some(self.save(settings))
     }
 
@@ -651,9 +796,23 @@ impl AudioFx {
             let meter = player.chain_meter();
             (meter.peak_db, meter.reduction_db)
         });
-        let holder = SettingsSnapshot::new(Arc::clone(&self.core));
-        let curve: meter::Curve = Arc::new(move || holder.eq_curve());
-        Some(MeterSession::start(tap, chain, curve, sink).on_stop(release))
+        // The forecast is worked out again only when a setting, the title or the
+        // volume moved: the readings come at the display's rate.
+        let player = Arc::clone(&self.player);
+        let kept = Mutex::new(None);
+        let forecast: meter::ForecastReading = Arc::new(move || {
+            let key = (player.audio(), player.sound_key());
+            let mut kept = kept.lock().unwrap_or_else(|err| err.into_inner());
+            match &*kept {
+                Some((of, answer)) if *of == key => *answer,
+                _ => {
+                    let (risk, gain) = player.sound_forecast();
+                    *kept = Some((key, (risk.as_str(), gain)));
+                    (risk.as_str(), gain)
+                }
+            }
+        });
+        Some(MeterSession::start(tap, chain, forecast, sink).on_stop(release))
     }
 }
 
@@ -700,28 +859,6 @@ pub fn meter_users(player: &Player) -> usize {
         .iter()
         .find(|(k, _)| *k == key)
         .map_or(0, |(_, count)| *count)
-}
-
-/// The card's equalizer switch and curve, read on the meter's thread without
-/// touching the player's lock: one `kv` read per frame, and the curve from the
-/// same store the card writes.
-struct SettingsSnapshot {
-    core: Arc<Core>,
-}
-
-impl SettingsSnapshot {
-    fn new(core: Arc<Core>) -> SettingsSnapshot {
-        SettingsSnapshot { core }
-    }
-
-    fn eq_curve(&self) -> (bool, Vec<f32>) {
-        let kv = self.core.cache().kv();
-        (
-            kv.get::<bool>(KEY_EQ_ENABLED).unwrap_or(false),
-            kv.get::<Vec<f32>>(KEY_EQ_BANDS)
-                .unwrap_or_else(|| vec![0.0; BANDS]),
-        )
-    }
 }
 
 /// Milliseconds since the epoch: the same clock the SPA's `Date.now()` uses, so a

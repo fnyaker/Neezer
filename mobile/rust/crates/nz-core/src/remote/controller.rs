@@ -60,6 +60,9 @@ pub(crate) struct Loan {
     /// The owner's mirrored settings as its last read published them: the
     /// owner's, held apart from this device's own store.
     owner_settings: Mutex<Option<serde_json::Value>>,
+    /// What the last « Vider la file » dropped of the driven queue, in the order
+    /// it was shown, and the title it was behind.
+    cleared: Mutex<Option<(String, Vec<Arc<nz_player::Entry>>)>>,
 }
 
 /// The owner's queue as the screen draws it.
@@ -87,6 +90,7 @@ impl Loan {
             view: Mutex::new(PlayerState::new()),
             queue: Mutex::new(Rows::default()),
             owner_settings: Mutex::new(None),
+            cleared: Mutex::new(None),
         }
     }
 
@@ -102,6 +106,73 @@ impl Loan {
     /// `read_once` itself.
     pub(crate) fn wire(self: &Arc<Self>, grant: Grant, runtime: tokio::runtime::Handle) {
         Controller::ensure(self.api(), runtime, grant);
+    }
+
+    /// Drive one of the account's own devices, already reached (`own.rs`).
+    pub(crate) fn start_own(
+        &self,
+        aim: controller::Aim,
+        name: &str,
+        runtime: tokio::runtime::Handle,
+    ) {
+        *lock(&self.view) = PlayerState::new();
+        *lock(&self.queue) = Rows::default();
+        *lock(&self.cleared) = None;
+        let api = self.api();
+        Controller::ensure_own(Arc::clone(&api), runtime, aim, name).spawn(api);
+    }
+
+    /// One command for the driven player, shown here at once; the loop posts it.
+    pub(crate) fn submit(&self, command: WireCommand) -> Result<(), CoreError> {
+        let controller = Controller::get().ok_or_else(|| CoreError::Unsupported {
+            feature: "remote:loan".to_owned(),
+        })?;
+        let now = controller::now_ms().max(0) as u64;
+        match controller.submit(&mut lock(&self.view), command, now) {
+            Sent::Sent => Ok(()),
+            Sent::Refused(refusal) => Err(CoreError::Invalid {
+                detail: refusal.to_owned(),
+            }),
+        }
+    }
+
+    /// « Vider la file » of the driven player.
+    pub(crate) fn clear_upcoming(&self) -> Result<(), CoreError> {
+        let kept = {
+            let view = lock(&self.view);
+            let after = usize::try_from(view.index() + 1).unwrap_or(0);
+            let rows = view.queue().iter().skip(after).cloned().collect();
+            view.current()
+                .map(|playing| (playing.key().to_owned(), rows))
+        };
+        self.submit(WireCommand::clear_upcoming())?;
+        *lock(&self.cleared) = kept;
+        Ok(())
+    }
+
+    /// « Annuler »: those rows go back behind the title they followed, once,
+    /// without the ones that are there again (`controller.js#putBack`). Behind
+    /// another title, they belong to a queue that is gone.
+    pub(crate) fn undo_clear(&self) -> Result<(), CoreError> {
+        let Some((playing, rows)) = lock(&self.cleared).take() else {
+            return Ok(());
+        };
+        let back: Vec<nz_player::Entry> = {
+            let view = lock(&self.view);
+            if view.current().is_none_or(|now| now.key() != playing) {
+                return Ok(());
+            }
+            let have: std::collections::HashSet<&str> =
+                view.queue().iter().map(|row| row.key()).collect();
+            rows.iter()
+                .filter(|row| row.is_playable() && !have.contains(row.key()))
+                .map(|row| nz_player::Entry::clone(row))
+                .collect()
+        };
+        for some in back.chunks(nz_player::MAX_ADD) {
+            self.submit(WireCommand::add_to_queue(some.to_vec()))?;
+        }
+        Ok(())
     }
 
     /// Start (or resume) the traffic for this grant: the process's one controller,
@@ -183,6 +254,7 @@ impl Loan {
             } else {
                 read.version.wrapping_add(1)
             },
+            context: view.context().cloned(),
         }
     }
 

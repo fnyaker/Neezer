@@ -62,6 +62,7 @@ private fun menuContextOf(context: TrackActionsContext): MenuContext = menuConte
     genreTag = context.genreTag,
     markers = context.markPosition != null,
     episodeHeard = context.episodeHeard.takeIf { context.markHeard != null },
+    removable = context.removeFromPlaylist != null,
 )
 
 /**
@@ -543,6 +544,7 @@ class TrackActionsModelTest {
             downloads = downloads,
             markPosition = context.markPosition,
             markHeard = context.markHeard,
+            removeFromPlaylist = context.removeFromPlaylist,
             genreDoor = genreDoor,
             watchBeatMs = 0L,
             audition = audition,
@@ -1259,6 +1261,20 @@ class TrackActionsModelTest {
     fun no_writer_means_no_heard_entry() {
         val harness = Harness(context = TrackActionsContext(episode = true, episodeHeard = true))
         assertNull(harness.model.mergedContext().episodeHeard)
+    }
+
+    // -- « Retirer de la playlist » ----------------------------------------------
+
+    /// A playlist one may edit hands its own removal: offered there only, run once.
+    @Test
+    fun a_playlists_page_hands_its_own_removal() {
+        var removed = 0
+        val harness = Harness(context = TrackActionsContext(surface = "playlist", removeFromPlaylist = { removed += 1 }))
+        assertTrue(harness.model.mergedContext().removable)
+        harness.model.run(MenuAction.RemoveFromPlaylist)
+        assertEquals(1, removed)
+        assertEquals(1, harness.closed)
+        assertFalse(Harness(context = TrackActionsContext(surface = "playlist")).model.mergedContext().removable)
     }
 
     // -- « Étiqueter le genre… » ------------------------------------------------

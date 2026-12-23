@@ -43,6 +43,7 @@ from urllib.parse import urlsplit
 from deezerpy.errors import is_transport_failure
 
 from .. import genretree
+from ..numparse import read_int
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +115,8 @@ def settings() -> dict:
 def clean_settings(data) -> dict:
     data = data if isinstance(data, dict) else {}
     try:
-        pool = max(10, min(POOL_MAX, int(data.get("pool", DEFAULTS["pool"]))))
-    except (TypeError, ValueError):
+        pool = read_int(data.get("pool", DEFAULTS["pool"]), 10, POOL_MAX)
+    except ValueError:
         pool = DEFAULTS["pool"]
     return {"enabled": bool(data.get("enabled", True)),
             "archive": bool(data.get("archive", False)), "pool": pool}
@@ -177,7 +178,7 @@ def _library_profile():
         node = _node(style)
         if node:
             have[node] = have.get(node, 0) + n
-            taste[node] = taste.get(node, 0.0) + n + 2.0 * (plays or 0)
+            taste[node] = taste.get(node, 0.0) + n + 2.0 * int(plays or 0)  # MySQL adds up in Decimal
     return taste, have
 
 

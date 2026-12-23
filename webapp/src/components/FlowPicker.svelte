@@ -24,6 +24,7 @@
   import { STYLE_FALLBACK } from "../lib/sillon.js";
   import { styleFamilies, loadStyleRows } from "./StylePicker.svelte";
   import Icon from "./Icon.svelte";
+  import { keyed } from "../lib/keyed.js";
 
   // A button the caller drives while the Flow starts: the label stays, the
   // glyph spins, and a second press cannot start a second Flow.
@@ -91,7 +92,7 @@
           {#if !chosen.length}<Icon name="check" size={13} />{/if}
           Tous
         </button>
-        {#each shown as name (name)}
+        {#each keyed(shown, (name) => name) as { item: name, rowKey } (rowKey)}
           <button
             type="button"
             class="chip"

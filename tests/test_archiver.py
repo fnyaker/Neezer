@@ -10,12 +10,10 @@ import unittest
 import uuid
 from unittest import mock
 
-from neezer import archiver, sources
+from neezer import archiver, downloads, sources
 from neezer.db import Track, TrackSource, now
 from neezer.deezer import library
-from neezer.deezer import youtube as yt
 from neezer.deezer.workload import Priority
-from neezer.providers import keep
 from neezer.providers.errors import Gone, ProviderUnavailable
 from neezer.providers.fake import FakeProvider
 from neezer.providers.youtube import YoutubeAdapter
@@ -23,7 +21,7 @@ from neezer.providers.youtube import YoutubeAdapter
 from . import test_youtube as _yt
 
 
-class ArchiverTestCase(unittest.TestCase):
+class ServerCase(unittest.TestCase):
     # The YouTube tests' server, without inheriting its tests.
     tearDown = _yt.YoutubeTestCase.tearDown
     _login = _yt.YoutubeTestCase._login
@@ -54,12 +52,14 @@ class ArchiverTestCase(unittest.TestCase):
             sources.attach(t, provider, ref)
         return t
 
+
+class ArchiverTestCase(ServerCase):
     # -- a provider with nothing of its own -----------------------------------------
 
     def test_a_like_archives_a_title_of_any_leading_source(self):
         t = self.row()
         self.assertEqual(self.client.post("/api/favorite", json={"id": str(t.id)}).status_code, 200)
-        self.assertTrue(keep.wait())
+        self.assertTrue(downloads.of(self.app).wait())
         t = Track.get_by_id(t.id)
         self.assertTrue(os.path.isfile(t.path))
         self.assertGreater(t.last_modification, 0)
@@ -92,25 +92,19 @@ class ArchiverTestCase(unittest.TestCase):
         gate = mock.patch.object(FakeProvider, "archive", lambda s, app, t, ref: order.append(ref))
         for i in range(4):
             self.row(f"r{i}")
-        # A queue of its own: the previous test's idle worker waits on the other.
-        for name, fresh in (("_jobs", keep.queue.PriorityQueue()), ("_pending", {})):
-            p = mock.patch.object(keep, name, fresh)
-            p.start()
-            self.addCleanup(p.stop)
-        with gate, mock.patch.object(keep, "QUEUE_MAX", 3), mock.patch.object(
-            keep.threading, "Thread", mock.MagicMock()
-        ):
-            keep._worker = None
-            pairs = [("fake", f"r{i}") for i in range(4)]
+        line = downloads.of(self.app)
+        line.limit = 3
+        pairs = [("fake", f"r{i}") for i in range(4)]
+        with gate, mock.patch.object(line, "_start", lambda: None):
             self.assertEqual(archiver.queue_refs(self.app, pairs), 3)
             self.assertEqual(archiver.pending(self.app), 3)
             # Already waiting: it moves to the front, not refused, not twice.
             self.assertEqual(archiver.queue_refs(self.app, [("fake", "r2")], Priority.PREFETCH), 1)
             self.assertEqual(archiver.pending(self.app), 3)
         with gate:
-            keep._worker = None
-            keep.enqueue(self.app, self.fakep, ["r2"], Priority.BULK)
-            self.assertTrue(keep.wait())
+            archiver.queue_refs(self.app, [("fake", "r2")])
+            line.resize(1, 0)
+            self.assertTrue(line.wait())
         self.assertEqual(order, ["r2", "r0", "r1"])
 
     def test_the_scan_never_takes_a_title_to_fetch_for_a_lost_upload(self):
@@ -135,7 +129,7 @@ class ArchiverTestCase(unittest.TestCase):
     def liked_hit(self):
         hit = self._search()[0]["deezer_id"]
         self.assertEqual(self.client.post("/api/favorite", json={"id": hit}).status_code, 200)
-        self.assertTrue(yt.wait_bulk())
+        self.assertTrue(downloads.of(self.app).wait())
         return hit
 
     def test_as_a_fallback_a_like_or_a_preload_asks_it_nothing(self):
@@ -144,11 +138,11 @@ class ArchiverTestCase(unittest.TestCase):
         hit = self.liked_hit()
         rv = self.client.post("/api/download", json={"ids": [hit], "why": "prefetch"})
         self.assertEqual(rv.get_json()["queued"], 0)
-        self.assertTrue(yt.wait_bulk())
+        self.assertTrue(downloads.of(self.app).wait())
         self.assertEqual(self.downloads, [])
         # « Télécharger » is somebody asking.
         self.assertEqual(self.client.post("/api/download", json={"ids": [hit]}).get_json()["queued"], 1)
-        self.assertTrue(yt.wait_bulk())
+        self.assertTrue(downloads.of(self.app).wait())
         self.assertEqual(self.downloads, ["fa5IWHDbftI"])
 
     @unittest.skipUnless(_yt.HAS_FFMPEG, "needs ffmpeg")
@@ -159,7 +153,7 @@ class ArchiverTestCase(unittest.TestCase):
         other = self._search()[1]["deezer_id"]
         rv = self.client.post("/api/download", json={"ids": [other], "why": "prefetch"})
         self.assertEqual(rv.get_json()["queued"], 1)
-        self.assertTrue(yt.wait_bulk())
+        self.assertTrue(downloads.of(self.app).wait())
         body = self.client.get("/api/storage").get_json()
         self.assertEqual((body["tracks_total"], body["tracks_archived"]), (2, 2))
         # The file is lost: the sweep brings it back.

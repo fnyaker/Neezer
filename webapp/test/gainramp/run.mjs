@@ -302,9 +302,12 @@ async function burst({ slowMs, fade, n = 6, gap = 150 }) {
     await page.evaluate(() => document.querySelector("footer.player button.next").click());
     if (i < n - 1) await page.waitForTimeout(gap);
   }
-  await page.evaluate(() => window.__mark("bN"));
+  // The control of « as soon as »: a timer of the page armed at the last tap. A
+  // machine that is late is late for both, so the ORDER is judged, not seconds.
+  await page.evaluate((ms) => (window.__mark("bN"), setTimeout(() => window.__mark("late"), ms)), (slowMs || 790) * 1.9);
   const last = n; // index of the title asked for
   await page.waitForFunction(({ a, l }) => window.__q.length && window.__q.at(-1)[1 + l] >= 0.99 * a, { a: AMP, l: last }, { timeout: 30000 }).catch(() => {});
+  await page.waitForFunction(() => window.__marks.late !== undefined, null, { timeout: 30000 });
   await page.waitForTimeout(500);
   const m = await page.evaluate(() => window.__marks);
   const q = await quanta(page);
@@ -331,7 +334,7 @@ async function burst({ slowMs, fade, n = 6, gap = 150 }) {
     console.log(`   saut max: titre ${j} à ${f3(at - m.b0)} s`);
     for (const r of a.rows.filter((r) => Math.abs(r[0] - at) < 0.02)) console.log("     ", f3(r[0] - m.b0), r.slice(1, last + 2).map((x) => f2(x / AMP)).join(" "));
   }
-  return { label, started, finished, inBetween, forLast, heard: heardAt - m.bN, full: fullAt - m.bN, between, steps: a.steps, ctx };
+  return { label, started, finished, inBetween, forLast, inTime: heardAt < m.late, heard: heardAt - m.bN, full: fullAt - m.bN, between, steps: a.steps, ctx };
 }
 
 // -- E: skips under a heavy render ---------------------------------------------------
@@ -396,10 +399,10 @@ for (const o of !ONLY.includes("B") ? [] : [
   if (o.slowMs) {
     check(r.inBetween === 0, `B (${r.label}): no title in between is fetched past what was in flight`, `${r.inBetween} served`);
     check(Math.max(...r.between) < 0.02, `B (${r.label}): no title in between is heard`, `peaks ${r.between.map(f2).join(" ")}`);
-    check(r.heard < (o.slowMs / 1000) * 1.9, `B (${r.label}): the last title sounds as soon as its stream does`, `${f2(r.heard)} s for a ${o.slowMs / 1000} s link`);
+    check(r.inTime, `B (${r.label}): the last title sounds as soon as its stream does`, `${f2(r.heard)} s for a ${o.slowMs / 1000} s link`);
   } else {
     // Well before a stream of the slow link would have answered.
-    check(r.heard < 1.5, `B (${r.label}): the last title sounds at once`, `${f2(r.heard)} s`);
+    check(r.inTime, `B (${r.label}): the last title sounds at once`, `${f2(r.heard)} s`);
   }
   if (o.fade) check(Math.max(...r.steps) < JUMP, `B (${r.label}): through the whole burst, no title's gain jumps`, `largest step ${f3(Math.max(...r.steps))}`);
   await r.ctx.close();

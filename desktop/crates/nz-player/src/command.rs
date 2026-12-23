@@ -138,6 +138,11 @@ pub struct QueueArgs {
     /// Always present on the wire, `null` when there is none.
     #[serde(default)]
     pub context: Option<Context>,
+    /// Gone on with from this second of the title, in the list's own order
+    /// whatever the shuffle was (`stores.js#playQueue`'s `at`). Absent: a plain
+    /// start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
 }
 
 /// One thing to do to the player.
@@ -366,6 +371,25 @@ impl Command {
                 tracks,
                 start,
                 context,
+                at: None,
+            },
+        }
+    }
+
+    /// [`Command::play_queue`] from a second of the title, in the list's own
+    /// order.
+    pub fn play_queue_at(
+        tracks: Vec<Entry>,
+        start: usize,
+        at: Option<f64>,
+        context: Option<Context>,
+    ) -> Self {
+        Self::PlayQueue {
+            args: QueueArgs {
+                tracks,
+                start,
+                context,
+                at,
             },
         }
     }

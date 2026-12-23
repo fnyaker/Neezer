@@ -14,6 +14,7 @@
   import { invalidatePlaylists, loadFavorites } from "../lib/actions.js";
   import Icon from "./Icon.svelte";
   import { chain, nameOf, sources } from "../lib/sources.js";
+  import { keyed } from "../lib/keyed.js";
 
   /** How many tracks the list holds (what a run would go through). */
   export let count = 0;
@@ -221,7 +222,7 @@
           {#if recent.length}
             <h3>Remplacés automatiquement</h3>
             <ul>
-              {#each recent as r (r.at + r.track.id)}
+              {#each keyed(recent, (r) => r.at + r.track.id) as { item: r, rowKey } (rowKey)}
                 <li>
                   <span class="from">{r.track.title}<span class="muted"> — {r.track.artist}</span></span>
                   <Icon name="chevronRight" size={13} />

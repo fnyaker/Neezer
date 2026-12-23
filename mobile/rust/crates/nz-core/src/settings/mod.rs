@@ -194,6 +194,22 @@ impl Core {
         self.refresh_accounts(&api).await
     }
 
+    /// `POST /api/me/accounts/source/<id>`: links the person's own account at any
+    /// other source (`linkable`). The credential crosses once: never written on
+    /// the device, never in a trace.
+    pub async fn link_source_account(
+        &self,
+        id: &str,
+        secret: &str,
+    ) -> Result<MyAccounts, CoreError> {
+        let _edit = self.edits().begin("settings.accounts", "");
+        let api = self.settings_api()?;
+        let before = wire::totals(&api);
+        api.link_source(id, secret.trim()).await?;
+        self.note_settings_traffic(&api, before);
+        self.refresh_accounts(&api).await
+    }
+
     /// `DELETE /api/me/accounts/<id>` — unlink (the imported library stays).
     pub async fn unlink_account(&self, id: &str) -> Result<MyAccounts, CoreError> {
         let _edit = self.edits().begin("settings.accounts", "");
@@ -986,11 +1002,7 @@ impl Core {
 fn track_row(track: &Track, position: u32) -> Row {
     let row_id = track.id.as_ref().map(ToString::to_string);
     let provider_id = track.deezer_id.to_string();
-    let source = match track.source.as_deref() {
-        Some("youtube") => "youtube",
-        _ if track.local => "upload",
-        _ => "deezer",
-    };
+    let source = crate::lists::source_of(track, "upload");
     Row {
         artist_refs: crate::lists::artist_refs(track),
         key: row_id.clone().unwrap_or_else(|| provider_id.clone()),

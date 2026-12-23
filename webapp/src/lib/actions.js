@@ -34,6 +34,8 @@ import { online } from "./net.js";
 import { whenClear } from "./netyield.js";
 import { containerIds, idsOf, insertAt, orderContainer, orderFolders } from "./playlistfolders.js";
 import { createTrackMenus, DL_QUALITIES } from "./trackmenu.js";
+import { heardFromServer, resumePoint } from "./resume.js";
+import { flowFrom } from "./flow.js";
 import { laneWrite } from "./writelane.js";
 import { createPendingHearts } from "./pendinghearts.js";
 import { cancelSet, endSet, isCancelled, publishSet, setKey, setMenu } from "./setdownload.js";
@@ -1418,12 +1420,24 @@ export async function playEntity(kind, id, context = null) {
   const opts = { signal: start.signal };
   try {
     let tracks = [];
+    let left = null;
     if (kind === "album") tracks = (await api.album(id, opts)).tracks;
-    else if (kind === "playlist") tracks = (await api.playlist(id, opts)).tracks;
-    else if (kind === "artist") tracks = (await api.artistRadio(id, opts)).tracks;
+    else if (kind === "playlist") {
+      const r = await api.playlist(id, opts);
+      tracks = r.tracks;
+      heardFromServer(id, r.resume);
+      left = resumePoint(id, tracks);
+    } else if (kind === "artist") tracks = (await api.artistRadio(id, opts)).tracks;
     if (!start.current()) return;
     if (tracks && tracks.length) {
-      start.play(tracks, 0, context || { kind, id });
+      const from = context || { kind, id };
+      if (!left) start.play(tracks, 0, from);
+      // A card has no line to say it on: the toast does, and starts it over.
+      else if (start.play(tracks, left.index, from, left.at))
+        toasts.push(`Reprise à « ${tracks[left.index].title} »`, "info", 6000, {
+          label: "Depuis le début",
+          run: () => player.playQueue(tracks, 0, from, false, 0),
+        });
     } else {
       toasts.push("Rien à lire ici", "error");
     }
@@ -1484,6 +1498,7 @@ const MENUS = createTrackMenus({
   playEntity,
   playShow,
   queueEntity,
+  flowFrom,
   downloadEntity,
   toggleEntityFavorite,
   entityHeart,

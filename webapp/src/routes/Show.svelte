@@ -39,6 +39,7 @@
   import ChapterList from "../components/ChapterList.svelte";
   import ChapterSheet from "../components/ChapterSheet.svelte";
   import TranscriptHits from "../components/TranscriptHits.svelte";
+  import { keyed } from "../lib/keyed.js";
 
   export let params = {};
 
@@ -911,7 +912,7 @@
       <p class="muted">Aucun épisode disponible.</p>
     {:else}
       <ul class="episodes">
-        {#each episodes as ep, i (trackKey(ep))}
+        {#each keyed(episodes, trackKey) as { item: ep, rowKey }, i (rowKey)}
           {@const active = $currentId === trackKey(ep)}
           {@const resume = resumeOf(ep)}
           {@const marks = $episodeMarkers[trackKey(ep)] || []}

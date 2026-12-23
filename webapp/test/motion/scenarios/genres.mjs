@@ -77,6 +77,8 @@ async function closeOverlays(page) {
   await frames(page, 2);
 }
 
+let saved = null; // the save « réglages : découverte » is waiting for
+
 export const scenarios = [
   {
     // I2/I3: the tab strip is an underline, so the active tab's colour walks
@@ -199,20 +201,25 @@ export const scenarios = [
       await quiet(page);
     },
     async act(page) {
+      // The choice is saved 450 ms after the click (lib/discovery.js): the window
+      // ends on that save, or it holds it in one level and not in the next.
+      saved = page.waitForResponse((r) => r.url().includes("/api/discover/prefs") && r.request().method() === "PUT", { timeout: 20000 });
       await page.locator(".disc .ticks button").nth(3).click();
     },
-    async settle(page) {
-      await frames(page, 4);
+    async settle() {
+      await saved;
     },
   },
   {
     // I5 + M7: picking a family recolours its chip and opens its sub-genres, a
-    // block that arrives in place and therefore only enters (fadeIn, no outro).
+    // block that grows inside the Flow card (collapse).
     name: "accueil-styles",
     midway: true,
     async setup(page) {
       await hash(page, "#/");
-      await homeReady(page, ".style-block .chips .chip");
+      await homeReady(page, ".hero .tune");
+      if (!(await page.locator(".hero .steer").count())) await page.locator(".hero .tune").click();
+      await page.waitForSelector(".style-block .chips .chip", { timeout: 20000 });
       // Select once HERE, so the shelves the choice re-renders have fetched
       // their sleeves before the act: the act then only DEselects, and the
       // request multisets stay the same for a reason that is not the sleeves.

@@ -492,3 +492,58 @@ async fn one_transcription_field_sends_what_the_web_sends() {
     assert_eq!(card.max_minutes, 60, "the PUT's own answer");
     done(core, dir);
 }
+
+/// [23] Any other source's account: `SettingsModel.linkSource` → ONE
+/// `POST /me/accounts/source/<id> {secret}`, then the list. A refusal says the
+/// source's own words, and the credential is nowhere on the device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn linking_a_source_sends_what_the_web_sends_and_keeps_no_credential() {
+    let bench = Bench::start(&["--seed-provider-account", "--seed-linkable-source"]);
+    let (core, dir) = signed_in(&bench).await;
+    open_sources(&core).await;
+    let kept = core.cached_settings_accounts().expect("the list");
+    let source = kept.linkable.first().expect("a source to link");
+    assert_eq!(
+        (source.name.as_str(), source.label.as_str()),
+        ("Shelf", "Jeton")
+    );
+
+    let wrong = "a-credential-the-source-refuses";
+    let refused = core.link_source_account(&source.id, wrong).await;
+    let refused = refused.expect_err("refused");
+    let said = format!("{refused} {refused:?}");
+    assert!(said.contains("Shelf refuse cet identifiant"), "{said}");
+    assert!(!said.contains(wrong), "{said}");
+
+    // The one `neezer/providers/fake.py` accepts; the bench does not publish it.
+    let secret = "fake-token";
+    let mark = bench.wire_mark();
+    let accounts = core
+        .link_source_account(&source.id, &format!(" {secret} "))
+        .await
+        .expect("linked");
+    bench.assert_wire(mark, "settings/accounts-link-source");
+    assert!(accounts.linkable.is_empty(), "linked: no longer offered");
+    let row = accounts.accounts.iter().find(|a| a.provider == "shelf");
+    assert_eq!(row.map(|a| a.name.as_str()), Some("Shelf"));
+
+    // The files themselves: the queue, the cache, the settings and any log.
+    let mut seen = 0;
+    let mut folders = vec![dir.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("the device").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                seen += 1;
+                for secret in [secret, wrong] {
+                    let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+                    assert!(!found, "the credential is in {}", path.display());
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "nothing was looked at");
+    done(core, dir);
+}

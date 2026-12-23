@@ -1,7 +1,9 @@
 // Sillon's palette, as pure rules: the missing-cover grooves, the avatar
 // initials and the WCAG maths the Pochette theme uses to keep its accent
-// readable. No imports, no DOM — so the browser, the build and the node tests
+// readable. No DOM — so the browser, the build and the node tests
 // all read the same numbers.
+
+import { chromaOf, GREY } from "./vibrance.js";
 
 // DESIGN §4: a cover we don't have is a record groove, not an empty square.
 // Eight pairs, dark enough that a light glyph and light initials read on them.
@@ -44,10 +46,29 @@ export function grooveFor(seed) {
   return GROOVES[hashId(seed) % GROOVES.length];
 }
 
-// The repeating radial gradient itself (DESIGN §4), for a missing cover.
+// The sleeve we don't have (DESIGN §4): a soft tint of the pair, crossed by the
+// few grooves of a record whose centre sits in the top-right corner. Everything
+// is a SHARE of the tile, so it is the same calm drawing at 26 px in the sidebar
+// and at 400 px in the player; the old one, a ring every 6 px whatever the size,
+// was a moire on a big tile and noise under a small glyph. The native
+// `nzPaintGroove` (Media.kt) draws the same numbers.
+export const RING_X = 0.82;
+export const RING_Y = 0.18;
+export const RING_STEP = 0.13; // of the distance to the far corner
 export function grooveBackground(seed) {
   const [a, b] = grooveFor(seed);
-  return `repeating-radial-gradient(circle at 68% 32%, ${a} 0 5px, ${b} 5px 6px)`;
+  const step = RING_STEP * 100;
+  const at = (k) => `${(step * k).toFixed(2)}%`;
+  return (
+    `repeating-radial-gradient(circle farthest-corner at ${RING_X * 100}% ${RING_Y * 100}%, ` +
+    `transparent 0, transparent ${at(0.86)}, ${b} ${at(0.92)}, ${b} ${at(0.95)}, transparent ${at(1)}), ` +
+    `linear-gradient(135deg, ${mixHex(a, b, 0.45)}, ${a} 75%)`
+  );
+}
+
+function mixHex(a, b, k) {
+  const at = (hex, i) => parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16);
+  return "#" + [0, 1, 2].map((i) => Math.round(at(a, i) + (at(b, i) - at(a, i)) * k).toString(16).padStart(2, "0")).join("");
 }
 
 // A solid/soft tile for an artist without a photo: the darker of the pair,
@@ -130,8 +151,13 @@ export function readableAccent(rgb, on = ON_ACCENT, ratio = 4.5) {
   return [255, 255, 255];
 }
 
+// The accent of a sleeve with no colour (black and white, grey): silver. A mid
+// grey button reads as switched off, and any hue would be invented.
+export const SILVER = "#D8D8D8";
+
 // The accent the Pochette theme actually paints, from whatever the canvas read.
 export function accentFor(rgb) {
+  if (Math.max(...rgb.slice(0, 3)) < 0xd8 && chromaOf(rgb) <= GREY) return SILVER;
   return toHex(readableAccent(rgb));
 }
 

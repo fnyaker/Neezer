@@ -25,6 +25,15 @@
   import Icon from "../components/Icon.svelte";
   import LazyPart from "../components/LazyPart.svelte";
   import { fallbackSources, mainSource, iconOf } from "../lib/sources.js";
+  import {
+    answersLink,
+    askSource,
+    askWider,
+    askedSources,
+    searchable,
+    sourceFailure,
+    widens,
+  } from "../lib/sourcesearch.js";
   import { access } from "../lib/access.js";
   import { playlistLink, pageLink, importRoute } from "../lib/linkimport.js";
   import { entityRef } from "../lib/entity.js";
@@ -52,6 +61,7 @@
   // enters once per visit, the query-radio offer rises, the tabs are I2/I3, and
   // nothing animates per keystroke (M6).
   import { fadeIn, rise } from "../lib/motion.js";
+  import { keyed } from "../lib/keyed.js";
 
   export let params = {};
 
@@ -99,6 +109,8 @@
   const saved = recallScreen();
 
   let q = saved?.q ?? "";
+  // The library is on screen; the source its page comes with is still answering.
+  let more = false;
   let results = saved?.results ?? EMPTY;
   let loading = false;
   let loadError = null;
@@ -217,120 +229,82 @@
     // without waiting for the settle beat.
     noteSearch(term);
     run(term);
-    runYoutube();
+    runSources();
     inputEl?.focus();
   }
 
-  // The first fallback source that can be searched (Réglages → Sources, in
-  // the admin's order): ON by default, because a search that silently leaves
-  // out what the server can find is not searching. The chip turns it off for
-  // this screen, and Réglages → Sources turns the source itself off for good;
-  // an account without `youtube:search` sees no chip and no request.
+  // The sources asked on their own (lib/sourcesearch.js): ON by default, because
+  // a search that silently leaves out what the server can find is not
+  // searching. A chip turns one off for this screen, and Réglages → Sources
+  // turns the source itself off for good; an account without `<id>:search` sees
+  // no chip and no request.
   //
   // Asked once the query stops moving (a longer beat than the library's
   // 280 ms) — never per keystroke: every partial word typed would be a
   // request there, and the server keeps each answer a day, so a search
   // repeated costs nothing. Enter, a recent term and a deep link ask at once.
-  let yt = saved?.yt ?? true;
-  let ytTracks = saved?.ytTracks ?? [];
-  let ytFor = saved?.ytFor ?? "";
-  let ytLoading = false;
-  let ytError = saved?.ytError ?? "";
-  let ytErrorFor = saved?.ytErrorFor ?? "";
-  // The term a request was last SENT for. A failure is answered too: it must
-  // not rearm the timer every time the error line changes (a retry storm).
-  let ytAttemptFor = "";
-  let ytSeq = 0;
-  let ytTimer;
-  const YT_DELAY = 800;
-  // How each fallback source is searched from here; one without an entry is
-  // not offered.
-  const SEARCHERS = { youtube: (term) => api.youtubeSearch(term) };
-  // A YouTube video link in the box is not words to search for: the video it
-  // names is the answer (ONE /api/youtube/video, free when already known).
-  const LINKERS = { youtube: (term) => api.youtubeVideo(term).then((r) => ({ tracks: [r.track] })) };
-  // A source with a searcher that LEADS (a server with YouTube alone) is asked
-  // the same way: the library answers at once, its hits come after.
-  $: fb =
-    [$mainSource, ...$fallbackSources].find((f) => f && SEARCHERS[f.id] && $access.can(f.id, "search")) || null;
-  $: ytAvailable = !!fb;
-  $: ytTerm = q.trim();
-  $: ytErrorHere = !!ytError && ytErrorFor === ytTerm;
-  $: ytAnswerHere = !!ytTerm && ytFor === ytTerm;
-  $: ytLink = !!fb && !!LINKERS[fb.id] && !!videoLink(ytTerm);
-  // Waiting for the fallback: the query is ahead of what it answered, or the
-  // request is in flight. Both are states the screen says out loud.
-  $: ytWaiting =
-    !!yt && ytAvailable && !!ytTerm && !playlistLink(ytTerm) && !ytAnswerHere && !ytErrorHere;
+  // Each answers for itself: what one found shows without waiting for another.
+  const SOURCE_DELAY = 800;
+  let off = saved?.off ?? {}; // id -> true, the chips turned off
+  let hits = saved?.hits ?? {}; // id -> {for, tracks, error}: its last answer
+  // id -> {term}: what is being asked. Not state: what the screen says is read
+  // from `hits`, and a failure is an answer too (it never re-arms the timer).
+  const flying = {};
+  let sourceTimer;
+  $: offered = askedSources($mainSource, $fallbackSources, $access.can);
+  $: asked = offered.filter((s) => !off[s.id]);
+  $: term = q.trim();
+  $: linked = asked.some((s) => answersLink(s, term));
+  const answered = (all, s, t) => !!t && all[s.id]?.for === t;
+  $: waiting = term && !playlistLink(term) ? asked.filter((s) => !answered(hits, s, term)) : [];
+  $: failed = asked.filter((s) => answered(hits, s, term) && hits[s.id].error);
+  $: sourceTracks = asked.flatMap((s) => (answered(hits, s, term) ? hits[s.id].tracks : []));
+  // What the source that leads found is this server's catalogue: it follows the
+  // library as it came. A fallback's hits have to earn their place (below).
+  $: libraryIds = new Set((results.tracks || []).map((t) => t.deezer_id));
+  $: leads = sourceTracks.filter((t) => t.source === $mainSource?.id && !libraryIds.has(t.deezer_id));
+  $: extras = sourceTracks.filter((t) => t.source !== $mainSource?.id);
+  $: allAnswered = !!asked.length && !!term && !waiting.length;
+  const names = (list) => list.map((s) => s.name).join(" et ");
 
-  async function runYoutube(force = false) {
-    if (scope !== "library") return;
-    const term = q.trim();
-    // A pasted playlist link is an import, not something to search YouTube for.
-    if (!yt || !ytAvailable || !term || playlistLink(term)) return;
-    if (!force && (term === ytFor || (term === ytAttemptFor && ytLoading))) return;
-    const mine = ++ytSeq;
-    ytAttemptFor = term;
-    ytLoading = true;
-    ytError = "";
-    ytErrorFor = "";
+  function runSources(again = []) {
+    const now = q.trim();
+    // A pasted playlist link is an import, not something to search for.
+    if (scope !== "library" || !now || playlistLink(now)) return;
+    for (const s of asked) runSource(s, now, again.includes(s));
+  }
+
+  async function runSource(s, now, again) {
+    if (!again && (answered(hits, s, now) || flying[s.id]?.term === now)) return;
+    const mine = (flying[s.id] = { term: now });
+    if (again) hits = { ...hits, [s.id]: null };
+    const got = { for: now, tracks: [], error: "" };
     try {
-      const link = LINKERS[fb.id] && videoLink(term);
-      const r = await (link ? LINKERS[fb.id] : SEARCHERS[fb.id])(term);
-      if (mine !== ytSeq) return;
-      ytTracks = r.tracks || [];
-      ytFor = term;
+      got.tracks = await askSource(s, now);
     } catch (e) {
-      if (mine !== ytSeq) return;
-      ytTracks = [];
-      // The term is answered (with a failure): the same query must not ask
-      // again on its own, but the Retry button below can.
-      ytFor = term;
-      ytErrorFor = term;
-      ytError = fallbackFailure(e, `La recherche sur ${fb.name} a échoué.`);
-    } finally {
-      if (mine === ytSeq) ytLoading = false;
+      got.error = sourceFailure(e, s, `La recherche sur ${s.name} a échoué.`);
     }
+    if (flying[s.id] !== mine) return; // a newer query was asked since
+    flying[s.id] = null;
+    hits = { ...hits, [s.id]: got };
   }
 
-  // Why the fallback failed, in the person's words. A link's own verdicts
-  // (not a video link, a video YouTube says is gone) are the server's.
-  function fallbackFailure(e, otherwise) {
-    if (e?.status === 403) return `Tu n'as pas accès à ${fb.name} sur ce serveur.`;
-    if (e?.status === 503) return `${fb.name} ne répond pas pour le moment.`;
-    if (e?.status === 429) return "Trop de recherches. Réessaie dans un instant.";
-    if (e?.status === 404) return "Cette vidéo n'est pas disponible.";
-    if (e?.status === 400) return "Ce lien n'est pas une vidéo YouTube.";
-    return otherwise;
-  }
-
-  // One settled query, one fallback request. The timer is cleared on every
+  // One settled query, one request per source. The timer is cleared on every
   // change (including the query going empty), and a term already answered or
-  // attempted is never re-asked here. The dependency on `ytAnswerHere` keeps
-  // a late response from resetting a timer that is already armed for the
-  // query now in the box.
+  // being asked is never re-asked here.
   $: {
-    clearTimeout(ytTimer);
-    if (
-      scope === "library" &&
-      yt &&
-      ytAvailable &&
-      ytTerm &&
-      !playlistLink(ytTerm) &&
-      !ytAnswerHere &&
-      !ytErrorHere &&
-      ytTerm !== ytAttemptFor
-    ) {
+    clearTimeout(sourceTimer);
+    if (scope === "library" && waiting.some((s) => flying[s.id]?.term !== term)) {
       // A pasted link is a finished thought: asked at once.
-      ytTimer = setTimeout(() => runYoutube(), videoLink(ytTerm) ? 0 : YT_DELAY);
+      sourceTimer = setTimeout(() => runSources(), videoLink(term) ? 0 : SOURCE_DELAY);
     }
   }
 
-  function toggleYoutube() {
-    yt = !yt;
+  function toggleSource(s) {
+    off = { ...off, [s.id]: !off[s.id] };
     // Turning it back on retries a failed term rather than showing the error
     // again; an already answered term is not re-requested.
-    if (yt) runYoutube(ytErrorHere);
+    if (!off[s.id] && term && scope === "library" && !playlistLink(term)) runSource(s, term, !!hits[s.id]?.error);
   }
 
   // -- « Chercher plus largement sur YouTube » -----------------------------------
@@ -348,34 +322,34 @@
   let wideBusyFor = "";
   let wideSeq = 0;
   // A new query is a new question: the section and its answer go.
-  $: if (wideFor && wideFor !== ytTerm) {
+  $: wider = asked.find(widens) || null;
+  $: if (wideFor && wideFor !== term) {
     wideFor = "";
     wideTracks = [];
     wideError = "";
   }
-  $: wideHere = !!ytTerm && wideFor === ytTerm;
-  $: wideBusy = !!ytTerm && wideBusyFor === ytTerm;
+  $: wideHere = !!term && wideFor === term;
+  $: wideBusy = !!term && wideBusyFor === term;
 
   async function runWide() {
-    const term = ytTerm;
+    const now = term;
+    const from = wider;
     // Synchronous, before the first await: a double tap is one request.
-    if (!term || !fb || wideBusyFor === term) return;
+    if (!now || !from || wideBusyFor === now) return;
     const mine = ++wideSeq;
-    wideBusyFor = term;
+    wideBusyFor = now;
+    let found = [];
+    let error = "";
     try {
-      const r = await api.youtubeWide(term);
-      if (mine !== wideSeq || term !== ytTerm) return;
-      wideTracks = r.tracks || [];
-      wideError = "";
-      wideFor = term;
+      found = await askWider(from, now);
     } catch (e) {
-      if (mine !== wideSeq || term !== ytTerm) return;
-      wideTracks = [];
-      wideError = fallbackFailure(e, `La recherche élargie sur ${fb.name} a échoué.`);
-      wideFor = term;
-    } finally {
-      if (wideBusyFor === term) wideBusyFor = "";
+      error = sourceFailure(e, from, `La recherche élargie sur ${from.name} a échoué.`);
     }
+    if (wideBusyFor === now) wideBusyFor = "";
+    if (mine !== wideSeq || now !== term) return;
+    wideTracks = found;
+    wideError = error;
+    wideFor = now;
   }
 
   // The library is what every search reaches; the fallback chip adds a source
@@ -402,7 +376,7 @@
     // still settling, in flight or failed is asked at once, as before.
     const answeredHere = !!term && resultsFor === term && !loading && !loadError;
     if ((scope !== "podcasts" || $isAdmin) && !answeredHere) run(term);
-    runYoutube();
+    runSources();
     if (scope === "podcasts") runTranscriptSearch(term, true);
     noteSearch(term);
     e.currentTarget.blur(); // drop the phone keyboard over the results
@@ -414,11 +388,8 @@
     tab,
     results,
     resultsFor,
-    yt,
-    ytTracks,
-    ytFor,
-    ytError,
-    ytErrorFor,
+    off,
+    hits,
     wideFor,
     wideTracks,
     wideError,
@@ -444,7 +415,11 @@
   // A restored screen has already applied its query: treat the URL term as
   // consumed, or the restore would be overwritten by a redundant refetch.
   let appliedParam = saved ? (params.q ?? null) : null;
-  $: applyParam(params.q);
+  // Once mounted: what a first `$:` pass changes is not read again by the
+  // statements above it, and `term` stayed "" — « Aucun résultat » over the
+  // answer of a source asked on its own.
+  let mounted = false;
+  $: if (mounted) applyParam(params.q);
   function applyParam(raw) {
     if (raw === undefined || raw === appliedParam) return;
     appliedParam = raw;
@@ -457,7 +432,7 @@
     q = decoded;
     run(q.trim());
     // A deep link is a search already chosen: ask the fallback at once too.
-    runYoutube();
+    runSources();
   }
 
   // Live search as you type, debounced. We deliberately do NOT change the route
@@ -579,8 +554,14 @@
     immersiveOpen.set(true);
   }
 
+  // How long the library's titles wait for the source that comes with them: under
+  // the second a person takes for one action (Nielsen's limit), so on an ordinary
+  // day the screen is painted once, and a slow source never holds it.
+  const LIBRARY_WAIT = 800;
+
   async function run(term) {
     const mine = ++seq;
+    more = false;
     if (!term || playlistLink(term)) {
       results = EMPTY;
       resultsFor = "";
@@ -603,25 +584,37 @@
     loading = true;
     loadError = null;
     try {
-      const r = await api.search(term, { lead: !SEARCHERS[$mainSource?.id] });
+      const r = await api.search(term, { lead: !searchable($mainSource), wait: LIBRARY_WAIT });
       if (mine !== seq) return; // a newer query already started
       results = { ...EMPTY, ...r };
-      resultsFor = term;
       noteLibraryReveal(results);
+      if (r.pending) {
+        more = true;
+        loading = false;
+        const whole = await api.search(term);
+        if (mine !== seq) return;
+        results = { ...EMPTY, ...whole };
+        noteLibraryReveal(results);
+      }
+      resultsFor = term;
     } catch (e) {
       if (mine === seq) {
-        results = EMPTY;
+        // What the library already answered stays; the line above says the rest failed.
+        if (!more) results = EMPTY;
         resultsFor = "";
         loadError = e;
       }
     } finally {
-      if (mine === seq) loading = false;
+      if (mine === seq) {
+        loading = false;
+        more = false;
+      }
     }
   }
 
   onDestroy(() => {
     clearTimeout(timer);
-    clearTimeout(ytTimer);
+    clearTimeout(sourceTimer);
     clearTimeout(trTimer);
     clearTimeout(trRetryTimer);
     // A term the person actually searched is worth remembering; a half-typed
@@ -630,6 +623,7 @@
   });
 
   onMount(async () => {
+    mounted = true;
     // A restored screen whose results are not the answer to its query (left
     // mid-request, or after a failure) asks once; a complete one asks nothing.
     const restored = q.trim();
@@ -677,28 +671,27 @@
   // The list the screen shows: the catalogue's order kept, library rows
   // first, and the fallback's hits woven in only where they belong
   // (lib/searchrank.js — a video leads only when it matches the query better
-  // than the best catalogue answer; an identical one is dropped). `ytFor`
+  // than the best catalogue answer; an identical one is dropped). `hits`
   // gates them: a late answer to the previous query never lands under this one.
   // A pasted video link's answer IS the result: no words to rank it against.
   $: mixed =
-    ytLink && yt && ytAnswerHere
-      ? { tracks: [...ytTracks, ...(results.tracks || [])], promoted: ytTracks.length, appended: 0, dropped: 0 }
-      : rankSearchResults(ytTerm, results.tracks || [], yt && ytAnswerHere ? ytTracks : []);
+    linked && sourceTracks.length
+      ? { tracks: [...sourceTracks, ...(results.tracks || [])], promoted: sourceTracks.length, appended: 0, dropped: 0 }
+      : rankSearchResults(term, leads.length ? [...(results.tracks || []), ...leads] : results.tracks || [], extras);
   $: allTracks = mixed.tracks;
-  $: mixedYt = allTracks.filter((t) => t.source === "youtube").length;
+  $: found = (linked ? 0 : leads.length) + mixed.promoted + mixed.appended;
   // The wider search is offered once the songs search has answered this query
   // with fewer than WIDE_UNDER hits kept (never for a link: it names its video).
   $: wideOffer =
     scope === "library" &&
     !loading &&
     !shared &&
-    !ytLink &&
-    yt &&
-    ytAvailable &&
-    ytAnswerHere &&
-    !ytErrorHere &&
-    mixed.promoted + mixed.appended < WIDE_UNDER;
-  $: wideShown = wideHere && !wideError ? wideResults(ytTerm, allTracks, wideTracks) : [];
+    !linked &&
+    !!wider &&
+    answered(hits, wider, term) &&
+    !hits[wider.id].error &&
+    found < WIDE_UNDER;
+  $: wideShown = wideHere && !wideError ? wideResults(term, allTracks, wideTracks) : [];
 
   $: hasResults =
     results.artists?.length ||
@@ -714,17 +707,17 @@
   // the button waits for the results of the term in the box — never a stale
   // count under a new query. A pasted playlist link is an import, not a radio.
   $: radioTotal = countSearchResults(
-    ytTerm,
+    term,
     results,
-    yt && ytAnswerHere ? ytTracks : [],
+    sourceTracks,
     { withPodcasts: $isAdmin },
   );
   $: showRadio =
-    !!ytTerm &&
+    !!term &&
     !shared &&
     scope === "library" &&
     !loading &&
-    searchedFor === ytTerm &&
+    searchedFor === term &&
     offerRadio(radioTotal);
   const radio = createRadioLauncher({
     play: (tracks, start, context) => player.playQueue(tracks, start, context),
@@ -742,18 +735,18 @@
     deferShortQueueToPlayer: true,
   });
   let radioBusyFor = "";
-  $: radioBusy = radioBusyFor === ytTerm;
+  $: radioBusy = radioBusyFor === term;
   async function launchRadio() {
-    const term = ytTerm;
+    const now = term;
     // Synchronous, before the first await: a second press in the same burst
     // cannot start a second queue. Keyed by the term so refining the search
     // while a top-up is still in flight is a new launch, not a dead button.
-    if (radioBusyFor === term) return;
-    radioBusyFor = term;
+    if (radioBusyFor === now) return;
+    radioBusyFor = now;
     try {
-      await radio.launch(term, results, yt && ytAnswerHere ? ytTracks : []);
+      await radio.launch(now, results, sourceTracks);
     } finally {
-      if (radioBusyFor === term) radioBusyFor = "";
+      if (radioBusyFor === now) radioBusyFor = "";
     }
   }
 
@@ -796,18 +789,18 @@
   >
     Ma bibliothèque
   </button>
-  {#if ytAvailable && scope !== "podcasts"}
-    <button
-      class="chip"
-      class:chip-active={yt}
-      aria-pressed={yt}
-      title={yt
-        ? `Interroger aussi ${fb.name} (décocher pour l'ignorer dans cette recherche)`
-        : `Chercher aussi sur ${fb.name} (qualité Opus, plus basse que le catalogue)`}
-      on:click={toggleYoutube}
-    >
-      <Icon name={iconOf(fb.id)} size={15} /> {fb.name}
-    </button>
+  {#if scope !== "podcasts"}
+    {#each offered as s (s.id)}
+      <button
+        class="chip"
+        class:chip-active={!off[s.id]}
+        aria-pressed={!off[s.id]}
+        title={off[s.id] ? `Chercher aussi sur ${s.name}` : `Interroger aussi ${s.name}`}
+        on:click={() => toggleSource(s)}
+      >
+        <Icon name={iconOf(s.id)} size={15} /> {s.name}
+      </button>
+    {/each}
   {/if}
   {#if canPodcastMode}
     <button
@@ -874,7 +867,7 @@
           <button class="see-all" on:click={clearRecent}>Effacer</button>
         </div>
         <div class="recent-chips">
-          {#each recent as term (term)}
+          {#each keyed(recent, (term) => term) as { item: term, rowKey } (rowKey)}
             <button
               class="chip"
               data-hold
@@ -1001,7 +994,7 @@
     {:else if shows.length}
       <p class="tr-scope">{shows.length} émission{shows.length > 1 ? "s" : ""}</p>
       <div class="grid" in:fadeIn={libraryIn ? undefined : { duration: 0 }}>
-        {#each shows as p (entityRef(p))}<PodcastCard item={p} />{/each}
+        {#each keyed(shows, entityRef) as { item: p, rowKey } (rowKey)}<PodcastCard item={p} />{/each}
       </div>
     {:else}
       <p class="muted hint">Aucun podcast pour « {q} ».</p>
@@ -1016,7 +1009,7 @@
 {:else if loadError && !hasResults}
   <LoadFailed error={loadError} inline on:retry={() => run(searchedFor || q.trim())} />
 {:else if !hasResults}
-  {#if !(yt && ytAvailable && ytWaiting) && !shared && !ytLink}
+  {#if !waiting.length && !more && !shared && !linked}
     <p class="muted hint">Aucun résultat pour « {q} ».</p>
   {/if}
 {:else}
@@ -1053,31 +1046,33 @@
 <!-- The fallback is part of the SAME list above; this line only says what it
      is doing when it has nothing to add — searching, failed, or no closer
      match. It never becomes a second section of results. -->
-{#if scope === "library" && !loading && !shared && yt && ytAvailable && ytTerm && (tab === "all" || tab === "tracks")}
-  {#if ytErrorHere}
+{#if scope === "library" && !loading && !shared && term && (tab === "all" || tab === "tracks")}
+  {#each failed as s (s.id)}
     <p class="ytstatus" role="alert">
-      {ytError}
-      <button class="ytretry" on:click={() => runYoutube(true)}>Réessayer</button>
+      {hits[s.id].error}
+      <button class="ytretry" on:click={() => runSources([s])}>Réessayer</button>
     </p>
-  {:else if ytWaiting}
+  {/each}
+  {#if waiting.length || more}
     <p class="ytstatus" role="status" aria-live="polite">
-      <span class="ytspin" aria-hidden="true" data-motion="status"></span> Recherche sur {fb.name}…
+      <span class="ytspin" aria-hidden="true" data-motion="status"></span>
+      Recherche sur {names([...(more && $mainSource ? [$mainSource] : []), ...waiting])}…
     </p>
-  {:else if ytAnswerHere && !mixedYt && allTracks.length}
-    <p class="ytstatus muted">Rien de plus sur {fb.name} pour « {ytTerm} ».</p>
+  {:else if allAnswered && !failed.length && !found && allTracks.length}
+    <p class="ytstatus muted">Rien de plus sur {names(asked)} pour « {term} ».</p>
   {/if}
 {/if}
 
 <!-- « Chercher plus largement » sits at the bottom of the titles when the songs
      search kept few hits; pressed, it becomes the « Vidéos YouTube » section
      (the wide answer, everything YouTube has for the query). -->
-{#if scope === "library" && !loading && !shared && ytAvailable && fb.id === "youtube" && ytTerm && (tab === "all" || tab === "tracks")}
+{#if scope === "library" && !loading && !shared && wider && term && (tab === "all" || tab === "tracks")}
   {#if wideHere}
     <section class="widesec" in:rise>
-      <h2>Vidéos {fb.name}</h2>
+      <h2>Vidéos {wider.name}</h2>
       {#if wideBusy}
         <p class="ytstatus" role="status" aria-live="polite">
-          <span class="ytspin" aria-hidden="true" data-motion="status"></span> Recherche sur {fb.name}…
+          <span class="ytspin" aria-hidden="true" data-motion="status"></span> Recherche sur {wider.name}…
         </p>
       {:else if wideError}
         <p class="ytstatus" role="alert">
@@ -1087,7 +1082,7 @@
       {:else if wideShown.length}
         <TrackList tracks={wideShown} />
       {:else}
-        <p class="ytstatus muted">Aucune autre vidéo sur {fb.name} pour « {ytTerm} ».</p>
+        <p class="ytstatus muted">Aucune autre vidéo sur {wider.name} pour « {term} ».</p>
       {/if}
     </section>
   {:else if wideOffer || wideBusy}
@@ -1098,7 +1093,7 @@
         {:else}
           <Icon name="search" size={15} />
         {/if}
-        Chercher plus largement sur {fb.name}
+        Chercher plus largement sur {wider.name}
       </button>
     </div>
   {/if}
@@ -1122,7 +1117,7 @@
       {/if}
     </div>
     <div class={tab === "artists" ? "grid" : "shelf"}>
-      {#each shelfArtists as a (entityRef(a))}<Card item={a} kind="artist" />{/each}
+      {#each keyed(shelfArtists, entityRef) as { item: a, rowKey } (rowKey)}<Card item={a} kind="artist" />{/each}
     </div>
   </section>
 {/if}
@@ -1136,7 +1131,7 @@
       {/if}
     </div>
     <div class={tab === "albums" ? "grid" : "shelf"}>
-      {#each albumsAndShows as a ((a.podcast ? "p" : "a") + entityRef(a))}
+      {#each keyed(albumsAndShows, (a) => (a.podcast ? "p" : "a") + entityRef(a)) as { item: a, rowKey } (rowKey)}
         {#if a.podcast}<PodcastCard item={a} />{:else}<Card item={a} kind="album" />{/if}
       {/each}
     </div>
@@ -1152,7 +1147,7 @@
       {/if}
     </div>
     <div class={tab === "playlists" ? "grid" : "shelf"}>
-      {#each results.playlists as p (entityRef(p))}<Card item={p} kind="playlist" />{/each}
+      {#each keyed(results.playlists, entityRef) as { item: p, rowKey } (rowKey)}<Card item={p} kind="playlist" />{/each}
     </div>
   </section>
 {/if}

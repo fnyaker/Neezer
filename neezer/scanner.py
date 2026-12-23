@@ -8,7 +8,6 @@
 import logging
 import os
 import os.path
-import mediafile
 import time
 
 from datetime import datetime
@@ -16,6 +15,7 @@ from queue import Queue, Empty as QueueEmpty
 from threading import Thread, Event
 
 from .covers import find_cover_in_folder, CoverFile
+from .filetags import load_tags
 from .db import (
     Folder,
     Artist,
@@ -614,10 +614,7 @@ class Scanner(Thread):
         return folder
 
     def __try_load_tag(self, path):
-        try:
-            return mediafile.MediaFile(path)
-        except mediafile.UnreadableFileError:
-            return None
+        return load_tags(path)
 
     def __sanitize_str(self, value):
         if value is None:

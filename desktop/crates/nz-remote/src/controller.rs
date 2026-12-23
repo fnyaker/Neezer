@@ -208,6 +208,8 @@ pub struct Status {
     /// Bumped once per new [`fault`](Self::fault): a screen toasts when it
     /// moves, so each give-up is said exactly once.
     pub faults: u64,
+    /// The account's own device is gone, rather than taken back by its owner.
+    pub gone: bool,
     /// Bumped on every change.
     pub version: u64,
 }
@@ -277,6 +279,45 @@ struct Shape {
     shuffle: bool,
     repeat: String,
     track: String,
+}
+
+/// Which of the account's own devices is driven, and by which (« Appareils »,
+/// `neezer/webui/devices.py`). The session stays the person's own, so each
+/// request names the player; a link's session names none, the server knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Aim {
+    pub device: String,
+    pub from: String,
+}
+
+impl Aim {
+    fn query(&self) -> String {
+        format!(
+            "device={}&from={}",
+            crate::host::query_value(&self.device),
+            crate::host::query_value(&self.from)
+        )
+    }
+}
+
+/// What the first read of one of the account's own devices said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reached {
+    pub online: bool,
+    /// A screen of « Diffuser », driven even before its page is open.
+    pub screen: bool,
+}
+
+/// The read that TAKES control of one of the account's own devices
+/// (`controller.js#attach`): it sends that player nothing.
+pub async fn attach(api: &Api, aim: &Aim) -> Result<Reached, ApiError> {
+    let path = format!("/remote/state?sv=&attach=1&{}", aim.query());
+    let answer = within(STATE_TIMEOUT, api.get::<Value>(Lane::User, &path)).await?;
+    let flag = |key: &str| answer.value.get(key).and_then(Value::as_bool) == Some(true);
+    Ok(Reached {
+        online: flag("online"),
+        screen: flag("screen"),
+    })
 }
 
 /// One read of `/api/remote/state`, decoded.
@@ -466,6 +507,8 @@ pub fn parse_queue(answer: &Value) -> Vec<Entry> {
 
 #[derive(Default)]
 struct Shared {
+    /// The player each request names, for one of the account's own devices.
+    aim: Mutex<Option<Aim>>,
     api: Mutex<Option<Arc<Api>>>,
     runtime: Mutex<Option<tokio::runtime::Handle>>,
     status: Mutex<Status>,
@@ -765,8 +808,35 @@ impl Controller {
             .clone();
         *lock(&controller.shared.api) = Some(api);
         *lock(&controller.shared.runtime) = Some(runtime);
+        *lock(&controller.shared.aim) = None;
         controller.begin(grant);
         controller
+    }
+
+    /// Drive one of the account's own devices ([`attach`] answered): every
+    /// right is the person's own. Whatever was driven before is over.
+    pub fn ensure_own(
+        api: Arc<Api>,
+        runtime: tokio::runtime::Handle,
+        aim: Aim,
+        name: &str,
+    ) -> Controller {
+        if let Some(before) = Controller::get() {
+            before.stop();
+        }
+        let grant = Grant {
+            level: RemoteLevel::Admin,
+            device: name.to_owned(),
+            ..Grant::default()
+        };
+        let controller = Controller::ensure(api, runtime, grant);
+        *lock(&controller.shared.aim) = Some(aim);
+        controller
+    }
+
+    /// The account's own device being driven, if that is what this loan is.
+    pub fn aim(&self) -> Option<Aim> {
+        lock(&self.shared.aim).clone()
     }
 
     /// Take `grant`. A NEW loan starts from nothing: a tap of the previous one
@@ -867,6 +937,8 @@ impl Controller {
                     continue;
                 }
                 ReadStep::Ended(error) => {
+                    lock(&self.shared.status).gone =
+                        matches!(error, ApiError::Http { status: 404, .. });
                     self.end(error.cause_fr().to_owned());
                     return;
                 }
@@ -926,7 +998,13 @@ impl Controller {
         let _one = self.shared.reading.lock().await;
         let epoch = self.shared.epoch.load(Ordering::Acquire);
         let sv = lock(&self.shared.held_sv).clone();
-        let path = format!("/remote/state?sv={}", crate::host::query_value(&sv));
+        let aim = self.aim();
+        let named = aim.as_ref().map(Aim::query);
+        let path = format!(
+            "/remote/state?sv={}{}",
+            crate::host::query_value(&sv),
+            named.as_ref().map(|q| format!("&{q}")).unwrap_or_default()
+        );
         let sent = now_ms();
         let answer = within(STATE_TIMEOUT, api.get::<Value>(Lane::User, &path)).await;
         let received = now_ms();
@@ -946,8 +1024,11 @@ impl Controller {
                 if !read.qv.is_empty() && *lock(&self.shared.held_qv) != read.qv {
                     // The queue moved: read it once per version, and only once
                     // (the SPA's `loadQueue`).
-                    match within(QUEUE_TIMEOUT, api.get::<Value>(Lane::User, "/remote/queue")).await
-                    {
+                    let path = match &named {
+                        Some(q) => format!("/remote/queue?{q}"),
+                        None => "/remote/queue".to_owned(),
+                    };
+                    match within(QUEUE_TIMEOUT, api.get::<Value>(Lane::User, &path)).await {
                         Ok(queue) => {
                             *lock(&self.shared.queue) = parse_queue(&queue.value);
                             *lock(&self.shared.held_qv) = text(&queue.value, "qv");
@@ -992,7 +1073,7 @@ impl Controller {
                 ReadStep::Read
             }
             Err(error) => {
-                if matches!(error, ApiError::Unauthorized | ApiError::RemoteEnded { .. }) {
+                if over_for_good(aim.as_ref(), &error) {
                     return ReadStep::Ended(error);
                 }
                 debug!(%error, "lecture du lecteur piloté");
@@ -1036,8 +1117,13 @@ impl Controller {
                 .collect()
         };
         let mut posted = Posted::Nothing;
+        let aim = self.aim();
         for (number, command) in commands {
-            let body = serde_json::to_value(&command).unwrap_or(Value::Null);
+            let mut body = serde_json::to_value(&command).unwrap_or(Value::Null);
+            if let (Some(aim), Some(body)) = (&aim, body.as_object_mut()) {
+                body.insert("device".to_owned(), Value::from(aim.device.as_str()));
+                body.insert("from".to_owned(), Value::from(aim.from.as_str()));
+            }
             *lock(&self.shared.pending_seq) = (u64::MAX, Some(Instant::now()));
             match within(
                 CMD_TIMEOUT,
@@ -1129,6 +1215,19 @@ impl Controller {
         lock(&self.shared.outbox).clear();
     }
 
+    /// Back to driving nobody: one of the account's own devices was let go of,
+    /// and there is no loan whose end a screen has to tell.
+    pub fn forget(&self) {
+        self.stop();
+        *lock(&self.shared.aim) = None;
+        let mut status = lock(&self.shared.status);
+        *status = Status {
+            faults: status.faults,
+            version: status.version + 1,
+            ..Status::default()
+        };
+    }
+
     /// A leave: nothing is sent anywhere afterwards.
     pub fn stop(&self) {
         self.end("Contrôle terminé".to_owned());
@@ -1167,6 +1266,16 @@ pub struct ReadOutcome {
     /// The owner's settings, for the caller to apply (it holds the store and its
     /// player's own rung).
     pub settings: Option<Value>,
+}
+
+/// Whether `error` ends the control: the session is over, or the account's own
+/// device took the hand back (410) or left (404).
+fn over_for_good(aim: Option<&Aim>, error: &ApiError) -> bool {
+    match error {
+        ApiError::Unauthorized | ApiError::RemoteEnded { .. } => true,
+        ApiError::Http { status, .. } => aim.is_some() && matches!(status, 404 | 410),
+        _ => false,
+    }
 }
 
 /// One step of the read loop, so a failure and a finished grant are told apart.

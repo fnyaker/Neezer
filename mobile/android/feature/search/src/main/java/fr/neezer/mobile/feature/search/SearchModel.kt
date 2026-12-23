@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,8 @@ import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.SearchFallback
 import uniffi.nz_ffi.SearchEntity
 import uniffi.nz_ffi.SearchScope
+import uniffi.nz_ffi.SearchSource
+import uniffi.nz_ffi.SourceMark
 import uniffi.nz_ffi.TrackRow
 
 /** The tabs of the library scope (`Search.svelte`'s `all | tracks | artists | albums | playlists`). */
@@ -87,7 +90,9 @@ class SearchModel(
          * session when the screen opens, so the chip never appears and then
          * vanishes when the first answer lands.
          */
-        val youtubeAvailable: Boolean = false,
+        val sources: List<SearchSource> = emptyList(),
+        /** The mark of a row, by its `source`; none: it needs no mark. */
+        val marks: Map<String, SourceMark> = emptyMap(),
         /** The shows only exist for an admin, and only where the server has them. */
         val showsAvailable: Boolean = false,
         /** The transcripts route answered `Unsupported` (rule 7): the scope is hidden. */
@@ -114,6 +119,15 @@ class SearchModel(
         /** Under this many YouTube rows in the list, the wide search is offered (3). */
         val wideOfferBelow: Int = WIDE_OFFER_BELOW,
     ) {
+        /** There is a source to ask by itself: its chip is offered. */
+        val youtubeAvailable: Boolean get() = sources.isNotEmpty()
+
+        /** What the screen calls the sources it asks (« YouTube », « Maison et YouTube »). */
+        val sourcesName: String get() = sources.joinToString(" et ") { it.name }
+
+        /** The source « Chercher plus largement » asks, if one can. */
+        val wideName: String? get() = sources.firstOrNull { it.wide }?.name
+
         /** The term the answer is about, trimmed ("" when nothing was searched). */
         val term: String get() = query.trim()
 
@@ -137,7 +151,7 @@ class SearchModel(
                 val added = youtube as? YoutubeUi.Added ?: return false
                 return scope == SearchScope.LIBRARY &&
                     importOffer == null &&
-                    youtubeAvailable &&
+                    wideName != null &&
                     youtubeOn &&
                     answer?.term == term &&
                     term.isNotEmpty() &&
@@ -150,7 +164,7 @@ class SearchModel(
         data object Idle : YoutubeUi
         data object Waiting : YoutubeUi
         data class Added(val rows: Int) : YoutubeUi
-        data class Failed(val failure: SearchFallback) : YoutubeUi
+        data class Failed(val failure: SearchFallback, val name: String) : YoutubeUi
     }
 
     /**
@@ -219,7 +233,8 @@ class SearchModel(
                 Known(
                     recent = runCatching { service.recentSearches() }.getOrDefault(emptyList()),
                     admin = runCatching { service.isAdmin() }.getOrDefault(false),
-                    youtube = runCatching { service.youtubeAvailable() }.getOrDefault(false),
+                    sources = runCatching { service.sources() }.getOrDefault(emptyList()),
+                    marks = readMarks(),
                     cachedPages = runCatching { service.cachedTranscriptPages() }.getOrDefault(0),
                 )
             }
@@ -227,7 +242,8 @@ class SearchModel(
                 it.copy(
                     recent = known.recent,
                     showsAvailable = known.admin,
-                    youtubeAvailable = known.youtube,
+                    sources = known.sources,
+                    marks = known.marks,
                     podcastMode = known.admin || known.cachedPages > 0 || transcriptsReady > 0,
                 )
             }
@@ -253,7 +269,17 @@ class SearchModel(
     private var transcriptsReady = 0
 
     /** What the session knows before any search (read once, on `io`). */
-    private data class Known(val recent: List<String>, val admin: Boolean, val youtube: Boolean, val cachedPages: Int)
+    private data class Known(
+        val recent: List<String>,
+        val admin: Boolean,
+        val sources: List<SearchSource>,
+        val marks: Map<String, SourceMark>,
+        val cachedPages: Int,
+    )
+
+    /** The core's locks: on `io`. */
+    private fun readMarks(): Map<String, SourceMark> =
+        runCatching { service.sourceMarks() }.getOrDefault(emptyList()).associateBy { it.source }
 
     /**
      * `Search.svelte`: a failed status read counts as known with nothing ready,
@@ -613,12 +639,19 @@ class SearchModel(
             }
             if (term != _state.value.term || fresh.scope != _state.value.scope) return
             paint(fresh, stale = false)
-            _state.update { it.copy(loading = false, failure = null) }
+            // The library is on screen; the source that leads is slow today and
+            // its page follows (one read, `pending`), never holding the others.
+            _state.update { it.copy(loading = fresh.pending && !fresh.hasResults, failure = null) }
             if (askFallbackNow) {
                 youtubeJob?.cancel()
                 youtubeJob = scope.launch { askFallback(term, wait = false) }
             } else {
                 armFallback(term, fresh)
+            }
+            if (fresh.pending) {
+                val whole = withContext(io) { service.searchWhole(term, _state.value.youtubeOn) }
+                if (term != _state.value.term || whole.scope != _state.value.scope) return
+                paint(whole, stale = false)
             }
         } catch (e: CancellationException) {
             throw e
@@ -684,24 +717,42 @@ class SearchModel(
         } else {
             _state.update { it.copy(youtube = YoutubeUi.Waiting) }
         }
-        try {
-            val woven = withContext(io) { service.youtubeHits(term) }
-            if (term != _state.value.term || _state.value.scope != SearchScope.LIBRARY) return
-            paint(woven, stale = _state.value.stale)
-            _state.update {
-                it.copy(
-                    youtube = woven.youtubeFailure
-                        ?.let { failure -> YoutubeUi.Failed(failure) }
-                        ?: YoutubeUi.Added(woven.youtube),
-                )
+        // Each source on its own: what one found is drawn while another is slow.
+        // Those that answered are not asked again (a « Réessayer » is for the rest).
+        val left = _state.value.sources.filterNot { it.id in answeredFor(term) }
+        val failures = arrayOfNulls<YoutubeUi.Failed>(left.size)
+        coroutineScope {
+            left.forEachIndexed { index, source ->
+                launch {
+                    failures[index] = askSource(term, source)
+                }
             }
+        }
+        if (term != _state.value.term || _state.value.scope != SearchScope.LIBRARY) return
+        val failed = failures.firstOrNull { it != null }
+        _state.update { it.copy(youtube = failed ?: YoutubeUi.Added(it.answer?.youtube ?: 0)) }
+    }
+
+    /** One source's hits, drawn as they come; `null`, or why it added nothing. */
+    private suspend fun askSource(term: String, source: SearchSource): YoutubeUi.Failed? =
+        try {
+            val woven = withContext(io) { service.sourceHits(term, source.id) }
+            val failure = woven.youtubeFailure
+            if (term == _state.value.term && _state.value.scope == SearchScope.LIBRARY) {
+                if (failure == null) answered = term to (answeredFor(term) + source.id)
+                paint(woven, stale = _state.value.stale)
+            }
+            failure?.let { YoutubeUi.Failed(it, source.name) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (term != _state.value.term) return
-            _state.update { it.copy(youtube = YoutubeUi.Failed(SearchFallback.FAILED)) }
+            YoutubeUi.Failed(SearchFallback.FAILED, source.name)
         }
-    }
+
+    /** The sources that answered for the term on screen, in this visit. */
+    private var answered: Pair<String, Set<String>> = "" to emptySet()
+
+    private fun answeredFor(term: String): Set<String> = answered.takeIf { it.first == term }?.second.orEmpty()
 
     /** One answer on screen; the fallback's standing comes with it. */
     private suspend fun paint(answer: SearchAnswer, stale: Boolean) {
@@ -710,18 +761,24 @@ class SearchModel(
         // the session has not already said the shows exist.
         val admin = _state.value.showsAvailable ||
             withContext(io) { runCatching { service.isAdmin() }.getOrDefault(false) }
+        val sources = if (answer.youtubeAvailable && !_state.value.youtubeAvailable) {
+            withContext(io) { runCatching { service.sources() }.getOrDefault(emptyList()) }
+        } else {
+            emptyList()
+        }
+        val marks = _state.value.marks.ifEmpty { withContext(io) { readMarks() } }
         _state.update {
             it.copy(
                 answer = answer,
+                marks = marks,
                 stale = stale,
                 loading = false,
                 failure = null,
                 showsAvailable = it.showsAvailable || admin,
                 podcastMode = it.podcastMode || admin,
-                youtubeAvailable = it.youtubeAvailable || answer.youtubeAvailable,
+                sources = it.sources.ifEmpty { sources },
                 youtube = when {
-                    answer.youtubeFailure != null -> YoutubeUi.Failed(answer.youtubeFailure)
-                    answer.youtubeAnswered -> YoutubeUi.Added(answer.youtube)
+                    answer.youtubeFailure == null && answer.youtubeAnswered -> YoutubeUi.Added(answer.youtube)
                     else -> it.youtube
                 },
             )

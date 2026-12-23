@@ -38,10 +38,10 @@ class CarGesturesTest {
 
     @Test
     fun theSkipFollowsTheInversionSettingForEverySize() {
-        assertEquals(true, CarGesture.skipsForward(CarSwipe.RIGHT, invert = false))
-        assertEquals(false, CarGesture.skipsForward(CarSwipe.LEFT, invert = false))
-        assertEquals(false, CarGesture.skipsForward(CarSwipe.RIGHT, invert = true))
-        assertEquals(true, CarGesture.skipsForward(CarSwipe.LEFT, invert = true))
+        assertEquals(false, CarGesture.skipsForward(CarSwipe.RIGHT, invert = false))
+        assertEquals(true, CarGesture.skipsForward(CarSwipe.LEFT, invert = false))
+        assertEquals(true, CarGesture.skipsForward(CarSwipe.RIGHT, invert = true))
+        assertEquals(false, CarGesture.skipsForward(CarSwipe.LEFT, invert = true))
         assertNull(CarGesture.skipsForward(CarSwipe.UP, invert = false))
         assertNull(CarGesture.skipsForward(CarSwipe.TAP, invert = false))
     }

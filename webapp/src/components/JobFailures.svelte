@@ -14,6 +14,7 @@
   import { toasts } from "../lib/stores.js";
   import { copyText } from "../lib/log.js";
   import Icon from "./Icon.svelte";
+  import { keyed } from "../lib/keyed.js";
 
   /** The job's status payload (`/analysis/backfill`, `/genre/embed`). */
   export let job = null;
@@ -58,14 +59,14 @@
       <div class="detail" transition:collapse>
         {#if reasons.length}
           <ul class="tally">
-            {#each reasons as [reason, n] (reason)}
+            {#each keyed(reasons, ([reason, n]) => reason) as { item: [reason, n], rowKey } (rowKey)}
               <li><b>{n}×</b> <code>{reason}</code></li>
             {/each}
           </ul>
         {/if}
 
         <ul class="rows">
-          {#each items as f, i (f.id || f.path || i)}
+          {#each keyed(items, (f) => f.id || f.path) as { item: f, rowKey }, i (rowKey)}
             <li>
               <span class="name" title={f.path || ""}>{f.track || "?"}</span>
               <code class="why">{f.reason}</code>

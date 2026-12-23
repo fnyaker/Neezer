@@ -26,9 +26,10 @@ import { beginTrack, audioReady } from "../ladder.js";
 import { onRemoteEnded } from "../api.js";
 import { logInfo } from "../log.js";
 import { REMOTE, atLeast, forgetRemote, reloadHome } from "./mode.js";
-import { commandFor, opLevel } from "./commands.js";
+import { MAX_ADD, commandFor, opLevel, playableId } from "./commands.js";
 import { mirroredEntries, sameValue } from "./settings.js";
 import { wire } from "./wire.js";
+import { deviceId } from "./device.js";
 
 const POLL_MS = 1000;
 const POLL_FAST_MS = 300; // just after a command: show its effect promptly
@@ -105,35 +106,89 @@ const orig = {};
 
 const serverNow = () => Date.now() + skew;
 
-export function startController() {
-  if (started || !REMOTE) return;
+// Which of the account's own devices this page drives ({device, name}), or
+// null: a link's session, whose player the server already knows. `onEnd` is
+// told when that player lets go (lib/remote/driving.js).
+let own = null;
+let onEnd = null;
+const undo = []; // what stopController() has to undo
+/** Names the player in a request; nothing on a link's own session. */
+const aim = () => (own ? { device: own.device, from: deviceId() } : {});
+const aimQuery = () =>
+  own ? `&device=${encodeURIComponent(own.device)}&from=${encodeURIComponent(deviceId())}` : "";
+
+/** The state read that takes control of one of the account's own devices: it
+ * sends that player nothing. Also what tells it is reachable at all. */
+export const attach = (device) =>
+  wire(
+    `/api/remote/state?sv=&attach=1&device=${encodeURIComponent(device)}&from=${encodeURIComponent(deviceId())}`,
+    { timeout: 6000 }
+  );
+
+export function startController(target = null, ended_ = null) {
+  if (started || (!REMOTE && !target)) return;
   started = true;
+  ended = false;
+  own = target;
+  onEnd = ended_;
+  failures = posted = 0;
+  qv = sv = anchor = faultSeen = reading = asked = null;
+  queue = [];
+  pending = { seq: 0, at: 0 };
+  settingsReady = false;
+  known = {};
+  remoteStatus.set({
+    phase: "connecting",
+    online: !!own,
+    waking: !!own,
+    level: own ? "admin" : REMOTE.level,
+    owner: own ? "" : REMOTE.owner,
+    device: own ? own.name : REMOTE.device,
+    label: own ? "" : REMOTE.label,
+    restored: null,
+    since: Date.now(),
+  });
   rebindPlayer();
-  watchSeek();
-  watchTrack();
-  watchSettings();
-  onRemoteEnded(end);
-  window.addEventListener("online", () => pollAfresh());
-  document.addEventListener("visibilitychange", () => {
+  undo.push(watchSeek(), watchTrack(), ...watchSettings());
+  if (!own) onRemoteEnded(end);
+  const shown = () => {
     if (!document.hidden) pollAfresh();
+  };
+  window.addEventListener("online", pollAfresh);
+  document.addEventListener("visibilitychange", shown);
+  undo.push(() => {
+    window.removeEventListener("online", pollAfresh);
+    document.removeEventListener("visibilitychange", shown);
   });
   tickTimer = setInterval(tick, TICK_MS);
   poll();
-  logInfo("remote", `controlling ${REMOTE.owner}'s player (${REMOTE.level})`, REMOTE.device, {
-    important: true,
-  });
+  const whose = own ? "one of our own players" : `${REMOTE.owner}'s player (${REMOTE.level})`;
+  logInfo("remote", `controlling ${whose}`, own ? own.name : REMOTE.device, { important: true });
+}
+
+/** Stops driving one of the account's own devices: the player store's verbs
+ * are this page's again. The caller puts its queue back. */
+export function stopController(tell = true) {
+  if (!started || !own) return;
+  const mine = aim();
+  halt();
+  while (undo.length) undo.pop()();
+  for (const name of [...METHODS, "flushSession"]) player[name] = orig[name];
+  started = false;
+  own = onEnd = null;
+  setPlaybackStatus("idle");
+  if (tell) wire("/api/remote/leave", { method: "POST", body: JSON.stringify(mine), timeout: 6000 });
 }
 
 // -- the player store, rebound --------------------------------------------------
 
 function rebindPlayer() {
-  for (const name of METHODS) orig[name] = player[name].bind(player);
+  for (const name of [...METHODS, "flushSession"]) orig[name] = player[name];
   // playTrack calls this.playQueue: locally it must reach the ORIGINAL, or the
   // one tap would be sent twice.
-  const local = {
-    ...orig,
-    playTrack: (track, context) => orig.playQueue([track], 0, context),
-  };
+  const local = {};
+  for (const name of METHODS) local[name] = orig[name].bind(player);
+  local.playTrack = (track, context) => local.playQueue([track], 0, context);
   for (const name of METHODS) {
     player[name] = (...args) => {
       const before = get(player);
@@ -145,18 +200,38 @@ function rebindPlayer() {
       }
       const out = local[name](...args);
       afterLocal(name, before);
-      send(cmd);
-      // The local « Annuler » would only put the picture back: the player being
-      // driven has to get the rows again.
-      if (name === "clearUpcoming") {
-        const gone = before.queue.slice(before.index + 1);
-        return () => gone.length && player.addToQueue(gone);
-      }
-      return out;
+      const told = send(cmd);
+      return name === "clearUpcoming" ? putBack(before, local, told) : out;
     };
   }
   // Nothing of the controlled player's is ever saved on this device.
   player.flushSession = () => {};
+}
+
+// « Annuler » on « File vidée ». The store's own would only put the picture back:
+// the player being driven gets the rows again, in the order it had them. Once;
+// not once this page let that player go (they would land in its own queue), nor
+// behind another title than the one they followed (that queue is gone).
+function putBack(before, local, told) {
+  let gone = before.queue.slice(before.index + 1);
+  const playing = trackKey(before.queue[before.index]);
+  const whose = own;
+  return async () => {
+    const s = get(player);
+    const rows = gone;
+    gone = [];
+    if (!started || ended || own !== whose || s.index < 0 || trackKey(s.queue[s.index]) !== playing) return;
+    const have = new Set(s.queue.map(trackKey));
+    const back = rows.filter((t) => playableId(t) && !have.has(trackKey(t)));
+    local.extend(back);
+    // One after the other, the clearing first: two at once could land in the
+    // wrong order.
+    if (!(await told)) return;
+    for (let i = 0; i < back.length; i += MAX_ADD) {
+      const cmd = commandFor("extend", [back.slice(i, i + MAX_ADD)]);
+      if (own !== whose || !(await post(cmd))) return;
+    }
+  };
 }
 
 // Re-anchor the local line on what the tap just did, so the extrapolation
@@ -218,7 +293,7 @@ function send(cmd) {
     clearTimeout(coalesced.get("seek").timer);
     coalesced.delete("seek");
   }
-  post(cmd);
+  return post(cmd);
 }
 
 let posted = 0; // the commands sent so far
@@ -226,19 +301,25 @@ let posted = 0; // the commands sent so far
 async function post(cmd) {
   const number = ++posted;
   pending = { seq: Number.MAX_SAFE_INTEGER, at: Date.now() };
-  const r = await wire("/api/remote/cmd", { method: "POST", body: JSON.stringify(cmd), timeout: 6000 });
+  const r = await wire("/api/remote/cmd", {
+    method: "POST",
+    body: JSON.stringify({ ...cmd, ...aim() }),
+    timeout: 6000,
+  });
+  if (ended) return;
   if (r.ok && r.data && r.data.seq) {
     // Only the LAST command says what the view waits for: with « Suivant » twice,
     // the first one's answer let the player's state after ONE skip put the title
     // of the second back.
     if (number === posted && !coalesced.size) pending = { seq: r.data.seq, at: Date.now() };
     schedulePoll(POLL_FAST_MS);
-    return;
+    return true;
   }
   // Whatever went wrong, the controlled player's own state is the truth: drop
   // the local view at the next read.
   if (number === posted) pending = { seq: 0, at: 0 };
   if (r.status === 401 && r.data && r.data.error === "remote ended") return end(r.data.restored);
+  if (own && (r.status === 401 || r.status === 410)) return end(null, r.status);
   if (r.status === 409) toasts.push("Le lecteur est injoignable pour l'instant", "error");
   else if (r.status === 403) refuse();
   else if (r.network) toasts.push("Connexion perdue — l'action n'a pas été envoyée", "error");
@@ -249,7 +330,7 @@ async function post(cmd) {
 function watchSeek() {
   // Every view seeks through `seekTo` (the engine's inbox on a local player).
   // Here it is the controller's: move the local line, send the position.
-  seekTo.subscribe((t) => {
+  return seekTo.subscribe((t) => {
     if (t == null || ended) return;
     seekTo.set(null);
     const d = get(player).duration || 0;
@@ -265,9 +346,9 @@ function watchSeek() {
 // never mounts. There is no audio here to race, so each track is ready the
 // moment it is the current one. A queue-only link reads no lyrics at all.
 function watchTrack() {
-  if (!atLeast("read")) return;
+  if (!atLeast("read")) return () => {};
   let id = null;
-  current.subscribe((t) => {
+  return current.subscribe((t) => {
     const next = trackKey(t);
     if (next === id) return;
     id = next;
@@ -277,7 +358,7 @@ function watchTrack() {
 }
 
 function watchSettings() {
-  for (const [key, store] of mirroredEntries()) {
+  return mirroredEntries().map(([key, store]) =>
     store.subscribe((value) => {
       if (applyingSettings || !settingsReady || ended) return;
       if (!(key in known) || sameValue(value, known[key])) return;
@@ -292,8 +373,8 @@ function watchSettings() {
       }
       known = { ...known, [key]: value };
       send(cmd);
-    });
-  }
+    })
+  );
 }
 
 // -- reading -------------------------------------------------------------------
@@ -345,9 +426,10 @@ async function poll() {
 /** Reads the controlled player once; answers when to read again, in ms. */
 async function read(stale) {
   const t0 = Date.now();
-  const r = await wire("/api/remote/state?sv=" + encodeURIComponent(sv ?? ""), { timeout: 6000 });
+  const r = await wire(`/api/remote/state?sv=${encodeURIComponent(sv ?? "")}${aimQuery()}`, { timeout: 6000 });
   const t1 = Date.now();
   if (stale()) return;
+  if (own && [401, 404, 410].includes(r.status)) return end(null, r.status);
   if (r.status === 401) return end(r.data && r.data.error === "remote ended" ? r.data.restored : null);
   if (!r.ok || !r.data) {
     failures += 1;
@@ -364,6 +446,9 @@ async function read(stale) {
     ...s,
     phase: "live",
     online: !!d.online,
+    waking: !!d.waking,
+    screen: !!d.screen,
+    blocked: !!(d.state && d.state.blocked),
     level: d.remote ? d.remote.level : s.level,
     label: d.remote ? d.remote.label : s.label,
     device: d.remote && d.remote.device ? d.remote.device : s.device,
@@ -380,7 +465,7 @@ async function read(stale) {
 
 let queue = [];
 async function loadQueue(want, stale) {
-  const r = await wire("/api/remote/queue", { timeout: 10000 });
+  const r = await wire(`/api/remote/queue?${aimQuery().slice(1)}`, { timeout: 10000 });
   if (stale()) return;
   if (!r.ok || !r.data || !Array.isArray(r.data.queue)) return;
   queue = r.data.queue;
@@ -468,13 +553,21 @@ function tick() {
 
 // -- ending --------------------------------------------------------------------
 
-function end(restored) {
-  if (ended) return;
+function halt() {
   ended = true;
   clearTimeout(pollTimer);
   clearInterval(tickTimer);
   for (const c of coalesced.values()) clearTimeout(c.timer);
   coalesced.clear();
+}
+
+function end(restored, status = 0) {
+  if (ended) return;
+  halt();
+  if (own) {
+    if (onEnd) onEnd(status);
+    return;
+  }
   forgetRemote();
   player.update((s) => ({ ...s, playing: false }));
   remoteStatus.update((s) => ({ ...s, phase: "ended", online: false, restored: restored || null }));

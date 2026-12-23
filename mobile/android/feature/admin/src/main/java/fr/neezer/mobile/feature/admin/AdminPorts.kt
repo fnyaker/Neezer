@@ -82,7 +82,6 @@ interface AdminService {
     suspend fun startArchive(scope: String): AdminArchiveStatus
     fun cachedMigrate(): AdminMigrate?
     suspend fun migrate(): AdminMigrate
-    suspend fun startMigrate(force: Boolean): AdminMigrate
 
     // -- l'analyse ----------------------------------------------------------
     fun cachedPlan(): AdminPlan?
@@ -97,7 +96,6 @@ interface AdminService {
     // -- les rattrapages ----------------------------------------------------
     fun cachedEnrich(): AdminEnrich?
     suspend fun enrich(): AdminEnrich
-    suspend fun startEnrich(force: Boolean): AdminEnrich
     fun cachedCredits(): AdminCredits?
     suspend fun credits(): AdminCredits
     suspend fun startCredits(force: Boolean): AdminCredits
@@ -188,8 +186,6 @@ class NzAdminService(private val screens: uniffi.nz_ffi.Screens) : AdminService 
 
     override suspend fun migrate(): AdminMigrate = screens.adminMigrate()
 
-    override suspend fun startMigrate(force: Boolean): AdminMigrate = screens.adminStartMigrate(force)
-
     override fun cachedPlan(): AdminPlan? = screens.cachedAdminPlan()
 
     override suspend fun plan(): AdminPlan = screens.adminPlan()
@@ -212,8 +208,6 @@ class NzAdminService(private val screens: uniffi.nz_ffi.Screens) : AdminService 
     override fun cachedEnrich(): AdminEnrich? = screens.cachedAdminEnrich()
 
     override suspend fun enrich(): AdminEnrich = screens.adminEnrich()
-
-    override suspend fun startEnrich(force: Boolean): AdminEnrich = screens.adminStartEnrich(force)
 
     override fun cachedCredits(): AdminCredits? = screens.cachedAdminCredits()
 

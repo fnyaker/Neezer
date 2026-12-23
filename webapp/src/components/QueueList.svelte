@@ -24,6 +24,7 @@
   import { animate, fadeIn, DUR, EASE_CSS } from "../lib/motion.js";
   import { claimDrag, releaseDrag } from "../lib/gesture.js";
   import Cover from "./Cover.svelte";
+  import { toBody } from "../lib/portal.js";
   import Icon from "./Icon.svelte";
   import VirtualList from "./VirtualList.svelte";
 
@@ -159,7 +160,9 @@
     }
     const box = root.getBoundingClientRect();
     cancelled = false;
-    drag = { from, to: from, y: e.clientY, left: box.left, width: box.width, item: items[from] };
+    // The copy leaves the panel, so it takes the panel's colour with it.
+    const fill = getComputedStyle(root).getPropertyValue("--ql-ghost").trim() || "var(--s2)";
+    drag = { from, to: from, y: e.clientY, left: box.left, width: box.width, fill, item: items[from] };
     lastY = e.clientY;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -315,8 +318,9 @@
 
 {#if drag}
   <!-- The row as it is carried: a copy, so it survives the real one leaving the
-       window when the list scrolls under the finger. -->
-  <div class="ghost" style="top:{drag.y}px; left:{drag.left}px; width:{drag.width}px" aria-hidden="true">
+       window when the list scrolls under the finger. In <body> (M9): the player
+       is a size container, which a fixed box inside it is fixed to. -->
+  <div class="ghost" use:toBody style="--ql-ghost:{drag.fill}; top:{drag.y}px; left:{drag.left}px; width:{drag.width}px" aria-hidden="true">
     <Cover src={drag.item.album?.cover} alt="" size={40} kind={drag.item.podcast ? "podcast" : "track"} fallbackId={trackRef(drag.item)} />
     <span class="qm">
       <span class="qt">{drag.item.title}</span>
@@ -494,7 +498,7 @@
     padding: 0 6px;
     margin-top: -28px; /* centred on the pointer */
     border-radius: 12px;
-    background: var(--ql-ghost, var(--s2));
+    background: var(--ql-ghost);
     color: var(--tx);
     border: 1px solid var(--ln);
     box-shadow: 0 14px 40px color-mix(in srgb, var(--bg) 70%, transparent);

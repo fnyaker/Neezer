@@ -177,6 +177,7 @@ try {
 
   // -- the sheet ---------------------------------------------------------------
   await owner.click("footer.player button.rb");
+  await owner.click('button.door:has-text("Prêter ce lecteur")');
   await owner.waitForSelector('[role="dialog"][aria-label="Contrôle à distance"]');
   await shot(owner, "1-owner-sheet");
   await owner.click('button.level:has-text("Lecture seule")');
@@ -242,7 +243,7 @@ try {
   });
   check("a seek on the controller lands on the owner's player", !!r.value, r.value ? `at ${r.value.t.toFixed(1)} s, ${r.ms} ms` : "");
 
-  await friend.$eval("footer.player input.vol", (el) => {
+  await friend.$eval("footer.player .vol-wrap input", (el) => {
     el.value = "0.3";
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
@@ -346,6 +347,7 @@ try {
   // -- the "queue" level: the player and its queue, nothing else -----------------
   // Through the sheet again, the way it is done: the default level, a name.
   await owner.click("footer.player button.rb");
+  await owner.click('button.door:has-text("Prêter ce lecteur")');
   await owner.waitForSelector('[role="dialog"][aria-label="Contrôle à distance"]');
   check("the sheet offers the queue level first", /File d'attente/.test((await owner.textContent("button.level.sel")) || ""));
   await owner.fill('input[type="text"]', "Salon");

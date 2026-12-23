@@ -160,9 +160,9 @@ test("search: a restored screen asks again only when its results do not answer i
   assert.equal(need("daft punk", "daft punk"), false, "a complete screen costs no request");
   assert.equal(need("", ""), false);
   assert.equal(need("https://deezer.com/playlist/1", ""), false, "a pasted link is an import");
-  // the answer's term is recorded where the results are written, and remembered
+  // the answer's term is recorded once the whole answer is written, and remembered
   const run = fn(src, "run");
-  assert.match(run, /results = \{ \.\.\.EMPTY, \.\.\.r \};\s*resultsFor = term;/);
+  assert.match(run, /results = \{ \.\.\.EMPTY, \.\.\.whole \};[^}]*\}\s*resultsFor = term;\s*\} catch/);
   assert.match(run, /resultsFor = "";\s*loadError = e;/);
   assert.match(src, /rememberScreen\(\{[^}]*resultsFor,/);
 });

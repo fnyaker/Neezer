@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.podcasts
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.bridge.NzLoan
 import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.bridge.pollBeat
@@ -122,12 +124,17 @@ fun ShowEntry(
     // glyph and highlight come from it (audit MOBILEKT07-07). Read when the player says
     // something, never on a clock.
     val snapshot by rememberPlayerState(player, active = true)
+    // While another device is driven, the rows are ITS: a tap commands it, and
+    // this phone's playhead is nobody's place.
+    val feed by fr.neezer.mobile.feature.trackactions.PlayingList.now.collectAsState()
+    val driven = feed?.takeIf { NzLoan.driven != null }
+    val here = snapshot?.takeIf { driven == null }
     LaunchedEffect(model, snapshot?.current?.key) { model.refreshStart() }
     val export = rememberStandaloneExport()
     val transcripts = rememberTranscriptExport()
     // The playhead moves only what shows it: this show's playing episode, with its
     // panel or its chapters open.
-    val heard = snapshot?.current?.key
+    val heard = here?.current?.key
     val position = rememberPosition(
         player = player,
         active = heard != null && (heard == state.sheet || state.chapters.containsKey(heard)),
@@ -175,9 +182,11 @@ fun ShowEntry(
             },
         ),
         isAdmin = isAdmin,
-        currentKey = snapshot?.current?.key,
-        playing = snapshot?.state == uniffi.nz_ffi.PlayState.PLAYING ||
-            snapshot?.state == uniffi.nz_ffi.PlayState.BUFFERING,
+        currentKey = if (driven != null) driven.currentKey else snapshot?.current?.key,
+        playing = driven?.playing ?: (
+            snapshot?.state == uniffi.nz_ffi.PlayState.PLAYING ||
+                snapshot?.state == uniffi.nz_ffi.PlayState.BUFFERING
+            ),
         position = { position.value },
         modifier = modifier,
     )
@@ -195,7 +204,7 @@ fun ShowEntry(
                 chaptersBusy = state.chapterBusy.contains(sheet),
                 chaptersFailure = state.chapterFailure[sheet],
                 markers = state.markers[sheet] ?: card?.markers.orEmpty(),
-                isCurrent = currentKeyIs(snapshot, sheet),
+                isCurrent = currentKeyIs(here, sheet),
                 positionS = at,
                 admin = isAdmin,
                 onLoadChapters = { model.loadChapters(sheet) },
@@ -235,7 +244,7 @@ fun ShowEntry(
  * plays, and marks where the playhead is at the tap, not where it was drawn.
  */
 internal fun openEpisodeMenu(card: uniffi.nz_ffi.EpisodeData, nav: NzNavigator, player: PodcastsPlayer, model: ShowModel) {
-    val playingThis = player.snapshot()?.current?.key == card.id
+    val playingThis = NzLoan.driven == null && player.snapshot()?.current?.key == card.id
     TrackActions.open(
         card.row,
         nav,
@@ -331,12 +340,13 @@ fun ShowScreen(
                     Skeleton(kind = NzSkeletonKind.List, count = 6)
                 }
             }
+            state.show == null && state.missing ->
+                EmptyState(title = "Podcast introuvable", modifier = enter.padding(NzSpacing.pageX), glyph = NzGlyph.Search)
             state.show == null -> {
                 LoadFailed(
                     cause = state.failure ?: "cause inconnue",
                     onRetry = actions.retry,
                     modifier = enter.padding(NzSpacing.pageX),
-                    title = "Podcast introuvable",
                 )
             }
             else -> ShowBody(
@@ -396,7 +406,7 @@ private fun ShowMoreSheet(
     onSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    NzSheetWindow(visible = visible, onDismiss = onDismiss) {
+    NzSheetWindow(visible = visible, onDismiss = onDismiss, scrolls = true) {
         Text("Émission", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
         actions.export?.let { open ->
             NzMoreRow("Exporter", NzGlyph.Archive, enabled = loaded) {
@@ -482,7 +492,7 @@ private fun ShowBody(
                     horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CoverImage(url = show.cover, sizeDp = 96.dp, seed = show.id, modifier = held)
+                    CoverImage(url = show.cover, sizeDp = 96.dp, seed = show.id, art = NzArt.Podcast, modifier = held)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
                         NzFacts(
                             listOfNotNull("Podcast", "Local".takeIf { show.local }, PodcastsCopy.episodeCount(state.loaded))

@@ -188,6 +188,7 @@ fun LibraryEntry(
         }
     }
     val admin = remember(core) { runCatching { core?.settings()?.identity()?.admin == true }.getOrDefault(false) }
+    val deezer = remember(screens) { runCatching { screens?.sourceIsOn("deezer") }.getOrNull() ?: true }
     var seenChange by remember { mutableStateOf(importState.lastChange) }
     LaunchedEffect(importState.lastChange) {
         val change = importState.lastChange ?: return@LaunchedEffect
@@ -219,6 +220,7 @@ fun LibraryEntry(
             reverseLeaf = model::reverseLeaf,
             playLeaf = { next -> model.playAll(next) },
             shuffleFavorites = model::shuffleFavorites,
+            flowFavorites = model::startFlow,
             shuffleLeaf = { leaf -> model.shuffleLeaf(leaf) },
             archiveFavorites = model::archiveFavorites,
             openExport = { exportModel?.open(ExportTarget.Favorites) },
@@ -255,7 +257,7 @@ fun LibraryEntry(
             newPlaylist = model::newPlaylist,
             newPlaylistIn = model::newPlaylistIn,
             importFiles = if (importPort != null) pickFiles else null,
-            syncDeezer = if (admin && importPort != null) {
+            syncDeezer = if (admin && deezer && importPort != null) {
                 { imports.syncDeezer(importPort) }
             } else {
                 null

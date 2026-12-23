@@ -1,0 +1,35 @@
+{
+  "action": "settings/accounts-link-source",
+  "web": "webapp/src/components/MyAccounts.svelte:252 linkOther → api.linkSource, load",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/me/accounts/source/shelf",
+      "q": {},
+      "b": [
+        "secret"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/accounts",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

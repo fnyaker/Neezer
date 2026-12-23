@@ -1,8 +1,6 @@
 package fr.neezer.mobile.feature.remote
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,18 +22,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.pollBeat
+import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
@@ -45,6 +38,7 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSlider
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.QueueEditorActions
 import fr.neezer.mobile.designsystem.QueueEditorList
@@ -156,8 +150,11 @@ fun RemoteBanner(
         status?.online != true -> colors.dim to "Lecteur hors ligne"
         else -> colors.ac to "En direct"
     }
+    // One of the account's own devices: its name, and no level to speak of.
+    val own = status?.driving
     val owner = grant?.owner?.ifBlank { "…" } ?: "…"
-    val level = grant?.levelLabel ?: ""
+    val title = own ?: "Lecteur de $owner"
+    val level = if (own != null) "" else grant?.levelLabel ?: ""
     NzCard(modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -165,7 +162,7 @@ fun RemoteBanner(
                 .padding(NzSpacing.m)
                 .semantics {
                     contentDescription =
-                        "Lecteur de $owner, $label${if (level.isNotEmpty()) ", $level" else ""}"
+                        "$title, $label${if (level.isNotEmpty()) ", $level" else ""}"
                 },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
@@ -178,7 +175,7 @@ fun RemoteBanner(
             Icon(NzGlyph.Remote, size = 16.dp, tint = colors.ac)
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = "Lecteur de $owner",
+                    text = title,
                     style = Sillon.type.label,
                     color = colors.tx,
                     maxLines = 1,
@@ -253,8 +250,16 @@ private fun OwnerTransport(model: RemoteModel, state: RemoteModel.State) {
             verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
             val track = now?.track
+            if (state.status?.driving != null) {
+                CoverImage(
+                    url = track?.cover,
+                    sizeDp = 220.dp,
+                    seed = track?.id,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                )
+            }
             Text(
-                text = track?.title ?: "Rien ne joue chez ${state.grant?.owner ?: "ce lecteur"}",
+                text = track?.title ?: "Rien ne joue chez ${state.status?.driving ?: state.grant?.owner ?: "ce lecteur"}",
                 style = Sillon.type.label,
                 color = colors.tx,
                 maxLines = 1,
@@ -319,15 +324,6 @@ private fun VolumeLine(volume: Double, muted: Boolean, onVolume: (Double) -> Uni
     val colors = Sillon.colors
     val silent = muted || volume <= 0.0
     var shown by remember(volume, muted) { androidx.compose.runtime.mutableStateOf(if (muted) 0.0 else volume) }
-    var width by remember { androidx.compose.runtime.mutableStateOf(1f) }
-    fun pick(x: Float) {
-        shown = (x / width).coerceIn(0f, 1f).toDouble()
-        onVolume(shown)
-    }
-    // `shown` is a NEW state object each time the owner's volume changes; a gesture
-    // handler keyed on Unit would keep writing the first one (audit MOBILEKT07-16),
-    // so it calls the CURRENT `pick`.
-    val pickNow by androidx.compose.runtime.rememberUpdatedState<(Float) -> Unit>({ x -> pick(x) })
     // The glyph lines up with the seek bar's left edge (it sat 16 dp in at 360 dp):
     // the whole row starts VOLUME_OVERHANG to the left, into the card's padding,
     // so the mute button keeps its full 48 dp. It used to overhang the volume bar
@@ -350,39 +346,16 @@ private fun VolumeLine(volume: Double, muted: Boolean, onVolume: (Double) -> Uni
             size = 18.dp,
             tint = colors.dim,
         )
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = NzMinTouchTarget)
-                .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(Unit) { detectTapGestures { pickNow(it.x) } }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures { change, _ -> pickNow(change.position.x) }
-                }
-                .semantics {
-                    contentDescription = "Volume du lecteur ${(shown * 100).roundToInt()} %"
-                    progressBarRangeInfo = ProgressBarRangeInfo(shown.toFloat(), 0f..1f)
-                    setProgress { target ->
-                        shown = target.coerceIn(0f, 1f).toDouble()
-                        onVolume(shown)
-                        true
-                    }
-                },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 4.dp)
-                    .background(colors.s2, RoundedCornerShape(NzRadius.pill)),
-            )
-            Box(
-                Modifier
-                    .fillMaxWidth(shown.toFloat())
-                    .heightIn(min = 4.dp)
-                    .background(colors.acMark, RoundedCornerShape(NzRadius.pill)),
-            )
-        }
+        NzSlider(
+            value = shown.toFloat(),
+            onValueChange = {
+                shown = it.toDouble()
+                onVolume(shown)
+            },
+            label = "Volume du lecteur",
+            stateText = "${(shown * 100).roundToInt()} %",
+            modifier = Modifier.weight(1f),
+        )
         Text(
             "${(shown * 100).roundToInt()} %",
             style = Sillon.type.mono,
@@ -427,46 +400,15 @@ private fun TransportButton(
 private fun ProgressLine(position: Double, duration: Double, onSeek: (Double) -> Unit) {
     val colors = Sillon.colors
     val fraction = if (duration > 0) (position / duration).coerceIn(0.0, 1.0) else 0.0
-    var width by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(1f) }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = NzMinTouchTarget)
-                .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(duration) {
-                    detectTapGestures { offset ->
-                        if (duration > 0) {
-                            onSeek((offset.x / width).coerceIn(0f, 1f) * duration)
-                        }
-                    }
-                }
-                .pointerInput(duration) {
-                    detectHorizontalDragGestures { change, _ ->
-                        if (duration > 0) {
-                            onSeek((change.position.x / width).coerceIn(0f, 1f) * duration)
-                        }
-                    }
-                }
-                .semantics {
-                    contentDescription =
-                        "Position ${formatTime(position)} sur ${formatTime(duration)}, toucher pour avancer"
-                },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 4.dp)
-                    .background(colors.s2, RoundedCornerShape(NzRadius.pill)),
-            )
-            Box(
-                Modifier
-                    .fillMaxWidth(fraction.toFloat())
-                    .heightIn(min = 4.dp)
-                    .background(colors.acMark, RoundedCornerShape(NzRadius.pill)),
-            )
-        }
+        NzSlider(
+            value = fraction.toFloat(),
+            onValueChange = { if (duration > 0) onSeek(it * duration) },
+            label = "Position",
+            stateText = "${formatTime(position)} sur ${formatTime(duration)}",
+            enabled = duration > 0,
+            live = true,
+        )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatTime(position), style = Sillon.type.mono, color = colors.dim)
             Text(formatTime(duration), style = Sillon.type.mono, color = colors.dim)

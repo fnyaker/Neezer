@@ -35,6 +35,15 @@ impl Api {
             .await
     }
 
+    /// `POST /api/me/accounts/source/<id>` — link one's own account at any other
+    /// source with its credential, checked by signing in there. It is sent once
+    /// and kept nowhere on this side.
+    pub async fn link_source(&self, id: &str, secret: &str) -> Result<Value, ApiError> {
+        let path = format!("/me/accounts/source/{}", encode(id));
+        let body = serde_json::json!({ "secret": secret });
+        self.send_json(Method::POST, &path, &body).await
+    }
+
     /// `DELETE /api/me/accounts/<id>` — unlink an account (the archive stays).
     pub async fn unlink_account(&self, id: &str) -> Result<(), ApiError> {
         let path = format!("/me/accounts/{}", encode(id));

@@ -17,13 +17,11 @@ private upload is simply absent, never listed as unavailable.
 import uuid
 
 from flask import current_app, request
-from peewee import JOIN, fn
+from peewee import fn
 
+from .. import archiver
 from .. import playlist_access as placcess
 from ..db import (
-    Album,
-    Artist,
-    Folder,
     Playlist,
     PlaylistMember,
     PlaylistTrack,
@@ -35,6 +33,9 @@ from ..db import (
 from ..numparse import read_int
 from . import get_entity, api_routing
 from .exceptions import Forbidden, MissingParameter, NotFound
+
+#: What the columns hold; the web app cuts at the same place.
+NAME_MAX = 256
 
 
 #: Ids per ``IN (...)``: SQLite's historical 999 host-parameter cap.
@@ -82,48 +83,24 @@ def _visible_counts(playlists, user):
     clause = Track.visible_clause(user)
     if clause is not None:
         query = query.where(clause)
-    return {pid: (count or 0, total or 0) for pid, count, total in query}
+    return {pid: (count or 0, int(total or 0)) for pid, count, total in query}
 
 
 def _subsonic_playlist(playlist, user, counts):
     """:meth:`Playlist.as_subsonic_playlist` with the caller's visible count."""
-    info = playlist.as_subsonic_playlist(user)
-    count, duration = counts.get(playlist.id, (0, 0))
-    info["songCount"] = count
-    info["duration"] = duration
-    return info
+    return playlist.as_subsonic_playlist(user, counts=counts.get(playlist.id, (0, 0)))
 
 
 def _visible_tracks(playlist, user):
-    """The playlist's Track rows the caller may see, in stored order.
-
-    One joined read for the whole page: each row comes with its album, its
-    artist and both folders, so ``as_subsonic_child`` no longer pays four
-    lookups per title. A 4 000-title playlist went from 28 016 statements to a
-    handful; the visible filter is still applied per row, since a collaborator's
-    private upload is listed but not readable.
-    """
-    root_folder = Folder.alias()
+    """The playlist's titles the caller may see, in stored order. A
+    collaborator's private upload is listed but not readable."""
     query = (
-        Track.select(Track, Album, Artist, Folder, root_folder)
-        .join(Album, on=(Track.album == Album.id))
-        # switch() back to Track before each join: Peewee's implicit join
-        # context otherwise hangs the next model off the previous one, and the
-        # relation it is not attached to is then re-read per row.
-        .switch(Track)
-        .join(Artist, on=(Track.artist == Artist.id))
-        .switch(Track)
-        .join(Folder, on=(Track.folder == Folder.id))
-        .switch(Track)
-        .join(
-            root_folder, JOIN.LEFT_OUTER, on=(Track.root_folder == root_folder.id)
-        )
-        .switch(Track)
+        Track.select()
         .join(PlaylistTrack, on=(PlaylistTrack.track == Track.id))
         .where(PlaylistTrack.playlist == playlist.id)
         .order_by(PlaylistTrack.index)
     )
-    return [track for track in query if track.readable_by(user)]
+    return Track.read_list(Track.visible(query, user), user)
 
 
 def _tracks_for_write(sids, user):
@@ -228,8 +205,6 @@ def show_playlist():
         raise Forbidden()
 
     tracks = _visible_tracks(res, request.user)
-    Track.prime_credits(tracks, playlist=res)
-    Track.prime_subsonic(tracks, request.user, playlist=res)
     duration = sum(t.duration or 0 for t in tracks)
     info = res.as_subsonic_playlist(
         request.user, counts=(len(tracks), duration)
@@ -240,10 +215,7 @@ def show_playlist():
         t.as_subsonic_child(request.user, request.client) for t in tracks
     ]
 
-    pf = getattr(current_app, "deezer_prefetch", None)
-    if pf is not None:
-        count = int(current_app.config["DEEZER"].get("preload_count") or 2)
-        pf.enqueue_many((t for t in tracks if t.deezer_id), count)
+    archiver.play_ahead(current_app._get_current_object(), tracks, browsing=True)
 
     return request.formatter("playlist", info)
 
@@ -251,6 +223,7 @@ def show_playlist():
 @api_routing("/createPlaylist")
 def create_playlist():
     playlist_id, name = map(request.values.get, ("playlistId", "name"))
+    name = name and name[:NAME_MAX]
     # songId actually doesn't seem to be required
     songs = request.values.getlist("songId")
     playlist_id = uuid.UUID(playlist_id) if playlist_id else None
@@ -313,9 +286,9 @@ def update_playlist():
     )
 
     if name:
-        playlist.name = name
+        playlist.name = name[:NAME_MAX]
     if comment:
-        playlist.comment = comment
+        playlist.comment = comment[:NAME_MAX]
     if public:
         playlist.public = public in (True, "True", "true", 1, "1")
 

@@ -60,7 +60,7 @@ class AuditOnboardingTestCase(_to.OnboardingTestCase):
             self.clock.offset += wait + 1
             later = pool.similar_payload(self.app, self.alice, card)
             self.assertEqual(later["state"], "pending", "the stored error outlived its retry_after")
-            self.assertIn("5", pool._related_queued)
+            self.assertIn(("deezer", "5"), pool._related_queued)
             pool._run_related(self.app, "5")
             ready = pool.similar_payload(self.app, self.alice, card)
             self.assertEqual(ready["state"], "ready")

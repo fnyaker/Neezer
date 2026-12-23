@@ -24,6 +24,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 import peewee
 
@@ -44,7 +45,9 @@ from neezer.db import (
     db,
     release_database,
 )
+from neezer.deezer import rules
 from neezer.managers.user import UserManager
+from neezer.providers import registry
 from neezer.web import create_application
 
 
@@ -97,6 +100,15 @@ class ListsTestCase(unittest.TestCase):
         db_path = self.__db[1]
         cache = self.__dir
         archive = self.archive
+        # Settings kept one second: read again or not in the middle of a counted
+        # request, they moved its count by two on a slow machine. Kept for the
+        # whole test here, so a count is the route's own.
+        rules.invalidate()
+        for module, name in ((rules, "CACHE_TTL"), (registry, "CACHE_SECONDS")):
+            kept = mock.patch.object(module, name, 3600.0)
+            kept.start()
+            self.addCleanup(kept.stop)
+        self.addCleanup(rules.invalidate)
 
         class Config(DefaultConfig):
             TESTING = True
@@ -380,9 +392,9 @@ class ListsTestCase(unittest.TestCase):
             )
         self.assertEqual(rv.status_code, 200, rv.get_data()[:200])
         pid = rv.get_json()["id"]
-        # 14, and room for a setting kept a few seconds that a slow machine reads
-        # again: per title it was 4 005.
-        self.assertLessEqual(sum(counts.values()), 20, counts)
+        # The route's own, and the two settings a first request reads: per title it
+        # was 4 005.
+        self.assertLessEqual(sum(counts.values()), 16, counts)
         with self.app.app_context():
             stored = [
                 row.index

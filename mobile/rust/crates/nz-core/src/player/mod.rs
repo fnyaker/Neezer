@@ -527,6 +527,15 @@ pub enum Command {
         start: u32,
         context: Option<Context>,
     },
+    /// A list gone on with (`stores.js#playQueue`'s `at`): from second `at_s`
+    /// of row `start`, in the list's own order whatever the shuffle was. One
+    /// command, so it means the same here and on the player being driven.
+    PlayAt {
+        tracks: Vec<TrackRef>,
+        start: u32,
+        at_s: f64,
+        context: Option<Context>,
+    },
     PlayEntity {
         kind: String,
         id: String,
@@ -612,6 +621,115 @@ pub trait Sink: Send + Sync {
     fn on_fault(&self, cause: String);
 }
 
+/// Where rows the server answered begin ([`Player::play_rows`]).
+enum Begin {
+    /// The first row, in the mode the player is in.
+    First,
+    /// Any row: the player shuffles them.
+    Shuffled,
+    /// The first row, in the list's own order (« Depuis le début »).
+    Top,
+    /// The row and the second a playlist was left at, opened there.
+    Left(crate::playlist::Left),
+}
+
+/// What this player hands over while another device is driven.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Errand {
+    Send(nz_player::Command),
+    /// « Vider la file »: what it drops is kept for [`Errand::UndoClear`].
+    Clear,
+    /// « Annuler » on « File vidée »: no word of the wire says it, the rows go
+    /// back as titles added.
+    UndoClear,
+}
+
+/// What takes this player's commands while another device is driven.
+pub type Driver = Arc<dyn Fn(Errand) + Send + Sync>;
+
+/// A list to play on another player, cut to what the wire takes around the
+/// title tapped (`commands.js#packTracks`).
+pub(crate) fn play_queue_for(
+    rows: Vec<Entry>,
+    start: usize,
+    at_s: Option<f64>,
+    context: Option<Context>,
+) -> nz_player::Command {
+    let mut at = rows
+        .iter()
+        .take(start)
+        .filter(|row| row.is_playable())
+        .count();
+    let mut rows: Vec<Entry> = rows.into_iter().filter(Entry::is_playable).collect();
+    let cap = nz_player::MAX_QUEUE;
+    if rows.len() > cap {
+        let from = at.saturating_sub(cap / 2).min(rows.len() - cap);
+        rows = rows.split_off(from);
+        rows.truncate(cap);
+        at -= from;
+    }
+    nz_player::Command::play_queue_at(rows, at, at_s, context)
+}
+
+/// `cmd` for another player. `Err`: a start whose titles are asked of the
+/// server first, here, and sent once they are known ([`Player::play_rows`]).
+fn outward(cmd: Command) -> Result<Vec<Errand>, Box<Command>> {
+    use nz_player::Command as Wire;
+    let entries = |tracks: Vec<TrackRef>| tracks.iter().filter_map(TrackRef::entry).collect();
+    let list = |tracks: Vec<TrackRef>, start: u32, at_s, context| {
+        let before = tracks.iter().take(start as usize);
+        let start = before.filter(|track| track.reference().is_some()).count();
+        play_queue_for(entries(tracks), start, at_s, context)
+    };
+    Ok(vec![Errand::Send(match cmd {
+        Command::Play => Wire::play(),
+        Command::Pause => Wire::pause(),
+        Command::Toggle => Wire::toggle(),
+        Command::Next => Wire::next(),
+        Command::Prev => Wire::prev(),
+        Command::Seek { s } => Wire::seek(s.max(0.0)),
+        Command::Jump { index, key } => Wire::jump_named(index as usize, key),
+        Command::PlayQueue {
+            tracks,
+            start,
+            context,
+        } => list(tracks, start, None, context),
+        Command::PlayAt {
+            tracks,
+            start,
+            at_s,
+            context,
+        } => list(tracks, start, Some(at_s), context),
+        Command::ShufflePlay { tracks, context } => Wire::shuffle_play(entries(tracks), context),
+        Command::AddToQueue { tracks } => Wire::add_to_queue(entries(tracks)),
+        Command::PlayNext { tracks } => Wire::play_next(entries(tracks)),
+        Command::ReplaceUpcoming { tracks } => {
+            return Ok(vec![
+                Errand::Send(Wire::clear_upcoming()),
+                Errand::Send(Wire::add_to_queue(entries(tracks))),
+            ]);
+        }
+        Command::Remove { index, key } => Wire::remove_named(index as usize, key),
+        Command::Move { from, to } => Wire::Move {
+            args: nz_player::MoveArgs {
+                i: i64::from(from),
+                id: None,
+                to: i64::from(to),
+            },
+        },
+        Command::ClearUpcoming => return Ok(vec![Errand::Clear]),
+        Command::UndoClear => return Ok(vec![Errand::UndoClear]),
+        Command::SetShuffle { .. } => Wire::toggle_shuffle(),
+        Command::CycleRepeat => Wire::cycle_repeat(),
+        Command::SetVolume { v } => Wire::set_volume(f64::from(v)),
+        Command::ToggleMute => Wire::toggle_mute(),
+        asked @ (Command::PlayEntity { .. }
+        | Command::StartRadio { .. }
+        | Command::StartTrackRadio { .. }
+        | Command::StartFlow { .. }) => return Err(Box::new(asked)),
+    })])
+}
+
 /// Why the player could not start.
 #[derive(Debug)]
 pub enum PlayerError {
@@ -632,6 +750,9 @@ impl std::error::Error for PlayerError {}
 /// The player, once per process.
 pub struct Player {
     core: Arc<Core>,
+    /// Where every command goes while this device drives another one of the
+    /// account (`remote/own.rs`): nothing of it is played here.
+    driver: std::sync::RwLock<Option<Driver>>,
     /// The ONE lock [`Player::command`] takes.
     machine: Mutex<Machine>,
     locks: AtomicU64,
@@ -984,30 +1105,13 @@ impl Machine {
                 tracks,
                 start,
                 context,
-            } => {
-                // The tapped row is found in the list AS SENT: a row with no
-                // usable id above it is dropped here, and passing `start` on
-                // unchanged started the row after the one tapped.
-                let mut at = 0;
-                let mut entries = Vec::with_capacity(tracks.len());
-                for (index, track) in tracks.into_iter().enumerate() {
-                    if let Some(entry) = track.entry() {
-                        if index as u32 == start {
-                            at = entries.len();
-                        }
-                        entries.push(entry);
-                    }
-                }
-                let start = at as u32;
-                if entries.is_empty() {
-                    return Action::Effects(Vec::new());
-                }
-                self.list += 1;
-                self.effects(
-                    nz_player::Command::play_queue(entries, start as usize, context),
-                    now,
-                )
-            }
+            } => self.play_list(tracks, start, None, context, now),
+            Command::PlayAt {
+                tracks,
+                start,
+                at_s,
+                context,
+            } => self.play_list(tracks, start, Some(at_s), context, now),
             Command::AddToQueue { tracks } => {
                 let entries = entries_of(tracks);
                 self.effects(nz_player::Command::add_to_queue(entries), now)
@@ -1063,6 +1167,39 @@ impl Machine {
             .iter()
             .position(|entry| entry.key() == key || entry.reference() == Some(key))
             .unwrap_or(at)
+    }
+
+    fn play_list(
+        &mut self,
+        tracks: Vec<TrackRef>,
+        start: u32,
+        at_s: Option<f64>,
+        context: Option<Context>,
+        now: u64,
+    ) -> Action {
+        // The tapped row is found in the list AS SENT: a row with no usable id
+        // above it is dropped here, and passing `start` on unchanged started
+        // the row after the one tapped.
+        let mut at = None;
+        let mut entries = Vec::with_capacity(tracks.len());
+        for (index, track) in tracks.into_iter().enumerate() {
+            if let Some(entry) = track.entry() {
+                if index as u32 == start {
+                    at = Some(entries.len());
+                }
+                entries.push(entry);
+            }
+        }
+        if entries.is_empty() {
+            return Action::Effects(Vec::new());
+        }
+        self.list += 1;
+        // The second belongs to the row named, not to the one in its place.
+        let at_s = at_s.map(|s| if at.is_some() { s } else { 0.0 });
+        self.effects(
+            nz_player::Command::play_queue_at(entries, at.unwrap_or(0), at_s, context),
+            now,
+        )
     }
 
     fn effects(&mut self, cmd: nz_player::Command, now: u64) -> Action {
@@ -1470,6 +1607,7 @@ impl Player {
         let warm_jobs = Mutex::new(jobs.clone());
 
         let player = Arc::new(Player {
+            driver: std::sync::RwLock::new(None),
             core: Arc::clone(&core),
             machine: Mutex::new(machine),
             locks: AtomicU64::new(0),
@@ -1646,14 +1784,14 @@ impl Player {
     /// The person's last choice of music, nothing chosen: what a screen quotes
     /// for an answer that only FOLLOWS it (« Plus comme ça »).
     pub fn current_choice(&self) -> u64 {
-        *self.choice.borrow()
+        self.chosen()
     }
 
     /// Whether `choice` is still the last one; tapped `again` while its answer is
     /// awaited, a pause said since is lifted.
     pub fn choice_stands(&self, choice: u64, again: bool) -> bool {
         let mut machine = self.lock();
-        let stands = choice == *self.choice.borrow();
+        let stands = choice == self.chosen();
         if stands && again {
             machine.held = false;
         }
@@ -1668,15 +1806,39 @@ impl Player {
     }
 
     fn command_if(&self, cmd: Command, tap_ns: u64, asked: Option<u64>) -> Option<u64> {
-        if asked.is_some_and(|asked| asked != *self.choice.borrow()) {
+        if asked.is_some_and(|asked| asked != self.chosen()) {
             return None;
         }
+        let cmd = match self.driver() {
+            None => cmd,
+            Some(driver) => match outward(cmd) {
+                Ok(commands) => {
+                    commands.into_iter().for_each(|errand| driver(errand));
+                    return Some(self.chosen());
+                }
+                Err(asked) => *asked,
+            },
+        };
         let cmd = match self.offline_queue(cmd) {
             Ok(cmd) => cmd,
             Err(cause) => {
                 self.publish_fault(cause);
                 return None;
             }
+        };
+        // « Depuis le début » of the playlist being heard in its order: 0 requests.
+        let cmd = match cmd {
+            Command::PlayEntity { kind, id, .. }
+                if kind == flow::PLAYLIST_TOP
+                    && self.driver().is_none()
+                    && self.hears_list(&id) =>
+            {
+                Command::Jump {
+                    index: 0,
+                    key: String::new(),
+                }
+            }
+            cmd => cmd,
         };
         let now = self.now_ms();
         self.tap_ns.store(tap_ns, Ordering::SeqCst);
@@ -1690,7 +1852,7 @@ impl Player {
         // dropping it left no voice at all (`a_jump_after_a_pause_and_a_seek_renders`).
         let was_queue = matches!(
             &cmd,
-            Command::PlayQueue { .. } | Command::ShufflePlay { .. }
+            Command::PlayQueue { .. } | Command::PlayAt { .. } | Command::ShufflePlay { .. }
         );
         let was_jump = matches!(&cmd, Command::Jump { .. });
         let was_step = matches!(&cmd, Command::Next | Command::Prev);
@@ -1706,7 +1868,7 @@ impl Player {
         let sets_level = matches!(&cmd, Command::SetVolume { .. } | Command::ToggleMute);
         let (action, generation, playing, replacing, soften, rearmed, standing) = {
             let mut machine = self.lock();
-            if asked.is_some_and(|asked| asked != *self.choice.borrow()) {
+            if asked.is_some_and(|asked| asked != self.chosen()) {
                 return None;
             }
             // « Précédent » restarts a title past its 3 s: read on the clock, as
@@ -1807,7 +1969,7 @@ impl Player {
             // « Adoucir les changements manuels », read under this one lock.
             let soften = machine.audio.crossfade_s > 0.0 && machine.audio.skip_fade_s > 0.0;
             let playing = machine.state.playing();
-            let standing = *self.choice.borrow();
+            let standing = self.chosen();
             (
                 action, generation, playing, replacing, soften, rearmed, standing,
             )
@@ -1838,12 +2000,35 @@ impl Player {
         Some(standing)
     }
 
+    fn hears_list(&self, id: &str) -> bool {
+        let machine = self.lock();
+        let context = machine.state.context();
+        !machine.state.shuffle()
+            && context.is_some_and(|now| now.kind == "playlist" && now.id.as_deref() == Some(id))
+    }
+
+    fn driver(&self) -> Option<Driver> {
+        self.driver
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    /// From now on every command goes to `driver` (another device of the
+    /// account, driven from here); `None`: this player's own again.
+    pub fn set_driver(&self, driver: Option<Driver>) {
+        *self.driver.write().unwrap_or_else(|err| err.into_inner()) = driver;
+    }
+
     /// A pause that must be heard NOW, without « Adoucir »'s ramp: the
     /// platform's audio became noisy (a headset unplugged, a Bluetooth sink
     /// gone), and a fade would play out of the phone's speaker. Otherwise the
     /// very same `Pause` command (the machine, the listeners, the session).
     pub fn pause_now(&self, tap_ns: u64) {
         self.engine.pause_now();
+        if self.driver().is_some() {
+            return; // the headset left THIS device: the player driven plays on
+        }
         self.command(Command::Pause, tap_ns);
     }
 
@@ -2333,6 +2518,27 @@ impl Player {
         self.engine.chain_meter()
     }
 
+    /// The saturation forecast for the title playing, with the settings and the
+    /// volume in force (`forecast.js`), and what the « Gain » bar holds, in dB.
+    pub fn sound_forecast(&self) -> (nz_audio::Risk, f64) {
+        let loudness = self.engine.current_loudness();
+        (
+            self.engine.forecast(loudness).risk,
+            self.engine.preamp_db(loudness),
+        )
+    }
+
+    /// What [`Player::sound_forecast`] depends on that is not a setting: ask again
+    /// when it changed.
+    pub fn sound_key(&self) -> (u32, u32) {
+        (
+            self.engine
+                .current_loudness()
+                .map_or(u32::MAX, f32::to_bits),
+            self.engine.volume().to_bits(),
+        )
+    }
+
     pub fn route(&self) -> AudioRoute {
         self.lock_route().clone()
     }
@@ -2573,7 +2779,7 @@ impl Player {
     /// next `Started`). The listen report and the save stay: they are about
     /// what really happened.
     fn unless_superseded(&self, effects: Vec<Effect>, generation: u64) -> Vec<Effect> {
-        if generation == 0 || generation == *self.load_gen.borrow() {
+        if generation == 0 || generation == self.loaded() {
             return effects;
         }
         tracing::debug!(generation, "a newer command superseded this load");
@@ -2586,7 +2792,7 @@ impl Player {
 
     /// Whether a command newer than `at` asked to open a row.
     fn superseded_since(&self, at: u64) -> bool {
-        *self.load_gen.borrow() != at
+        self.loaded() != at
     }
 
     /// `source::block_on`, abandoned (`None`) as soon as a command newer than
@@ -2646,10 +2852,10 @@ impl Player {
                 self.start_track_radio(*seed, choice);
             }
             Job::Act(Action::Flow { style }, _, choice) => {
-                self.start_flow(&style, choice);
+                self.start_flow(&style, None, choice);
             }
             Job::Answered(choice, then) => {
-                if choice == *self.choice.borrow() {
+                if choice == self.chosen() {
                     then(self, work);
                     self.offer_work(work);
                 }
@@ -2899,7 +3105,7 @@ impl Player {
     /// The generation of the last press that opened a row.
     #[cfg(test)]
     pub(crate) fn load_generation(&self) -> u64 {
-        *self.load_gen.borrow()
+        self.loaded()
     }
 
     /// The open asked under generation `at` starts at `position`: told to
@@ -2909,7 +3115,7 @@ impl Player {
     /// (seen once in 216 618 reads).
     pub(crate) fn aim(&self, at: u64, position: f64) {
         let _machine = self.lock();
-        if *self.load_gen.borrow() == at {
+        if self.loaded() == at {
             self.target
                 .store(position.max(0.0).to_bits(), Ordering::SeqCst);
         }
@@ -2943,7 +3149,7 @@ impl Player {
                 tracing::debug!(id = %reference, "the queue moved on: not opened");
                 return;
             }
-            *self.load_gen.borrow()
+            self.loaded()
         };
         // Crossing the boundary between the person's music and a shared page
         // swaps the chain (`public.rs`): the page's level and volume, or the
@@ -3443,7 +3649,7 @@ impl Player {
             return;
         }
         work.preload_due = None;
-        let at = *self.load_gen.borrow();
+        let at = self.loaded();
         work.gen_at = at;
         self.prime(entry, work, false);
         if self.superseded_since(at) {
@@ -3483,12 +3689,12 @@ impl Player {
     /// The loudness or the silence bounds of `reference` are being asked, and
     /// wanted: a voice built before the answer would go without them.
     fn answers_pending(&self, reference: &str, work: &Work) -> bool {
-        let (normalization, trim, trim_db) = {
+        let (loudness, trim, trim_db) = {
             let machine = self.lock();
             let audio = &machine.audio;
-            (audio.normalization, audio.trim_silence, audio.trim_db)
+            (audio.wants_loudness(), audio.trim_silence, audio.trim_db)
         };
-        (normalization != Normalization::Off && work.gains_pending.contains(reference))
+        (loudness && work.gains_pending.contains(reference))
             || (trim
                 && work
                     .edges_pending
@@ -3605,10 +3811,10 @@ impl Player {
         let Ok(api) = self.core.api() else {
             return;
         };
-        let (normalization, trim, trim_db) = {
+        let (loudness, trim, trim_db) = {
             let machine = self.lock();
             (
-                machine.audio.normalization,
+                machine.audio.wants_loudness(),
                 machine.audio.trim_silence,
                 machine.audio.trim_db,
             )
@@ -3624,7 +3830,7 @@ impl Player {
         // before the voice is built is in it, a later one within
         // [`GAIN_LATE_GRACE_S`] of the start is applied live, after that the
         // row plays as it began and the value is kept for its next play.
-        if normalization != Normalization::Off
+        if loudness
             && !work.loudness.contains_key(&reference)
             && !work.gains_pending.contains(&reference)
         {
@@ -3823,7 +4029,7 @@ impl Player {
     /// a failed ask is asked again here.
     fn regain_window(&self, work: &mut Work) {
         self.recall_gains(work);
-        let (normalization, ids) = {
+        let (wanted, ids) = {
             let machine = self.lock();
             let index = machine.state.index().max(0) as usize;
             let ids: Vec<String> = machine
@@ -3836,9 +4042,9 @@ impl Player {
                 .filter_map(|row| row.reference().map(str::to_owned))
                 .filter(|id| !work.loudness.contains_key(id) && !work.gains_pending.contains(id))
                 .collect();
-            (machine.audio.normalization, ids)
+            (machine.audio.wants_loudness(), ids)
         };
-        if normalization == Normalization::Off || ids.is_empty() {
+        if !wanted || ids.is_empty() {
             return;
         }
         if let Ok(api) = self.core.api() {
@@ -3965,7 +4171,7 @@ impl Player {
                 .position(|seen| seen == id)
                 .and_then(|at| artists[at].clone())
         };
-        let asked = (*self.choice.borrow(), self.lock().list);
+        let asked = (self.chosen(), self.lock().list);
         if work.refill == Some(asked) {
             // On its way: its answer reads whether the queue ran out meanwhile.
             return;
@@ -4048,9 +4254,8 @@ impl Player {
         let now = self.now_ms();
         // Another list plays, or the person emptied this one: its rows would
         // land behind music they were never meant for.
-        let wanted = |machine: &Machine| {
-            asked == (*self.choice.borrow(), machine.list) && !machine.state.is_empty()
-        };
+        let wanted =
+            |machine: &Machine| asked == (self.chosen(), machine.list) && !machine.state.is_empty();
         if !wanted(&self.lock()) {
             return;
         }
@@ -4143,23 +4348,47 @@ impl Player {
             self.publish_fault("Hors ligne : impossible de charger cette liste".to_owned());
             return;
         };
+        let top = kind == flow::PLAYLIST_TOP;
+        let playlist = top || kind.trim().eq_ignore_ascii_case("playlist");
         let context = Context {
-            kind: kind.clone(),
+            kind: if top {
+                "playlist".to_owned()
+            } else {
+                kind.clone()
+            },
             id: Some(id.clone()),
             title: None,
         };
+        let core = Arc::clone(&self.core);
         self.ask(
             api,
             choice,
-            move |filler| filler.entity(&kind, &id, shuffle),
+            move |filler| match playlist {
+                true => filler.playlist(&core, &id, shuffle || top),
+                false => filler.entity(&kind, &id, shuffle),
+            },
             move |player, answer, work| match answer {
-                Fill::Rows(rows) if rows.is_empty() => {
+                Fill::Rows(rows) | Fill::Playlist(rows, _) if rows.is_empty() => {
                     player.publish_fault("Cette liste est vide".to_owned());
                 }
                 Fill::Rows(rows) => {
-                    player.play_rows(rows, shuffle, context, choice, work);
+                    let begin = if shuffle {
+                        Begin::Shuffled
+                    } else {
+                        Begin::First
+                    };
+                    player.play_rows(rows, begin, context, choice, work);
                 }
-                Fill::Flow { style } => player.start_flow(&style, choice),
+                Fill::Playlist(rows, left) => {
+                    let begin = match left {
+                        _ if shuffle => Begin::Shuffled,
+                        Some(left) => Begin::Left(left),
+                        None if top => Begin::Top,
+                        None => Begin::First,
+                    };
+                    player.play_rows(rows, begin, context, choice, work);
+                }
+                Fill::Flow { style, from } => player.start_flow(&style, from, choice),
                 Fill::Radio { kind, id } => player.start_radio(kind, id, choice),
             },
         );
@@ -4202,10 +4431,12 @@ impl Player {
             rows.retain(|row| !is_seed(row));
             let now = self.now_ms();
             let mut machine = self.lock();
-            if choice != *self.choice.borrow() {
+            if choice != self.chosen() {
                 return;
             }
-            if machine.state.current().and_then(|entry| entry.reference()) == Some(id) {
+            if self.driver().is_none()
+                && machine.state.current().and_then(|entry| entry.reference()) == Some(id)
+            {
                 // The seed is the title being heard: it goes on, and the
                 // station replaces what was coming after it.
                 machine.queue_version += 1;
@@ -4225,7 +4456,7 @@ impl Player {
             self.publish_fault("Rien à proposer pour cette radio".to_owned());
             return;
         }
-        self.play_rows(rows, false, context, choice, work);
+        self.play_rows(rows, Begin::First, context, choice, work);
     }
 
     /// [`Command::StartTrackRadio`]: the web's `startTrackRadio`. The seed being
@@ -4268,19 +4499,19 @@ impl Player {
                     id: Some(format!("track:{reference}")),
                     title: None,
                 };
-                player.play_rows(rows, false, context, choice, work);
+                player.play_rows(rows, Begin::First, context, choice, work);
             },
         );
     }
 
-    fn start_flow(&self, style: &Option<String>, choice: u64) {
+    fn start_flow(&self, style: &Option<String>, from: Option<String>, choice: u64) {
         let Ok(api) = self.core.api() else {
             self.publish_fault("Hors ligne : le Flow ne peut pas démarrer".to_owned());
             return;
         };
         // The home's own start (`Core::start_flow`): a new session, so the
         // refill that follows reads the same notch, level and styles.
-        let (session, body) = self.core.flow_start_body(style.as_deref());
+        let (session, body) = self.core.flow_start_body(style.as_deref(), from);
         self.ask(
             api,
             choice,
@@ -4301,7 +4532,7 @@ impl Player {
                     id: Some(session.sid),
                     title: None,
                 };
-                player.play_rows(rows, false, context, choice, work);
+                player.play_rows(rows, Begin::First, context, choice, work);
             },
         );
     }
@@ -4342,7 +4573,7 @@ impl Player {
             episode: false,
             liked: false,
             artist_refs: card.artist_refs,
-            source: (card.source == "youtube").then_some(card.source),
+            source: nz_player::is_other_source(&card.source).then_some(card.source),
         }
         .entry()
     }
@@ -4380,15 +4611,36 @@ impl Player {
     fn play_rows(
         &self,
         rows: Vec<Entry>,
-        shuffle: bool,
+        begin: Begin,
         context: Context,
         choice: u64,
         work: &mut Work,
     ) {
+        let shuffle = matches!(begin, Begin::Shuffled);
+        let (start, at, left) = match begin {
+            Begin::First | Begin::Shuffled => (0, None, None),
+            Begin::Top => (0, Some(0.0), None),
+            Begin::Left(left) => (left.index as usize, Some(f64::from(left.at_s)), Some(left)),
+        };
+        let list = context.id.clone().unwrap_or_default();
+        if let Some(driver) = self.driver() {
+            if choice != self.chosen() {
+                return;
+            }
+            driver(Errand::Send(if shuffle {
+                nz_player::Command::shuffle_play(rows, Some(context))
+            } else {
+                play_queue_for(rows, start, at, Some(context))
+            }));
+            if let Some(left) = left {
+                self.core.playlist_resumed(&list, &left.title);
+            }
+            return;
+        }
         let now = self.now_ms();
         let (effects, generation) = {
             let mut machine = self.lock();
-            if choice != *self.choice.borrow() {
+            if choice != self.chosen() {
                 return;
             }
             machine.queue_version += 1;
@@ -4397,7 +4649,7 @@ impl Player {
             let command = if shuffle {
                 nz_player::Command::shuffle_play(rows, Some(context))
             } else {
-                nz_player::Command::play_queue(rows, 0, Some(context))
+                nz_player::Command::play_queue_at(rows, start, at, Some(context))
             };
             // A load still queued for the rows just replaced is stale.
             let mut effects = machine.state.apply(command, now);
@@ -4413,6 +4665,9 @@ impl Player {
         self.drop_voices(self.softens());
         let effects = self.unless_superseded(effects, generation);
         self.perform(effects, now, Some(work));
+        if let Some(left) = left {
+            self.core.playlist_resumed(&list, &left.title);
+        }
     }
 
     /// One of the engine's own events: the gapless handover, a seek landing, a
@@ -5330,13 +5585,18 @@ impl Player {
     /// (`Offline::device_keys`, stream ids and the row ids aliased to them) and
     /// the play cache ONE query, whatever the queue's length (4 000 rows).
     fn offline_queue(&self, cmd: Command) -> Result<Command, String> {
-        if !matches!(cmd, Command::PlayQueue { .. } | Command::ShufflePlay { .. }) {
+        if !matches!(
+            cmd,
+            Command::PlayQueue { .. } | Command::PlayAt { .. } | Command::ShufflePlay { .. }
+        ) {
             return Ok(cmd);
         }
         // A shared page is never on the device: offline, its first open says
         // so (« Pas de connexion au serveur. ») instead of a filter that keeps
         // nothing.
-        if let Command::PlayQueue { context, .. } | Command::ShufflePlay { context, .. } = &cmd
+        if let Command::PlayQueue { context, .. }
+        | Command::PlayAt { context, .. }
+        | Command::ShufflePlay { context, .. } = &cmd
             && context
                 .as_ref()
                 .is_some_and(|context| context.kind == public::KIND)
@@ -5369,13 +5629,19 @@ impl Player {
                 || here.contains(&track.key)
                 || track.reference().is_some_and(|id| here.contains(&id))
         };
-        let (tracks, start, context, shuffle) = match cmd {
+        let (tracks, start, at_s, context, shuffle) = match cmd {
             Command::PlayQueue {
                 tracks,
                 start,
                 context,
-            } => (tracks, Some(start), context, false),
-            Command::ShufflePlay { tracks, context } => (tracks, None, context, true),
+            } => (tracks, Some(start), None, context, false),
+            Command::PlayAt {
+                tracks,
+                start,
+                at_s,
+                context,
+            } => (tracks, Some(start), Some(at_s), context, false),
+            Command::ShufflePlay { tracks, context } => (tracks, None, None, context, true),
             other => return Ok(other),
         };
         let total = tracks.len();
@@ -5399,13 +5665,21 @@ impl Player {
                 context,
             });
         }
-        let start = tapped
-            .and_then(|tapped| kept.iter().position(|t| *t == tapped))
-            .unwrap_or(0) as u32;
-        Ok(Command::PlayQueue {
-            tracks: kept,
-            start,
-            context,
+        let found = tapped.and_then(|tapped| kept.iter().position(|t| *t == tapped));
+        let start = found.unwrap_or(0) as u32;
+        Ok(match at_s {
+            // The title that took its place starts at its own beginning.
+            Some(at_s) => Command::PlayAt {
+                tracks: kept,
+                start,
+                at_s: if found.is_some() { at_s } else { 0.0 },
+                context,
+            },
+            None => Command::PlayQueue {
+                tracks: kept,
+                start,
+                context,
+            },
         })
     }
 
@@ -5471,10 +5745,10 @@ impl Player {
     /// requests. A level change alone — the loudness already known — costs
     /// nothing: the engine's gain follows the live level on its own.
     fn audio_changed(&self, work: &mut Work) {
-        let (normalization, index, queue) = {
+        let (loudness, index, queue) = {
             let machine = self.lock();
             (
-                machine.audio.normalization,
+                machine.audio.wants_loudness(),
                 usize::try_from(machine.state.index()).ok(),
                 machine.state.queue().to_vec(),
             )
@@ -5483,7 +5757,7 @@ impl Player {
             // Nothing has ever played: the row that does is primed by its load.
             return;
         };
-        if normalization == Normalization::Off {
+        if !loudness {
             return;
         }
         let Some(current) = queue.get(index).cloned() else {
@@ -5497,7 +5771,7 @@ impl Player {
         if work.loudness.contains_key(&reference) {
             return;
         }
-        work.gen_at = *self.load_gen.borrow();
+        work.gen_at = self.loaded();
         self.prime(&current, work, true);
         let meta = work.meta.get(&reference).copied().unwrap_or_default();
         self.engine.set_track_meta(&reference, meta);
@@ -5540,6 +5814,8 @@ impl Player {
         self.engine.set_bass(audio.bass_db);
         self.engine.set_mono(audio.mono);
         self.engine.set_balance(audio.balance);
+        // After what it is worked out from.
+        self.engine.set_preamp(audio.gain_db, audio.gain_auto);
         self.engine.set_speed(audio.speed);
         // The whole block, the skip fade included: `..Default::default()` here
         // sent `on_skip: false` whatever the person chose, so « Adoucir les
@@ -5670,6 +5946,20 @@ impl Player {
             // caller asks for work then.
             None => tokio::runtime::Handle::current(),
         }
+    }
+
+    /// The choice that stands, copied out. Never `borrow()` it in a longer
+    /// expression: the guard lives to the end of the statement, and one that
+    /// also took the machine waited for [`bump`], which waited for the guard
+    /// with the machine in hand (2026-12-23: one run of `real_uploads` in 13
+    /// stood still for good, as the player of a phone would).
+    fn chosen(&self) -> u64 {
+        *self.choice.borrow()
+    }
+
+    /// The load that stands, copied out ([`Player::chosen`]).
+    fn loaded(&self) -> u64 {
+        *self.load_gen.borrow()
     }
 
     fn lock(&self) -> MutexGuard<'_, Machine> {
@@ -5850,8 +6140,12 @@ fn row_of(entry: &Entry, position: usize) -> crate::lists::Row {
         liked: false,
         disliked: false,
         unavailable: entry.is_unavailable(),
-        // A YouTube hit arrives `local` (no Deezer id): not a download.
-        downloaded: entry.is_local() && !entry.is_youtube(),
+        // Another source's hit arrives `local` (no Deezer id): not a download.
+        downloaded: entry.is_local()
+            && !entry
+                .source
+                .as_deref()
+                .is_some_and(nz_player::is_other_source),
         source: entry.source_name().to_owned(),
         position: position as u32,
         played_at: 0,

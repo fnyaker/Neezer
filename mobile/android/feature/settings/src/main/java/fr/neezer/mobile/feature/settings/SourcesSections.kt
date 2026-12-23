@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,9 +36,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzBridge
@@ -63,8 +66,10 @@ import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.feature.setup.rememberDeezerLogin
 import kotlinx.coroutines.launch
+import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.AccessAccountData
 import uniffi.nz_ffi.AccountData
+import uniffi.nz_ffi.LinkableSourceData
 import uniffi.nz_ffi.ProviderData
 import uniffi.nz_ffi.SourceData
 
@@ -378,6 +383,7 @@ private fun AccountsCard(model: SettingsModel, state: SettingsModel.State) {
                 }
                 accounts.forEach { account -> AccountBlock(model, state, account) }
                 if (data.canLink.isNotEmpty()) LinkAccountBlock(model, data.canLink)
+                data.linkable.forEach { source -> key(source.id) { LinkSourceBlock(model, state.busy, source) } }
             }
         }
         }
@@ -535,31 +541,14 @@ private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
                     OrDivider("ou coller un ARL")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(NzMinTouchTarget)
-                            .background(colors.s2, RoundedCornerShape(NzRadius.field))
-                            .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.field))
-                            .padding(horizontal = NzSpacing.m),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (arl.isEmpty()) {
-                            Text("ARL de ta session Deezer", style = Sillon.type.body, color = colors.dim)
-                        }
-                        BasicTextField(
-                            value = arl,
-                            onValueChange = { arl = it },
-                            singleLine = true,
-                            textStyle = Sillon.type.body.copy(color = colors.tx),
-                            cursorBrush = SolidColor(colors.acText),
-                            keyboardOptions = NzSecretKeyboard,
-                            keyboardActions = nzKeyboardActions(link),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { contentDescription = "ARL de ta session Deezer" },
-                        )
-                    }
+                    SecretField(
+                        value = arl,
+                        onValueChange = { arl = it },
+                        placeholder = "ARL de ta session Deezer",
+                        description = "ARL de ta session Deezer",
+                        onDone = link,
+                        modifier = Modifier.weight(1f),
+                    )
                     NzButton(
                         text = "Relier",
                         onClick = link,
@@ -568,6 +557,114 @@ private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
                 }
             }
         }
+    }
+}
+
+/**
+ * One's own account at any other source (`MyAccounts.svelte#linkOther`): one
+ * credential, in the source's own words. It lives in this form and nowhere
+ * else, `remember` and not `rememberSaveable`: the saved state is on the disk.
+ */
+@Composable
+private fun LinkSourceBlock(model: SettingsModel, busy: Boolean, source: LinkableSourceData) {
+    val colors = Sillon.colors
+    var open by remember { mutableStateOf(false) }
+    var secret by remember { mutableStateOf("") }
+    var checking by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) { if (!busy) checking = false }
+    val close = {
+        open = false
+        secret = ""
+    }
+    val link = {
+        if (secret.isNotBlank() && !busy) {
+            checking = true
+            model.linkSource(source, secret, onLinked = close)
+        }
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+    ) {
+        Row(
+            modifier = Modifier.heightIn(min = NzMinTouchTarget),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+        ) {
+            Icon(NzGlyph.Music, size = 18.dp, tint = colors.tx)
+            Text(source.name, style = Sillon.type.label, color = colors.tx, modifier = Modifier.weight(1f))
+            NzAppear(visible = !open) {
+                NzButton(
+                    text = "Relier",
+                    onClick = { open = true },
+                    kind = NzButtonKind.Secondary,
+                )
+            }
+        }
+        NzAppear(visible = open) {
+            Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                SecretField(
+                    value = secret,
+                    onValueChange = { secret = it },
+                    placeholder = source.label,
+                    description = "${source.label} ${source.name}",
+                    onDone = link,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (source.help.isNotBlank()) {
+                    Text(source.help, style = Sillon.type.bodySmall, color = colors.dim)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                    NzButton(
+                        text = if (checking) "Vérification…" else "Relier",
+                        onClick = link,
+                        enabled = !busy && secret.isNotBlank(),
+                    )
+                    NzButton(text = "Annuler", onClick = close, kind = NzButtonKind.Ghost)
+                }
+            }
+        }
+    }
+}
+
+/** A credential, masked as the web's `type="password"`. */
+@Composable
+private fun SecretField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    description: String,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Sillon.colors
+    Box(
+        modifier = modifier
+            .height(NzMinTouchTarget)
+            .background(colors.s2, RoundedCornerShape(NzRadius.field))
+            .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.field))
+            .padding(horizontal = NzSpacing.m),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.isEmpty()) {
+            Text(placeholder, style = Sillon.type.body, color = colors.dim)
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = Sillon.type.body.copy(color = colors.tx),
+            cursorBrush = SolidColor(colors.acText),
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = NzSecretKeyboard,
+            keyboardActions = nzKeyboardActions(onDone),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    contentDescription = description
+                    password()
+                },
+        )
     }
 }
 
@@ -963,7 +1060,7 @@ internal fun AccountSection(
             )
         }
     }
-    if (model.canListSharedLinks) SharedLinksCard(model, state)
+    if (model.canListSharedLinks) SharedLinksCard(model, state, onAll = { nav?.go(AppLink.Settings(section = LINKS_PAGE)) })
     SettingsCard(
         title = "Serveur",
     ) {

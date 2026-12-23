@@ -26,7 +26,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { loadPlaywright, startServer, login, checker } from "../harness.mjs";
+import { loadPlaywright, startServer, login, checker, dataSaver } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const SHOTS = process.env.SHOTS || null;
@@ -40,14 +40,13 @@ const GAIN_DB = -6.2;
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=20", "-af", "volume=-12dB",
   "-ar", "48000", "-ac", "2", WAV]);
 // The file's own RMS, measured (ffmpeg's mono→stereo upmix is −3 dB per
-// channel: never assume it), and the limiter's makeup gain: the Web Audio
-// DynamicsCompressor adds (1/curve(0 dBFS))^0.6 — with threshold −0.5 dB,
-// ratio 20 and no knee, 0.6 × (0.5 − 0.5/20) = +0.285 dB on everything.
+// channel: never assume it). The limiter adds nothing: its automatic make-up,
+// (1/curve(0 dBFS))^0.6, is 1 for a threshold at full scale (it was +0.285 dB
+// on everything at −0.5 dB).
 const fileDb = +/RMS level dB: (-?[\d.]+)\s*$/m.exec(
   spawnSync("ffmpeg", ["-hide_banner", "-i", WAV, "-af", "astats=measure_perchannel=none", "-f", "null", "-"]).stderr.toString()
 )?.[1];
 const TONE_RMS = 10 ** (fileDb / 20);
-const MAKEUP_DB = 0.6 * (0.5 - 0.5 / 20);
 const COVER = resolve(dirname(fileURLToPath(import.meta.url)), "../../../tests/assets/cover.jpg");
 const cleanup = () => rmSync(tmp, { recursive: true, force: true });
 process.on("exit", cleanup);
@@ -147,6 +146,8 @@ try {
 
   // -- a guest with no session -------------------------------------------------
   const guestCtx = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+  // Loopback is measured fast enough for the archived FLAC; a guest's link here is not to be measured.
+  await guestCtx.addInitScript(dataSaver);
   // The page's Web Audio graph, seen from outside: every GainNode it makes and
   // its limiter (the graph's last node), so the bench can tap the OUTPUT.
   await guestCtx.addInitScript(() => {
@@ -181,9 +182,12 @@ try {
   const raw = (await resp.body()).length;
   const packed = gzipSync(await resp.body()).length;
   // A whole minimal player in one response (seek, volume, loudness, download,
-  // Media Session, the cover's ground): measured 25.3 kB raw / 8.1 kB gzip.
-  check(raw <= 26_500, `the HTML is small: ${raw} B raw`, `${raw} B`);
-  check(packed <= 8_600, `and ${packed} B gzipped`, `${packed} B gzip`);
+  // Media Session, the cover's ground): measured 25.9 kB raw / 8.65 kB gzip. The
+  // gzip limit was 8.6: a browser without Opus in Ogg is now sent AAC, encoded
+  // first, which costs 0.3 kB here. Still under the 14 kB of a connection's first
+  // round trip (ten segments), the figure a phone's bad link feels.
+  check(raw <= 26_200, `the HTML is small: ${raw} B raw`, `${raw} B`);
+  check(packed <= 8_800, `and ${packed} B gzipped`, `${packed} B gzip`);
   const first = await guestPage.evaluate(() => ({
     level: document.querySelector("#nl")?.textContent,
     vol: document.querySelector("#vol")?.value,
@@ -278,8 +282,8 @@ try {
     JSON.stringify(gHigh)
   );
   check(
-    atHigh !== null && Math.abs(atHigh - expectHigh - MAKEUP_DB) < 0.3,
-    `and the measured output is ${atHigh?.toFixed(2)} dB (want ${expectHigh.toFixed(1)} + ${MAKEUP_DB.toFixed(3)} makeup ± 0.3)`,
+    atHigh !== null && Math.abs(atHigh - expectHigh) < 0.3,
+    `and the measured output is ${atHigh?.toFixed(2)} dB (want ${expectHigh.toFixed(1)} ± 0.3)`,
     `${atHigh}`
   );
   await guestPage.locator("#norm").click();
@@ -287,7 +291,7 @@ try {
   const atOff = await levelDb();
   const gOff = await nodes();
   check(Math.abs(gOff[0] - 1) < 0.005, "« Désactivée »: the loudness GainNode is ×1", JSON.stringify(gOff));
-  check(Math.abs(atOff - MAKEUP_DB) < 0.3, `and the measured output is ${atOff?.toFixed(2)} dB (want 0 + ${MAKEUP_DB.toFixed(3)} makeup ± 0.3)`, `${atOff}`);
+  check(Math.abs(atOff) < 0.3, `and the measured output is ${atOff?.toFixed(2)} dB (want 0 ± 0.3)`, `${atOff}`);
   await guestPage.locator("#vol").evaluate((el) => {
     el.value = "50";
     el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -399,13 +403,13 @@ try {
   await page.waitForSelector(".sheet[role=dialog]", { state: "detached", timeout: 30000 });
   await page.goto(base + "/app/#/settings/account");
   await page.waitForSelector("h2:has-text('Liens partagés')", { timeout: 20000 });
-  await page.waitForSelector(".links li", { timeout: 20000 });
-  const listed = await page.locator(".links li", { hasText: target.title }).count();
+  await page.waitForSelector(".links .link", { timeout: 20000 });
+  const listed = await page.locator(".links .link", { hasText: target.title }).count();
   check(listed === 1, "Réglages lists the link with its track", `${listed} row`);
-  await page.locator(".links li", { hasText: target.title }).locator(".icon.cut").click();
-  await page.locator(".links li", { hasText: target.title }).locator(".danger", { hasText: "Révoquer" }).click();
+  await page.locator(".links .link", { hasText: target.title }).locator(".icon.cut").click();
+  await page.locator(".links .link", { hasText: target.title }).locator(".danger", { hasText: "Révoquer" }).click();
   await page.waitForFunction(
-    (title) => ![...document.querySelectorAll(".links li")].some((li) => li.textContent.includes(title)),
+    (title) => ![...document.querySelectorAll(".links .link")].some((li) => li.textContent.includes(title)),
     target.title,
     { timeout: 30000 }
   );

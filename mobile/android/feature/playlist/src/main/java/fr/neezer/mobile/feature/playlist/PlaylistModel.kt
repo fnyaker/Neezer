@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.PlaylistConflict
+import uniffi.nz_ffi.PlaylistLeft
 import uniffi.nz_ffi.PlaylistMember
 import uniffi.nz_ffi.PlaylistMembersWrite
 import uniffi.nz_ffi.PlaylistRole
@@ -84,6 +85,8 @@ class PlaylistModel(
     private val toast: (String, (() -> Unit)?) -> Unit = { text, retry ->
         NzToasts.show(text, if (retry != null) "Réessayer" else null, retry)
     },
+    /** What was done, and « Annuler ». */
+    private val undoable: (String, () -> Unit) -> Unit = { text, undo -> NzToasts.show(text, "Annuler", undo) },
     /** The probe's clock; a test hands in its virtual one. */
     private val clock: () -> Long = System::currentTimeMillis,
     /**
@@ -113,6 +116,8 @@ class PlaylistModel(
         val loading: Boolean = false,
         /** The cause of a read that failed with nothing to draw (« Réessayer »). */
         val failure: String? = null,
+        /** [failure] is a `404`: nothing to try again. */
+        val missing: Boolean = false,
         /** The access went away under the page: the screen leaves the playlist. */
         val gone: Boolean = false,
         /** An optimistic rename, shown before the request lands. */
@@ -146,8 +151,21 @@ class PlaylistModel(
         val changedBy: String? = null,
         /** « Télécharger la liste » is sending its lots (`TrackBrowser`'s `dlBusy`). */
         val archiving: Boolean = false,
+        /** Where the person left the list: what « Reprendre » goes on with. */
+        val left: PlaylistLeft? = null,
+        /** The player's queue is this playlist: its own button pauses and resumes. */
+        val here: Boolean = false,
+        /**
+         * « Reprendre » was offered on this visit: its line stays, so « Depuis le
+         * début » is one tap away after a resume too and the list never jumps.
+         */
+        val offered: Boolean = false,
+        /** The server is drawing a new order. */
+        val shuffling: Boolean = false,
     ) {
         val editable: Boolean get() = page?.editable == true
+        /** « Reprendre » is what the play button does here. */
+        val resuming: Boolean get() = if (here) offered else left != null
         val canManage: Boolean get() = page?.canManage == true
         val role: PlaylistRole get() = page?.role ?: PlaylistRole.VIEWER
         val collaborative: Boolean get() = page?.collaborative == true
@@ -233,7 +251,7 @@ class PlaylistModel(
         if (id == _state.value.id && _state.value.page != null) return
         val (sort, descending) = orders.read(id)
         beforeEdit = null
-        _state.value = State(id = id, sort = sort, descending = descending)
+        _state.value = State(id = id, sort = sort, descending = descending, here = _state.value.here && _state.value.id == id)
         seenElsewhere = changedElsewhere(id)
         load()
     }
@@ -274,7 +292,7 @@ class PlaylistModel(
                     is ScreenState.Failed -> _state.update {
                         // The page kept on screen is the memorised one; none: the cause.
                         if (it.page != null) it.copy(loading = false, stale = true)
-                        else it.copy(loading = false, failure = answer.cause, stale = false)
+                        else it.copy(loading = false, failure = answer.cause, missing = answer.missing, stale = false)
                     }
                 }
             }
@@ -298,6 +316,34 @@ class PlaylistModel(
             )
         }
         applyProjection()
+        readLeft()
+    }
+
+    // -- where it was left ----------------------------------------------------------
+
+    private var leftJob: Job? = null
+
+    /** The bookmark against the rows as they are now: 0 requests. */
+    private fun readLeft(after: Long = 0) {
+        val id = _state.value.id
+        leftJob?.cancel()
+        leftJob = scope.launch {
+            delay(after)
+            val left = withContext(io) { service.left(id) }
+            _state.update {
+                if (it.id != id) it else it.copy(left = left, offered = it.offered || (left != null && !it.here))
+            }
+        }
+    }
+
+    /** What the player holds now: this playlist ([here]), or something else. */
+    fun playerHolds(here: Boolean) {
+        val was = _state.value.here
+        if (here == was) return
+        _state.update { it.copy(here = here) }
+        // The core writes the place down as another queue takes the player: once
+        // for the button, once for the second it stopped at.
+        if (!here) readLeft(LEFT_SETTLES_MS)
     }
 
     // -- the live probe (`Playlist.svelte#probe`) ---------------------------------
@@ -703,6 +749,117 @@ class PlaylistModel(
                 val places = naturalKeys(state.id).places(key)
                 val at = places.minByOrNull { abs(it - index) } ?: return@launch
                 cut(state.id, at, RowName(key, places.indexOf(at), places.size))
+            }
+        }
+    }
+
+    /**
+     * « Retirer de la playlist », from a title's own menu: [row] as the list on
+     * screen shows it, sorted or searched, and « Annuler » to put it back.
+     */
+    fun removeRow(row: TrackRow) {
+        val state = _state.value
+        if (!state.editable) return
+        writeScope.launch {
+            freshen(state.id)
+            cutting.withLock {
+                val keys = naturalKeys(state.id)
+                val places = keys.places(row.key)
+                val at = places.minByOrNull { abs(it - row.position.toInt()) } ?: return@launch
+                val gone = Gone(state.id, row, at, places.size, keys.getOrNull(at + 1))
+                cut(state.id, at, RowName(row.key, places.indexOf(at), places.size))
+                undoable("« ${row.title} » retiré de la playlist") { putBack(gone) }
+            }
+        }
+    }
+
+    /** A title taken out: where it was, among [count] copies, and what stood after it. */
+    private data class Gone(val id: String, val row: TrackRow, val at: Int, val count: Int, val next: String?)
+
+    /** « Annuler »: back before the title it stood before, wherever that one is now. */
+    private fun putBack(gone: Gone) {
+        val id = gone.id
+        writeScope.launch {
+            if (_state.value.id == id) {
+                freshen(id)
+                flushOrder()
+            }
+            val put = cutting.withLock {
+                val keys = naturalKeys(id)
+                // The removal had been refused: it never left.
+                if (keys.count { it == gone.row.key } >= gone.count) return@launch
+                val before = gone.next?.let { next -> keys.places(next).minByOrNull { abs(it - gone.at) } }
+                val at = before ?: if (gone.next == null) keys.size else gone.at.coerceAtMost(keys.size)
+                runCatching { withContext(io) { service.putBack(id, gone.row, at) } }
+            }
+            val failed = "Impossible de remettre « ${gone.row.title} »"
+            val order = put.getOrElse { cause ->
+                toast("$failed : ${NzErrors.text(cause)}") { putBack(gone) }
+                return@launch
+            }
+            if (_state.value.id == id) showRows(order.rows)
+            enqueue {
+                try {
+                    val write = withContext(io) { service.saveAppend(id) }
+                    adopt(id, write.page)
+                    if (write.conflict != null) conflicted(write.conflict)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    refreshRows(id)
+                    toast("$failed : ${NzErrors.text(e)}") { putBack(gone) }
+                }
+            }
+        }
+    }
+
+    /**
+     * « Mélanger l'ordre des titres »: the stored order, for good and for
+     * everybody on the playlist, drawn by the server in one request. What plays
+     * keeps its own queue. The list is shown in that order: a sorted one would
+     * hide what was just done.
+     */
+    fun shuffleOrder() {
+        val state = _state.value
+        if (!state.editable || state.shuffling) return
+        shuffleOrder(state.id, undo = null)
+    }
+
+    private fun shuffleOrder(id: String, undo: ULong?) {
+        if (_state.value.id == id) {
+            if (!_state.value.manualView) {
+                _state.update { it.copy(sort = PlaylistSort.Position, descending = false, query = "") }
+                orderChosen()
+                applyProjection()
+            }
+            _state.update { it.copy(shuffling = true) }
+        }
+        writeScope.launch {
+            if (_state.value.id == id) {
+                freshen(id)
+                flushOrder()
+            }
+            enqueue {
+                try {
+                    val answer = withContext(io) { service.shuffleOrder(id, undo) }
+                    if (_state.value.id == id) {
+                        showRows(answer.order.rows)
+                        readLeft()
+                    }
+                    val back = answer.undo
+                    if (answer.order.conflict != null) {
+                        conflicted(answer.order.conflict)
+                    } else if (undo == null && back != null) {
+                        undoable("Ordre des titres mélangé") { shuffleOrder(id, back) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    refreshRows(id)
+                    toast("Échec du mélange : ${NzErrors.text(e)}") { shuffleOrder(id, undo) }
+                } finally {
+                    if (_state.value.id == id) _state.update { it.copy(shuffling = false) }
+                }
             }
         }
     }
@@ -1318,25 +1475,32 @@ class PlaylistModel(
     /**
      * « Lire »: the WHOLE list in its natural order, whatever the search or the
      * sort shows (`Playlist.svelte` plays `data.tracks`) — a fresh handle on the
-     * core's rows, not the filtered projection on screen.
+     * core's rows, not the filtered projection on screen. « Reprendre » when the
+     * person left it on the way: from that title, at that second.
      */
-    fun playAll() = playWhole(shuffle = false)
+    fun playAll() = playWhole { player, page, id ->
+        val left = service.left(id)
+        if (left == null) {
+            player.play(page, "playlist", id)
+        } else {
+            player.playAt(page, "playlist", id, left.index.toInt(), left.atS.toInt())
+        }
+    }
+
+    /** « Depuis le début »: the first title, whatever was kept. */
+    fun playFromTop() = playWhole { player, page, id -> player.playAt(page, "playlist", id, 0, 0) }
 
     /** « Mélanger »: the whole list too, shuffled by the player (`shufflePlay(data.tracks)`). */
-    fun shufflePlay() = playWhole(shuffle = true)
+    fun shufflePlay() = playWhole { player, page, id -> player.shuffle(page, "playlist", id) }
 
-    private fun playWhole(shuffle: Boolean) {
+    private fun playWhole(start: suspend (PlaylistPlayer, List<TrackRow>, String) -> Unit) {
         val state = _state.value
         val shown = state.rows ?: return
         val player = player.atTap()
         scope.launch {
             val page = withContext(io) { pageRows(service.rows(state.id) ?: shown) }
             if (page.isEmpty()) return@launch
-            if (shuffle) {
-                player.shuffle(page, "playlist", state.id)
-            } else {
-                player.play(page, "playlist", state.id)
-            }
+            start(player, page, state.id)
         }
     }
 
@@ -1359,6 +1523,9 @@ class PlaylistModel(
             toast(if (next) "Lira ensuite « $title »" else "« $title » ajouté à la file", null)
         }
     }
+
+    /** « Lancer en Flow »: this list first, by the Flow's settings (`flow.js#flowFrom`). */
+    fun startFlow() = player.atTap().flowFrom(_state.value.id)
 
     /** The rows of the whole list, in pages: 4 000 rows cross 64 at a time. */
     private fun pageRows(rows: PlaylistRows): List<TrackRow> {
@@ -1388,6 +1555,7 @@ class PlaylistModel(
             )
         }
         applyProjection()
+        readLeft()
     }
 
     /** A `409`: the state above is the server's, and the person is told. */
@@ -1519,6 +1687,9 @@ class PlaylistModel(
     companion object {
         /** `Playlist.svelte`'s coalescing window for a burst of drags. */
         const val ORDER_DEBOUNCE_MS = 400L
+
+        /** What another queue leaves the core to write a playlist's place down. */
+        const val LEFT_SETTLES_MS = 500L
 
         /** `Playlist.svelte`'s `PROBE_EVERY` and `PROBE_FOCUS_AGE`. */
         const val PROBE_EVERY_MS = 30_000L

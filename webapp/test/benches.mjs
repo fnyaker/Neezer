@@ -3,7 +3,9 @@
 //
 //   npm run build && node test/benches.mjs screens    a CI job's list
 //   node test/benches.mjs audio
+//   node test/benches.mjs server                      a change to the Python server alone
 //   node test/benches.mjs queue menu --lanes 1        some of them, one by one
+//   node test/benches.mjs weekly                      the rest, every Monday
 //   node test/benches.mjs --list
 //
 // Every bench is its own process with its own server on a free port and its own
@@ -18,13 +20,18 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 
 // `s`: seconds on a CI runner (median of 8 runs, 2026-12-22), only to start the
-// longest first. A wrong number costs a few seconds, never a check.
+// longest first. A wrong number costs a few seconds, never a check. `server`: what
+// it checks is also the server's doing (its answers, its audio, its SQL).
 const BENCHES = {
   // The contextual menu on every surface (title, album, playlist, artist, show,
   // episode, history, queue), desktop and phone: its items, the keyboard, the
   // focus given back, and 0 request to open it. It was red for weeks (5 checks,
   // 2026-12-21) because nothing in CI ran it.
   menu: { group: "screens", s: 118 },
+  // A title taken out from its own menu and put back, a recommended title that
+  // plays and has its menu, the order shuffled for good, and a playlist going on
+  // where it was left on another device (no such entry before 2026-12-22).
+  playlist: { group: "screens", s: 90 },
   // Answers held until the person has moved on (another sheet, queue, show,
   // page, account): 39 of its 58 checks were red on the build of 2026-12-21.
   late: { group: "screens", s: 102 },
@@ -32,6 +39,10 @@ const BENCHES = {
   // 360x740, one-line actions, one title scale, one card, Retour in the top
   // bar, contrasts, no layout shift in Réglages (57 red on 2026-12-22's master).
   layout: { group: "screens", s: 84 },
+  // Big screens: the player docked beside the page (one instance, the sound kept
+  // across the threshold), a row's actions next to its title, Nouveautés as a
+  // grid shown at once.
+  wide: { group: "screens", s: 150 },
   // The shell as a person meets it (web audit 2026-12): toasts leaving at their
   // own size, header bands on the three themes, an unknown address, a menu at
   // the bottom edge, a screen recovering after a cut, the frame painted before
@@ -43,11 +54,11 @@ const BENCHES = {
   // before play, the loudness level heard at « Élevée », the volume, a tagged
   // MP3 320 download, Opus (and the archived file for a browser without Opus),
   // phone and desktop layouts.
-  sharedplaylist: { group: "screens", s: 33 },
-  share: { group: "screens", s: 26 },
+  sharedplaylist: { group: "screens", server: true, s: 33 },
+  share: { group: "screens", server: true, s: 26 },
   // Remote control between two browsers: « Suivant », reorder and « Vider » from
   // the controller were never sent (5/34 red on master, audit 2026-12).
-  remote: { group: "screens", s: 30 },
+  remote: { group: "screens", server: true, s: 30 },
   // The genre tree at 1280, 412 and 360 px. A notice hung under the top bar hid
   // the page's tabs on a narrow phone for as long as it stayed (the click on
   // « Arbre » timed out, 2026-12-22): it covers no control now.
@@ -61,11 +72,18 @@ const BENCHES = {
   door: { group: "screens", s: 120 },
   // Every action and chip on a 412 px screen.
   import: { group: "screens", s: 24, args: ["--phone"] },
+  // A server that YouTube leads and that has no Deezer, from the invitation to
+  // « Diffuser »: « Aucun résultat » over the source's answer, a heart that
+  // answered 404 and a notice about Deezer on the home were found by eye.
+  onesource: { group: "screens", server: true, s: 110, args: ["--phone"] },
   // The one glass ladder on the painted pixels: contrast of the smallest line on
   // every surface, one blur at a time, none in eco, three themes, desktop and
   // phone. Nothing ran it, and two texts had gone under 4.5:1 unseen (1.32:1 in
   // the queue's head).
   glass: { group: "screens", s: 328, alone: true },
+  // What each gesture COSTS, never how long it takes: requests, bytes, SQL,
+  // layouts, style passes, nodes and heap against test/load/budget.json.
+  load: { group: "screens", server: true, s: 90, alone: true },
   // Real touch events at a real cadence: the sheet, the cover strip, a row's
   // « lire ensuite », the recap deck.
   swipe: { group: "screens", s: 41, alone: true },
@@ -92,6 +110,54 @@ const BENCHES = {
   // end-of-queue request and the player's continuation both moved the queue),
   // and nothing followed the playing title for most of each track.
   flow: { group: "audio", s: 26, alone: true },
+
+  // Nothing in CI ran the ones below until 2026-12-23, and several had gone red
+  // unseen. The first screens and the requests of a page, on every change…
+  admin: { group: "screens", server: true, s: 45 },
+  onboarding: { group: "screens", server: true, s: 25 },
+  mobile: { group: "screens", s: 42 },
+  panel: { group: "screens", s: 30 },
+  fullscreen: { group: "screens", s: 32 },
+  requests: { group: "screens", s: 24 },
+  soundvectors: { group: "screens", s: 1 },
+  // …and the slow ones, or those of an area few changes touch, once a week.
+  backdrop: { group: "weekly", s: 133, alone: true },
+  cast: { group: "weekly", s: 102 },
+  devices: { group: "weekly", s: 55 },
+  // Eight tracks over a 256 kbit/s link, in real time.
+  download: { group: "weekly", s: 475, alone: true },
+  eq: { group: "weekly", s: 60, alone: true },
+  failure: { group: "weekly", s: 153 },
+  gain: { group: "weekly", s: 36, alone: true },
+  lyrics: { group: "weekly", s: 64 },
+  native: { group: "weekly", s: 120 },
+  offline: { group: "weekly", s: 60 },
+  output: { group: "weekly", s: 144, alone: true },
+  party: { group: "weekly", s: 46, alone: true },
+  podcast: { group: "weekly", s: 47 },
+  presets: { group: "weekly", s: 45 },
+  recap: { group: "weekly", s: 45 },
+  render: { group: "weekly", s: 232, alone: true },
+  repeat: { group: "weekly", s: 180, alone: true },
+  rhythm: { group: "weekly", s: 63, alone: true },
+  skip: { group: "weekly", s: 59, alone: true },
+  slider: { group: "weekly", s: 44 },
+  theme: { group: "weekly", s: 58, alone: true },
+  ui: { group: "weekly", s: 90 },
+  vizdirect: { group: "weekly", s: 40, alone: true },
+  vizstrip: { group: "weekly", s: 64, alone: true },
+  volume: { group: "weekly", s: 40 },
+};
+
+// Every other `test/*/run.mjs`, and why no list above has it (held by
+// tests/test_workflows.py: a bench nobody runs is a bench nobody knows is red).
+export const ELSEWHERE = {
+  bughunt: "bughunt.yaml, every night",
+  wire: "webapp.yaml's wire-contracts",
+  clicks: "prints times and judges nothing",
+  screens: "captures reference images, to be looked at",
+  motion: "every movement of every screen, on three viewports: more than 15 min",
+  prefetch: "a table of delays over simulated links, more than 15 min of real time",
 };
 
 // Longer than any bench on a runner; a hung one says what it printed.
@@ -104,9 +170,9 @@ if (args[0] === "--list") {
   for (const [name, b] of Object.entries(BENCHES)) console.log(`${b.group.padEnd(8)} ${name}${b.alone ? " (alone)" : ""}`);
   process.exit(0);
 }
-const groups = new Set(Object.values(BENCHES).map((b) => b.group));
+const groups = new Set([...Object.values(BENCHES).map((b) => b.group), "server"]);
 const unknown = args.filter((a) => !groups.has(a) && !BENCHES[a]);
-const picked = Object.entries(BENCHES).filter(([name, b]) => args.includes(name) || args.includes(b.group));
+const picked = Object.entries(BENCHES).filter(([name, b]) => args.includes(name) || args.includes(b.group) || (b.server && args.includes("server")));
 if (unknown.length || !picked.length || !(Number.isInteger(lanes) && lanes >= 1)) {
   console.error(`usage: node test/benches.mjs <${[...groups].join("|")}|bench…> [--lanes n]`);
   if (unknown.length) console.error(`unknown: ${unknown.join(", ")}`);

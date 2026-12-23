@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -85,6 +84,7 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.nzSearchActions
+import fr.neezer.mobile.designsystem.nzItems
 import uniffi.nz_ffi.AccountOptions
 import uniffi.nz_ffi.ArtistCard
 import uniffi.nz_ffi.ImportJob
@@ -415,7 +415,7 @@ private fun ArtistsPane(state: OnboardingModel.State, actions: OnboardingActions
                 EmptyFeed(state, actions)
             }
         } else {
-            items(items, key = { it.key.ifEmpty { it.name } }) { card ->
+            nzItems(items, key = { it.key.ifEmpty { it.name } }) { card ->
                 ArtistTile(
                     card = card,
                     liked = state.likedIds.contains(card.key),
@@ -729,11 +729,16 @@ private fun AccountPane(state: OnboardingModel.State, actions: OnboardingActions
         } else if (options == null) {
             item { Skeleton(Modifier.fillMaxWidth(), NzSkeletonKind.List, count = 3) }
         } else {
-            item {
-                DeezerCard(options, state, actions)
+            // A source this server does not have is not a card saying so.
+            if (options.deezer.available || options.deezer.account != null) {
+                item {
+                    DeezerCard(options, state, actions)
+                }
             }
-            item {
-                YouTubeCard(options, state, actions)
+            if (options.youtube.available || options.youtube.account != null) {
+                item {
+                    YouTubeCard(options, state, actions)
+                }
             }
             item {
                 PlaylistCard(options, state, actions)

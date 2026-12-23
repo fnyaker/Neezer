@@ -13,18 +13,18 @@ demand through the normal media pipeline.
 
 import logging
 import os
-import queue
 import threading
 import time
 
 from flask import current_app, request
 
-from ..db import PodcastChannel, PodcastEpisode
+from .. import downloads
+from ..db import PodcastChannel, PodcastEpisode, prime_relations
 
 from ..numparse import read_int
 from . import get_entity, api_routing
 from .media import _deezer_for
-from .exceptions import Forbidden, GenericError, MissingParameter, NotFound
+from .exceptions import Forbidden, GenericError, MissingParameter
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +70,15 @@ def get_podcasts():
         channels = [channel]
     else:
         channels = list(PodcastChannel.select().order_by(PodcastChannel.title))
+    episodes = PodcastChannel.episodes_of(channels) if include_episodes else {}
 
     return request.formatter(
         "podcasts",
         {
             "channel": [
-                c.as_subsonic_channel(request.user, request.client, include_episodes)
+                c.as_subsonic_channel(
+                    request.user, request.client, include_episodes, episodes.get(c.id)
+                )
                 for c in channels
             ]
         },
@@ -87,13 +90,14 @@ def get_newest_podcasts():
     # A lower bound too: LIMIT -1 is "everything" on SQLite and an error on
     # PostgreSQL.
     count = read_int(request.values.get("count", 20) or 20, 1, 100)
-    episodes = (
+    episodes = list(
         PodcastEpisode.select()
         .order_by(
             PodcastEpisode.publish_date.desc(), PodcastEpisode.created.desc()
         )
         .limit(count)
     )
+    prime_relations(episodes, PodcastChannel, "channel")
     return request.formatter(
         "newestPodcasts",
         {
@@ -288,103 +292,15 @@ def download_podcast_episode():
     if provider is None:
         raise Forbidden()
     queued = queue_episode(provider, episode.id)
-    if queued is None:
+    if not queued:
         raise GenericError("Too many episode downloads are already queued")
     return request.formatter.empty
 
 
-#: Two at a time, like a person's own downloads: a slow podcast host must not
-#: turn a client asking for a whole back catalogue into a thread per episode.
-DOWNLOAD_WORKERS = 2
-#: Every entry is a full episode on disk; past this the client is told so.
-DOWNLOAD_QUEUE_MAX = 256
-
-_download_lock = threading.Lock()
-_download_queue = None
-_download_workers = []
-_download_pending = set()
-_download_events = {}
-
-
-def _workers():
-    global _download_queue
-    with _download_lock:
-        if _download_workers:
-            return
-        _download_queue = queue.Queue(maxsize=DOWNLOAD_QUEUE_MAX)
-        for i in range(DOWNLOAD_WORKERS):
-            thread = threading.Thread(
-                target=_download_worker,
-                args=(_download_queue,),
-                name=f"podcast-download-{i}",
-                daemon=True,
-            )
-            thread.start()
-            _download_workers.append(thread)
-
-
 def queue_episode(provider, episode_id):
-    """Ask for one episode to be archived. True queued, False already in flight,
-    None when the queue is full (nothing was queued)."""
-    _workers()
-    key = str(episode_id)
-    with _download_lock:
-        if key in _download_pending:
-            return False
-        _download_pending.add(key)
-        _download_events[key] = threading.Event()
-    try:
-        _download_queue.put_nowait((provider, key))
-    except queue.Full:
-        with _download_lock:
-            _download_pending.discard(key)
-            _download_events.pop(key, None)
-        return None
-    return True
+    """Ask for one episode to be archived (``neezer/downloads.py``). False when
+    the queue is full; asked again while it waits or runs, it is still one."""
+    from ..deezer.prefetch import queue_episode as submit
 
-
-def pending_episodes():
-    """The episodes whose download is queued or running right now."""
-    with _download_lock:
-        return set(_download_pending)
-
-
-def wait_downloads(timeout=30.0):
-    """Wait until no episode download is in flight (status reads, tests)."""
-    deadline = time.monotonic() + timeout
-    while True:
-        with _download_lock:
-            events = list(_download_events.values())
-            if not events:
-                return True
-        for event in events:
-            event.wait(max(0.0, deadline - time.monotonic()))
-        if time.monotonic() >= deadline:
-            return False
-
-
-def _download_worker(work):
-    from ..db import PodcastEpisode, close_connection, open_connection
-    from ..deezer import workload
-    from ..deezer.archive import ensure_episode_archived
-
-    workload.renice(10)
-    while True:
-        provider, key = work.get()
-        try:
-            open_connection(reuse=True)
-            workload.quiet_wait(5.0)
-            ensure_episode_archived(provider, PodcastEpisode[key])
-        except Exception as exc:
-            logger.warning("Podcast download failed for episode %s: %s", key, exc)
-        finally:
-            try:
-                close_connection()
-            except Exception:  # nosec B110 - the download worker already reported its own failure
-                pass
-            with _download_lock:
-                _download_pending.discard(key)
-                event = _download_events.pop(key, None)
-            if event is not None:
-                event.set()
-            work.task_done()
+    app = current_app._get_current_object()
+    return submit(downloads.of(app), lambda: provider, episode_id)

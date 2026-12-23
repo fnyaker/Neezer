@@ -12,7 +12,7 @@
 // nothing overflows. 641 × 900 is the narrow side-panel layout: the strip is
 // not drawn there, and must stay that way.
 import { existsSync, writeFileSync } from "node:fs";
-import { loadPlaywright, startServer, login, checker } from "../harness.mjs";
+import { loadPlaywright, startServer, login, checker, pathOn } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const { base, ids, stop } = await startServer();
@@ -109,12 +109,13 @@ function assertFrame(label, m, want) {
 // --- the strip's picture: no background, one colour --------------------------
 //
 // What the person asked for, measured where it is true: on the CANVAS for the
-// colour and the coverage (one solid theme accent on every capsule, alpha 0
+// colour and the coverage (one solid colour on every capsule, the sleeve's or
+// the theme's accent for a title without one, alpha 0
 // everywhere else — including the top and bottom rows, which the centred
 // capsules cannot reach), and on the COMPOSITED strip for "the backdrop is
 // exactly what shows outside the bars" and the contrast the eye actually gets.
 
-const THEME_ACCENT = { encre: "#d2ff3c", papier: "#14130f", pochette: "#f4f1f5" };
+const THEME_ACCENT = { encre: "#d2ff3c", papier: "#14130f", pochette: null };
 
 function hex(rgb) {
   return "#" + rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
@@ -131,7 +132,49 @@ function stripRect(page) {
 }
 
 /** Two screenshots of the same strip: as painted, and with the host hidden. */
-async function shotPair(page, rect) {
+/** The sleeve of every title. Asked of the server, a redirect to Deezer's CDN
+ *  answers, which no route sees: with no network the ground never came. */
+const SLEEVE = await (async () => {
+  const page = await browser.newPage();
+  const url = await page.evaluate(() => {
+    const c = Object.assign(document.createElement("canvas"), { width: 64, height: 64 });
+    const x = c.getContext("2d");
+    x.fillStyle = "#2a6fb0"; // hue 209
+    x.fillRect(0, 0, 64, 64);
+    return c.toDataURL("image/png");
+  });
+  await page.close();
+  return Buffer.from(url.split(",")[1], "base64");
+})();
+const SLEEVE_HUE = 209;
+const noSleeve = (ctx) => ctx.route(pathOn("/api/cover/"), (r) => r.fulfill({ status: 404 }));
+const sleeves = (ctx) => ctx.route(pathOn("/api/cover/"), (r) => r.fulfill({ contentType: "image/png", body: SLEEVE }));
+
+function hue([r, g, b]) {
+  const max = Math.max(r, g, b);
+  const span = max - Math.min(r, g, b);
+  if (!span) return NaN;
+  const h = max === r ? (g - b) / span : max === g ? 2 + (b - r) / span : 4 + (r - g) / span;
+  return (h * 60 + 360) % 360;
+}
+
+/** The player's ground is still: the last sleeve is in and its fade is over (or
+ *  the title has none: no layer at all). It starts when the sleeve is decoded (0.4
+ *  to 1.5 s after the player opens), so the event is waited for, never a delay. */
+function groundStill(page, sleeved) {
+  return page.waitForFunction(
+    (want) => {
+      const host = document.querySelector(".player-host");
+      const layers = host ? [...host.querySelectorAll(".bg")] : [];
+      return layers.length === want && host.getAnimations().length === 0 && layers.every((l) => l.getAnimations().every((a) => a.playState === "finished"));
+    },
+    sleeved ? 1 : 0,
+    { timeout: 60000 }
+  );
+}
+
+async function shotPair(page, rect, sleeved) {
+  await groundStill(page, sleeved);
   const clip = {
     x: Math.round(rect.x),
     y: Math.round(rect.y),
@@ -347,6 +390,12 @@ function canvasStats(page) {
  * the contrast the eye gets. `accent` is the colour --ac-text resolves to.
  */
 async function assertStripColour(page, label, accent) {
+  // Pochette's is the title's own accent, never its near-white ink.
+  accent ??= await page.evaluate(() => {
+    const g = document.createElement("canvas").getContext("2d");
+    g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--ac").trim();
+    return g.fillStyle; // "#rrggbb", whatever form the token has
+  });
   const rect = await stripRect(page);
   check(!!rect, `${label} : la bande est dessinée`, "");
   if (!rect) return null;
@@ -361,17 +410,21 @@ async function assertStripColour(page, label, accent) {
     `${label} : une seule couleur sur les capsules (écart ${cs.spread}/255, ${cs.colours} valeurs de bord)`,
     cs.top.map(([k]) => k).join(" ")
   );
-  check(
-    !!cs.mode && hex(cs.mode) === accent,
-    `${label} : la couleur est l'accent du thème ${accent} (${cs.mode ? hex(cs.mode) : "—"})`,
-    ""
-  );
+  if (accent === "sleeve") {
+    const off = cs.mode ? Math.abs(((hue(cs.mode) - SLEEVE_HUE + 540) % 360) - 180) : NaN;
+    check(off <= 8, `${label} : la couleur est celle de la pochette (${cs.mode ? hex(cs.mode) : "—"})`, `${off.toFixed(0)}° d'écart`);
+  } else
+    check(
+      !!cs.mode && hex(cs.mode) === accent,
+      `${label} : sans pochette, la couleur est l'accent du thème ${accent} (${cs.mode ? hex(cs.mode) : "—"})`,
+      ""
+    );
   check(
     cs.beads >= 18 && cs.beads <= 40 && !!cs.beadW,
     `${label} : ${cs.beads} capsules sur l'axe, ${cs.beadW?.[0]}-${cs.beadW?.[2]} px de large (médiane ${cs.beadW?.[1]})`,
     ""
   );
-  const { shown, hidden } = await shotPair(page, rect);
+  const { shown, hidden } = await shotPair(page, rect, accent === "sleeve");
   if (SHOTS) {
     const slug = label.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
     writeFileSync(`${SHOTS}/strip-${slug}.png`, shown);
@@ -432,6 +485,7 @@ async function open(page, { playlist = ids.big, flow = false } = {}) {
 {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await ctx.route((u) => u.hostname === "api.deezer.com" || u.hostname === "dzcdn.net" || u.hostname.endsWith(".dzcdn.net"), (r) => r.abort());
+  await noSleeve(ctx);
   await ctx.route(
     (u) => u.pathname.startsWith("/api/stream/"),
     (r) => r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
@@ -529,6 +583,7 @@ async function open(page, { playlist = ids.big, flow = false } = {}) {
     reducedMotion: "reduce",
   });
   await ctx.route((u) => u.hostname === "api.deezer.com" || u.hostname === "dzcdn.net" || u.hostname.endsWith(".dzcdn.net"), (r) => r.abort());
+  await noSleeve(ctx);
   await ctx.route(
     (u) => u.pathname.startsWith("/api/stream/"),
     (r) => r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
@@ -551,12 +606,22 @@ async function open(page, { playlist = ids.big, flow = false } = {}) {
   });
   const ctx = await noGl.newContext({ viewport: { width: 1280, height: 900 } });
   await ctx.route((u) => u.hostname === "api.deezer.com" || u.hostname === "dzcdn.net" || u.hostname.endsWith(".dzcdn.net"), (r) => r.abort());
+  await noSleeve(ctx);
   await ctx.route(
     (u) => u.pathname.startsWith("/api/stream/"),
     (r) => r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
   );
   const page = await ctx.newPage();
   await open(page);
+  // The scene is made once the GL attempt has failed: wait for its first picture.
+  await page.waitForFunction(
+    () => [...document.querySelectorAll(".d .viz canvas")].some((c) => {
+      if (getComputedStyle(c).display === "none" || c.classList.contains("bloom") || !c.width) return false;
+      return c.getContext("2d")?.getImageData(0, c.height >> 1, c.width, 1).data.some((v) => v > 0);
+    }),
+    null,
+    { timeout: 60000 }
+  );
   const is2d = await page.evaluate(() => {
     const host = document.querySelector(".d .viz");
     const c = host && [...host.querySelectorAll("canvas")].find((x) => getComputedStyle(x).display !== "none");
@@ -577,10 +642,29 @@ async function open(page, { playlist = ids.big, flow = false } = {}) {
   await noGl.close();
 }
 
+// WITH A SLEEVE the row takes its colour, whatever the theme, and it stays legible.
+{
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await ctx.route((u) => u.hostname === "api.deezer.com" || u.hostname === "dzcdn.net" || u.hostname.endsWith(".dzcdn.net"), (r) => r.abort());
+  await sleeves(ctx);
+  await ctx.route(
+    (u) => u.pathname.startsWith("/api/stream/"),
+    (r) => r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
+  );
+  const page = await ctx.newPage();
+  await open(page);
+  for (const theme of ["encre", "papier", "pochette"]) {
+    await setTheme(page, theme);
+    await assertStripColour(page, `pochette bleue, ${theme}`, "sleeve");
+  }
+  await ctx.close();
+}
+
 // The Flow's steering row takes the band first: the taller strip waits longer.
 {
   const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
   await ctx.route((u) => u.hostname === "api.deezer.com" || u.hostname === "dzcdn.net" || u.hostname.endsWith(".dzcdn.net"), (r) => r.abort());
+  await noSleeve(ctx);
   await ctx.route(
     (u) => u.pathname.startsWith("/api/stream/"),
     (r) => r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
@@ -630,6 +714,7 @@ async function open(page, { playlist = ids.big, flow = false } = {}) {
 {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   await ctx.route((u) => u.hostname === "api.deezer.com" || u.hostname === "dzcdn.net" || u.hostname.endsWith(".dzcdn.net"), (r) => r.abort());
+  await noSleeve(ctx);
   await ctx.route(
     (u) => u.pathname.startsWith("/api/stream/"),
     (r) => r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })

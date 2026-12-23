@@ -58,8 +58,11 @@ interface HomeService {
     /** The device first, then `PUT /api/discover/prefs` (ONE request). */
     suspend fun setDiscoveryLevel(level: Double): Double
 
-    /** "Lancer le Flow": one `POST /flow/next` carrying the notch, the level and the styles. */
-    suspend fun startFlow(): FlowStartData
+    /**
+     * "Lancer le Flow": one `POST /flow/next` carrying the notch, the level and
+     * the styles. [again]: from the player, the list the session rests on stays.
+     */
+    suspend fun startFlow(again: Boolean = false): FlowStartData
 
     /** One press of the controls; answers the title to queue next. */
     suspend fun flowFeedback(press: FlowPress): TrackRow?
@@ -79,15 +82,6 @@ interface HomeService {
 
     /** « Écoutés récemment » as the device knows it now: no request. */
     fun recentAlbums(): List<RecentAlbumData> = emptyList()
-
-    /** « Reprendre » as the saved queue says it now: no request. `null` keeps the card. */
-    fun resume(): Resume = Resume.Unknown
-}
-
-/** What [HomeService.resume] read: nothing known (a test double), nothing playing, or a card. */
-sealed interface Resume {
-    data object Unknown : Resume
-    data class Known(val card: uniffi.nz_ffi.ResumeCardData?) : Resume
 }
 
 /** The one real implementation: this lot's `nz-ffi` methods. */
@@ -112,7 +106,7 @@ class NzHomeService(private val screens: Screens) : HomeService {
 
     override suspend fun setDiscoveryLevel(level: Double): Double = screens.setDiscoveryLevel(level)
 
-    override suspend fun startFlow(): FlowStartData = screens.startFlow()
+    override suspend fun startFlow(again: Boolean): FlowStartData = screens.startFlow(again)
 
     override suspend fun flowFeedback(press: FlowPress): TrackRow? = screens.flowFeedback(press)
 
@@ -123,8 +117,6 @@ class NzHomeService(private val screens: Screens) : HomeService {
     override suspend fun suggestionsAt(level: Double): List<TrackRow> = screens.suggestionsAt(level)
 
     override fun recentAlbums(): List<RecentAlbumData> = screens.recentAlbums()
-
-    override fun resume(): Resume = Resume.Known(screens.homeResume())
 }
 
 /**
@@ -151,9 +143,6 @@ interface PlayerPort : LatePlayer<PlayerPort> {
 
     /** Skips to the next row (what "moins comme ça" does after re-choosing). */
     fun skipToNext()
-
-    /** Where the playhead is now: an in-memory read. Null with no player. */
-    fun position(): uniffi.nz_ffi.PositionInfo? = null
 }
 
 /** A port that does nothing, for a process whose core could not be built. */
@@ -203,8 +192,6 @@ class NzPlayerPort(
     override fun skipToNext() {
         player.send(choice, PlayerCommand.Next, 0uL)
     }
-
-    override fun position(): uniffi.nz_ffi.PositionInfo? = runCatching { player.position() }.getOrNull()
 
     /** A screen row, as the queue's own reference (what a playlist row hands it). */
     private fun ref(row: TrackRow): TrackRef = TrackRef(

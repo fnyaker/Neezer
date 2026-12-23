@@ -22,12 +22,14 @@
   import { initGainCache } from "./lib/gaincache.js";
   import { migrateKeysOnce } from "./lib/keymigrate.js";
   import { initQueueFilter } from "./lib/playfilter.js";
-  import { loadFavorites, playEntity, toggleFavorite, isFavorite } from "./lib/actions.js";
+  import { loadFavorites, userPlaylists, playEntity, toggleFavorite, isFavorite } from "./lib/actions.js";
   import { initPodcastProgress } from "./lib/podcastProgress.js";
+  import { initPlaylistMarks } from "./lib/resume.js";
   import { initVersionWatch } from "./lib/appversion.js";
   import { initNav, lastNavWasTraversal } from "./lib/nav.js";
   import { installRetapTop } from "./lib/retap.js";
   import { isMobile, onMobileChange } from "./lib/viewport.js";
+  import { dock, watchDock } from "./lib/dock.js";
   import { initDeezerHealth } from "./lib/deezerhealth.js";
   import { initVizHost } from "./lib/viz/host.js";
   import { installCarBridge } from "./lib/car.js";
@@ -63,6 +65,9 @@
     creditsSheet,
     exportSheet,
     transcriptExportSheet,
+    devicesSheet,
+    screenSheet,
+    playlists,
     immersiveOpen,
     current,
     ecoMode,
@@ -70,6 +75,8 @@
   } from "./lib/stores.js";
   import { REMOTE, atLeast, claimToken, rememberRemote, forgetRemote, reloadHome } from "./lib/remote/mode.js";
   import { initRemoteHost, remoteHost } from "./lib/remote/hoststate.js";
+  import { driving, isDriving, comeBack, resumeDriving } from "./lib/remote/driving.js";
+  import { startHere, stopHere, elsewhere } from "./lib/remote/here.js";
   import PlayerBar from "./components/PlayerBar.svelte";
   // The "controlled by… / Couper" chip, fetched the moment this player is lent.
   let RemoteHostChip = null;
@@ -150,6 +157,8 @@
     [replaceSheet, () => import("./components/ReplaceSheet.svelte")],
     [genreTagSheet, () => import("./components/GenreTagSheet.svelte")],
     [exportSheet, () => import("./components/ExportSheet.svelte")],
+    [devicesSheet, () => import("./components/DevicesSheet.svelte")],
+    [screenSheet, () => import("./components/ScreenSheet.svelte")],
     [transcriptExportSheet, () => import("./components/TranscriptExportSheet.svelte")],
   ];
   const show = () => import("./routes/Show.svelte");
@@ -426,9 +435,12 @@
   // the class has to outlive the mount by the aside's outro, because dropping
   // the column in the same frame makes the leaving aside wrap to a NEW grid row
   // (it sits after </main>). The aside reports its own `outroend`.
+  // Where the player can be docked there is no column of its own: the docked
+  // player holds the queue (lib/dock.js).
+  onMount(watchDock);
   let npMounted = false;
   let npOpen = false;
-  $: if ($nowPlayingOpen && !mobile) {
+  $: if ($nowPlayingOpen && !mobile && !$dock.able) {
     npMounted = true;
     npOpen = true;
   } else npMounted = false;
@@ -554,6 +566,7 @@
   $: if ($user && !REMOTE && !onboardingRequired && !switching) {
     loadFavorites();
     initPodcastProgress();
+    initPlaylistMarks();
     startHealthWatch();
     startPartyResume();
     startRemoteHosting();
@@ -566,6 +579,37 @@
     if (remoteHosting || isDisplay || partyId) return;
     remoteHosting = true;
     initRemoteHost();
+    // « Appareils »: another device of this account may take control of this one.
+    startHere(isDriving);
+    resumeDriving();
+    readScreenCode();
+  }
+  // A television's QR code (/tv) opens « Diffuser » on the screen that shows it.
+  function readScreenCode() {
+    const m = /[?&]ecran=([A-Za-z0-9]{6})(?:&|$)/.exec(location.hash);
+    if (!m || !remoteHosting) return;
+    replace("/");
+    screenSheet.set({ code: m[1] });
+  }
+  // Another device changed the hearts or the playlists, and this one is watched.
+  $: if ($elsewhere) catchUp();
+  function catchUp() {
+    loadFavorites(true);
+    if (get(playlists)) userPlaylists(true).catch(() => {});
+  }
+  // Signed out: this page is nobody's player, and drives nobody's.
+  $: if ($authChecked && !$user && remoteHosting) {
+    remoteHosting = false;
+    stopHere();
+    comeBack(false);
+  }
+  // The line that says which device is driven: asked again while the link is cut.
+  $: if ($driving && !RemoteBanner) loadBanner();
+  function loadBanner() {
+    import("./components/RemoteBanner.svelte").then(
+      (m) => (RemoteBanner = m.default),
+      () => setTimeout(() => $driving && !RemoteBanner && loadBanner(), 5000)
+    );
   }
 
   // A remote control's boot: nothing of this device's own (no offline index,
@@ -791,7 +835,7 @@
     {/if}
   </div>
   <MobileNav />
-  {#if REMOTE}
+  {#if REMOTE || $driving}
     <!-- The same bar and full-screen views, over somebody else's player: the
          engine is the one that stays home (lib/remote/controller.js). -->
     <PlayerBar />
@@ -850,7 +894,7 @@
     position: fixed;
     top: calc(var(--topbar-h) + 6px);
     left: calc(var(--sidebar-w) + var(--page-x));
-    right: var(--page-x);
+    right: calc(var(--page-x) + var(--dock-w));
     z-index: 59;
     display: flex;
     align-items: center;
@@ -894,9 +938,10 @@
   }
   .layout {
     display: grid;
-    grid-template-columns: var(--sidebar-w) 1fr;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
     height: 100vh;
     padding-bottom: var(--player-h);
+    padding-right: var(--dock-w);
   }
   /* The page enter's box (S1): a plain block, no padding of its own, so the
      page's layout is exactly what it was as a direct child of <main>. */

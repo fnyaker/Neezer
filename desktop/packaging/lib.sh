@@ -220,7 +220,7 @@ neezer_expect_first_frame() {
     rm -f "$log"
     neezer_die "l'application n'a pas peint de première image ($*)"
   fi
-  if ! grep -E '^first_frame_ms=[0-9]+$' "$log"; then
+  if ! grep -Eo 'first_frame_ms=[0-9]+' "$log"; then
     cat "$log" >&2
     rm -f "$log"
     neezer_die "pas de first_frame_ms dans la sortie ($*)"

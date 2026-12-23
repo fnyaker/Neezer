@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS track (
     unavailable DATETIME,
     root_folder_id INTEGER NOT NULL REFERENCES folder(id),
     folder_id INTEGER NOT NULL REFERENCES folder(id),
-    owner_id CHAR(32) REFERENCES user(id)
+    owner_id CHAR(32)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE INDEX index_track_album_id_fk ON track(album_id);
 CREATE INDEX index_track_artist_id_fk ON track(artist_id);
@@ -208,6 +208,21 @@ CREATE TABLE IF NOT EXISTS playlist_track (
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE INDEX index_playlist_track_playlist_id_fk ON playlist_track(playlist_id);
 CREATE INDEX index_playlist_track_track_id_fk ON playlist_track(track_id);
+
+CREATE TABLE IF NOT EXISTS playlist_mark (
+    user_id CHAR(32) NOT NULL,
+    playlist_id CHAR(32) NOT NULL,
+    track_id CHAR(32),
+    place INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0,
+    updated DATETIME NOT NULL,
+    CONSTRAINT playlist_mark_user_fk FOREIGN KEY (user_id) REFERENCES user(id) ON DELETE CASCADE,
+    CONSTRAINT playlist_mark_playlist_fk FOREIGN KEY (playlist_id) REFERENCES playlist(id) ON DELETE CASCADE,
+    CONSTRAINT playlist_mark_track_fk FOREIGN KEY (track_id) REFERENCES track(id) ON DELETE SET NULL,
+    PRIMARY KEY (user_id, playlist_id),
+    INDEX index_playlist_mark_playlist_id_fk (playlist_id),
+    INDEX index_playlist_mark_track_id_fk (track_id)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS playlist_share (
     id VARCHAR(24) PRIMARY KEY,
@@ -500,6 +515,32 @@ CREATE TABLE IF NOT EXISTS remote_link (
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE INDEX index_remote_link_user_id_fk ON remote_link(user_id);
 
+CREATE TABLE IF NOT EXISTS player_device (
+    id VARCHAR(64) PRIMARY KEY,
+    user_id CHAR(32) NOT NULL,
+    device VARCHAR(40) NOT NULL,
+    name VARCHAR(64),
+    label VARCHAR(64) NOT NULL,
+    kind VARCHAR(8) NOT NULL,
+    seen DATETIME NOT NULL,
+    INDEX index_player_device_user_id_fk (user_id),
+    CONSTRAINT player_device_user_fk FOREIGN KEY (user_id) REFERENCES user(id) ON DELETE CASCADE
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS cast_link (
+    id VARCHAR(24) PRIMARY KEY,
+    user_id CHAR(32) NOT NULL,
+    name VARCHAR(64),
+    view VARCHAR(12) NOT NULL,
+    quality VARCHAR(12) NOT NULL,
+    created DATETIME NOT NULL,
+    expires DATETIME,
+    revoked DATETIME,
+    last_used DATETIME,
+    INDEX index_cast_link_user_id_fk (user_id),
+    CONSTRAINT cast_link_user_fk FOREIGN KEY (user_id) REFERENCES user(id) ON DELETE CASCADE
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS service_link (
     user_id CHAR(32) NOT NULL,
     service VARCHAR(16) NOT NULL,
@@ -785,4 +826,16 @@ CREATE TABLE IF NOT EXISTS lan_friend_playlist (
     CONSTRAINT lan_friend_playlist_owner_fk FOREIGN KEY (owner_id) REFERENCES user(id) ON DELETE CASCADE,
     CONSTRAINT lan_friend_playlist_friend_fk FOREIGN KEY (friend_id) REFERENCES user(id) ON DELETE CASCADE,
     CONSTRAINT lan_friend_playlist_playlist_fk FOREIGN KEY (playlist_id) REFERENCES playlist(id) ON DELETE CASCADE
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS sound_preset (
+    user_id CHAR(32) NOT NULL,
+    id VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    name VARCHAR(80) NOT NULL,
+    at BIGINT NOT NULL,
+    gone BOOLEAN NOT NULL DEFAULT FALSE,
+    fav BOOLEAN NOT NULL DEFAULT FALSE,
+    data TEXT NOT NULL,
+    PRIMARY KEY (user_id, id),
+    CONSTRAINT sound_preset_user_fk FOREIGN KEY (user_id) REFERENCES user(id) ON DELETE CASCADE
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

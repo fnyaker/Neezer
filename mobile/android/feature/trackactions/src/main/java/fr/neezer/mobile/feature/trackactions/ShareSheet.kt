@@ -87,7 +87,7 @@ fun ShareSheet(
         visible = !state.closed,
         onDismiss = actions.dismiss,
         modifier = modifier,
-        backdrop = { CoverImage(url = row.cover, sizeDp = 640.dp, seed = row.id) },
+        backdrop = { CoverImage(url = row.cover, sizeDp = 640.dp, seed = row.id, art = null) },
     ) {
         Column(
             modifier = Modifier

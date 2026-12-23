@@ -15,6 +15,7 @@ from datetime import datetime
 from hashlib import sha1
 from peewee import (
     AutoField,
+    BigIntegerField,
     BlobField,
     BooleanField,
     CharField,
@@ -30,6 +31,7 @@ from peewee import (
 from peewee import CompositeKey, DatabaseProxy, Model, MySQLDatabase
 from peewee import PostgresqlDatabase, SqliteDatabase, chunked, fn
 from playhouse.db_url import parseresult_to_dict, schemes
+from types import SimpleNamespace
 from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
@@ -37,7 +39,7 @@ from .media_types import transcode_mimetype
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "20261220"
+SCHEMA_VERSION = "20261226"
 
 
 def now():
@@ -61,6 +63,56 @@ class _Model(Model):
     class Meta:
         database = db
         legacy_table_names = False
+
+
+#: Ids of one ``IN (...)``: SQLite caps host parameters (999 by default).
+_IN_CHUNK = 400
+
+
+def _chunks(ids):
+    """``ids`` without repeats, in slices an ``IN`` clause can hold."""
+    ids = list(dict.fromkeys(i for i in ids if i is not None))
+    return [ids[i : i + _IN_CHUNK] for i in range(0, len(ids), _IN_CHUNK)]
+
+
+def _as_uuid(value):
+    """An id as the driver gives it: a ``UUID`` on PostgreSQL, text elsewhere."""
+    return value if isinstance(value, UUID) else UUID(value)
+
+
+def _as_datetime(value):
+    """A date as the driver gives it: SQLite keeps the text."""
+    return datetime.fromisoformat(value) if isinstance(value, str) else value
+
+
+def rows_by_id(model, ids):
+    """``{id: row}`` of ``model`` for ``ids``, a statement per 400 of them."""
+    pk = model._meta.primary_key
+    return {
+        row._pk: row
+        for chunk in _chunks(ids)
+        for row in model.select().where(pk.in_(chunk))
+    }
+
+
+def prime_relations(rows, model, *names):
+    """Attach the ``model`` rows that the foreign keys ``names`` of ``rows``
+    point at, instead of one lookup per row and key when they are read.
+
+    Through ``__rel__``, not an assignment, which would mark the key modified
+    and have a later ``save(only=dirty_fields)`` write it back. A relation that
+    is already loaded is kept, and a missing row still fails where it is read.
+    """
+    wanted = [
+        (row, name, getattr(row, f"{name}_id"))
+        for row in rows
+        for name in names
+        if name not in row.__rel__
+    ]
+    found = rows_by_id(model, (pk for _row, _name, pk in wanted))
+    for row, name, pk in wanted:
+        if pk in found:
+            row.__rel__[name] = found[pk]
 
 
 class Meta(_Model):
@@ -115,7 +167,57 @@ class Folder(PathMixin, _Model):
 
     parent = ForeignKeyField("self", null=True, backref="children")
 
+    @classmethod
+    def prime_subsonic(cls, folders, user, children=True):
+        """Load what :meth:`as_subsonic_child` (and :meth:`as_subsonic_artist`,
+        the only one served with ``children=False``) reads per folder for a
+        whole list: 5 statements per 400 folders instead of 5 per folder.
+        Returns the folders as a list. Not priming is always safe."""
+        folders = list(folders)
+        starred, ratings, averages, art = {}, {}, {}, {}
+        for ids in _chunks(f.id for f in folders):
+            starred.update(
+                StarredFolder.select(StarredFolder.starred, StarredFolder.date)
+                .where((StarredFolder.user == user) & StarredFolder.starred.in_(ids))
+                .tuples()
+            )
+            if not children:
+                continue
+            ratings.update(
+                RatingFolder.select(RatingFolder.rated, RatingFolder.rating)
+                .where((RatingFolder.user == user) & RatingFolder.rated.in_(ids))
+                .tuples()
+            )
+            averages.update(
+                RatingFolder.select(
+                    RatingFolder.rated, fn.avg(RatingFolder.rating, coerce=False)
+                )
+                .where(RatingFolder.rated.in_(ids))
+                .group_by(RatingFolder.rated)
+                .tuples()
+            )
+        if children:
+            prime_relations((f for f in folders if not f.root), cls, "parent")
+            for ids in _chunks(f.id for f in folders if not f.cover_art):
+                for folder_id, track_id in (
+                    Track.select(Track.folder, Track.id)
+                    .where(Track.folder.in_(ids) & Track.has_art)
+                    .tuples()
+                ):
+                    art.setdefault(folder_id, track_id)
+        cache = {
+            "starred": starred, "rating": ratings, "average": averages, "art": art,
+        }
+        for f in folders:
+            f._subsonic_cache = cache
+        return folders
+
     def as_subsonic_child(self, user):
+        primed = getattr(self, "_subsonic_cache", None)
+        if primed is None:
+            self.prime_subsonic([self], user)
+            primed = self._subsonic_cache
+            del self._subsonic_cache  # one answer's worth: never a stale star
         info = {
             "id": str(self.id),
             "isDir": True,
@@ -128,42 +230,34 @@ class Folder(PathMixin, _Model):
             info["artist"] = self.parent.name
         if self.cover_art:
             info["coverArt"] = str(self.id)
-        else:
-            for track in self.tracks:
-                if track.has_art:
-                    info["coverArt"] = str(track.id)
-                    break
+        elif self.id in primed["art"]:
+            info["coverArt"] = str(primed["art"][self.id])
 
-        try:
-            starred = StarredFolder[user.id, self.id]
-            info["starred"] = starred.date.isoformat()
-        except StarredFolder.DoesNotExist:
-            pass
+        starred = primed["starred"].get(self.id)
+        if starred is not None:
+            info["starred"] = starred.isoformat()
 
-        try:
-            rating = RatingFolder[user.id, self.id]
-            info["userRating"] = rating.rating
-        except RatingFolder.DoesNotExist:
-            pass
+        rating = primed["rating"].get(self.id)
+        if rating is not None:
+            info["userRating"] = rating
 
-        avgRating = (
-            RatingFolder.select(fn.avg(RatingFolder.rating, coerce=False))
-            .where(RatingFolder.rated == self)
-            .scalar()
-        )
+        avgRating = primed["average"].get(self.id)
         if avgRating:
-            info["averageRating"] = avgRating
+            info["averageRating"] = float(avgRating)
 
         return info
 
     def as_subsonic_artist(self, user):  # "Artist" type in XSD
         info = {"id": str(self.id), "name": self.name}
 
-        try:
-            starred = StarredFolder[user.id, self.id]
-            info["starred"] = starred.date.isoformat()
-        except StarredFolder.DoesNotExist:
-            pass
+        primed = getattr(self, "_subsonic_cache", None)
+        if primed is None:
+            row = StarredFolder.get_or_none(user=user.id, starred=self.id)
+            starred = row and row.date
+        else:
+            starred = primed["starred"].get(self.id)
+        if starred is not None:
+            info["starred"] = starred.isoformat()
 
         return info
 
@@ -173,14 +267,15 @@ class Folder(PathMixin, _Model):
             "name": self.name,
             "child": [
                 f.as_subsonic_child(user)
-                for f in self.children.order_by(fn.lower(Folder.name))
+                for f in Folder.prime_subsonic(
+                    self.children.order_by(fn.lower(Folder.name)), user
+                )
             ]
             + [
                 t.as_subsonic_child(user, client)
-                for t in Track.prime_credits(
-                    sorted(
-                        Track.visible(self.tracks, user), key=lambda t: t.sort_key()
-                    )
+                for t in sorted(
+                    Track.prime_list(Track.visible(self.tracks, user), user),
+                    key=lambda t: t.sort_key(),
                 )
             ],
         }
@@ -276,22 +371,49 @@ class Artist(_Model):
     name = CharField()
     deezer_id = CharField(null=True)
 
+    @classmethod
+    def prime_subsonic(cls, artists, user):
+        """Load what :meth:`as_subsonic_artist` reads per artist for a whole
+        list: 2 statements per 400 artists instead of 2 per artist (getArtists,
+        500 artists: 1 003 statements before). Returns them as a list."""
+        artists = list(artists)
+        albums, starred = {}, {}
+        for ids in _chunks(a.id for a in artists):
+            albums.update(
+                Album.select(Album.artist, fn.count(Album.id))
+                .where(Album.artist.in_(ids))
+                .group_by(Album.artist)
+                .tuples()
+            )
+            starred.update(
+                StarredArtist.select(StarredArtist.starred, StarredArtist.date)
+                .where((StarredArtist.user == user) & StarredArtist.starred.in_(ids))
+                .tuples()
+            )
+        cache = {"albums": albums, "starred": starred}
+        for a in artists:
+            a._subsonic_cache = cache
+        return artists
+
     def as_subsonic_artist(self, user):
+        primed = getattr(self, "_subsonic_cache", None)
+        if primed is None:
+            self.prime_subsonic([self], user)
+            primed = self._subsonic_cache
+            del self._subsonic_cache  # one answer's worth: never a stale star
         info = {
             "id": str(self.id),
             "name": self.name,
-            "albumCount": self.albums.count(),
+            "albumCount": primed["albums"].get(self.id, 0),
         }
 
         if self.deezer_id:
             # getCoverArt fetches the artist image from Deezer on demand.
             info["coverArt"] = str(self.id)
 
-        try:
-            starred = StarredArtist[user.id, self.id]
-            info["starred"] = starred.date.isoformat()
-        except StarredArtist.DoesNotExist:
-            pass
+        starred = primed["starred"].get(self.id)
+        if starred is not None:
+            info["starred"] = starred.isoformat()
 
         return info
 
@@ -343,11 +465,81 @@ class Album(_Model):
     # "YYYY", "YYYY-MM" or "YYYY-MM-DD": what is known of the release date.
     release_date = CharField(10, null=True)
 
+    @classmethod
+    def prime_subsonic(cls, albums, user):
+        """Load what :meth:`as_subsonic_album` reads per album for a whole list:
+        4 statements per 400 albums instead of 7 per album (getAlbumList2, 500
+        albums: 3 503 statements before). Returns the albums as a list."""
+        albums = list(albums)
+        totals, folders, art, genres, starred = {}, {}, {}, {}, {}
+        for ids in _chunks(a.id for a in albums):
+            for album_id, *rest in (
+                Track.visible(
+                    Track.select(
+                        Track.album,
+                        fn.count(Track.id),
+                        fn.sum(Track.duration),
+                        fn.min(Track.created),
+                        fn.min(Track.year),
+                    ).where(Track.album.in_(ids)),
+                    user,
+                )
+                .group_by(Track.album)
+                .tuples()
+            ):
+                totals[album_id] = rest
+            # The cover is the first title's that has one and the genres are
+            # listed as met: in the order the database gives an album's titles,
+            # which is the order the per-album lookups had. PostgreSQL gives none
+            # to count on: its genres came out sorted, and still do.
+            titles = Track.visible(
+                Track.select(
+                    Track.album, Track.id, Track.has_art, Track.genre,
+                    Folder.id, Folder.cover_art.is_null(False),
+                )
+                .join(Folder, on=(Track.folder == Folder.id))
+                .where(
+                    Track.album.in_(ids),
+                    Folder.cover_art.is_null(False)
+                    | Track.has_art
+                    | Track.genre.is_null(False),
+                ),
+                user,
+            )
+            if isinstance(db.obj, PostgresqlDatabase):
+                titles = titles.order_by(Track.genre, Track.id)
+            for album_id, track_id, has_art, genre, folder_id, folder_art in (
+                titles.tuples()
+            ):
+                if folder_art:
+                    folders.setdefault(album_id, folder_id)
+                if has_art:
+                    art.setdefault(album_id, track_id)
+                if genre is not None:
+                    genres.setdefault(album_id, {})[genre] = True
+            starred.update(
+                StarredAlbum.select(StarredAlbum.starred, StarredAlbum.date)
+                .where((StarredAlbum.user == user) & StarredAlbum.starred.in_(ids))
+                .tuples()
+            )
+        prime_relations(albums, Artist, "artist")
+        cache = {
+            "totals": totals, "folders": folders, "art": art, "genres": genres,
+            "starred": starred,
+        }
+        for a in albums:
+            a._subsonic_cache = cache
+        return albums
+
     def as_subsonic_album(self, user):  # "AlbumID3" type in XSD
-        tracks = Track.visible(self.tracks, user)
-        duration, created, year = tracks.select(
-            fn.sum(Track.duration), fn.min(Track.created), fn.min(Track.year)
-        ).scalar(as_tuple=True)
+        primed = getattr(self, "_subsonic_cache", None)
+        if primed is None:
+            self.prime_subsonic([self], user)
+            primed = self._subsonic_cache
+            del self._subsonic_cache  # one answer's worth: never a stale star
+        count, duration, created, year = primed["totals"].get(
+            self.id, (0, None, None, None)
+        )
         if created is None:
             created = self.tracks.select(fn.min(Track.created)).scalar() or now()
 
@@ -356,48 +548,55 @@ class Album(_Model):
             "name": self.name,
             "artist": self.artist.name,
             "artistId": str(self.artist.id),
-            "songCount": tracks.count(),
-            "duration": duration,
+            "songCount": count,
+            # int(): MySQL's SUM is a decimal, which went out as text.
+            "duration": int(duration or 0),
             "created": created.isoformat(),
         }
 
-        track_with_cover = (
-            tracks.join(Folder).where(Folder.cover_art.is_null(False)).first()
-        )
-        if track_with_cover is not None:
-            info["coverArt"] = str(track_with_cover.folder.id)
-        else:
-            track_with_cover = tracks.where(Track.has_art).first()
-            if track_with_cover is not None:
-                info["coverArt"] = str(track_with_cover.id)
-
-        if "coverArt" not in info and self.cover_md5:
+        if self.id in primed["folders"]:
+            info["coverArt"] = str(primed["folders"][self.id])
+        elif self.id in primed["art"]:
+            info["coverArt"] = str(primed["art"][self.id])
+        elif self.cover_md5:
             # Deezer album with no local art yet: getCoverArt fetches it.
             info["coverArt"] = str(self.id)
 
         if year:
             info["year"] = year
 
-        genre = ", ".join(
-            g
-            for (g,) in tracks.select(Track.genre)
-            .where(Track.genre.is_null(False))
-            .distinct()
-            .tuples()
-        )
+        genre = ", ".join(primed["genres"].get(self.id, ()))
         if genre:
             info["genre"] = genre
 
-        try:
-            starred = StarredAlbum[user.id, self.id]
-            info["starred"] = starred.date.isoformat()
-        except StarredAlbum.DoesNotExist:
-            pass
+        starred = primed["starred"].get(self.id)
+        if starred is not None:
+            info["starred"] = starred.isoformat()
 
         return info
 
+    @classmethod
+    def prime_years(cls, albums):
+        """Load the year :meth:`sort_key` reads for a whole list (every title
+        of the album counts, whoever may see it)."""
+        albums = list(albums)
+        years = {}
+        for ids in _chunks(a.id for a in albums):
+            years.update(
+                Track.select(Track.album, fn.min(Track.year))
+                .where(Track.album.in_(ids))
+                .group_by(Track.album)
+                .tuples()
+            )
+        for a in albums:
+            a._year_cache = years.get(a.id)
+        return albums
+
     def sort_key(self):
-        year = self.tracks.select(fn.min(Track.year)).scalar() or 9999
+        if hasattr(self, "_year_cache"):
+            year = self._year_cache or 9999
+        else:
+            year = self.tracks.select(fn.min(Track.year)).scalar() or 9999
         return f"{year}{self.name.lower()}"
 
     @classmethod
@@ -491,7 +690,7 @@ class Track(PathMixin, _Model):
         )
 
     @classmethod
-    def prime_credits(cls, tracks, playlist=None):
+    def prime_credits(cls, tracks):
         """Load the credit rows for a whole response in ONE query.
 
         ``as_subsonic_child`` reads the credits per track, which is an N+1 as
@@ -500,96 +699,145 @@ class Track(PathMixin, _Model):
         cache instead. Returns the tracks as a list, so a lazy query can be
         primed and iterated in one go. Not priming is always safe — a track
         that wasn't primed simply pays for its own lookup.
-
-        ``playlist`` names every row of that list in the join, so a 4 000-title
-        playlist is one statement instead of ten ``IN`` chunks; without it the
-        given ids are read in chunks small enough for SQLite's parameter cap.
         """
         tracks = list(tracks)
-        ids = [t.id for t in tracks]
         by_track = {}
-
-        def read(rows):
-            for r in rows:
-                by_track.setdefault(r.track_id, []).append((r.artist, r.role))
-
-        if playlist is not None:
-            # One statement for the whole list: the playlist's own rows name
-            # them, so no host-parameter cap applies.
-            read(
+        for ids in _chunks(t.id for t in tracks):
+            for r in (
                 TrackArtist.select(TrackArtist, Artist)
                 .join(Artist)
-                .join(Track, on=(TrackArtist.track == Track.id))
-                .join(PlaylistTrack, on=(PlaylistTrack.track == Track.id))
-                .where(PlaylistTrack.playlist == getattr(playlist, "id", playlist))
+                .where(TrackArtist.track << ids)
                 .order_by(TrackArtist.track, TrackArtist.position)
-            )
-        else:
-            # SQLite caps host parameters (999 by default); chunk the IN clause.
-            for i in range(0, len(ids), 400):
-                read(
-                    TrackArtist.select(TrackArtist, Artist)
-                    .join(Artist)
-                    .where(TrackArtist.track << ids[i : i + 400])
-                    .order_by(TrackArtist.track, TrackArtist.position)
-                )
+            ):
+                by_track.setdefault(r.track_id, []).append((r.artist, r.role))
         for t in tracks:
             t._credits_cache = by_track.get(t.id, [])
         return tracks
 
-    @classmethod
-    def prime_subsonic(cls, tracks, user, playlist=None):
-        """Load what :meth:`as_subsonic_child` reads per row for a whole list.
+    @staticmethod
+    def _marks(scope, user):
+        """What people said of the titles of ``scope`` (ids, or a query of ids):
+        the caller's stars, their ratings and everybody's average."""
+        return {
+            "starred": StarredTrack.select(StarredTrack.starred, StarredTrack.date).where(
+                (StarredTrack.user == user) & (StarredTrack.starred.in_(scope))
+            ),
+            "rating": RatingTrack.select(RatingTrack.rated, RatingTrack.rating).where(
+                (RatingTrack.user == user) & (RatingTrack.rated.in_(scope))
+            ),
+            "average": RatingTrack.select(
+                RatingTrack.rated, fn.avg(RatingTrack.rating, coerce=False)
+            )
+            .where(RatingTrack.rated.in_(scope))
+            .group_by(RatingTrack.rated),
+        }
 
-        Three statements instead of three per title — the caller's stars, their
-        ratings and the average — which is what made a 4 000-title Subsonic
-        playlist 28 016 statements. ``playlist`` reads them through that
-        playlist's own ``IN (SELECT …)`` so a big list stays one statement per
-        table; without it the given ids are chunked under the parameter cap.
-        Returns the tracks as a list, like :meth:`prime_credits`.
+    @classmethod
+    def prime_subsonic(cls, tracks, user):
+        """Load what :meth:`as_subsonic_child` reads per row for a whole list:
+        three statements per 400 titles instead of three per title. Returns the
+        tracks as a list, like :meth:`prime_credits`.
         """
         tracks = list(tracks)
-        if not tracks:
-            return tracks
-        ids = [t.id for t in tracks]
-        if playlist is not None:
-            scopes = [
-                PlaylistTrack.select(PlaylistTrack.track).where(
-                    PlaylistTrack.playlist == getattr(playlist, "id", playlist)
-                )
-            ]
-        else:
-            # SQLite caps host parameters (999 by default); chunk the IN clause.
-            scopes = [ids[i : i + 400] for i in range(0, len(ids), 400)]
-        starred, ratings, averages = {}, {}, {}
-        for track_scope in scopes:
-            starred.update(
-                StarredTrack.select(StarredTrack.starred, StarredTrack.date)
-                .where(
-                    (StarredTrack.user == user)
-                    & (StarredTrack.starred.in_(track_scope))
-                )
-                .tuples()
-            )
-            ratings.update(
-                RatingTrack.select(RatingTrack.rated, RatingTrack.rating)
-                .where(
-                    (RatingTrack.user == user) & (RatingTrack.rated.in_(track_scope))
-                )
-                .tuples()
-            )
-            averages.update(
-                RatingTrack.select(
-                    RatingTrack.rated, fn.avg(RatingTrack.rating, coerce=False)
-                )
-                .where(RatingTrack.rated.in_(track_scope))
-                .group_by(RatingTrack.rated)
-                .tuples()
-            )
-        cache = {"starred": starred, "rating": ratings, "average": averages}
+        cache = {"starred": {}, "rating": {}, "average": {}}
+        for ids in _chunks(t.id for t in tracks):
+            for name, query in cls._marks(ids, user).items():
+                cache[name].update(query.tuples())
         for t in tracks:
             t._subsonic_cache = cache
         return tracks
+
+    @classmethod
+    def prime_list(cls, tracks, user):
+        """Everything :meth:`as_subsonic_child` and :meth:`sort_key` read per
+        title, for a whole list: credits, stars and ratings, and the rows the
+        title points at (folders, album, its artist, artist). About 8 statements
+        per 400 titles instead of 4 to 9 per title. Returns them as a list."""
+        tracks = cls.prime_subsonic(cls.prime_credits(tracks), user)
+        prime_relations(tracks, Folder, "folder", "root_folder")
+        prime_relations(tracks, Album, "album")
+        prime_relations(tracks, Artist, "artist")
+        prime_relations({id(t.album): t.album for t in tracks}.values(), Artist, "artist")
+        return tracks
+
+    @classmethod
+    def read_list(cls, query, user):
+        """:meth:`prime_list` for a query of titles that are only listed: the
+        same titles as :class:`ListedTrack`, in the query's order, read as tuples
+        in one joined statement, plus the credits, the stars and the ratings."""
+        page = None
+        if query._limit is not None or query._offset is not None:
+            # Chosen before the joins, which would be made for every title a
+            # random page is drawn from and could change which ones a page holds.
+            page = [row[0] for row in db.execute(query.select(cls.id)).fetchall()]
+            if not page:
+                return []
+            query = cls.select().where(cls.id.in_(page))
+        root = Folder.alias()
+        rows = db.execute(
+            query.select(
+                cls.id, cls.title, cls.number, cls.path, cls.duration, cls.bitrate,
+                cls.disc, cls.created, cls.year, cls.genre, cls.has_art, cls.deezer_id,
+                cls.youtube_id, Folder.id, Folder.cover_art, root.path,
+                Album.id, Album.name, Artist.id, Artist.name,
+            )
+            .switch(cls)
+            .join(Folder, on=(cls.folder == Folder.id))
+            .switch(cls)
+            .join(root, on=(cls.root_folder == root.id))
+            .switch(cls)
+            .join(Album, on=(cls.album == Album.id))
+            .switch(cls)
+            .join(Artist, on=(cls.artist == Artist.id))
+        ).fetchall()
+        if not rows:
+            return []
+        ids = {row[0]: _as_uuid(row[0]) for row in rows}
+        scope = query.select(cls.id).order_by()  # the list's own selection names the rows
+        credits, shared = {}, {}
+
+        def one(kind, pk, **fields):
+            """A row many titles point at, made once."""
+            found = shared.get((kind, pk))
+            if found is None:
+                found = shared[kind, pk] = SimpleNamespace(**fields)
+            return found
+
+        def named(kind, pk, name):
+            return shared.get((kind, pk)) or one(kind, pk, id=_as_uuid(pk), name=name)
+
+        for track, pk, name, role in db.execute(
+            TrackArtist.select(TrackArtist.track, Artist.id, Artist.name, TrackArtist.role)
+            .join(Artist)
+            .where(TrackArtist.track.in_(scope))
+            .order_by(TrackArtist.track, TrackArtist.position)
+        ).fetchall():
+            credits.setdefault(track, []).append((named("artist", pk, name), role))
+        cache = {
+            name: {ids[pk]: value for pk, value in db.execute(marks).fetchall() if pk in ids}
+            for name, marks in cls._marks(scope, user).items()
+        }
+        cache["starred"] = {pk: _as_datetime(date) for pk, date in cache["starred"].items()}
+        out = []
+        for row in rows:
+            t = ListedTrack()
+            (
+                pk, t.title, t.number, t.path, t.duration, t.bitrate, t.disc, created, t.year,
+                t.genre, t.has_art, t.deezer_id, t.youtube_id, folder, cover, root_path,
+                album, album_name, artist, artist_name,
+            ) = row
+            t.id, t.created = ids[pk], _as_datetime(created)
+            t.folder = one("folder", folder, id=folder, cover_art=cover)
+            t.root_folder = one("root", root_path, path=root_path)
+            t.album = named("album", album, album_name)
+            t.album_id = t.album.id
+            t.artist = named("artist", artist, artist_name)
+            t._credits_cache, t._subsonic_cache = credits.get(pk, []), cache
+            out.append(t)
+        if page is not None:
+            place = {ids[pk]: n for n, pk in enumerate(page) if pk in ids}
+            out.sort(key=lambda t: place[t.id])
+        return out
 
     def credited_artists(self):
         """Every artist credited on this track, in Deezer's own order.
@@ -691,7 +939,7 @@ class Track(PathMixin, _Model):
                 .scalar()
             )
             if avgRating:
-                info["averageRating"] = avgRating
+                info["averageRating"] = float(avgRating)
         else:
             starred_date = primed["starred"].get(self.id)
             if starred_date is not None:
@@ -701,7 +949,7 @@ class Track(PathMixin, _Model):
                 info["userRating"] = user_rating
             avgRating = primed["average"].get(self.id)
             if avgRating:
-                info["averageRating"] = avgRating
+                info["averageRating"] = float(avgRating)
 
         if (
             prefs is not None
@@ -733,6 +981,22 @@ class Track(PathMixin, _Model):
 
     def sort_key(self):
         return f"{self.album.artist.name}{self.album.name}{self.disc:02}{self.number:02}{self.title}".lower()
+
+
+class ListedTrack:
+    """A title of :meth:`Track.read_list`: what a list says of it and nothing
+    more, written by :class:`Track`'s own methods."""
+
+    __slots__ = (
+        "id", "title", "number", "path", "duration", "bitrate", "disc", "created", "year",
+        "genre", "has_art", "deezer_id", "youtube_id", "folder", "root_folder", "album",
+        "album_id", "artist", "_credits_cache", "_subsonic_cache",
+    )
+    credited_artists = Track.credited_artists
+    display_artist = Track.display_artist
+    as_subsonic_child = Track.as_subsonic_child
+    mimetype = Track.mimetype
+    suffix = Track.suffix
 
 
 class User(_Model):
@@ -1095,7 +1359,7 @@ class Playlist(_Model):
             "owner": self.user.name,
             "public": self.public,
             "songCount": tracks,
-            "duration": duration or 0,
+            "duration": int(duration or 0),
             "created": self.created.isoformat(),
         }
         if self.comment:
@@ -1141,14 +1405,15 @@ class Playlist(_Model):
         index = 0 if index is None else index + 1
         PlaylistTrack.create(playlist=self, track=tid, index=index)
 
-    def add_many(self, tracks, batch=300):
+    def add_many(self, tracks, batch=300, at=None):
         """Append many tracks after one ``MAX(index)``, ``batch`` rows per INSERT.
 
         ``add`` re-reads the last index for every title — two round-trips each,
         so a 2 000-title request paid 4 000 of them, past a second on a network
         database. Here the last index is read once and the rows are written 300
         at a time; the caller's transaction is what makes the block atomic.
-        Returns how many rows were written.
+        ``at`` puts them before the row that has this stored index instead (a
+        removal undone). Returns how many rows were written.
         """
         ids = []
         for track in tracks:
@@ -1166,6 +1431,11 @@ class Playlist(_Model):
             .scalar()
         )
         start = 0 if index is None else index + 1
+        if at is not None and at < start:
+            PlaylistTrack.update({PlaylistTrack.index: PlaylistTrack.index + len(ids)}).where(
+                PlaylistTrack.playlist == self, PlaylistTrack.index >= at
+            ).execute()
+            start = at
         fields = (PlaylistTrack.playlist, PlaylistTrack.track, PlaylistTrack.index)
         rows = [
             (self.id, tid, start + offset) for offset, tid in enumerate(ids)
@@ -1213,6 +1483,25 @@ class PlaylistTrack(_Model):
     playlist = ForeignKeyField(Playlist, backref="+")
     track = ForeignKeyField(Track, backref="+")
     index = IntegerField()
+
+
+class PlaylistMark(_Model):
+    """Where one person stopped in one playlist (neezer/webui/playlist_marks.py).
+
+    ``track`` is the title to go on with, ``place`` its position in the list
+    that person sees, ``position`` the second within it. A title that leaves the
+    library leaves its place behind, and that is what the resume then uses.
+    """
+
+    user = ForeignKeyField(User, backref="+", on_delete="CASCADE")
+    playlist = ForeignKeyField(Playlist, backref="+", on_delete="CASCADE")
+    track = ForeignKeyField(Track, null=True, backref="+", on_delete="SET NULL")
+    place = IntegerField(default=0)
+    position = IntegerField(default=0)
+    updated = DateTimeField(default=now)
+
+    class Meta:
+        primary_key = CompositeKey("user", "playlist")
 
 
 class PlaylistShare(_Model):
@@ -1385,8 +1674,9 @@ class RadioStation(_Model):
             "id": str(self.id),
             "streamUrl": self.stream_url,
             "name": self.name,
-            "homePageUrl": self.homepage_url,
         }
+        if self.homepage_url:  # an XML attribute has no null
+            info["homePageUrl"] = self.homepage_url
         return info
 
 
@@ -1421,7 +1711,28 @@ class PodcastChannel(_Model):
     auto_transcribe = BooleanField(default=False)
     transcribe_language = CharField(8, null=True)
 
-    def as_subsonic_channel(self, user, prefs=None, include_episodes=True):
+    @staticmethod
+    def episodes_of(channels):
+        """``{channel id: its episodes, newest first}``, each episode knowing
+        its show: a statement per 400 shows, not one per show and episode."""
+        shows = {channel.id: channel for channel in channels}
+        found = {cid: [] for cid in shows}
+        for chunk in _chunks(shows):
+            for episode in (
+                PodcastEpisode.select()
+                .where(PodcastEpisode.channel.in_(chunk))
+                .order_by(
+                    PodcastEpisode.publish_date.desc(), PodcastEpisode.created.desc()
+                )
+            ):
+                episode.__rel__["channel"] = shows[episode.channel_id]
+                found[episode.channel_id].append(episode)
+        return found
+
+    def as_subsonic_channel(
+        self, user, prefs=None, include_episodes=True, episodes=None
+    ):
+        """``episodes``: this show's, when a list already read them."""
         info = {
             "id": str(self.id),
             "url": self.url,
@@ -1435,12 +1746,9 @@ class PodcastChannel(_Model):
         if self.error_message:
             info["errorMessage"] = self.error_message
         if include_episodes:
-            info["episode"] = [
-                e.as_subsonic_episode(user, prefs)
-                for e in self.episodes.order_by(
-                    PodcastEpisode.publish_date.desc(), PodcastEpisode.created.desc()
-                )
-            ]
+            if episodes is None:
+                episodes = self.episodes_of([self])[self.id]
+            info["episode"] = [e.as_subsonic_episode(user, prefs) for e in episodes]
         return info
 
 
@@ -1720,6 +2028,73 @@ class RemoteLink(_Model):
 
     class Meta:
         table_name = "remote_link"
+
+
+class PlayerDevice(_Model):
+    """A player of an account: the browser on the PC, the phone's app.
+
+    What the « Appareils » list names (neezer/webui/devices.py): ``device`` is
+    the random id each app keeps for itself, ``label`` what it calls itself
+    ("Windows · Chrome"), ``name`` what its owner chose instead. Whether it is
+    awake and what it plays is live state, in memory only. The key is
+    a digest of (user, device), so an upsert needs no engine-specific
+    statement."""
+
+    id = CharField(64, primary_key=True)
+    user = ForeignKeyField(User, backref="+", on_delete="CASCADE")
+    device = CharField(40)
+    name = CharField(64, null=True)
+    label = CharField(64)
+    kind = CharField(8)
+    seen = DateTimeField(default=now)
+
+    class Meta:
+        table_name = "player_device"
+
+
+class CastLink(_Model):
+    """« Diffuser »: a link that MAKES a player of whatever opens it.
+
+    The reverse of ``RemoteLink``: the holder gets no session and no library,
+    only what is being played on it (neezer/webui/cast.py). The row is the
+    capability's identity, never the capability: the token is ``id`` plus an
+    HMAC of it under the app's secret key, so a copy of this table opens
+    nothing. ``view`` is what the screen shows, ``quality`` what it is sent."""
+
+    id = CharField(24, primary_key=True)
+    user = ForeignKeyField(User, backref="+", on_delete="CASCADE")
+    name = CharField(64, null=True)
+    view = CharField(12)
+    quality = CharField(12)
+    created = DateTimeField(default=now)
+    expires = DateTimeField(null=True)
+    revoked = DateTimeField(null=True)
+    last_used = DateTimeField(null=True)
+
+    class Meta:
+        table_name = "cast_link"
+
+
+class SoundPreset(_Model):
+    """One equalizer preset of an account (neezer/webui/soundpresets.py).
+
+    ``id`` is the device's own (unique within one account), ``at`` the client's
+    clock in ms at the last change (the last write wins), ``data`` the settings
+    in JSON. ``gone``: deleted, kept so that another device does not bring the
+    preset back.
+    """
+
+    user = ForeignKeyField(User, backref="+", on_delete="CASCADE")
+    id = CharField(40)
+    name = CharField(80)
+    at = BigIntegerField()
+    gone = BooleanField(default=False)
+    fav = BooleanField(default=False)
+    data = TextField()
+
+    class Meta:
+        table_name = "sound_preset"
+        primary_key = CompositeKey("user", "id")
 
 
 class ServiceLink(_Model):
@@ -2358,6 +2733,7 @@ def _migration_order():
         Playlist,
         StarredPlaylist,  # after Playlist and User
         PlaylistTrack,
+        PlaylistMark,  # after Playlist, User and Track: it references them
         PlaylistShare,  # after Playlist and User: it references both
         TrackShare,  # after Track and User: it references both
         PlaylistMember,  # after Playlist and User: it references both
@@ -2378,6 +2754,9 @@ def _migration_order():
         PodcastProgress,
         PodcastMarker,
         RemoteLink,  # after User: it references it
+        PlayerDevice,  # after User: it references it
+        CastLink,  # after User: it references it
+        SoundPreset,  # after User
         ServiceLink,  # after User: it references it
         TrackSource,  # after Track
         EntityRef,

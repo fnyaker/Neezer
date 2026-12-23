@@ -391,7 +391,7 @@ class ReadersTestCase(unittest.TestCase):
             [(t["title"], t["artists"]) for t in got["tracks"]],
             [("Alors on danse", ["Stromae"]), ("Papaoutai", ["Stromae"])],
         )
-        self.assertEqual(got["tracks"][1]["yt"]["video_id"], "BBBBBBBBBBB")
+        self.assertEqual(got["tracks"][1]["hit"]["ref"], "BBBBBBBBBBB")
         self.assertEqual(got["cover"], "https://lh3.googleusercontent.com/x=w544-h544")
 
     def test_a_playlist_youtube_says_is_gone_holds_nobody_off(self):

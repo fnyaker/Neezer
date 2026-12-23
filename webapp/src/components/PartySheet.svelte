@@ -178,7 +178,7 @@
       {#if !host}
         {#if $current}
           <div class="now">
-            <Cover src={$current.album?.cover} alt={$current.title} size={44} kind={$current.podcast ? "podcast" : "album"} fallbackId={trackRef($current)} />
+            <Cover src={$current.album?.cover} alt={$current.title} size={44} kind={$current.podcast ? "podcast" : "track"} fallbackId={trackRef($current)} />
             <div class="txt">
               <span class="t">{$current.title}</span>
               <span class="a muted">{artistLine($current)}</span>

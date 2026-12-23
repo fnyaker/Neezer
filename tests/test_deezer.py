@@ -1101,7 +1101,7 @@ class DeezerTestCase(TestBase):
                 self.d = d
 
             def set(self, k, v):
-                p = os.path.join(self.d, k.replace("/", "_"))
+                p = os.path.join(self.d, f"cover-{len(os.listdir(self.d))}")
                 with open(p, "wb") as fh:
                     fh.write(v)
                 return p
@@ -1147,7 +1147,7 @@ class DeezerTestCase(TestBase):
         pf = DeezerPrefetcher(self.provider, workers=1)
         pf.enqueue(track)
         pf.enqueue(track)  # dedup: same track only fetched once
-        pf._queue.join()
+        self.assertTrue(pf.queue.wait())
 
         self.assertTrue(os.path.isfile(track.path))
         self.assertEqual(len(downloads), 1, downloads)

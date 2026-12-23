@@ -2,8 +2,6 @@ package fr.neezer.mobile.feature.party
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,7 +27,6 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
@@ -40,18 +36,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -65,6 +55,7 @@ import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSlider
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzToasts
@@ -421,9 +412,10 @@ private fun Live(
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
         ) {
             Icon(glyph = NzGlyph.Volume, size = 18.dp, tint = colors.dim)
-            PartyVolume(
-                value = volume,
-                onChange = { model.setVolume(it) },
+            NzSlider(
+                value = volume.toFloat(),
+                onValueChange = { model.setVolume(it.toDouble()) },
+                label = PartyCopy.VOLUME,
                 modifier = Modifier.weight(1f),
             )
             NzButton(
@@ -570,72 +562,5 @@ private fun PartyField(
                     .semantics { contentDescription = label },
             )
         }
-    }
-}
-
-/**
- * The party's volume: a horizontal track with a thumb, dragged or tapped. A
- * `Slider` is a Material widget on a Sillon surface; this is the SPA's
- * `input[type=range]` drawn with the theme's own pair.
- */
-@Composable
-private fun PartyVolume(
-    value: Double,
-    onChange: (Double) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Sillon.colors
-    val density = LocalDensity.current
-    var widthPx by remember { mutableFloatStateOf(0f) }
-    val fraction = value.coerceIn(0.0, 1.0).toFloat()
-    Box(
-        modifier = modifier
-            .height(48.dp)
-            .semantics {
-                contentDescription = PartyCopy.VOLUME
-                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
-                setProgress { target ->
-                    onChange(target.coerceIn(0f, 1f).toDouble())
-                    true
-                }
-            }
-            .onSizeChanged { widthPx = it.width.toFloat() }
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    if (widthPx > 0f) onChange((offset.x / widthPx).coerceIn(0f, 1f).toDouble())
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ ->
-                    if (widthPx > 0f) {
-                        val next = (change.position.x / widthPx).coerceIn(0f, 1f)
-                        onChange(next.toDouble())
-                    }
-                }
-            },
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(colors.s2),
-        )
-        Box(
-            Modifier
-                .fillMaxWidth(fraction)
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(colors.acMark),
-        )
-        val offset = with(density) { (widthPx * fraction).toDp() - 10.dp }
-        Box(
-            Modifier
-                .offset(x = offset.coerceAtLeast(0.dp))
-                .size(20.dp)
-                .clip(RoundedCornerShape(NzRadius.pill))
-                .background(colors.tx),
-        )
     }
 }

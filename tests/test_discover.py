@@ -326,6 +326,10 @@ class RoutesTestCase(_Library):
 class ReleasesTestCase(_Library):
     def setUp(self):
         super().setUp()
+        # The open services have their own tests (test_open_artists).
+        outside = unittest.mock.patch("neezer.openartists.extend", lambda *_a, **_k: None)
+        outside.start()
+        self.addCleanup(outside.stop)
         self.fake = FakeProvider(id="deezer")
         self.app.providers._providers.clear()
         self.app.providers.register(self.fake)

@@ -135,6 +135,10 @@ pub struct LanDevice {
     pub created: Option<String>,
     #[serde(default)]
     pub last_seen: Option<String>,
+    /// Its key ran out by itself: not a decision, it comes back when it enrols
+    /// again unless it is revoked for good.
+    #[serde(default)]
+    pub expired: bool,
     /// Set once the device is revoked; its credentials then stop being renewed.
     #[serde(default)]
     pub revoked: Option<String>,

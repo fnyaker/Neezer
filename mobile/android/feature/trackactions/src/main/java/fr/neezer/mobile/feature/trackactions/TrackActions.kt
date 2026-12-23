@@ -207,6 +207,11 @@ data class TrackActionsContext(
      * episode plays) — never a button that marks nothing.
      */
     val markPosition: (() -> Unit)? = null,
+    /**
+     * « Retirer de la playlist »: the page's own removal (its list, its undo).
+     * The entry exists only when a page hands this, on a playlist one may edit.
+     */
+    val removeFromPlaylist: (() -> Unit)? = null,
 )
 
 /**
@@ -285,6 +290,7 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                     markers = request.context.markPosition != null,
                     // Offered only where the change shows (the show page's rows).
                     episodeHeard = request.context.episodeHeard.takeIf { request.context.markHeard != null },
+                    removable = request.context.removeFromPlaylist != null,
                 ),
                 scope = scope,
                 creditsDoor = credits,
@@ -295,6 +301,7 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                 initialRow = request.row,
                 markPosition = request.context.markPosition,
                 markHeard = request.context.markHeard,
+                removeFromPlaylist = request.context.removeFromPlaylist,
                 genreDoor = genreDoor,
                 audition = audition,
                 auditionQuality = { auditionQuality() },

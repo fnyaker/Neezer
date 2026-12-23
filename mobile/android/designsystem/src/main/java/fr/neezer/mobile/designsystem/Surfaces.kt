@@ -2,10 +2,10 @@ package fr.neezer.mobile.designsystem
 
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -84,6 +86,9 @@ fun NzBlurredBackdrop(
  * @param backdrop the picture the pane frosts (a sleeve): drawn blurred under
  *   the fill on API ≥ 31 and left out below it. Without one, the pane sits on
  *   the page ground: nothing of the page shows through it.
+ * @param scrolls the pane scrolls what its 640 dp cannot hold. For a menu of rows
+ *   (« Supprimer la playlist », its last one, was cut off on a phone); a content
+ *   with a list of its own keeps `false`, one scroll inside another cannot measure.
  */
 @Composable
 fun NzSheet(
@@ -92,6 +97,7 @@ fun NzSheet(
     modifier: Modifier = Modifier,
     backdrop: (@Composable () -> Unit)? = null,
     shape: Shape = RoundedCornerShape(topStart = NzRadius.card, topEnd = NzRadius.card),
+    scrolls: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = Sillon.colors
@@ -184,7 +190,15 @@ fun NzSheet(
                 ) {
                     // A sheet opened from INSIDE this one drives itself.
                     CompositionLocalProvider(LocalNzSheetPresence provides null) {
-                        content()
+                        if (scrolls) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
+                                content = content,
+                            )
+                        } else {
+                            content()
+                        }
                     }
                 }
             }
@@ -211,6 +225,7 @@ fun NzSheet(
 fun NzSheetWindow(
     visible: Boolean,
     onDismiss: () -> Unit,
+    scrolls: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val presence = remember { NzSheetPresence() }
@@ -223,7 +238,7 @@ fun NzSheetWindow(
     ) {
         Box(Modifier.fillMaxSize()) {
             CompositionLocalProvider(LocalNzSheetPresence provides presence) {
-                NzSheet(visible = visible, onDismiss = onDismiss, content = content)
+                NzSheet(visible = visible, onDismiss = onDismiss, scrolls = scrolls, content = content)
             }
         }
     }

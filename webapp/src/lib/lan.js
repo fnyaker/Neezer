@@ -229,6 +229,8 @@ export function platformIcon(platform) {
 /** "current" | "revoked" | "enrolled" — what a device row's state is called. */
 export function deviceState(device) {
   if (!device) return "enrolled";
+  // Its key ran out by itself (the server retires it at night): not a decision.
+  if (device.expired) return "expired";
   if (device.revoked) return "revoked";
   if (device.current) return "current";
   return "enrolled";
@@ -286,6 +288,14 @@ export function deviceDetail(device, now = Date.now()) {
   return deviceSegments(device, now)
     .map((fact) => fact.text)
     .join(" · ");
+}
+
+/** The devices that can exchange, then those that no longer can. */
+export function splitDevices(devices) {
+  const live = [];
+  const gone = [];
+  for (const d of devices || []) (d.revoked ? gone : live).push(d);
+  return { live, gone };
 }
 
 /** What a friend is allowed to see, in one line. */

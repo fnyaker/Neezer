@@ -25,6 +25,8 @@ import assert from "node:assert/strict";
 import { createGeometry } from "../src/lib/viz/geometry.js";
 import { vizCoreFromBytes } from "../src/lib/viz/core.js";
 import { createScene, createFallback, MODES, effectiveMode, levelFor } from "../src/lib/viz/index.js";
+import { rowGain, legible } from "../src/lib/viz/row.js";
+import { rgbToHsl } from "../src/lib/viz/util.js";
 import { tierPreset, TIERS } from "../src/lib/viz/quality.js";
 import { createPalette, zonesOfPalette } from "../src/lib/viz/palette.js";
 import { FAMILY_LIST, GROOVES, genreOf, grooveOf, familyLook, tempoRangeFor } from "../src/lib/audio/style.js";
@@ -47,6 +49,10 @@ vizCoreFromBytes(readFileSync(new URL("../src/lib/audio/rhythm.wasm", import.met
 // for a scene that draws a dot in the middle.
 function recorder(w, h) {
   const ink = [];
+  // A path is ink once it is filled or stroked, not before: an oscilloscope that
+  // traced its line and never stroked it passed every check of this file.
+  let path = [];
+  const paint = () => ink.push(...path.map(([a, b]) => [a, b, g.globalCompositeOperation]));
   let x = 0;
   let y = 0;
   // A 2×3 affine stack, because some worlds squash a shape with
@@ -60,9 +66,9 @@ function recorder(w, h) {
   // unaffected; what it buys is telling a scene's GLOW layer from its line work
   // — and, for the oscilloscope, its trace (additive) from the graticule it is
   // drawn against (which is not).
-  const put = (px, py) => {
+  const put = (px, py, to = path) => {
     if (!Number.isFinite(px) || !Number.isFinite(py)) return;
-    ink.push([m[0] * px + m[2] * py + m[4], m[1] * px + m[3] * py + m[5], g.globalCompositeOperation]);
+    to.push([m[0] * px + m[2] * py + m[4], m[1] * px + m[3] * py + m[5], g.globalCompositeOperation]);
   };
   const g = {
     canvas: { width: w, height: h },
@@ -96,10 +102,12 @@ function recorder(w, h) {
       ];
     },
     clearRect() {},
-    beginPath() {},
+    beginPath() {
+      path = [];
+    },
     closePath() {},
-    fill() {},
-    stroke() {},
+    fill: paint,
+    stroke: paint,
     moveTo(a, b) {
       x = a;
       y = b;
@@ -131,14 +139,14 @@ function recorder(w, h) {
     fillRect(a, b, rw, rh) {
       // A full-frame wash says nothing about where the scene put its material.
       if (a <= 0.5 && b <= 0.5 && rw >= w - 1 && rh >= h - 1) return;
-      put(a, b);
-      put(a + rw, b + rh);
+      put(a, b, ink);
+      put(a + rw, b + rh, ink);
     },
     // Text is ink with a position like any other: the scope names its two
     // traces, and a recorder without `fillText` would take the suite down
     // rather than measure it (see `strokeRect` below, which already did).
     fillText(_text, a, b) {
-      put(a, b);
+      put(a, b, ink);
     },
     measureText(t) {
       return { width: String(t).length * 6 };
@@ -149,8 +157,8 @@ function recorder(w, h) {
     // time anything asked it to paint.
     strokeRect(a, b, rw, rh) {
       if (a <= 0.5 && b <= 0.5 && rw >= w - 1 && rh >= h - 1) return;
-      put(a, b);
-      put(a + rw, b + rh);
+      put(a, b, ink);
+      put(a + rw, b + rh, ink);
     },
     roundRect(a, b, rw, rh) {
       put(a, b);
@@ -431,7 +439,7 @@ test("the GL engine is told where the artwork really is, not where a centred one
   assert.ok(out.afloorY < out.floorY, "the true floor should sit above the grown one");
 });
 
-test("the canvas scenes survive every tier, aspect and artwork, at any frame", () => {
+test("the canvas scenes draw at every tier, aspect and artwork, at any frame", () => {
   // The cheap insurance: a scene that throws takes the whole render loop with
   // it, and a projector nobody is looking at is exactly where that happens.
   // The bars are what a device with no WebGL2 gets instead of every world.
@@ -445,10 +453,10 @@ test("the canvas scenes survive every tier, aspect and artwork, at any frame", (
   for (const mode of ["bars", "scope"]) {
     for (const tier of TIERS) {
       for (const [w, h, occl] of shapes) {
-        assert.doesNotThrow(
-          () => paint(mode, { w, h, occl, tier, seconds: 1 }),
-          `${mode} @ ${tier} ${w}x${h}${occl ? " with artwork" : ""}`
-        );
+        const name = `${mode} @ ${tier} ${w}x${h}${occl ? " with artwork" : ""}`;
+        let ink = 0;
+        assert.doesNotThrow(() => (ink = paint(mode, { w, h, occl, tier, seconds: 1 }).ink.length), name);
+        assert.ok(ink > 60, `${name} draws almost nothing: ${ink} points in 60 frames`);
       }
     }
   }
@@ -1118,7 +1126,7 @@ const hslOf = (s) => {
 // (it is about where things are drawn). `beads` is one entry per fill call, so
 // the strip's three layers per band arrive in the order the scene drew them.
 function colourRecorder(w, h) {
-  const out = { beads: [], styles: [], clears: 0, fills: 0, full: 0 };
+  const out = { beads: [], styles: [], clears: 0, fills: 0, strokes: 0, full: 0 };
   let last = "";
   const g = {
     canvas: { width: w, height: h },
@@ -1139,6 +1147,10 @@ function colourRecorder(w, h) {
     moveTo() {},
     lineTo() {},
     quadraticCurveTo() {},
+    createLinearGradient: () => ({ addColorStop() {} }),
+    stroke() {
+      out.strokes++;
+    },
     fill() {
       out.fills++;
       out.styles.push(last);
@@ -1148,6 +1160,12 @@ function colourRecorder(w, h) {
   };
   out.g = g;
   return out;
+}
+
+/** The hue of an "rgb(r,g,b)" string, degrees. */
+function rgbHue(css) {
+  const [r, g, b] = css.match(/[\d.]+/g).map(Number);
+  return rgbToHsl([r, g, b])[0];
 }
 
 const blueGreenOrange = [
@@ -1311,116 +1329,124 @@ test("the canvas bars take their colours from the sleeve, band by band", () => {
   const zoned = run({ zones: true });
   assert.equal(zoned.rec.clears, 1, "the strip must clear, never wash");
   assert.equal(zoned.rec.full, 0, "the strip drew a field");
-  // One rounded shape per bead at least (the strip draws the body, its lit
-  // inside and the axis core, in that order), and the hues walk left -> right.
-  assert.ok(zoned.rec.beads.length >= zoned.bars * 3 - 2, `${zoned.rec.beads.length} fills for ${zoned.bars} beads`);
-  const bodies = zoned.rec.beads.filter((_, i) => i % 3 === 0);
-  assert.ok(bodies.length >= zoned.bars - 1, `${bodies.length} bodies for ${zoned.bars} beads`);
-  const leftHue = bodies[0].h;
-  const rightHue = bodies[bodies.length - 1].h;
-  assert.ok(Math.abs(leftHue - 234) < 12, `the bass end is ${leftHue.toFixed(0)}°`);
-  assert.ok(Math.abs(rightHue - 44) < 12, `the treble end is ${rightHue.toFixed(0)}°`);
-  const distinct = new Set(bodies.map((b) => Math.round(b.h / 10)));
-  assert.ok(distinct.size >= 4, `only ${distinct.size} hues across the row`);
+  // One flat shape per bead, and the hues walk left -> right.
+  assert.equal(zoned.rec.fills, zoned.bars, `${zoned.rec.fills} fills for ${zoned.bars} beads`);
+  const bodies = zoned.rec.styles.map(rgbHue);
+  const near = (h, want) => Math.abs(((h - want + 540) % 360) - 180);
+  assert.ok(near(bodies[0], 226) < 12, `the bass end is ${bodies[0].toFixed(0)}°`);
+  assert.ok(near(bodies.at(-1), 31) < 12, `the treble end is ${bodies.at(-1).toFixed(0)}°`);
+  assert.ok(new Set(bodies.map((h) => Math.round(h / 10))).size >= 4, "one hue across the row");
   // The middle of the row is the middle of the sleeve.
   const middle = bodies[Math.floor(bodies.length / 2)];
-  assert.ok(Math.abs(middle.h - 158) < 16, `the middle of the row is ${middle.h.toFixed(0)}°`);
-  // The value stays in the row's band: a dark sleeve's zone is a deeper bead,
-  // never a black one.
-  for (const b of bodies) assert.ok(b.l >= 0.48 && b.l <= 0.73, `a body has value ${b.l}`);
+  assert.ok(near(middle, 150) < 16, `the middle of the row is ${middle.toFixed(0)}°`);
 
   // No zones (no artwork, or another palette source): the palette's own
   // low -> high walk, which is what the row drew before the sleeve existed.
   const plain = run({ zones: false });
-  const plainBodies = plain.rec.beads.filter((_, i) => i % 3 === 0);
-  const pLeft = plainBodies[0].h;
-  const pRight = plainBodies[plainBodies.length - 1].h;
-  assert.ok(Math.abs(pLeft - (plain.pal.out.low + 14)) < 0.5, "the fallback walk changed");
-  assert.ok(Math.abs(pRight - (plain.pal.out.high + 14)) < 0.5, "the fallback walk changed");
+  const plainHues = plain.rec.styles.map(rgbHue);
+  assert.ok(near(plainHues[0], plain.pal.out.low) < 4, "the fallback walk changed");
+  assert.ok(near(plainHues.at(-1), plain.pal.out.high) < 4, "the fallback walk changed");
 
   // Eco: the same row in ONE flat fill per bead — no inside, no axis core, no
   // peak ghost — and still no field behind it.
   const eco = run({ zones: true, eco: true });
   assert.equal(eco.rec.full, 0, "eco drew a field");
-  assert.equal(eco.rec.beads.length, eco.bars, `eco drew ${eco.rec.beads.length} shapes for ${eco.bars} beads`);
-  const alphas = new Set(eco.rec.beads.map((b) => b.a));
-  assert.equal(alphas.size, 1, "eco's row is not flat");
-  const ecoHues = new Set(eco.rec.beads.map((b) => Math.round(b.h / 10)));
-  assert.ok(ecoHues.size >= 4, "eco's row lost the sleeve's colours");
+  assert.equal(eco.rec.fills, eco.bars, `eco drew ${eco.rec.fills} shapes for ${eco.bars} beads`);
+  assert.ok(new Set(eco.rec.styles.map((c) => Math.round(rgbHue(c) / 10))).size >= 4, "eco's row lost the sleeve's colours");
 });
 
-test("the player's strip is ONE flat colour, and it is the theme's accent", () => {
-  // What the person asked for: the strip is a caption in the app's own readable
-  // accent — not the sleeve's salmon-to-red walk, not a warm tip, not a pale
-  // core, not a level-to-level brightness. One shape per capsule, one colour,
-  // opacity 1; the music moves the height and the width only.
+/** One strip scene run on a palette; returns what it drew. */
+function stripRun(mode, { cover, solid = "", intensity = 0.7, light = false, palette = "cover", frames = 60, stay } = {}) {
   const preset = tierPreset("high");
-  const W = 520;
-  const H = 56;
-  const ACCENT = "#d2ff3c";
-  const scene = makeScene("bars", { layout: "strip", solid: ACCENT });
-  scene.resize(W, H, preset);
-  const pal = createPalette("cover");
-  pal.setCover([250, 140, 40]);
-  pal.setZones(blueGreenOrange);
-  const rec = colourRecorder(W, H);
-  const dt = 1 / 60;
-  let frame;
-  for (let i = 0; i < 30; i++) {
-    frame = makeFrame(i * dt);
-    pal.update(frame, dt);
-    scene.update(frame, dt);
+  const scene = makeScene(mode, { layout: "strip", solid, intensity, light, preset });
+  scene.resize(520, 56, preset, createGeometry().out);
+  const pal = createPalette(palette);
+  if (cover) {
+    pal.setCover(cover[0]);
+    pal.setZones(cover);
   }
-  scene.draw(rec.g, W, H, pal.out);
-  assert.equal(rec.clears, 1, "the strip must clear, never wash");
-  assert.equal(rec.full, 0, "the strip drew a field behind the row");
-  assert.equal(rec.fills, scene.bars, `${rec.fills} fills for ${scene.bars} beads: not one shape per bead`);
-  assert.deepEqual(new Set(rec.styles), new Set([ACCENT]), "the row is not one colour");
-
-  // THE THEME CHANGES WITHOUT A REBUILD: the host pushes a new accent into the
-  // live scene (setOptions), so a theme switch or a custom accent repaints the
-  // row on the next frame instead of resetting every envelope.
-  const CYAN = "#00e5ff";
-  scene.setOptions({ solid: CYAN });
-  const rec2 = colourRecorder(W, H);
-  scene.draw(rec2.g, W, H, pal.out);
-  assert.equal(rec2.styles.length, scene.bars, "the live accent change lost a shape");
-  assert.deepEqual(new Set(rec2.styles), new Set([CYAN]), "the live accent did not reach the row");
-
-  // ECO IS THE SAME COLOUR AND THE SAME ROW, with nothing on top: the flat
-  // accent is the cheapest picture, not a different one.
-  const ecoScene = makeScene("bars", { layout: "strip", solid: CYAN, eco: true, reducedMotion: true });
-  ecoScene.resize(W, H, preset);
-  const recEco = colourRecorder(W, H);
-  for (let i = 0; i < 30; i++) {
-    frame = makeFrame(i * dt);
-    pal.update(frame, dt);
-    ecoScene.update(frame, dt);
+  const heights = [];
+  let rec;
+  for (let i = 0; i < frames; i++) {
+    const frame = makeFrame(i / 60);
+    pal.update(frame, 1 / 60);
+    scene.update(frame, 1 / 60);
+    rec = colourRecorder(520, 56);
+    const g = rec.g;
+    g.moveTo = (x, y) => heights.push(Math.abs(y - 28));
+    g.lineTo = (x, y) => heights.push(Math.abs(y - 28));
+    scene.draw(g, 520, 56, pal.out);
+    stay?.(i, pal, rec, scene);
   }
-  ecoScene.draw(recEco.g, W, H, pal.out);
-  assert.equal(recEco.full, 0, "eco drew a field");
-  assert.equal(recEco.fills, ecoScene.bars, "eco's flat row is not one shape per bead");
-  assert.deepEqual(new Set(recEco.styles), new Set([CYAN]), "eco changed the theme's colour");
-
-  // FULL SCREEN IS NOT THE STRIP: the same scene, given the same accent, keeps
-  // the sleeve's colours — the accent is the player's strip only.
-  const fullScene = makeScene("bars", { layout: "full", solid: ACCENT });
-  fullScene.resize(640, 360, preset);
-  const recFull = colourRecorder(640, 360);
-  for (let i = 0; i < 30; i++) {
-    frame = makeFrame(i * dt);
-    pal.update(frame, dt);
-    fullScene.update(frame, dt);
-  }
-  fullScene.draw(recFull.g, 640, 360, pal.out);
-  assert.ok(recFull.fills > fullScene.bars, "the full-screen row lost its layers");
-  assert.ok(
-    recFull.styles.some((s) => /^hsl/.test(s)),
-    "the full-screen row stopped using the sleeve's palette"
-  );
   scene.dispose();
-  ecoScene.dispose();
-  fullScene.dispose();
+  return { rec, heights };
+}
+
+test("« Pochette » is the sleeve in the player's strip, never the theme's white or lemon", () => {
+  // Reported: « les barres sont blanches, alors que ma pochette n'a absolument
+  // pas ces couleurs-là ». The strip printed the theme's accent, and on the
+  // « Pochette » theme that accent is a near-white.
+  const near = (h, want) => Math.abs(((h - want + 540) % 360) - 180);
+  const WHITE = "#f4f1ec";
+  const red = [200, 24, 30];
+  const { rec } = stripRun("bars", { cover: [red, red, red], solid: WHITE });
+  for (const c of rec.styles) assert.ok(near(rgbHue(c), 358) < 12, `${c} on a red sleeve`);
+
+  // No sleeve: the accent, exactly. Then the sleeve arrives, and it EASES in.
+  let last = -1;
+  stripRun("bars", {
+    solid: WHITE,
+    frames: 120,
+    stay(i, pal, r) {
+      const gb = r.styles[0].match(/\d+/g).map(Number)[1];
+      if (i === 19) {
+        assert.deepEqual(new Set(r.styles), new Set(["rgb(244,241,236)"]));
+        pal.setCover(red);
+        pal.setZones([red]);
+      }
+      if (i === 20) assert.ok(gb > 190, `the colours popped: green fell to ${gb} in one frame`);
+      if (i >= 20 && last >= 0) assert.ok(gb <= last + 1, "the change is not one way");
+      if (i === 119) assert.ok(gb < 130, `still ${gb} of green after 1.7 s`);
+      last = i >= 20 ? gb : -1;
+    },
+  });
+
+  // A fixed palette is that palette, with or without a sleeve.
+  const ice = stripRun("bars", { cover: [red], palette: "ice", solid: WHITE });
+  for (const c of ice.rec.styles) assert.ok(near(rgbHue(c), 196) < 60, `${c} under « Glace »`);
+
+  // A black-and-white sleeve gives silver.
+  const grey = stripRun("bars", { cover: [[120, 120, 120]], solid: WHITE });
+  for (const c of grey.rec.styles) {
+    const [r, g, b] = c.match(/\d+/g).map(Number);
+    assert.ok(Math.max(r, g, b) - Math.min(r, g, b) <= 1 && r > 180, `${c} on a grey sleeve`);
+  }
+});
+
+test("« Intensité » is the height of the row", () => {
+  const tall = [0, 0.7, 1].map((intensity) => {
+    const { heights } = stripRun("bars", { intensity });
+    return heights.reduce((a, b) => a + b, 0) / heights.length;
+  });
+  assert.ok(tall[1] > tall[0] * 1.3 && tall[2] > tall[1] * 1.05, `mean heights ${tall.map((v) => v.toFixed(1))}`);
+});
+
+test("the oscilloscope shows in the player's strip", () => {
+  const waved = stripRun("scope", { cover: blueGreenOrange });
+  assert.equal(waved.rec.clears, 1, "the strip must clear, never wash");
+  assert.equal(waved.rec.full, 0, "the strip drew a field");
+  assert.equal(waved.rec.strokes, 3, "a ghost, a halo and a core");
+  const top = waved.heights.reduce((a, b) => Math.max(a, b), 0);
+  assert.ok(top > 6, `the beam is flat: ${top} px`);
+});
+
+test("the strip's numbers are the native player's (test/data/viz-row.json)", () => {
+  const table = JSON.parse(readFileSync(new URL("./data/viz-row.json", import.meta.url)));
+  for (const [i, g] of table.gain) assert.ok(Math.abs(rowGain(i) - g) < 1e-9, `gain at ${i}`);
+  for (const { from, light, to } of table.legible) {
+    const got = legible(from.map((v) => v / 255), light).map((v) => Math.round(v * 255));
+    assert.deepEqual(got, to, `${from} ${light ? "on paper" : "in the dark"}`);
+  }
 });
 
 test("the GL engine gives the worlds the sleeve's zones, and the row is transparent", async () => {
@@ -1447,7 +1473,10 @@ test("the GL engine gives the worlds the sleeve's zones, and the row is transpar
       gpuMs: 0,
       program: () => ({ ready: true, use: () => {}, failed: false }),
       worldTarget: () => target,
-      dataTexture: () => ({ upload() {}, dispose() {} }),
+      dataTexture: (width) => ({
+        upload: (src) => (seen.colours = Array.from(src.slice(width * 2, width * 2 + 3))),
+        dispose() {},
+      }),
       setSize() {},
       setCover() {},
       clear() {},
@@ -1510,29 +1539,24 @@ test("the GL engine gives the worlds the sleeve's zones, and the row is transpar
   assert.equal(eco.look.grain, 0, "eco kept the grain");
   assert.equal(eco.look.ca, 0, "eco kept the fringe");
   assert.equal(eco.look.transparent, true);
-  // The spectrum's params are width, curve, trail, pitch — in eco the trail is
+  // The spectrum's params are width, trail, pitch — in eco the trail is
   // the first thing a flat picture gives up.
-  assert.equal(eco.uniforms.uP0?.[2], 0, `eco left the afterglow at ${eco.uniforms.uP0?.[2]}`);
+  assert.equal(eco.uniforms.uP0?.[1], 0, `eco left the afterglow at ${eco.uniforms.uP0?.[1]}`);
 
-  // THE PLAYER'S STRIP IS PRINTED, NOT LIT. With the theme's accent in hand
-  // (the host's --ac-text, read live) the engine turns the whole post grade off
-  // for this layout: the bloom is what used to become alpha and veil the
-  // backdrop, and the grain/fringe/lift are finish a flat caption does not
-  // have. The world is told the accent and prints it.
+  // THE PLAYER'S STRIP IS PRINTED, NOT LIT: the engine turns the whole post
+  // grade off for this layout. The bloom is what used to become alpha and veil
+  // the backdrop; the grain, fringe and lift are finish a caption does not have.
   const strip = await run({ zones: true, layout: "strip", solid: "#d2ff3c" });
   assert.equal(strip.look.transparent, true, "the strip is not transparent");
-  assert.equal(strip.look.flat, true, "the accent did not switch the row to a flat print");
+  assert.equal(strip.look.flat, true, "the row is not a flat print");
   assert.equal(strip.look.bloom, 0, "the strip kept a bloom (it becomes alpha over the canvas)");
   assert.equal(strip.look.grain, 0, "the strip kept the grain");
   assert.equal(strip.look.ca, 0, "the strip kept the fringe");
   assert.equal(strip.look.lift, 0, "the strip brightens on an impact");
-  assert.equal(strip.uniforms.uSolidOK, 1, "the accent never reached the world");
-  const solid = strip.uniforms.uSolid || [];
-  const want = [210 / 255, 255 / 255, 60 / 255, 1];
-  assert.equal(solid.length, 4, "uSolid is not one vec4");
-  for (let i = 0; i < 3; i++) {
-    assert.ok(Math.abs(solid[i] - want[i]) < 1e-6, `uSolid[${i}] = ${solid[i]}, not ${want[i]}`);
-  }
+  // The bead colours reach the world in the texture's second row, two texels a
+  // bead: the sleeve's own (blue at the left), not the accent.
+  const [r1, g1, b1] = strip.colours;
+  assert.ok(b1 > r1 && b1 > g1, `the first bead is not the sleeve's blue (${r1}, ${g1}, ${b1})`);
 
   // ...and that is the STRIP's business only: the full-screen row, handed the
   // same accent, keeps its sleeve colours and its bloom.

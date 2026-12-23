@@ -18,14 +18,13 @@ from __future__ import annotations
 
 import hmac
 import unicodedata
-import json
 import logging
 import uuid
 
 from flask import Blueprint, jsonify, request
 from peewee import fn
 
-from .. import audit
+from .. import audit, jsonbody
 from ..db import Playlist, PodcastChannel, Track, User
 from ..managers.user import UserActionRefused, UserManager, fold_name
 from ..utils import like_term
@@ -184,7 +183,7 @@ def _json_body():
                 413,
             )
         try:
-            data = json.loads(raw)
+            data = jsonbody.loads(raw)
         except (ValueError, UnicodeDecodeError):
             return None, _bad("Corps JSON attendu.")
     else:

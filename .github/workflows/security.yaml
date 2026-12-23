@@ -36,6 +36,12 @@ concurrency:
 permissions:
   contents: read
 
+# `bash` by its name adds `pipefail`: without it a step is green whatever the left
+# side of a `|` did (tests/test_workflows.py). A job's own `defaults` REPLACES this.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   codeql:
     name: CodeQL (${{ matrix.language }})
@@ -169,6 +175,7 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     defaults:
       run:
+        shell: bash
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4

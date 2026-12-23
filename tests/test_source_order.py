@@ -202,17 +202,12 @@ class FallbackOrderTestCase(_Case):
         self.asked = []
         self.answers = {"fba": [], "fbb": []}
 
-        def searcher(pid):
-            def search(track, query, seen, n=5, ranked=True):
-                self.asked.append(pid)
-                return list(self.answers[pid])
+        def closest(source, track, query, seen, n=5, ranked=True):
+            if source.id in self.answers:
+                self.asked.append(source.id)
+            return list(self.answers.get(source.id, []))
 
-            return search
-
-        p = mock.patch(
-            "neezer.webui.availability.FALLBACK_SEARCH",
-            {"fba": searcher("fba"), "fbb": searcher("fbb")},
-        )
+        p = mock.patch("neezer.webui.availability._closest", closest)
         p.start()
         self.addCleanup(p.stop)
         self.as_alice()

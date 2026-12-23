@@ -172,7 +172,7 @@ launch_app() {
         started=$SECONDS
         while (( SECONDS - started < 30 )); do
             if adb_dev shell uiautomator dump /sdcard/nz-ui.xml >/dev/null 2>&1 &&
-                adb_dev shell cat /sdcard/nz-ui.xml 2>/dev/null | grep -qE 'text="(Accueil|Adresse du serveur)"'; then
+                grep -qE 'text="(Accueil|Adresse du serveur)"' <<<"$(adb_dev shell cat /sdcard/nz-ui.xml 2>/dev/null)"; then
                 return 0
             fi
         done

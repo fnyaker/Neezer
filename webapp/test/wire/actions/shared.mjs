@@ -22,6 +22,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dataSaver } from "../../harness.mjs";
 
 // The audio the native half generates the same way (wire_shared.rs#noise): 180 s
 // of pink noise, so its Opus 128 runs at the full rate (a pure tone would be
@@ -70,6 +71,8 @@ async function openShared(ctx) {
   if (!r.ok()) throw new Error(`the owner's share answered ${r.status()}`);
   const link = (await r.json()).link;
   const token = link.token || decodeURIComponent(link.url.split("/").pop());
+  await page.addInitScript(dataSaver);
+  await page.evaluate(dataSaver); // the same document: only its hash changes
   await page.goto(`${base}/app/#/shared/playlist/${encodeURIComponent(token)}`);
   await page.locator(".tracks li").first().waitFor();
   await page.waitForLoadState("networkidle");

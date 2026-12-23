@@ -30,7 +30,7 @@ for expected in usr/bin/neezer-desktop usr/bin/neezer-transcribe \
   neezer-desktop.desktop neezer-desktop.svg neezer-desktop.png .DirIcon AppRun; do
   [ -e "$work/squashfs-root/$expected" ] || neezer_die "$expected manque dans l'AppImage"
 done
-if find "$work/squashfs-root" -name 'libvulkan*' | grep -q .; then
+if [[ -n "$(find "$work/squashfs-root" -name 'libvulkan*')" ]]; then
   neezer_die "l'AppImage embarque un chargeur Vulkan : il doit venir de l'hôte"
 fi
 neezer_note "contenu vérifié : les deux binaires, l'entrée .desktop, l'icône, aucun Vulkan embarqué"

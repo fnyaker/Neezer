@@ -182,6 +182,9 @@ export function createPalette(mode = "cover") {
   const zones = new Float32Array(ZONE_COUNT * 3); // h (degrees), s, l — the canvas walk
   const zoneRgb = new Float32Array(ZONE_COUNT * 4); // r, g, b, 1 in sRGB — the GL walk
   let hasZones = false;
+  let allGrey = false; // every zone is hueless, and so is the sleeve's own colour
+  let coverGrey = false;
+  let walked = false; // the last update already had a sleeve to walk
 
   const out = {
     mode,
@@ -244,6 +247,7 @@ export function createPalette(mode = "cover") {
   // `null` is "there is no artwork", which goes back to the accent rather than
   // keeping the last sleeve's colour.
   function setCover(rgb) {
+    coverGrey = false;
     if (!rgb) {
       coverHue = 73.8; // the Sillon lemon, the same accent a missing cover gets
       coverSat = 1;
@@ -257,6 +261,7 @@ export function createPalette(mode = "cover") {
     // what this palette already draws with when there is no artwork at all.
     const grey = hueless(rgb, s0);
     const s = grey ? 0 : s0;
+    coverGrey = grey;
     coverHue = grey ? 73.8 : h;
     // A washed-out cover would give a grey scene; floor the saturation so the
     // animation still has colour in it, and cap it so a neon sleeve does not
@@ -293,6 +298,7 @@ export function createPalette(mode = "cover") {
       zoneGrey[i] = grey ? 1 : 0;
     }
     hasZones = true;
+    allGrey = zoneGrey.every((g) => g === 1);
   }
 
   // The row's colour at `t` (0 left, 1 right), written into `dst` as
@@ -407,9 +413,20 @@ export function createPalette(mode = "cover") {
         // same artwork. Rotating them away from it would put a violet row on a
         // blue sleeve — the one thing a zoned palette must not do. The genre's
         // lean stays: it is a deliberate tint of the source, not a rotation.
-        const h = (((base + skinHue) % 360) + 360) % 360;
-        const s = clamp(zoneS[i] * skinSat, 0.3, 1);
-        const l = clamp((light * 0.6 + zoneL[i] * 0.4) * skinLight, 0.5, 0.72);
+        let h = (((base + skinHue) % 360) + 360) % 360;
+        // A black-and-white sleeve stays one: silver beads, not a colour nobody
+        // sees on it (the same choice as lib/sillon.js#SILVER).
+        const bare = allGrey && coverGrey;
+        let s = bare ? 0 : clamp(zoneS[i] * skinSat, 0.3, 1);
+        let l = bare ? 0.8 : clamp((light * 0.6 + zoneL[i] * 0.4) * skinLight, 0.5, 0.72);
+        // The next sleeve's colours ease in; the first ones land at once (the
+        // row was not drawing any).
+        if (walked) {
+          h = approachAngle(zones[k], h, 0.2, dt);
+          s = approach(zones[k + 1], s, 0.2, dt);
+          l = approach(zones[k + 2], l, 0.2, dt);
+          h = ((h % 360) + 360) % 360;
+        }
         zones[k] = h;
         zones[k + 1] = s;
         zones[k + 2] = l;
@@ -417,6 +434,7 @@ export function createPalette(mode = "cover") {
         zoneRgb[i * 4 + 3] = 1;
       }
     }
+    walked = walk;
     return out;
   }
 

@@ -9,15 +9,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
+import fr.neezer.mobile.bridge.NzSwipe
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -146,6 +150,34 @@ class CoverStageSkipTest {
         assertEquals(PlayerCommand.Jump(5u, "9006"), port.commands.last())
         assertEquals(2, port.commands.size)
     }
+
+    /**
+     * « Inverser le glissement des titres »: the next title lies on the left, so the
+     * finger goes right to bring it in, and the sleeves follow the finger still.
+     */
+    @Test
+    fun the_option_turns_the_strip_over() {
+        rule.runOnIdle { NzSwipe.setInverted(rule.activity, true) }
+        frames(300)
+        fun left(index: Int) = rule.onAllNodesWithTag("player-cover-slot").fetchSemanticsNodes()
+            .map { it.positionInRoot.x }.sorted()[index]
+        val before = left(1)
+        drag(byPx = 60f, release = false)
+        frames(48)
+        assertTrue("the strip goes with the finger: $before then ${left(1)}", left(1) > before + 20f)
+        rule.onNodeWithTag("strip").performTouchInput {
+            repeat(8) { moveBy(Offset(340f / 8, 0f), delayMillis = 16) }
+            up()
+        }
+        frames(1_500)
+        assertEquals(listOf<PlayerCommand>(PlayerCommand.Jump(6u, "9007")), port.commands)
+        drag(byPx = -400f)
+        frames(1_500)
+        assertEquals(PlayerCommand.Jump(5u, "9006"), port.commands.last())
+    }
+
+    @After
+    fun natural() = NzSwipe.setInverted(rule.activity, false)
 
     /**
      * The title ends while a finger holds the strip and lets go where it was: the

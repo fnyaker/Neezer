@@ -55,8 +55,7 @@ import fr.neezer.mobile.designsystem.Sillon
  * not hidden behind a swipe nobody discovers — its own header names the track and
  * the artist, its close is a 44 dp button, and the only scroller is the list of
  * lines. The card's door is a NAMED action at the bottom (« Créer une carte »),
- * with the reason it cannot be taken printed beside it rather than a disabled
- * button that explains nothing.
+ * there with the words it needs.
  *
  * The active line follows the position being HEARD, and the list follows the line
  * (centred a little above the middle, so the next lines are visible). The first

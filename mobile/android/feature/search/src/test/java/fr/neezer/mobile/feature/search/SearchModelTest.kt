@@ -16,6 +16,7 @@ import uniffi.nz_ffi.EntityKind
 import uniffi.nz_ffi.SearchEntity
 import uniffi.nz_ffi.SearchFallback
 import uniffi.nz_ffi.SearchScope
+import uniffi.nz_ffi.SearchSource
 
 /**
  * The search's rules, on the JVM: the request counts, the debounce on a VIRTUAL
@@ -272,7 +273,7 @@ class SearchModelTest {
         val before = bench.model.state.value
         assertEquals(SearchModel.YoutubeUi.Added(1), before.youtube)
         assertTrue("one YouTube row: the button is offered", before.offersWide)
-        assertTrue(searchBlocks(before, 10).contains(SearchBlock.WideButton(busy = false)))
+        assertTrue(searchBlocks(before, 10).contains(SearchBlock.WideButton(busy = false, name = "YouTube")))
 
         bench.model.searchWide()
         assertEquals("the button says it works at once", SearchModel.WideUi.Loading("daft punk"), bench.model.state.value.wide)
@@ -325,7 +326,7 @@ class SearchModelTest {
         val state = bench.model.state.value
         assertEquals(SearchModel.WideUi.Failed("daft punk", SearchFallback.UNAVAILABLE), state.wide)
         assertNotNull("the list above is untouched", state.answer)
-        assertTrue(searchBlocks(state, 10).contains(SearchBlock.WideFailed(SearchFallback.UNAVAILABLE)))
+        assertTrue(searchBlocks(state, 10).contains(SearchBlock.WideFailed(SearchFallback.UNAVAILABLE, "YouTube")))
 
         bench.service.wide = { term -> wideAnswer(term, count = 0) }
         bench.model.searchWide()
@@ -336,6 +337,76 @@ class SearchModelTest {
             searchBlocks(bench.model.state.value, 10)
                 .contains(SearchBlock.Note("Aucune autre vidéo sur YouTube pour « daft punk »."))
         )
+    }
+
+    /** The library is drawn alone while the source that leads is slow; its page follows. */
+    @Test
+    fun aSlowSourceDoesNotHoldTheLibrary() = bench { bench ->
+        bench.service.fresh["daft punk"] = SearchFixtures.answer(term = "daft punk", trackCount = 2).copy(pending = true)
+        bench.service.whole = SearchFixtures.answer(term = "daft punk", trackCount = 5)
+        // What another source adds meanwhile is woven into the library alone: the
+        // core says it is still pending.
+        bench.service.woven = bench.service.woven.copy(pending = true)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        bench.service.wholeGate = gate
+        bench.model.onQuery("daft punk")
+        advanceUntilIdle()
+        assertEquals(true, bench.model.state.value.answer?.pending)
+        assertFalse("something is on screen: no spinner", bench.model.state.value.loading)
+        assertEquals("the other sources are not held", 1, bench.service.askedOf.size)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, bench.service.searches)
+        assertEquals(1, bench.service.wholes)
+        assertEquals(5, bench.model.state.value.answer?.trackCount)
+        assertFalse(bench.model.state.value.answer!!.pending)
+    }
+
+    /** Any source but the main one marks its rows; a session known late is read with the answer. */
+    @Test
+    fun aRowSaysWhichSourceItComesFrom() = bench { bench ->
+        bench.service.marks = emptyList()
+        bench.model.start(null)
+        advanceUntilIdle()
+        assertTrue(bench.model.state.value.marks.isEmpty())
+        bench.service.marks = listOf(uniffi.nz_ffi.SourceMark("maison", "", "Source : Maison (pas sur Deezer)"))
+        bench.model.onQuery("daft punk")
+        advanceUntilIdle()
+        assertEquals("Source : Maison (pas sur Deezer)", bench.model.state.value.marks["maison"]?.words)
+    }
+
+    /** Two sources: what one found is drawn while the other is slow; « Réessayer » is for the one that failed. */
+    @Test
+    fun eachSourceIsDrawnAsItArrives() = bench { bench ->
+        val service = bench.service
+        service.asked = listOf(
+            SearchSource(id = "maison", name = "Maison", wide = false),
+            SearchSource(id = "youtube", name = "YouTube", wide = true),
+        )
+        service.wovenBy["maison"] = failedFallback()
+        service.wovenBy["youtube"] = SearchFixtures.answer(trackCount = 5, youtubeAt = 4, youtubeAnswered = false)
+        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.sourceGates["maison"] = slow
+        bench.model.start(null)
+        bench.model.onQuery("daft punk")
+        advanceUntilIdle()
+        assertEquals("Maison et YouTube", bench.model.state.value.sourcesName)
+        assertEquals(1, bench.model.state.value.answer?.youtube)
+        assertEquals("one is still asked", SearchModel.YoutubeUi.Waiting, bench.model.state.value.youtube)
+        slow.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(
+            SearchModel.YoutubeUi.Failed(SearchFallback.UNAVAILABLE, "Maison"),
+            bench.model.state.value.youtube,
+        )
+        service.wovenBy["maison"] = SearchFixtures.answer(trackCount = 5, youtubeAt = 4)
+        bench.model.retryFallback()
+        advanceUntilIdle()
+        assertEquals(
+            listOf("daft punk:maison", "daft punk:youtube", "daft punk:maison"),
+            service.askedOf,
+        )
+        assertEquals(SearchModel.YoutubeUi.Added(1), bench.model.state.value.youtube)
     }
 
     /** A refused fallback keeps the list and says why, with its own retry. */
@@ -350,7 +421,7 @@ class SearchModelTest {
         val state = bench.model.state.value
         assertNotNull("the catalogue's list is untouched", state.answer)
         assertEquals(
-            SearchModel.YoutubeUi.Failed(SearchFallback.UNAVAILABLE),
+            SearchModel.YoutubeUi.Failed(SearchFallback.UNAVAILABLE, "YouTube"),
             state.youtube,
         )
         bench.model.retryFallback()
@@ -772,9 +843,9 @@ class SearchModelTest {
             return inner.isAdmin()
         }
 
-        override fun youtubeAvailable(): Boolean {
-            note("youtubeAvailable")
-            return inner.youtubeAvailable()
+        override fun sources(): List<SearchSource> {
+            note("sources")
+            return inner.sources()
         }
     }
 
@@ -784,7 +855,7 @@ class SearchModelTest {
      * the caller's (main) thread — and in call order, so a read started before
      * « Effacer » never brings the chips back. Measured on the old code: 8 calls
      * on the caller's thread (recentSearches at construction, recentSearches +
-     * isAdmin + youtubeAvailable in start, noteSearch + recentSearches on Enter,
+     * isAdmin + sources in start, noteSearch + recentSearches on Enter,
      * noteSearch on leave, clearRecentSearches), 0 on io; here 0 on the caller's
      * thread and 7 on io (construction no longer reads at all).
      */

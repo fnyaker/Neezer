@@ -6,8 +6,7 @@
 // useless for a setting: the limiter has already pulled the peak back down, so
 // a boosted band and a flat one can read alike, and nothing there can say how
 // hard the limiter is working. So graph.js carries a second, on-demand
-// AnalyserNode after the ten EQ filters, the bass shelf and its compressor,
-// and BEFORE the limiter (`buildSaturationTap`). Its peak is what the settings
+// AnalyserNode after the tone and the balance and BEFORE the limiter (`buildSaturationTap`). Its peak is what the settings
 // produce; the limiter's own gain reduction is that peak minus the peak after
 // it. Neither analyser moves, and the tap never carries sound anywhere: it is
 // a read-only branch, so NOTHING here changes what is heard.
@@ -21,23 +20,24 @@
 // reading; satPre is a single 4096-point analyser, so the plan is built with
 // that FFT size on both sides.
 //
-// COST. Nothing runs until the first subscriber: no node, no buffer, no timer.
-// With a subscriber there is one AnalyserNode (16 KB of ring in the engine),
-// three Float32Arrays (56 KB: one exact-length window per analyser, 4096 and
-// 8192 samples, and the 2048-bin spectrum), and one 25 Hz timer. Each tick
-// copies 4096 + 8192 samples and computes one 4096-point FFT — measured in
-// headless Chromium 155 at 0.35 ms of main thread per tick, 0.9 % of one core
-// over a minute (see the report). The 85 ms window (fftSize 4096 at 48 kHz) is
-// deliberate: at 25 Hz a shorter window could fall between two late readings
-// and miss the very transient the warning is about; at 85 ms a transient stays
-// visible for two readings, and the value's latency is one tick (≤ 40 ms) plus
-// the window's own hold.
+// THE RATE is the display's own (requestAnimationFrame): a meter read 25 times
+// a second and glided in between is always late on a 120 Hz phone. A reading is
+// 4096 samples and one 4096-point FFT, and nothing runs without a subscriber: no
+// node, no buffer, no frame. The 85 ms window (fftSize 4096 at 48 kHz) keeps a
+// transient in several readings, so none falls between two of them; what the eye
+// then follows is shaped by `createBallistics`, in time and not in frames.
+//
+// THE LIMITER'S REDUCTION is the limiter's own (`DynamicsCompressorNode
+// .reduction`), never the difference of two windows. It used to be: the peak
+// before it minus the peak after it, and the node delays the sound by 6 ms, so a
+// transient that had entered the first window and not yet the second read as a
+// reduction. The needle moved with the limiter doing nothing.
 //
 // WHAT IT CANNOT SEE, stated rather than papered over:
 //  - an AnalyserNode down-mixes its input to mono before measuring (Web Audio
-//    spec, §1.8.5), pre and post alike, so a hard anti-phase stereo peak reads
+//    spec, §1.8.5), so a hard anti-phase stereo peak reads
 //    low. It is a sample peak, not a true peak: inter-sample overs are not
-//    counted, which is why the warning bar sits at 0 dBFS and not at -1;
+//    counted;
 //  - the meter measures the processed path only. On the direct path nothing
 //    goes through the graph (the equalizer is inactive there): `available` is
 //    false with reason "direct", never a fabricated reading.
@@ -45,8 +45,8 @@
 // THE CONTRACT (what the equalizer screen consumes — it is the only consumer):
 //
 //   readSaturation() -> Snapshot            // the latest reading, never throws
-//   subscribeSaturation(fn) -> unsubscribe  // fn(snapshot) at 25 Hz, current
-//                                           // value at once, timer stops at
+//   subscribeSaturation(fn) -> unsubscribe  // fn(snapshot) at every frame,
+//                                           // current value at once, stops at
 //                                           // the last unsubscribe
 //
 //   Snapshot = {
@@ -54,8 +54,6 @@
 //     measured: boolean,    // false until a first reading (updatedAt > 0)
 //     peakDb: number,       // PRE-limiter sample peak, dBFS, floored at -96
 //     headroomDb: number,   // -peakDb (dB below full scale; <0 when over)
-//     risk: "ok" | "warn" | "clip", // the CHAIN's state; the screen ignores it
-//                           // when the EQ adds no gain (eqpresets.eqRisk)
 //     reductionDb: number,  // limiter gain reduction, >= 0
 //     bandsDb: number[10],  // per EQ band, dBFS, floored at -60, EQ order
 //     bands: number[10],    // the same, mapped 0..1 over [-60, 0] dB
@@ -98,45 +96,12 @@ const ANALYSER_SINE_OFFSET_DB = 13.5556;
 // (and what silence reports, instead of -Infinity, so arithmetic works).
 export const PEAK_FLOOR_DB = -96;
 
-// RISK, and why these numbers. The chain's safety limiter sits at a -0.5 dBFS
-// threshold with a 20:1 ratio, so its gain reduction is 0.95 × (pre - (-0.5)):
-// a modern master peaking at -0.1 dBFS already makes it work by 0.38 dB, and
-// that is inaudible and normal. A warning that fires there would be on for
-// every track ever released, and a loud master is not a fault. So the bars
-// follow what a SETTING does, not how loud the music is:
-//  - ok    : the limiter is doing less than 2 dB (0.95 × 2.5 dB over its
-//            threshold) and the pre-limiter peak stays under +2 dBFS;
-//  - warn  : the peak is driven 2 dB past full scale, or the limiter is pulling
-//            2-6 dB — the curve is audibly touching the music;
-//  - clip  : the peak is driven 6 dB past full scale, or the limiter is pulling
-//            6 dB or more (0.95 × 6.5 dB over its threshold): the chain is
-//            squashing the music, and a boost did it.
-// The screen also ignores the warning entirely when the EQ adds no gain (off,
-// flat, or cuts only): a loud master then is the recording's level, not the
-// equalizer's doing.
-export const WARN_PEAK_DB = 2;
-export const CLIP_PEAK_DB = 6;
-export const WARN_REDUCTION_DB = 2;
-export const CLIP_REDUCTION_DB = 6;
-
-// 25 Hz: fast enough that a slider move answers under the eye, slow enough
-// that a 4096-point FFT costs nothing next to the visualizer's 60 Hz reads.
-const TICK_MS = 40;
+// With nothing to measure (direct path, no graph) the question is asked again
+// four times a second, not at every frame.
+const IDLE_MS = 250;
 
 /** The EQ frequencies, re-exported so a meter labels itself from one import. */
 export { EQ_FREQS };
-
-/** Classify a pre-limiter peak and the limiter's reduction. Pure. */
-export function classifyRisk(peakDb, reductionDb = 0) {
-  if (peakDb >= CLIP_PEAK_DB || reductionDb >= CLIP_REDUCTION_DB) return "clip";
-  if (peakDb >= WARN_PEAK_DB || reductionDb >= WARN_REDUCTION_DB) return "warn";
-  return "ok";
-}
-
-/** The gain reduction the limiter applied: how much lower the peak is now. */
-export function limiterReduction(prePeakDb, postPeakDb) {
-  return Math.max(0, prePeakDb - postPeakDb);
-}
 
 // Band boundaries: the geometric midpoint between two neighbouring EQ
 // frequencies, and half an interval past each end. For 31..16000 (octaves)
@@ -156,14 +121,37 @@ const round3 = (v) => Math.round(v * 1000) / 1000;
 const nowMs = () =>
   typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
 
-// The peak of a window, in dBFS. `start..end` is the range read: the two
-// analysers have different fftSizes (graph.js#buildSaturationTap), so the
-// caller takes the most recent min(fftSize) samples of each — the same 85 ms of
-// audio — and the difference stays a gain reduction rather than the difference
-// of two windows.
-function peakDb(wave, start, end) {
+// `reduction` is a METER, not the gain: it falls at once and comes back at
+// 325 ms (`kMeteringReleaseTimeConstant`), so a limiter that let go 13 dB ago
+// still reads 1 dB a second later and the lamp would stay lit on nothing.
+const REDUCTION_TAU = 0.325;
+const REDUCTION_WINDOW = 0.05;
+
+/** The limiter's gain NOW, out of its meter: what the reading must be held up by
+ *  since it was last seen, that release taken back. `t` is the audio clock. */
+export function createReduction() {
+  let kept = []; // [audio time, meter], over the window
+  let now = 0;
+  return (meter, t) => {
+    const last = kept[kept.length - 1];
+    if (last && t === last[0]) return now; // nothing rendered since
+    if (last && t < last[0]) kept = [];
+    kept.push([t, meter]);
+    while (kept.length > 2 && t - kept[1][0] >= REDUCTION_WINDOW) kept.shift();
+    const [t0, m0] = kept[0];
+    if (kept.length < 2) return now;
+    const a = Math.exp(-(t - t0) / REDUCTION_TAU);
+    const held = Math.min(meter, (meter - m0 * a) / (1 - a));
+    // The meter and the clock are read a few render quanta apart at worst.
+    now = held > 0.1 * m0 + 0.02 ? held : 0;
+    return now;
+  };
+}
+
+// The peak of a window, in dBFS.
+function peakDb(wave) {
   let peak = 0;
-  for (let i = start; i < end; i++) {
+  for (let i = 0; i < wave.length; i++) {
     const v = wave[i];
     const a = v < 0 ? -v : v;
     if (a > peak) peak = a;
@@ -184,20 +172,18 @@ export function createSaturationMeter() {
   let rate = 0;
   let planFft = 0;
   let preWave = null; // the pre-limiter window (SAT_FFT samples)
-  let postWave = null; // the post-limiter window (analyserLo's fftSize)
   let freq = null; // the pre-limiter spectrum
   const bandsDb = new Float32Array(BANDS);
+  const reduction = createReduction();
   const bands01 = new Float32Array(BANDS);
 
   function prepare(tap) {
     const pre = tap.pre;
-    const post = tap.post;
     if (
       plan &&
       rate === tap.sampleRate &&
       planFft === pre.fftSize &&
       preWave.length === pre.fftSize &&
-      postWave.length === post.fftSize &&
       freq.length === pre.frequencyBinCount
     )
       return;
@@ -209,7 +195,6 @@ export function createSaturationMeter() {
       edges,
     });
     preWave = new Float32Array(pre.fftSize);
-    postWave = new Float32Array(post.fftSize);
     freq = new Float32Array(pre.frequencyBinCount);
     rate = tap.sampleRate;
     planFft = pre.fftSize;
@@ -217,23 +202,16 @@ export function createSaturationMeter() {
 
   return {
     /**
-     * One reading. `tap` is `{ pre, post, sampleRate }` — two AnalyserNodes
-     * (anything with fftSize / frequencyBinCount / the two getters will do) and
-     * the context's rate. Read-only: it changes nothing on the analysers.
+     * One reading. `tap` is `{ pre, limiter, sampleRate }`: an AnalyserNode
+     * before the limiter (anything with fftSize / frequencyBinCount / the two
+     * getters will do), the limiter's node (null when it is out of the path), the
+     * context's rate and its clock (`time`). Read-only.
      */
     measure(tap, now = nowMs()) {
       prepare(tap);
       const pre = tap.pre;
-      const post = tap.post;
-      const n = Math.min(pre.fftSize, post.fftSize);
-
-      // post first (its window is the larger one): the peaks are taken from the
-      // most recent n samples of each, so the two sides of the limiter are
-      // judged on the same 85 ms of audio.
-      post.getFloatTimeDomainData(postWave);
-      const postPeak = peakDb(postWave, postWave.length - n, postWave.length);
       pre.getFloatTimeDomainData(preWave);
-      const prePeak = peakDb(preWave, preWave.length - n, preWave.length);
+      const prePeak = peakDb(preWave);
 
       pre.getFloatFrequencyData(freq);
       // readBands' window is shifted into analyser units, and the dB it writes
@@ -248,8 +226,8 @@ export function createSaturationMeter() {
         BAND_CEIL_DB - ANALYSER_SINE_OFFSET_DB
       );
 
-      const reductionDb = limiterReduction(prePeak, postPeak);
-      const risk = classifyRisk(prePeak, reductionDb);
+      const metered = Math.max(0, -(tap.limiter?.reduction || 0));
+      const reductionDb = tap.time === undefined ? metered : reduction(metered, tap.time);
       const bandsDbOut = new Array(BANDS);
       const bandsOut = new Array(BANDS);
       for (let i = 0; i < BANDS; i++) {
@@ -259,11 +237,8 @@ export function createSaturationMeter() {
       return {
         available: true,
         measured: true,
-        // The displayed peak is rounded; the risk above was classified on the
-        // measured value, so 2.96 dB cannot read "warn" beside "3.0 dB".
         peakDb: round1(prePeak),
         headroomDb: round1(-prePeak),
-        risk,
         reductionDb: round1(reductionDb),
         bandsDb: bandsDbOut,
         bands: bandsOut,
@@ -273,11 +248,67 @@ export function createSaturationMeter() {
   };
 }
 
-// --- the shared reading, and the timer that only exists for a subscriber -----
+// --- what the eye follows ----------------------------------------------------
+//
+// A digital peak meter's ballistics (IEC 60268-18): up at once, down slowly, plus
+// a mark that stays on the highest value for a second before it comes down. All of
+// it in dB per SECOND, so 60, 90 and 144 Hz draw the same movement.
+const FALL_DB_S = 40;
+const HOLD_MS = 1000;
+const MARK_FALL_DB_S = 20 / 1.7; // the standard's own return: 20 dB in 1.7 s
+const RANGE_DB = BAND_CEIL_DB - BAND_FLOOR_DB;
+
+export function createBallistics(n = BANDS) {
+  const level = new Float64Array(n);
+  const mark = new Float64Array(n);
+  const until = new Float64Array(n);
+  let last = null;
+  return {
+    /** 0..1 over the meter's window: what the bar shows. */
+    level,
+    /** The same, for the peak mark. */
+    mark,
+    /** Feed a reading (0..1 per band, null for silence) at `now` ms. */
+    step(bands, now) {
+      const dt = last === null ? 0 : Math.max(0, Math.min(1, (now - last) / 1000));
+      last = now;
+      for (let i = 0; i < n; i++) {
+        const v = Math.max(0, Math.min(1, +bands?.[i] || 0));
+        level[i] = Math.max(v, level[i] - (FALL_DB_S / RANGE_DB) * dt);
+        if (level[i] >= mark[i]) {
+          mark[i] = level[i];
+          until[i] = now + HOLD_MS;
+        } else if (now > until[i]) {
+          const s = Math.min(dt, (now - until[i]) / 1000);
+          mark[i] = Math.max(level[i], mark[i] - (MARK_FALL_DB_S / RANGE_DB) * s);
+        }
+      }
+    },
+    /** Nothing left to move: the loop may stop. */
+    get still() {
+      for (let i = 0; i < n; i++) if (level[i] > 0 || mark[i] > 0) return false;
+      return true;
+    },
+  };
+}
+
+// The limiter's lamp. Lit from the first tenth of a decibel (under it nothing is
+// heard, and nothing was: the limiter is the identity up to full scale), held long
+// enough to be seen, then let go; the fade is the style sheet's.
+export const LAMP_DB = 0.1;
+const LAMP_HOLD_MS = 250;
+export function createLamp() {
+  let at = -Infinity;
+  return (reductionDb, now) => {
+    if (reductionDb >= LAMP_DB) at = now;
+    return now - at < LAMP_HOLD_MS;
+  };
+}
+
+// --- the shared reading, and the loop that only exists for a subscriber ------
 
 const meter = createSaturationMeter();
 const entries = new Set();
-let ticker = 0;
 let current = blank(true);
 let lastReason = "";
 
@@ -287,7 +318,6 @@ function blank(available, reason) {
     measured: false,
     peakDb: PEAK_FLOOR_DB,
     headroomDb: -PEAK_FLOOR_DB,
-    risk: "ok",
     reductionDb: 0,
     bandsDb: new Array(BANDS).fill(BAND_FLOOR_DB),
     bands: new Array(BANDS).fill(0),
@@ -313,7 +343,7 @@ function publish(snap) {
   emit(snap);
 }
 
-// An unavailable state is published once, not 25 times a second: a screen that
+// An unavailable state is published once, not at every frame: a screen that
 // is showing "direct" has nothing changing behind it.
 function publishUnavailable(reason) {
   if (!current.available && lastReason === reason) return;
@@ -322,38 +352,50 @@ function publishUnavailable(reason) {
   emit(current);
 }
 
+// One pass: publishes, and answers whether there is a sound to follow.
 function tick() {
-  if (!entries.size) return;
   if (isDirect()) {
     publishUnavailable("direct");
-    return;
+    return false;
   }
   const tap = getSaturationTap();
   if (!tap) {
     publishUnavailable("idle");
-    return;
+    return false;
   }
-  // Suspended (paused, or the page put it to sleep): both windows hold their
-  // last samples, so a reading would be a frozen one dressed as a live one.
-  // Keep the last value; `updatedAt` ages, which is the honest signal.
-  if (!tap.running) return;
+  // Suspended (paused, or the page put it to sleep): the window holds its last
+  // samples, so a reading would be a frozen one dressed as a live one. Keep the
+  // last value; `updatedAt` ages, which is the honest signal.
+  if (!tap.running) return false;
   try {
     publish(meter.measure(tap));
+    return true;
   } catch {
-    // A context torn down between the tap and the reads: say so next tick.
+    // A context torn down between the tap and the reads: say so next time.
     publishUnavailable("idle");
+    return false;
   }
 }
 
-function startTicker() {
-  if (ticker) return;
-  tick(); // the first reading is there when the screen mounts
-  ticker = setInterval(tick, TICK_MS);
+const frames = typeof requestAnimationFrame === "function";
+let cancel = null;
+
+function loop() {
+  cancel = null;
+  const live = tick();
+  if (!entries.size) return;
+  if (live && frames) {
+    const id = requestAnimationFrame(loop);
+    cancel = () => cancelAnimationFrame(id);
+  } else {
+    const id = setTimeout(loop, live ? 16 : IDLE_MS);
+    cancel = () => clearTimeout(id);
+  }
 }
 
-function stopTicker() {
-  if (ticker) clearInterval(ticker);
-  ticker = 0;
+function stopLoop() {
+  cancel?.();
+  cancel = null;
 }
 
 /**
@@ -371,8 +413,8 @@ export function readSaturation() {
 }
 
 /**
- * Follow the meter at 25 Hz. `fn` is called once immediately with the current
- * value, then on every reading. The timer, the analyser and the buffers exist
+ * Follow the meter at the display's rate. `fn` is called once immediately with the current
+ * value, then on every reading. The frame loop, the analyser and the buffers exist
  * only while at least one subscriber does; the returned function is idempotent.
  */
 export function subscribeSaturation(fn) {
@@ -381,7 +423,7 @@ export function subscribeSaturation(fn) {
   entries.add(entry);
   if (entries.size === 1) {
     requestSaturationTap();
-    startTicker();
+    loop(); // the first reading is there when the screen mounts
   }
   try {
     fn(readSaturation());
@@ -391,7 +433,7 @@ export function subscribeSaturation(fn) {
   return () => {
     if (!entries.delete(entry)) return;
     if (entries.size) return;
-    stopTicker();
+    stopLoop();
     releaseSaturationTap();
   };
 }

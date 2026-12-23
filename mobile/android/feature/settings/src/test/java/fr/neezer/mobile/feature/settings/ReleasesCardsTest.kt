@@ -96,7 +96,7 @@ class ReleasesCardsTest {
     @Test
     fun theStatusLinesAreTheWebs() {
         render(releasesData(extError = "ListenBrainz ne répond pas"))
-        rule.composeRule.onNodeWithText("120 artistes suivis (dont 4 favoris) · 64 sorties connues").assertExists()
+        rule.composeRule.onNodeWithText("120 artistes suivis, dont 4 favoris · 64 sorties connues").assertExists()
         rule.composeRule.onNodeWithText("Dernière vérification 18/11/2026 06:00").assertExists()
         rule.composeRule.onNodeWithText("12 artistes trouvés via ListenBrainz · 5 via Last.fm").assertExists()
         rule.composeRule.onNodeWithText("ListenBrainz ne répond pas").assertExists()

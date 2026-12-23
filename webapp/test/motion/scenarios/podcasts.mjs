@@ -311,15 +311,15 @@ export const scenarios = [
     midway: true,
     async setup(page) {
       await mock(page);
-      await go(page, "#/releases", ".shelves .rc");
+      await go(page, "#/releases", ".release button.titles");
       await quiet(page);
     },
     async act(page) {
-      await page.locator(".all-head button").click();
+      await page.locator(".release button.titles").first().click();
       await midway(page);
     },
     async settle(page) {
-      await page.waitForSelector(".rels .rel", { timeout: 30000 });
+      await page.waitForSelector(".opened .row", { timeout: 30000 });
       await frames(page, 4);
     },
   },

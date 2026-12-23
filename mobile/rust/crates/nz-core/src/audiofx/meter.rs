@@ -18,10 +18,12 @@
 //!
 //! # The window and the rate
 //!
-//! 4 096 samples — 85 ms at 48 kHz — read at 25 Hz, the SPA's own choice: at
-//! 25 Hz a shorter window could fall between two late readings and miss the very
-//! transient the warning is about, and at 85 ms a transient stays visible for
-//! two readings.
+//! 4 096 samples (85 ms at 48 kHz), read when the SCREEN asks: once per frame it
+//! draws, at 60, 90 or 120 Hz (`MeterSession::request`, from `withFrameNanos`).
+//! There is no rate here and no timer; a screen that stops drawing stops the
+//! readings. At 85 ms a transient stays in several of them, and the chain's own
+//! peak and reduction accumulate between two (`nz_audio`'s meter), so a slow
+//! frame loses none.
 //!
 //! # Cost, and why the card pays for it and nobody else
 //!
@@ -31,17 +33,14 @@
 //! when the card disappears" is a counted fact — `ticks()` stays where it was —
 //! rather than a timer that happens to be idle. Measured on this machine: one
 //! reading is **0.13 ms** of one core (a 4 096-point transform plus ten maxima),
-//! 3.3 % of a core at 25 Hz.
+//! 0.8 % of a core at 60 Hz, off the UI thread.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::time::{Duration, Instant};
 
-use super::risk::{
-    Net, PEAK_FLOOR_DB, RiskHold, Shown, Tone, classify_risk, eq_risk, volume_cut_db,
-};
-
+/// A digital peak never really "is" −96 dB; this is what silence reads.
+pub const PEAK_FLOOR_DB: f64 = -96.0;
 /// The EQ's ten bands, low to high: `nscore::dsp::EQ_FREQS`.
 pub const BANDS: usize = 10;
 /// The sliders' frequencies (`EQ_FREQS`), the plan's centres.
@@ -55,11 +54,6 @@ pub const BAND_FLOOR_DB: f64 = -60.0;
 pub const BAND_CEIL_DB: f64 = 0.0;
 /// The transform's length (`saturation.js`'s fftSize): 85 ms at 48 kHz.
 pub const WINDOW: usize = 4_096;
-/// The meter's rate: 25 Hz (`TICK_MS`).
-pub const TICK_MS: u64 = 40;
-/// A volume or preset change lets the analyser's 85 ms window turn over before
-/// the new episode starts counting (`holdAfter = now + 160`).
-pub const CHANGE_HOLD_MS: f64 = 160.0;
 
 /// An AnalyserNode's frequency data is NOT in dBFS: it is the Blackman-windowed
 /// FFT divided by the transform's size, so a full-scale sine at a bin centre
@@ -91,18 +85,6 @@ pub fn band_edges(freqs: &[f64]) -> Vec<f64> {
     edges
 }
 
-/// The limiter's warning, as the banner draws it (`warn` in the SPA's card).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Warning {
-    pub tone: Tone,
-    /// The reduction ABOVE the episode's baseline, one decimal.
-    pub reduction_db: f64,
-    /// What "Réduire le volume" should ask for, in dB.
-    pub cut_db: f64,
-    /// Measured since the person's own change, not since the track started.
-    pub from_change: bool,
-}
-
 /// One reading, as the card draws it. Fresh arrays per frame, so a screen may
 /// keep one while the next arrives.
 #[derive(Debug, Clone, PartialEq)]
@@ -118,15 +100,15 @@ pub struct MeterFrame {
     pub headroom_db: f64,
     /// The limiter's gain reduction on that buffer, dB, `>= 0`.
     pub reduction_db: f64,
-    /// The chain's own state; the card ignores it when the equalizer adds no
-    /// gain (`eq_risk`).
-    pub risk: Tone,
+    /// What the settings ask of the limiter: `none` | `possible` | `sure`
+    /// (`Player::sound_forecast`).
+    pub risk: &'static str,
+    /// What the « Gain » bar holds for the title playing, dB.
+    pub gain_db: f64,
     /// The ten bands, 0..1 over −60..0 dBFS, in the sliders' order.
     pub bands: Vec<f32>,
     /// The same, in dBFS (floored at −60), for a readout or a diagnostic.
     pub bands_db: Vec<f32>,
-    /// The episode the banner shows, if one is open.
-    pub warning: Option<Warning>,
     /// `idle` or `direct` when `available` is false, empty otherwise.
     pub reason: String,
 }
@@ -140,10 +122,10 @@ impl MeterFrame {
             peak_db: PEAK_FLOOR_DB,
             headroom_db: -PEAK_FLOOR_DB,
             reduction_db: 0.0,
-            risk: Tone::Ok,
+            risk: "none",
+            gain_db: 0.0,
             bands: vec![0.0; BANDS],
             bands_db: vec![BAND_FLOOR_DB as f32; BANDS],
-            warning: None,
             reason: reason.to_owned(),
         }
     }
@@ -299,8 +281,8 @@ pub trait MeterSink: Send + Sync {
 
 /// Where a reading's two chain numbers come from (the engine's own meter).
 pub type ChainReading = Arc<dyn Fn() -> (f64, f64) + Send + Sync>;
-/// The equalizer's switch and curve, for attributing a warning to the setting.
-pub type Curve = Arc<dyn Fn() -> (bool, Vec<f32>) + Send + Sync>;
+/// The forecast for the settings, the title and the volume: `(risk, gain_db)`.
+pub type ForecastReading = Arc<dyn Fn() -> (&'static str, f64) + Send + Sync>;
 
 /// One card's meter: a thread that exists only while the card does.
 ///
@@ -311,7 +293,9 @@ pub struct MeterSession {
     stop: Arc<AtomicBool>,
     ticks: Arc<AtomicU64>,
     frames: Arc<AtomicU64>,
-    changes: Sender<String>,
+    wake: Sender<()>,
+    /// A reading is asked for and not taken yet: one is enough.
+    asked: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
     /// Run once when the session ends (stopped or dropped): what the card
     /// switched on for its own reading, it switches off.
@@ -324,17 +308,19 @@ impl MeterSession {
     pub fn start(
         mut tap: nz_audio::TapSubscription,
         chain: ChainReading,
-        curve: Curve,
+        forecast: ForecastReading,
         sink: Arc<dyn MeterSink>,
     ) -> MeterSession {
         let stop = Arc::new(AtomicBool::new(false));
         let ticks = Arc::new(AtomicU64::new(0));
         let frames = Arc::new(AtomicU64::new(0));
-        let (changes, keys) = channel::<String>();
+        let asked = Arc::new(AtomicBool::new(false));
+        let (wake, wakes) = channel::<()>();
         let handle = {
             let stop = Arc::clone(&stop);
             let ticks = Arc::clone(&ticks);
             let frames = Arc::clone(&frames);
+            let asked = Arc::clone(&asked);
             std::thread::Builder::new()
                 .name("nz-eq-meter".to_owned())
                 .spawn(move || {
@@ -343,21 +329,11 @@ impl MeterSession {
                     // visualiser's own thread takes.
                     nz_analysis::lower_priority(5);
                     let mut spectrum = Spectrum::new(48_000.0);
-                    let mut hold = RiskHold::new();
                     let mut keep: Vec<f32> = Vec::with_capacity(WINDOW * 2 + 2_048 * 2);
-                    let mut hold_after = 0f64;
-                    let mut last: Option<(f64, f64)> = None;
-                    // One scratch buffer for the whole session: a reading must
-                    // not allocate, the thread runs 25 times a second.
+                    // One scratch buffer for the whole session.
                     let mut scratch = vec![0.0f32; 2_048 * 2];
-                    let started = Instant::now();
                     while !stop.load(Ordering::Acquire) {
-                        // Every deliberate change starts a new episode, with the
-                        // reading that was on screen as its baseline.
-                        while let Ok(key) = keys.try_recv() {
-                            hold.begin(last, elapsed_ms(started), Some(&key));
-                            hold_after = elapsed_ms(started) + CHANGE_HOLD_MS;
-                        }
+                        asked.store(false, Ordering::Release);
                         // Take what the tap has: the window keeps the newest
                         // frames, so a slow reading loses the oldest, never the
                         // transient that is happening now.
@@ -373,23 +349,9 @@ impl MeterSession {
                                 keep.drain(..drop);
                             }
                         }
-                        let now = elapsed_ms(started);
                         let (peak_db, reduction_db) = chain();
-                        let (enabled, bands) = curve();
+                        let (risk, gain_db) = forecast();
                         let (bands_db, bands01) = spectrum.bands(&keep);
-                        let net: Net = hold.net(reduction_db, peak_db);
-                        let risk = if net.from_change {
-                            classify_risk(net.peak_db, net.reduction_db)
-                        } else {
-                            classify_risk(peak_db, reduction_db)
-                        };
-                        let risk = eq_risk(risk, enabled, &bands);
-                        let shown: Option<Shown> = if now < hold_after {
-                            hold.current()
-                        } else {
-                            hold.fold(risk, net.reduction_db, net.from_change)
-                        };
-                        last = Some((reduction_db, peak_db));
                         let frame = MeterFrame {
                             available: true,
                             measured: !keep.is_empty(),
@@ -397,25 +359,21 @@ impl MeterSession {
                             headroom_db: round1(-peak_db),
                             reduction_db: round1(reduction_db),
                             risk,
+                            gain_db,
                             bands: bands01.to_vec(),
                             bands_db: bands_db
                                 .iter()
                                 .map(|v| round1(f64::from(*v)) as f32)
                                 .collect(),
-                            warning: shown.map(|s| Warning {
-                                tone: s.tone,
-                                reduction_db: round1(s.reduction_db),
-                                cut_db: volume_cut_db(s.reduction_db),
-                                from_change: s.from_change,
-                            }),
                             reason: String::new(),
                         };
                         sink.on_frame(frame);
                         ticks.fetch_add(1, Ordering::Relaxed);
                         frames.fetch_add(1, Ordering::Relaxed);
-                        // 25 Hz. A thread that is not subscribed does not exist,
-                        // so this wait is the card's own cost and nobody else's.
-                        std::thread::sleep(Duration::from_millis(TICK_MS));
+                        // Asleep until the screen draws its next frame.
+                        if wakes.recv().is_err() {
+                            return;
+                        }
                     }
                 })
                 .ok()
@@ -424,7 +382,8 @@ impl MeterSession {
             stop,
             ticks,
             frames,
-            changes,
+            wake,
+            asked,
             handle,
             on_stop: None,
         }
@@ -438,10 +397,12 @@ impl MeterSession {
         self
     }
 
-    /// A deliberate change (a band, the switch, a preset, the bass, the level):
-    /// a new warning episode starts from the reading on screen.
-    pub fn note_change(&self, key: &str) {
-        let _ = self.changes.send(key.to_owned());
+    /// The screen is drawing a frame: take one reading for it. Free when the
+    /// previous one is still on its way.
+    pub fn request(&self) {
+        if !self.asked.swap(true, Ordering::AcqRel) {
+            let _ = self.wake.send(());
+        }
     }
 
     /// Readings taken so far — the number the "0 analysis CPU when the card
@@ -455,10 +416,10 @@ impl MeterSession {
     }
 
     /// Stop the thread and wait for it: after this call the meter has taken its
-    /// last reading. Bounded by one tick (≤ 40 ms), so a caller may do it off the
-    /// main thread.
+    /// last reading. Bounded by one reading.
     pub fn stop_and_join(&mut self) {
         self.stop.store(true, Ordering::Release);
+        let _ = self.wake.send(());
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -470,18 +431,14 @@ impl MeterSession {
 
 impl Drop for MeterSession {
     fn drop(&mut self) {
-        // A session dropped without an explicit stop still ends: the flag is
-        // enough, the thread leaves at its next wake-up with no join needed (it
+        // A session dropped without an explicit stop still ends: its sender goes
+        // with it, and the thread leaves at the closed channel with no join (it
         // borrows no runtime, worker rule 5).
         self.stop.store(true, Ordering::Release);
         if let Some(undo) = self.on_stop.take() {
             undo();
         }
     }
-}
-
-fn elapsed_ms(start: Instant) -> f64 {
-    start.elapsed().as_secs_f64() * 1_000.0
 }
 
 fn round1(v: f64) -> f64 {

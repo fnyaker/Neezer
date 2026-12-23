@@ -8,6 +8,8 @@ import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.RadioPlan
 import uniffi.nz_ffi.SearchFallback
 import uniffi.nz_ffi.SearchScope
+import uniffi.nz_ffi.SearchSource
+import uniffi.nz_ffi.SourceMark
 import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.TranscriptHit
 import uniffi.nz_ffi.WideYoutubeResults
@@ -25,7 +27,7 @@ class FakeSearchService(
     val kept: MutableMap<String, SearchAnswer> = mutableMapOf(),
     /** What `search` answers, by term; the default is a library answer. */
     val fresh: MutableMap<String, SearchAnswer> = mutableMapOf(),
-    /** What `youtubeHits` answers. */
+    /** What `sourceHits` answers, whichever source is asked. */
     var woven: SearchAnswer = SearchFixtures.answer(trackCount = 5, youtubeAt = 4),
     var plan: RadioPlan = SearchFixtures.plan(),
 ) : SearchService {
@@ -66,7 +68,7 @@ class FakeSearchService(
     /** When set, `searchFailure` is thrown for this scope only. */
     var failScope: SearchScope? = null
 
-    /** A failure the next `youtubeHits` throws. */
+    /** A failure the next `sourceHits` throws. */
     var fallbackFailure: Throwable? = null
 
     /** Held when a test wants a read IN FLIGHT (the cancellation proof). */
@@ -74,7 +76,22 @@ class FakeSearchService(
 
     var recents: MutableList<String> = mutableListOf()
     var admin = false
-    var youtube = true
+    /** The sources asked by themselves. */
+    var asked: List<SearchSource> = SearchFixtures.sources
+
+    /** `term:source` of each `sourceHits`, in order. */
+    val askedOf = mutableListOf<String>()
+
+    /** Held by source: that one is slow, the others answer. */
+    val sourceGates = mutableMapOf<String, CompletableDeferred<Unit>>()
+
+    /** One source's own answer, when it differs from [woven]. */
+    val wovenBy = mutableMapOf<String, SearchAnswer>()
+
+    /** The second reads of a `pending` answer, and what they answer. */
+    var wholes = 0
+    var whole: SearchAnswer? = null
+    var wholeGate: CompletableDeferred<Unit>? = null
     var offer: ImportOffer? = null
 
     override suspend fun cachedSearch(
@@ -110,10 +127,18 @@ class FakeSearchService(
         }
     }
 
-    override suspend fun youtubeHits(term: String): SearchAnswer {
+    override suspend fun searchWhole(term: String, fallback: Boolean): SearchAnswer {
+        wholes += 1
+        wholeGate?.await()
+        return whole ?: SearchFixtures.answer(term = term)
+    }
+
+    override suspend fun sourceHits(term: String, source: String): SearchAnswer {
         fallbacks += 1
+        askedOf += "$term:$source"
+        sourceGates[source]?.await()
         fallbackFailure?.let { throw it }
-        return woven.copy(term = term)
+        return (wovenBy[source] ?: woven).copy(term = term)
     }
 
     override suspend fun youtubeWide(term: String, fallback: Boolean): WideYoutubeResults {
@@ -156,7 +181,11 @@ class FakeSearchService(
         recents = terms.toMutableList()
     }
 
-    override fun youtubeAvailable(): Boolean = youtube
+    override fun sources(): List<SearchSource> = asked
+
+    var marks: List<SourceMark> = SearchFixtures.marks
+
+    override fun sourceMarks(): List<SourceMark> = marks
 
     override fun isAdmin(): Boolean = admin
 

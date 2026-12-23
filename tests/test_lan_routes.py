@@ -27,6 +27,7 @@ import shutil
 import tempfile
 import time
 import unittest
+from datetime import timedelta
 
 from Crypto.Signature import eddsa
 
@@ -465,6 +466,56 @@ class EnrollTestCase(LanRouteCase):
         answer = self._enroll(self.alice_client, _seed(8), device_id=device)
         self.assertEqual(answer.status_code, 409)
         self.assertEqual(answer.get_json()["code"], "device_revoked")
+
+    def _age(self, device_id, **ago):
+        """The device's key expired, and it was last heard from, ``ago``."""
+        past = lan.now() - timedelta(**ago)
+        LanDevice.update(not_after=past, last_seen=past).where(
+            LanDevice.id == device_id
+        ).execute()
+        LanDeviceKey.update(not_after=past).where(LanDeviceKey.device == device_id).execute()
+
+    def test_an_expired_device_is_revoked_and_can_come_back(self):
+        old = self._enrolled(self.alice_client, _seed(40), name="Vieux PC")["device_id"]
+        live = self._enrolled(self.alice_client, _seed(41), name="Téléphone")["device_id"]
+        in_use = self._enrolled(self.alice_client, _seed(42), name="Tablette")["device_id"]
+        self._age(old, days=2)
+        self._age(in_use, days=2)
+        LanDevice.update(last_seen=lan.now()).where(LanDevice.id == in_use).execute()
+        self.assertEqual(lan.expire_devices(), 1)
+        self.assertEqual(lan.expire_devices(), 0)
+        rows = {d["id"]: d for d in self.alice_client.get("/api/lan/devices").get_json()}
+        self.assertEqual((rows[old]["expired"], rows[old]["revoked"]), (True, rows[old]["expires"]))
+        for kept in (live, in_use):
+            self.assertEqual((rows[kept]["expired"], rows[kept]["revoked"]), (False, None))
+        # Its key can no longer be presented: nothing for the peers to learn.
+        self.assertEqual(self._revoked_keys(self.alice_client), [])
+        # Same key, then a new one: its own row again, not a second device.
+        for seed in (_seed(40), _seed(43)):
+            self._age(old, days=2)
+            lan.expire_devices()
+            back = self._enroll(self.alice_client, seed, device_id=old, name="Vieux PC")
+            self.assertEqual(back.status_code, 200, back.get_json())
+            self.assertIsNone(LanDevice.get(LanDevice.id == old).revoked)
+        self.assertEqual(LanDevice.select().count(), 3)
+
+    def test_an_expired_device_revoked_by_hand_stays_out(self):
+        device = self._enrolled(self.alice_client, _seed(44))["device_id"]
+        self._age(device, days=2)
+        lan.expire_devices()
+        self.assertEqual(self.alice_client.delete(f"/api/lan/devices/{device}").status_code, 204)
+        answer = self._enroll(self.alice_client, _seed(45), device_id=device)
+        self.assertEqual(answer.get_json()["code"], "device_revoked")
+
+    def test_reading_the_roster_is_being_seen_once_an_hour(self):
+        device = self._enrolled(self.alice_client, _seed(46))["device_id"]
+        before = lan.now() - timedelta(hours=3)
+        LanDevice.update(last_seen=before).where(LanDevice.id == device).execute()
+        self.alice_client.get("/api/lan/roster")
+        first = LanDevice.get(LanDevice.id == device).last_seen
+        self.assertGreater(first, before)
+        self.alice_client.get("/api/lan/roster")
+        self.assertEqual(LanDevice.get(LanDevice.id == device).last_seen, first)
 
     def test_delete_self_revokes_the_device_this_browser_enrolled(self):
         answer = self._enrolled(self.alice_client, _seed(9))

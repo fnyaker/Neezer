@@ -508,24 +508,33 @@ def _mel_filterbank(np):
     return fb
 
 
-def _decode(path, seconds=None, start=None):
-    """Mono float32 at 16 kHz, straight out of ffmpeg."""
+#: The ffmpeg output options of the signal embedded here.
+OUTPUT = ("-map", "0:a:0", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le")
+
+
+def as_samples(raw):
+    """That signal's bytes as an array."""
     import numpy as np
 
+    return np.frombuffer(raw, dtype=np.float32)
+
+
+def _decode(path, seconds=None, start=None):
+    """Mono float32 at 16 kHz, straight out of ffmpeg."""
     cmd = ["ffmpeg", "-v", "0"]
     if start:
         cmd += ["-ss", f"{start:.3f}"]
     cmd += ["-i", path]
     if seconds:
         cmd += ["-t", f"{seconds:.3f}"]
-    cmd += ["-map", "0:a:0", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"]
+    cmd += [*OUTPUT, "pipe:1"]
     raw = subprocess.run(  # nosec B603 - fixed argv, the media path is one element, no shell
         cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         timeout=FFMPEG_TIMEOUT, check=True,
     ).stdout
     if not raw:
         raise ValueError("no audio decoded")
-    return np.frombuffer(raw, dtype=np.float32)
+    return as_samples(raw)
 
 
 #: Samples one patch spans: 128 frames of 512, hopping 256. 33024 at 16 kHz.
@@ -825,24 +834,25 @@ def _aggregate(rows, loudness=None):
     return np.concatenate([v2, loud]).astype(np.float32)
 
 
-def embed_file(path):
+def embed_file(path, samples=None):
     """A single L2-normalized vector summarising the whole file, or None."""
-    vec, _reason = embed_file_verbose(path)
+    vec, _reason = embed_file_verbose(path, samples)
     return vec
 
 
-def embed_file_verbose(path):
+def embed_file_verbose(path, samples=None):
     """``(vector, reason)`` — exactly one of which is set.
 
     The reason is what turns "3000 tracks failed" into a sentence the operator
     can act on: a missing ffmpeg, a model with the wrong input shape, a file
-    that is too short."""
+    that is too short. ``samples``: the file's, when it is already decoded."""
     if not available():
         return None, why_unavailable() or "extractor unavailable"
     if not os.path.isfile(path):
         return None, "file missing"
     try:
-        samples = _decode(path)
+        if samples is None:
+            samples = _decode(path)
         offsets = patch_offsets(len(samples))
         patches = _log_mel_patches(samples, offsets)
         loudness = patch_loudness(samples, offsets)
@@ -976,7 +986,13 @@ def encode_embedding(vec) -> str | None:
         return None
 
 
-def ensure_embedding(track):
+def has_current(track):
+    """Whether ``ensure_embedding`` would only read the disk."""
+    vec = load_embedding(track)
+    return vec is not None and vector_is_current(vec)
+
+
+def ensure_embedding(track, samples=None):
     """The stored vector, computing and saving it if it is not there yet.
 
     A v1 (mean-only) sidecar is treated as absent and re-extracted, when the
@@ -992,7 +1008,7 @@ def ensure_embedding(track):
         return vec
     if not track or not track.path:
         return vec
-    new = embed_file(track.path)
+    new = embed_file(track.path, samples)
     if new is not None:
         save_embedding(track, new)
         return new

@@ -9,20 +9,23 @@
 const TOKEN = /^[A-Za-z0-9_-]{16,24}\.[A-Za-z0-9_-]{24}$/;
 
 /** `{id}` for an id, `{token}` for a link's capability, the text otherwise. A UUID or a long hex is an id
- *  anywhere; a number of 3+ digits only in the PATH (`/api/album/1234`): in
+ *  anywhere; a number only in the PATH (`/api/album/1234`): in
  *  the query a number is a limit, an offset or a position, and two clients
  *  that page differently must not compare equal. */
 export function idShape(part, inPath = true) {
   const s = String(part);
   if (TOKEN.test(s)) return "{token}";
   const hex = s.length >= 16 && /^[0-9a-fA-F-]+$/.test(s) && /[0-9]/.test(s);
-  const number = inPath && s.length >= 3 && /^[0-9]+$/.test(s);
+  const number = inPath && /^[0-9]+$/.test(s);
   return hex || number ? "{id}" : s;
 }
 
 /** Only what a client asks of the API counts: the SPA's own files do not. */
 export function counted(line, ignore = []) {
   const p = tokenShaped(line.p || "");
+  // « Appareils »: the page says it is here at the pace the SERVER sets, whatever
+  // the person does meanwhile. Its own counts are test/remote-here.test.mjs's.
+  if (p === "/api/remote/here") return false;
   const shaped = idShaped(p);
   return (p.startsWith("/api/") || p.startsWith("/rest/")) && !ignore.some((rule) => ignored(rule, p, shaped));
 }

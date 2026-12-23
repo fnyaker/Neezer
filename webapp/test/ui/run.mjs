@@ -138,6 +138,8 @@ const round = (n) => Math.round(n * 100) / 100;
 
 for (const [w, h] of [[412, 915], [360, 640]]) {
   const c = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  // Deezer switched off says nothing: an account that stopped working does.
+  await c.route(/\/api\/deezer\/status/, (r) => r.fulfill({ json: { ok: false, reason: "expired", admin: true } }));
   await c.route(deezerHost, (r) => r.abort());
   await c.route(pathOn("/api/stream/"), (r) =>
     r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
@@ -165,9 +167,8 @@ for (const [w, h] of [[412, 915], [360, 640]]) {
   await p.waitForTimeout(1500);
   await p.goto(base + "/app/#/playlist/" + ready.ids.big);
   await p.waitForFunction(() => /4\s?000\stitres/.test(document.body.innerText), null, { timeout: 60000 });
-  // A notice hangs over the page instead of entering its flow: dismissing one
-  // the perf server always raises (its Deezer proxy is off) must not move the
-  // page at all. In flow it used to drop the whole screen by the card's
+  // A notice hangs over the page instead of entering its flow: dismissing it
+  // must not move the page at all. In flow it used to drop the whole screen by the card's
   // height the moment it landed.
   const pageTop = () => p.evaluate(() => Math.round((document.querySelector(".route-host")?.getBoundingClientRect().top || 0) * 100) / 100);
   const notices = await p.locator(".notices .notice").count();

@@ -77,6 +77,9 @@ interface ArtistService {
     /** The releases the device already knows, both halves merged. */
     suspend fun cachedDiscography(id: String): DiscographyData?
 
+    /** What the source that leads the server is called; null when it does not say. No request. */
+    fun mainSource(): String? = null
+
     /** `GET /api/artist/<id>/discography`, or `/on-deezer` for `kind` = `on-deezer`. */
     suspend fun discography(id: String, kind: String): DiscographyData
 
@@ -100,12 +103,18 @@ interface ArtistService {
     ): HeartOutcome
 }
 
+/** Whose catalogue the rest is, for a server that predates `/me`'s sources. */
+internal const val FIRST_SOURCE = "Deezer"
+
 /** What the album page asks of the core. */
 interface AlbumService {
     suspend fun cachedAlbum(id: String): AlbumView?
 
     /** `GET /api/album/<id>` — one request. */
     suspend fun album(id: String): AlbumView
+
+    /** What the source that leads the server is called; null when it does not say. No request. */
+    fun mainSource(): String? = null
 
     /** `GET /api/album/<id>/on-deezer` — the rest of the tracklist, best effort. */
     suspend fun albumOnDeezer(id: String): List<TrackRow>
@@ -144,6 +153,8 @@ class NzArtistService(private val screens: Screens) : ArtistService {
 
     override suspend fun cachedDiscography(id: String): DiscographyData? = screens.cachedDiscography(id)
 
+    override fun mainSource(): String? = screens.mainSourceName()
+
     override suspend fun discography(id: String, kind: String): DiscographyData =
         screens.discography(id, kind, null)
 
@@ -168,6 +179,8 @@ class NzAlbumService(private val screens: Screens) : AlbumService {
     override suspend fun cachedAlbum(id: String): AlbumView? = screens.cachedAlbum(id)?.let(::view)
 
     override suspend fun album(id: String): AlbumView = view(screens.album(id))
+
+    override fun mainSource(): String? = screens.mainSourceName()
 
     override suspend fun albumOnDeezer(id: String): List<TrackRow> = screens.albumOnDeezer(id)
 

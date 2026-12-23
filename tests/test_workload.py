@@ -22,6 +22,7 @@ from unittest import mock
 
 from deezerpy.errors import DeezerUnavailable
 
+from neezer import downloads
 from neezer.deezer import prefetch, workload
 from neezer.deezer.workload import Priority
 
@@ -156,20 +157,19 @@ class DownloadQueueTestCase(unittest.TestCase):
             p = mock.patch(f"neezer.deezer.archive.{name}", fake)
             p.start()
             self.addCleanup(p.stop)
-        # prefetch's OWN clock: patching time.sleep itself would also turn the
-        # waits in these tests into no-ops (it is one module object).
-        self.slept = []
-        fake_time = mock.Mock(wraps=time)
-        fake_time.sleep = self.slept.append
-        p = mock.patch.object(prefetch, "time", fake_time)
+        # What a source that stopped answering costs, recorded instead of waited.
+        self.held = []
+        p = mock.patch.object(
+            downloads.Downloads, "_hold", lambda q, lane, seconds: self.held.append((lane, seconds))
+        )
         p.start()
         self.addCleanup(p.stop)
-        p = mock.patch.object(prefetch, "renice", lambda delta=10: None)
+        p = mock.patch.object(workload, "renice", lambda delta=10: None)
         p.start()
         self.addCleanup(p.stop)
 
     def _prefetcher(self, **kw):
-        kw.setdefault("workers", 1)
+        kw.setdefault("workers", 0)  # no place kept for the next title
         kw.setdefault("dl_workers", 1)
         pf = prefetch.DeezerPrefetcher(provider=object(), **kw)
         self.addCleanup(self._stop, pf)
@@ -177,8 +177,7 @@ class DownloadQueueTestCase(unittest.TestCase):
 
     def _stop(self, pf):
         self.gate.set()
-        for _ in pf._workers:
-            pf._dl_queue.put((99, 10**9, None))  # the worker's own stop marker
+        pf.queue.stop()
 
     def _until(self, predicate, what, within=WAIT):
         deadline = time.monotonic() + within
@@ -260,8 +259,8 @@ class DownloadQueueTestCase(unittest.TestCase):
             pf.download_ids(["t1"])
             self._until(lambda: "t1" in self.done, "the retried download")
         self.assertEqual(self.calls, ["t1", "t1", "t1"])
-        # The breaker's own cooldown, capped at _MAX_OUTAGE_WAIT.
-        self.assertEqual(self.slept, [12.0, prefetch._MAX_OUTAGE_WAIT])
+        # The breaker's own cooldown, capped.
+        self.assertEqual(self.held, [("deezer", 12.0), ("deezer", 60.0)])
 
     def test_a_real_failure_is_not_retried(self):
         pf = self._prefetcher()
@@ -270,7 +269,7 @@ class DownloadQueueTestCase(unittest.TestCase):
             pf.download_ids(["bad", "next"])
             self._until(lambda: "next" in self.done, "the item after the failure")
         self.assertEqual(self.calls, ["bad", "next"])
-        self.assertEqual(self.slept, [])
+        self.assertEqual(self.held, [])
 
     def test_a_transport_failure_without_an_open_circuit_is_not_retried(self):
         # e.g. a podcast host that will not resolve: nothing says a retry in a
@@ -281,7 +280,7 @@ class DownloadQueueTestCase(unittest.TestCase):
             pf.download_ids(["host", "next"])
             self._until(lambda: "next" in self.done, "the next item")
         self.assertEqual(self.calls, ["host", "next"])
-        self.assertEqual(self.slept, [])
+        self.assertEqual(self.held, [])
 
     def test_the_retries_are_bounded(self):
         pf = self._prefetcher()
@@ -289,19 +288,133 @@ class DownloadQueueTestCase(unittest.TestCase):
         with mock.patch.object(prefetch, "_outage_wait", lambda: 1.0):
             pf.download_ids(["t", "after"])
             self._until(lambda: "after" in self.done, "the item after an outage")
-        # A literal, not _MAX_OUTAGE_RETRIES + 1: the first attempt and three
+        # The first attempt and three
         # retries, then the nightly sweep's job.
         self.assertEqual(self.calls.count("t"), 4)
 
     def test_a_full_queue_refuses_and_says_how_many_it_took(self):
         """Every entry is a FLAC on disk; an unbounded queue was a way to fill it."""
-        pf = self._prefetcher(max_download_queue=3)
+        pf = self._prefetcher(limit=3)
         self.gate.clear()
         pf.download_ids(["gate"])
         self._until(lambda: self.calls == ["gate"], "the worker to be busy")
         self.assertEqual(pf.download_ids(["a", "b", "c", "d", "e"]), 3)
         self.assertEqual(pf.download_pending, 3)
         self.assertEqual(pf.download_episode_ids(["x"]), 0)
+        # Full of the rest is not full for what a person asks or will hear next.
+        self.assertEqual(pf.download_ids(["next"], Priority.PREFETCH), 1)
+        self.assertEqual(pf.download_ids(["tap"], Priority.USER), 1)
+
+
+class OneLineTestCase(unittest.TestCase):
+    """``neezer/downloads.py`` alone: several sources, one line. No clock: a job
+    waits on a gate, and what may start is read from what did."""
+
+    def setUp(self):
+        self.done = []
+        self.started = {}
+        p = mock.patch.object(workload, "renice", lambda delta=10: None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def line(self, **kw):
+        q = downloads.Downloads(**kw)
+        self.addCleanup(q.stop)
+        return q
+
+    def gated(self, q, lane, ref, *a, **kw):
+        """A job that runs until its gate is set."""
+        gate, started = threading.Event(), threading.Event()
+        self.addCleanup(gate.set)
+
+        def run(_priority):
+            started.set()
+            gate.wait(WAIT)
+            self.done.append(ref)
+
+        q.submit(lane, ref, run, *a, **kw)
+        return gate, started
+
+    def note(self, q, lane, ref, *a, **kw):
+        return q.submit(lane, ref, lambda _p: self.done.append(ref), *a, **kw)
+
+    def test_every_source_waits_in_the_same_order(self):
+        q = self.line(workers=1)
+        gate, started = self.gated(q, "deezer", "first")
+        self.assertTrue(started.wait(WAIT))
+        for lane, ref, priority in (
+            ("youtube", "y-bulk", Priority.BULK), ("deezer", "d-bulk", Priority.BULK),
+            ("fake", "f-next", Priority.PREFETCH), ("youtube", "y-tap", Priority.USER),
+            ("episode", "e-next", Priority.PREFETCH), ("deezer", "d-tap", Priority.USER),
+        ):
+            self.assertTrue(self.note(q, lane, ref, priority))
+        self.assertEqual((q.waiting(), q.pending()), (6, 7))
+        gate.set()
+        self.assertTrue(q.wait(WAIT))
+        self.assertEqual(
+            self.done, ["first", "y-tap", "d-tap", "f-next", "e-next", "y-bulk", "d-bulk"]
+        )
+        self.assertEqual(q.pending(), 0)
+
+    def test_asked_again_a_title_is_one_job_at_its_most_urgent(self):
+        q = self.line(workers=1)
+        gate, started = self.gated(q, "deezer", "first")
+        self.assertTrue(started.wait(WAIT))
+        for ref in ("a", "b", "c"):
+            self.note(q, "fake", ref)
+        self.note(q, "fake", "c", Priority.USER)
+        self.note(q, "fake", "c")  # and not back behind
+        self.note(q, "deezer", "first", Priority.USER)  # running: nothing more
+        self.assertEqual(q.waiting(), 3)
+        gate.set()
+        self.assertTrue(q.wait(WAIT))
+        self.assertEqual(self.done, ["first", "c", "a", "b"])
+
+    def test_a_source_that_bears_one_at_a_time_leaves_the_places_to_the_others(self):
+        q = self.line(workers=3)
+        gate, started = self.gated(q, "youtube", "y1", seats=1)
+        self.assertTrue(started.wait(WAIT))
+        second, second_started = self.gated(q, "youtube", "y2", seats=1)
+        other, other_started = self.gated(q, "deezer", "d1")
+        self.assertTrue(other_started.wait(WAIT))  # asked after y2, and it goes
+        self.assertFalse(second_started.is_set())
+        gate.set()
+        self.assertTrue(second_started.wait(WAIT))
+
+    def test_an_outage_holds_its_own_source_only(self):
+        q = self.line(workers=1)
+        opened = []
+
+        def down(_priority):
+            raise ConnectionError("down")
+
+        with mock.patch.object(downloads, "OUTAGE_WAIT_MAX", 3600.0):
+            q.submit("deezer", "d1", down, outage=lambda exc: opened.append(exc) or 3600.0)
+            self.note(q, "deezer", "d2")
+            gate, started = self.gated(q, "youtube", "y1")
+            self.assertTrue(started.wait(WAIT))  # one place, and it was given back
+        gate.set()
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(q.refs("deezer"), {"d1", "d2"})  # kept, not lost
+
+    def test_the_next_title_has_a_place_of_its_own(self):
+        q = self.line(workers=1, ahead=1)
+        _gate, started = self.gated(q, "deezer", "album")
+        self.assertTrue(started.wait(WAIT))
+        self.note(q, "deezer", "more")
+        _g, next_started = self.gated(q, "fake", "next", Priority.PREFETCH)
+        self.assertTrue(next_started.wait(WAIT))
+        self.assertEqual(q.refs("deezer"), {"album", "more"})
+
+    def test_a_job_standing_aside_gives_its_place_to_a_person_s(self):
+        """One place, a bulk job in it that waits for a person's stream to end:
+        what a person asks meanwhile does not wait out its patience."""
+        q = self.line(workers=1)
+        with workload.foreground():
+            _g, bulk_started = self.gated(q, "deezer", "bulk", patience=3600.0)
+            _g2, tap_started = self.gated(q, "fake", "tap", Priority.USER)
+            self.assertTrue(tap_started.wait(WAIT))
+            self.assertFalse(bulk_started.is_set())
 
 
 class AnalysisThreadNiceTest(unittest.TestCase):
@@ -545,6 +658,25 @@ class OpenStreamsTestCase(unittest.TestCase):
         # A double close (a teardown after a generator's finally) never goes
         # negative and never makes the gate think work is running.
         workload.note_stream_close()
+        self.assertEqual(workload.streams_active(), 0)
+
+    def test_a_counted_body_is_closed_with_the_answer(self):
+        from werkzeug.wrappers import Response
+
+        for read in (0, 1):
+            body = mock.MagicMock()
+            body.__iter__.return_value = iter([b"a", b"b"])
+            answer = workload.counted_response(Response(body, direct_passthrough=True)).response
+            for _ in range(read):
+                next(answer)
+            self.assertEqual(workload.streams_active(), read)
+            answer.close()  # what the server does, whatever was read (a HEAD: nothing)
+            body.close.assert_called_once_with()
+            self.assertEqual(workload.streams_active(), 0)
+        dropped = workload.counted_response(Response(iter([b"a", b"b"]))).response
+        next(dropped)
+        self.assertEqual(workload.streams_active(), 1)
+        del dropped
         self.assertEqual(workload.streams_active(), 0)
 
     def test_the_context_manager_closes_on_an_exception(self):

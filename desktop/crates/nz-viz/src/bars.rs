@@ -1,8 +1,8 @@
 //! The spectrum bars: the levelling `rhythm::viz_bars::Bars` computes, handed
 //! out in the shape a renderer wants, at whatever paint rate the display runs.
 //!
-//! THE ARITHMETIC IS NOT HERE. The three-zone auto-gain, the gamma, the
-//! fast-attack/slow-release envelope and the falling peaks are the page's own
+//! THE ARITHMETIC IS NOT HERE. Each bar's place against its recent
+//! past, the passage's loudness, the fast-attack/slow-release envelope and the falling peaks are the page's own
 //! Rust (`webapp/rhythm/src/viz_bars.rs`, through `lib/viz/core.js#BarsCore`),
 //! which is why the desktop cannot drift from what the browser draws. What is
 //! here is the frame bridge: the bands of one analysis frame go in, and the

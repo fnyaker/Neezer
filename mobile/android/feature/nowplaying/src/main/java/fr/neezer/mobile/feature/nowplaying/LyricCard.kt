@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import fr.neezer.mobile.designsystem.NzCoverColor
 import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzDur
@@ -438,7 +439,10 @@ object LyricCardPainter {
     /** The sleeve's dominant colour, lifted until cream text reads on it. */
     private fun accentOf(cover: Bitmap?, seed: String): Int {
         val dominant = cover?.let { CoverPalette.analyse(it).firstOrNull() }
-        val base = dominant?.let { Color.rgb((it.red * 255).toInt(), (it.green * 255).toInt(), (it.blue * 255).toInt()) }
+        val base = dominant?.let {
+            val rgb = intArrayOf((it.red * 255).toInt(), (it.green * 255).toInt(), (it.blue * 255).toInt())
+            NzCoverColor.argb(NzCoverColor.vivify(rgb))
+        }
             ?: groovePair(seed).second
         return lift(base, Color.parseColor(INK), 3.0)
     }

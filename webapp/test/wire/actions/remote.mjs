@@ -14,7 +14,15 @@
 // 15 s away) — the list read when the sheet opens again, and « Tout couper ».
 
 const DEVICE = "0123456789abcdef01";
-const ignore = ["/api/remote/host/{id}/poll"];
+const ignore = ["/api/remote/host/{id}/poll", "/api/remote/devices"];
+
+/** « Appareils », then the door to the links. */
+async function lendDoor(page) {
+  await page.getByRole("button", { name: /^Appareils/ }).first().click();
+  await page.getByRole("button", { name: "Prêter ce lecteur par un lien" }).click();
+  // One sheet at a time: the first is gone before the second is used.
+  await page.getByRole("dialog", { name: "Appareils" }).waitFor({ state: "detached" });
+}
 
 /** The lent player's publishes since `from`, as the page sent them. */
 function publishes(page) {
@@ -38,11 +46,11 @@ export const actions = [
     async setup({ page }) {
       await page.evaluate((id) => localStorage.setItem("remote.device", id), DEVICE);
       await page.reload();
-      await page.getByRole("button", { name: "Contrôle à distance" }).first().waitFor();
+      await page.getByRole("button", { name: "Appareils" }).first().waitFor();
     },
     async run({ page }) {
       const seen = publishes(page);
-      await page.getByRole("button", { name: "Contrôle à distance" }).first().click();
+      await lendDoor(page);
       // The sheet reads the list when it opens: in the recording, as the open
       // that starts this action.
       await page.getByRole("button", { name: /Créer le lien/ }).waitFor();
@@ -61,12 +69,14 @@ export const actions = [
       await page.waitForTimeout(6000);
       // Opened again: ONE read of the list, then « Tout couper » at once.
       const listed = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === "/api/remote/links");
-      await page.getByRole("button", { name: /^Contrôle à distance/ }).first().click();
+      await lendDoor(page);
       await listed;
       await page.getByRole("button", { name: "Tout couper" }).click();
-      const cut = page.waitForRequest((r) => r.method() === "DELETE" && new URL(r.url()).pathname === "/api/remote/links");
+      const cut = page.waitForResponse((r) => r.request().method() === "DELETE" && new URL(r.url()).pathname === "/api/remote/links");
       await page.getByRole("button", { name: /Confirmer/ }).click();
       await cut;
+      // Closed again, for the same reason: its next read is a clock's, not this action's.
+      await page.getByRole("button", { name: "Fermer" }).click();
       console.log(`  remote/lend-cut: ${seen.length} publish(es) in ${((Date.now() - t0) / 1000).toFixed(1)} s lent`);
     },
   },

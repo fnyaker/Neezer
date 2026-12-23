@@ -57,6 +57,9 @@ interface SettingsService {
     fun cachedAccounts(): AccountsData?
     suspend fun accounts(): AccountsData
     suspend fun linkDeezer(arl: String, mode: String?): AccountsData
+
+    /** One's own account at any other source: [secret] is passed on, never kept. */
+    suspend fun linkSource(id: String, secret: String): AccountsData
     suspend fun unlinkAccount(id: String): AccountsData
     suspend fun setAccountAuto(id: String, kinds: List<String>, on: Boolean): AccountsData
     suspend fun setDefaultAccount(id: String?): AccountsData
@@ -128,6 +131,8 @@ class NzSettingsService(private val api: SettingsApi) : SettingsService {
     override suspend fun accounts(): AccountsData = api.accounts()
 
     override suspend fun linkDeezer(arl: String, mode: String?): AccountsData = api.linkDeezer(arl, mode)
+
+    override suspend fun linkSource(id: String, secret: String): AccountsData = api.linkSource(id, secret)
 
     override suspend fun unlinkAccount(id: String): AccountsData = api.unlinkAccount(id)
 

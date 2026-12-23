@@ -210,7 +210,12 @@ class WorkDir:
         if self.released:
             return
         self.released = True
-        shutil.rmtree(self.path, ignore_errors=True)
+        # A worker thread may still be writing there: emptied until it stays gone.
+        for _ in range(20):
+            shutil.rmtree(self.path, ignore_errors=True)
+            if not os.path.exists(self.path):
+                return
+            time.sleep(0.1)
 
     def _on_signal(self, signum, _frame):
         self.release()
@@ -601,6 +606,18 @@ def seed_provider_account(app):
             created=now(),
         )
         return {"id": str(row.id)}
+
+
+def seed_linkable_source(app):
+    """A source whose account one credential links, held in memory: « Mes comptes »
+    offers its form, and ``POST /me/accounts/source/<id>`` answers without a
+    network. Opt-in (``--seed-linkable-source``), as the row above."""
+    from neezer.providers import base
+    from neezer.providers.fake import FakeProvider  # its credential: SECRET there, typed by the bench
+
+    mine = {kind: [] for kind in ("artists", "tracks", "albums", "playlists")}
+    app.providers.register(FakeProvider.with_library(mine, id="shelf", name="Shelf", role=base.FALLBACK))
+    return {"id": "shelf", "name": "Shelf"}
 
 
 def seed_admin(app, users, invite_count):
@@ -1359,7 +1376,11 @@ def main():
     ap.add_argument("--playlists", type=int, default=60)
     ap.add_argument("--favorites", type=int, default=4000)
     ap.add_argument("--big-playlist", type=int, default=4000)
-    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument(
+        "--runs", type=int, default=5,
+        help="times each route is timed; 0 with --serve: only the seed and the server "
+        "(what the native wire tests start 150 times: 2.2 s a start, 1.1 s without)",
+    )
     ap.add_argument("--serve", action="store_true", help="keep serving on a port afterwards")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument(
@@ -1369,6 +1390,11 @@ def main():
         "signs in over TLS, the way a person's server answers (mobile/tools/release-signin.sh)",
     )
     ap.add_argument("--tls-key", metavar="PEM", help="the private key of --tls-cert")
+    ap.add_argument(
+        "--load",
+        action="store_true",
+        help="with --serve: GET /__load answers what the server spent (tools/loadmeter.py)",
+    )
     ap.add_argument(
         "--request-log",
         metavar="FILE",
@@ -1522,6 +1548,12 @@ def main():
         "provider is ever called",
     )
     ap.add_argument(
+        "--seed-linkable-source",
+        action="store_true",
+        help="register an in-memory source whose account a person links with one "
+        "credential, so POST /api/me/accounts/source/<id> can be exercised",
+    )
+    ap.add_argument(
         "--releases",
         type=int,
         default=0,
@@ -1585,6 +1617,8 @@ def main():
     args = ap.parse_args()
     if bool(args.tls_cert) != bool(args.tls_key):
         ap.error("--tls-cert and --tls-key go together")
+    if args.runs < 1 and not args.serve:
+        ap.error("--runs 0 measures nothing: it needs --serve")
     if args.fault_file and not (args.serve and args.request_log):
         ap.error("--fault-file needs --serve and --request-log")
 
@@ -1724,6 +1758,8 @@ def main():
     if args.seed_provider_account:
         print("seeding a provider account…", file=sys.stderr)
         ids["account"] = seed_provider_account(app)
+    if args.seed_linkable_source:
+        ids["linkable"] = seed_linkable_source(app)
     if args.releases:
         print(f"seeding {args.releases} releases…", file=sys.stderr)
         ids["releases"] = seed_releases(app, args.releases)
@@ -1742,8 +1778,9 @@ def main():
     close_connection()
 
     client = app.test_client()
-    rv = client.post("/api/login", json={"username": "bench", "password": BENCH_PASSWORD})
-    assert rv.status_code == 200, rv.data
+    if args.runs:
+        rv = client.post("/api/login", json={"username": "bench", "password": BENCH_PASSWORD})
+        assert rv.status_code == 200, rv.data
 
     routes = [
         ("GET", "/api/me", None),
@@ -1821,6 +1858,8 @@ def main():
                                         "heard": [{"id": seed, "s": 200}], "more": [seed]}),
         ]
         close_connection()
+    if not args.runs:
+        routes = []
     print(f"{'route':42s} {'median':>9s} {'min':>8s} {'sql':>5s} {'bytes':>9s} {'gzip':>8s}  status")
     for method, url, body in routes:
         times = []
@@ -2062,6 +2101,10 @@ def main():
             from wirelog import WireLog
 
             served = WireLog(app, args.request_log, faults=args.fault_file)
+        if args.load:
+            from loadmeter import LoadMeter
+
+            served = LoadMeter(served)
         server = make_server("127.0.0.1", args.port, served, threaded=True, ssl_context=ssl_context)
         print("READY", server.server_port, json.dumps(ids), flush=True)
         try:

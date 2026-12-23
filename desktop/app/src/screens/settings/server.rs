@@ -4780,6 +4780,7 @@ mod screen_tests {
                             }],
                             start: 0,
                             context: None,
+                            at: None,
                         },
                     },
                     cx,

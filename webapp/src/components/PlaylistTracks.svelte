@@ -9,7 +9,7 @@
   import { duration as fmtDuration } from "../lib/format.js";
   import { playbackIdle } from "../lib/playback.js";
   import Icon from "./Icon.svelte";
-  import { iconOf, offMain, sourceTitle } from "../lib/sources.js";
+  import { iconOf, offMain, sourceTitle, localFile } from "../lib/sources.js";
   import Cover from "./Cover.svelte";
   import ArtistLine from "./ArtistLine.svelte";
 
@@ -85,13 +85,13 @@
     else player.playQueue(rows.map((r) => r.track), i, context);
   }
 
-  function menu(e, track) {
+  function menu(e, track, i) {
     // svelte-dnd-action keeps the carried row under the pointer while it is
     // dragged; a long press or a right-click then belongs to the gesture, not
     // to a menu. (The dragged copy is the element the library creates.)
     if (document.getElementById("dnd-action-dragged-el")) return;
     if (keepNativeMenu(e)) return;
-    openMenuAt(e, buildTrackMenu(track, push), e.currentTarget);
+    openMenuAt(e, buildTrackMenu(track, push, onremove ? { remove: () => onremove(i) } : {}), e.currentTarget);
   }
 </script>
 
@@ -112,8 +112,8 @@
       animate:flipSmall={{ duration: flipMs }}
       tabindex="-1"
       aria-haspopup="menu"
-      on:contextmenu={(e) => menu(e, track)}
-      on:keydown={(e) => menuKey(e, (ev) => menu(ev, track))}
+      on:contextmenu={(e) => menu(e, track, i)}
+      on:keydown={(e) => menuKey(e, (ev) => menu(ev, track, i))}
     >
       <span class="grip" use:dragHandle aria-label="Déplacer le titre" title="Glisser pour réordonner">
         <Icon name="grip" size={editing ? 22 : 18} />
@@ -149,7 +149,7 @@
         <div class="thumb"><Cover src={track.album?.cover} alt={track.title} size={44} kind="track" fallbackId={trackRef(track)} /></div>
         <div class="meta">
           <div class="t">
-            {#if offMain(track.source)}<span class="local" title={sourceTitle(track.source)}><Icon name={iconOf(track.source)} size={13} /></span>{:else if track.local}<span class="local" title={sourceTitle("local")}><Icon name="cloudOff" size={13} /></span>{/if}
+            {#if offMain(track.source)}<span class="local" title={sourceTitle(track.source)}><Icon name={iconOf(track.source)} size={13} /></span>{:else if localFile(track)}<span class="local" title={sourceTitle("local")}><Icon name="cloudOff" size={13} /></span>{/if}
             {#if $downloads.has(trackKey(track))}<span class="dlbadge" title="Disponible hors ligne"><Icon name="downloaded" size={13} /></span>{/if}
             {track.title}
             {#if track.explicit}<span class="explicit">E</span>{/if}
@@ -165,7 +165,7 @@
       <button class="remove" on:click|stopPropagation={() => onremove?.(i)} aria-label="Retirer de la playlist" title="Retirer">
         <Icon name="minusCircle" size={editing ? 24 : 20} />
       </button>
-      <button class="more" on:click|stopPropagation={(e) => menu(e, track)} aria-label="Plus d'options" aria-haspopup="menu"><Icon name="more" size={18} /></button>
+      <button class="more" on:click|stopPropagation={(e) => menu(e, track, i)} aria-label="Plus d'options" aria-haspopup="menu"><Icon name="more" size={18} /></button>
     </div>
   {/each}
 </div>

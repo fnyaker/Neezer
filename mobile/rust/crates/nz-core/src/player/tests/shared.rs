@@ -92,10 +92,8 @@ fn a_shared_title_plays_at_the_pages_level_and_asks_nothing_else() {
         rms(&high),
         rms(&off)
     );
-    // −4.2 dB, plus the limiter's static +0.285 dB make-up that any active
-    // normalisation puts last (the web's DynamicsCompressor, `audio.rs`).
     assert!(
-        (-4.6..=-3.5).contains(&delta_db),
+        (delta_db + 4.2).abs() < 0.1,
         "« Élevée » moved a −6.2 dB title by {delta_db:.2} dB, the page's −4.2"
     );
     // The person's own volume is untouched by the page.

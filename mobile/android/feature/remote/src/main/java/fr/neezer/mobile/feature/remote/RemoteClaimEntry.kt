@@ -14,8 +14,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -55,6 +57,14 @@ fun RemoteClaimEntry(
 
     LaunchedEffect(token) { model.claim(token) }
 
+    // One of the account's own devices (« Appareils »): let go from anywhere,
+    // or taken back over there, this screen has nothing left to show.
+    val driving = state.status?.driving
+    var drove by remember { mutableStateOf(false) }
+    LaunchedEffect(driving) {
+        if (driving != null) drove = true else if (drove) nav.back()
+    }
+
     val colors = Sillon.colors
     Box(
         modifier = modifier
@@ -62,7 +72,7 @@ fun RemoteClaimEntry(
             .background(colors.bg),
     ) {
         when {
-            state.ended != null -> RemoteEnded(
+            state.ended != null && !drove -> RemoteEnded(
                 restored = state.ended,
                 onBack = {
                     nav.back()
@@ -71,7 +81,7 @@ fun RemoteClaimEntry(
 
             state.claim == ClaimPhase.Connected -> RemoteControl(
                 model = model,
-                onLeave = { nav.back() },
+                onLeave = { if (!drove) nav.back() },
             )
 
             else -> ClaimCard(

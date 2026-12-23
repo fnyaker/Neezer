@@ -102,7 +102,8 @@ def jukebox_control():
             except Track.DoesNotExist:
                 pass
         rv["entry"] = [
-            t.as_subsonic_child(request.user, request.client) for t in playlist
+            t.as_subsonic_child(request.user, request.client)
+            for t in Track.prime_list(playlist, request.user)
         ]
         return request.formatter("jukeboxPlaylist", rv)
     else:

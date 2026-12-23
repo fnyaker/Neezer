@@ -164,6 +164,7 @@ COPY --from=builder /opt/venv /opt/venv
 ARG APP_VERSION=""
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
+    OPENBLAS_NUM_THREADS=1 \
     APP_VERSION="$APP_VERSION"
 
 # Non-root user; all mutable state lives under /data (a volume).

@@ -327,10 +327,15 @@ class NzTrackActionPlayer(private val player: PlayerApi) : TrackActionPlayer {
     }
 
     override fun skipIfGenerated(row: TrackRow): Boolean {
-        val snapshot = runCatching { player.snapshot() }.getOrNull() ?: return false
-        val current = snapshot.current ?: return false
-        if (current.key != row.key && current.id != row.id) return false
-        if (snapshot.contextKind !in GENERATED_QUEUES) return false
+        val driven = fr.neezer.mobile.bridge.NzLoan.driven
+        if (driven != null) {
+            if (driven.key != row.key || driven.contextKind !in GENERATED_QUEUES) return false
+        } else {
+            val snapshot = runCatching { player.snapshot() }.getOrNull() ?: return false
+            val current = snapshot.current ?: return false
+            if (current.key != row.key && current.id != row.id) return false
+            if (snapshot.contextKind !in GENERATED_QUEUES) return false
+        }
         player.command(PlayerCommand.Next, System.nanoTime().toULong())
         return true
     }
@@ -393,6 +398,7 @@ fun TrackActionsGlyph(name: String): NzGlyph = when (name) {
     "queue" -> NzGlyph.Queue
     "close" -> NzGlyph.Close
     "plus" -> NzGlyph.Plus
+    "minusCircle" -> NzGlyph.MinusCircle
     "music" -> NzGlyph.Music
     "refresh" -> NzGlyph.Refresh
     "check" -> NzGlyph.Check
@@ -437,6 +443,7 @@ internal fun menuContext(
     genreTag: Boolean = false,
     markers: Boolean = false,
     episodeHeard: Boolean? = null,
+    removable: Boolean = false,
     loanOwner: String? = fr.neezer.mobile.bridge.NzLoan.owner,
 ): MenuContext = MenuContext(
     surface = surface,
@@ -459,5 +466,6 @@ internal fun menuContext(
     genreTag = genreTag,
     markers = markers,
     episodeHeard = episodeHeard,
+    removable = removable,
     loanOwner = loanOwner,
 )

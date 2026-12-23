@@ -111,11 +111,11 @@ class HomeTopBarTest {
     @Test
     fun theBenchWithoutAMeasuredGenreDrawsTheSpasFallbackChips() {
         render(
-            HomeModel.State(screen = ScreenState.Ready(HomeFixtures.home()), styles = emptyList()),
+            HomeModel.State(screen = ScreenState.Ready(HomeFixtures.home()), styles = emptyList(), tuneOpen = true),
             HomeActions(),
         )
 
-        rule.composeRule.onNodeWithText("Par style").assertExists()
+        rule.composeRule.onNodeWithText("STYLES").assertExists()
         rule.composeRule.onNodeWithText("Tout").assertExists()
         for (name in STYLE_FALLBACK.take(3)) {
             rule.composeRule.onNodeWithText(name).assertExists()

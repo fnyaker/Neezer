@@ -42,6 +42,21 @@ class EntityActionsTest {
         assertEquals(queue + EntityEntry.Favorite, entityEntries(album, canDownload = false))
     }
 
+    /** « Lancer en Flow »: a playlist the library holds, and one press is one command. */
+    @Test
+    fun aHeldPlaylistStartsItsFlow() {
+        val held = playlist.copy(id = "8c3d5a0e-0000-4000-8000-000000000002")
+        assertEquals(
+            listOf(EntityEntry.Play, EntityEntry.PlayNext, EntityEntry.AddToQueue, EntityEntry.Flow, EntityEntry.Open),
+            entityEntries(held).take(5),
+        )
+        assertTrue(EntityEntry.Flow !in entityEntries(playlist))
+        assertTrue(EntityEntry.Flow !in entityEntries(localAlbum))
+        val port = FakePort()
+        newRunner(port, mutableListOf()).run(EntityEntry.Flow, held, FakeNav())
+        assertEquals(listOf("play flow-from:${held.id}"), port.calls)
+    }
+
     /**
      * The album's own page (a long press on its sleeve): its buttons already
      * play, download and like it and « Ouvrir » would go nowhere, so only the
@@ -76,6 +91,26 @@ class EntityActionsTest {
             listOf("« Discovery » ajouté aux téléchargements", "Ajouté à tes favoris", "Artiste suivi"),
             toasts,
         )
+    }
+
+    /** A card of the person's library lets go of what it holds: it offered to add it again. */
+    @Test
+    fun aKeptCardOffersTheHeartsWayBack() {
+        val library = album.copy(deezerId = null, kept = true)
+        assertEquals(EntityEntry.Unfavorite, entityEntries(library).last())
+        assertEquals(false, EntityEntry.Favorite in entityEntries(album.copy(kept = true)))
+        assertEquals(
+            listOf(EntityEntry.Play, EntityEntry.Open, EntityEntry.Unfollow, EntityEntry.Dislike),
+            entityEntries(artist.copy(kept = true)),
+        )
+
+        val port = FakePort()
+        val toasts = mutableListOf<String>()
+        val runner = newRunner(port, toasts)
+        runner.run(EntityEntry.Unfavorite, library, FakeNav())
+        runner.run(EntityEntry.Unfollow, artist, FakeNav())
+        assertEquals(listOf("unfavorite album:501", "unfavorite artist:27"), port.calls)
+        assertEquals(listOf("Retiré de tes favoris", "Retiré de tes favoris"), toasts)
     }
 
     /// « Lire ensuite » / « Ajouter à la file » of a whole card: ONE queue call
@@ -301,11 +336,11 @@ class EntityActionsTest {
             calls += "download ${target.kind}:${target.id}"
         }
 
-        override suspend fun favorite(target: EntityTarget): uniffi.nz_ffi.HeartOutcome {
+        override suspend fun favorite(target: EntityTarget, on: Boolean): uniffi.nz_ffi.HeartOutcome {
             gate?.await()
             if (fail) error("hors ligne")
-            calls += "favorite ${target.kind}:${target.id}"
-            return uniffi.nz_ffi.HeartOutcome(uniffi.nz_ffi.HeartState.DONE, true, null)
+            calls += "${if (on) "favorite" else "unfavorite"} ${target.kind}:${target.id}"
+            return uniffi.nz_ffi.HeartOutcome(uniffi.nz_ffi.HeartState.DONE, on, null)
         }
 
         override suspend fun queue(target: EntityTarget, next: Boolean): Int {

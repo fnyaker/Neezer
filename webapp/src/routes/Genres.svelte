@@ -1,4 +1,5 @@
 <script>
+  import Slider from "../components/Slider.svelte";
   import { confirmDialog } from "../lib/dialog.js";
   // The genre studio: the engine's genres, your own labels, your own model.
   //
@@ -31,6 +32,7 @@
   import GenreLibrary from "../components/GenreLibrary.svelte";
   import GenreTree from "../components/GenreTree.svelte";
   import Cover from "../components/Cover.svelte";
+  import { keyed } from "../lib/keyed.js";
 
   const TABS = [
     { id: "library", label: "Bibliothèque" },
@@ -470,7 +472,7 @@
     previewTime = audio.currentTime || 0;
   }
   function seekPreview(ev) {
-    const t = Math.max(0, Math.min(previewTotal || 0, Number(ev.target.value) || 0));
+    const t = Math.max(0, Math.min(previewTotal || 0, ev.detail || 0));
     previewTime = t;
     applyPreviewSeek(t);
   }
@@ -1273,17 +1275,18 @@
                   <Icon name={previewing && previewId === current.id ? "pause" : "play"} size={16} />
                 </button>
                 <span class="ptime">{fmtClock(previewTime)}</span>
-                <input
-                  class="seek"
-                  type="range"
-                  min="0"
-                  max={previewTotal}
-                  step="0.1"
-                  value={previewTime}
-                  on:input={seekPreview}
-                  disabled={!previewTotal}
-                  aria-label="Position de la préécoute"
-                />
+                <div class="seek">
+                  <Slider
+                    max={previewTotal || 1}
+                    step={0.1}
+                    value={previewTime}
+                    live
+                    on:input={seekPreview}
+                    disabled={!previewTotal}
+                    label="Position de la préécoute"
+                    text={fmtClock}
+                  />
+                </div>
                 <span class="ptime">{fmtClock(previewTotal)}</span>
                 <button
                   class="icon-btn vol-btn"
@@ -1292,16 +1295,14 @@
                 >
                   <Icon name={$player.muted || $player.volume === 0 ? "mute" : "volume"} size={15} />
                 </button>
-                <input
-                  class="pvol"
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.01"
-                  value={$player.muted ? 0 : $player.volume}
-                  on:input={(e) => player.setVolume(+e.target.value)}
-                  aria-label="Volume"
-                />
+                <div class="pvol">
+                  <Slider
+                    value={$player.muted ? 0 : $player.volume}
+                    on:input={(e) => player.setVolume(e.detail)}
+                    label="Volume"
+                    text={(v) => `${Math.round(v * 100)} %`}
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -1430,7 +1431,7 @@
           </div>
           {#if readiness.length}
             <ul class="ready-list">
-              {#each readiness.slice(0, readyAll ? 999 : 8) as r (r.name)}
+              {#each keyed(readiness.slice(0, readyAll ? 999 : 8), (r) => r.name) as { item: r, rowKey } (rowKey)}
                 <li class:short={r.n < MIN_EXAMPLES}>
                   <span class="r-name" title={r.name}>{r.name}</span>
                   <span class="r-bar"><i style={`width:${Math.min(100, (r.n / READY_FULL) * 100)}%`}></i><b style={`left:${(MIN_EXAMPLES / READY_FULL) * 100}%`}></b></span>
@@ -2152,6 +2153,7 @@
     padding: 18px;
   }
   .preview-bar {
+    --slider-h: 32px;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -2183,62 +2185,10 @@
   .seek {
     flex: 1 1 140px;
     min-width: 100px;
-    -webkit-appearance: none;
-    appearance: none;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--surface-3, #24262b);
-    outline: none;
-    cursor: pointer;
-  }
-  .seek::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--accent, #22d3ee);
-    border: 0;
-    cursor: pointer;
-  }
-  .seek::-moz-range-thumb {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--accent, #22d3ee);
-    border: 0;
-    cursor: pointer;
-  }
-  .seek:disabled {
-    opacity: 0.5;
-    cursor: default;
   }
   .pvol {
     flex: 0 0 84px;
     width: 84px;
-    -webkit-appearance: none;
-    appearance: none;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--surface-3, #24262b);
-    outline: none;
-    cursor: pointer;
-  }
-  .pvol::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 13px;
-    height: 13px;
-    border-radius: 50%;
-    background: var(--accent, #22d3ee);
-    border: 0;
-    cursor: pointer;
-  }
-  .pvol::-moz-range-thumb {
-    width: 13px;
-    height: 13px;
-    border-radius: 50%;
-    background: var(--accent, #22d3ee);
-    border: 0;
-    cursor: pointer;
   }
   .art {
     position: relative;

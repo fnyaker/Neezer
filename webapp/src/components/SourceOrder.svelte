@@ -104,7 +104,7 @@
   }
 
   function statusLine(s) {
-    if (!s.configured) return s.setup || "Pas encore configurée sur ce serveur.";
+    if (!s.configured) return (admin && s.setup) || "Pas encore configurée sur ce serveur.";
     if (s.resting) return `En pause encore ${Math.max(1, Math.ceil(s.resting / 60))} min.`;
     return "";
   }

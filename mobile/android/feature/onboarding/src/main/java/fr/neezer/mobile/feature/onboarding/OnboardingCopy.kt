@@ -38,7 +38,7 @@ object OnboardingCopy {
     /** `feedCause`: the provider's cause, never a raw code. */
     fun feedCause(cause: FeedCause): String = when (cause) {
         FeedCause.DEEZER_UNREACHABLE -> "Deezer ne répond pas."
-        FeedCause.DISABLED -> "Le catalogue Deezer est désactivé sur ce serveur."
+        FeedCause.DISABLED -> "Aucun catalogue n'est activé sur ce serveur."
         FeedCause.HELD -> "Le catalogue est en pause après plusieurs échecs."
         FeedCause.ABSENT -> "Aucun catalogue n'est configuré sur ce serveur."
         FeedCause.BUSY -> "Le serveur prépare déjà la sélection."

@@ -1,0 +1,49 @@
+{
+ "about": "Which title a sideways swipe asks for. Read by webapp/test/swipe-direction.test.mjs, mobile/android/bridge NzSwipeTest and :car CarGesturesTest.",
+ "swipes": [
+  {
+   "finger": "left",
+   "inverted": false,
+   "asks": "next",
+   "entersFrom": "right"
+  },
+  {
+   "finger": "right",
+   "inverted": false,
+   "asks": "previous",
+   "entersFrom": "left"
+  },
+  {
+   "finger": "left",
+   "inverted": true,
+   "asks": "previous",
+   "entersFrom": "right"
+  },
+  {
+   "finger": "right",
+   "inverted": true,
+   "asks": "next",
+   "entersFrom": "left"
+  }
+ ],
+ "carUpgrade": [
+  {
+   "carInvertSwipe": null,
+   "leftBefore": "previous",
+   "inverted": false,
+   "leftAfter": "next"
+  },
+  {
+   "carInvertSwipe": false,
+   "leftBefore": "previous",
+   "inverted": false,
+   "leftAfter": "next"
+  },
+  {
+   "carInvertSwipe": true,
+   "leftBefore": "next",
+   "inverted": false,
+   "leftAfter": "next"
+  }
+ ]
+}

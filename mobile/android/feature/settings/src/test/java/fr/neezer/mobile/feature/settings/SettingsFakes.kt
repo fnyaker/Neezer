@@ -8,6 +8,7 @@ import uniffi.nz_ffi.AccessAccountData
 import uniffi.nz_ffi.AccessData as Access
 import uniffi.nz_ffi.AccountData
 import uniffi.nz_ffi.AccountsData
+import uniffi.nz_ffi.LinkableSourceData
 import uniffi.nz_ffi.AudioSettings
 import uniffi.nz_ffi.DeezerCard
 import uniffi.nz_ffi.DeezerStatusData
@@ -146,9 +147,15 @@ object SettingsFixtures {
     fun item(ref: String, title: String, on: Boolean = true, inLibrary: Boolean = false, detail: String? = null) =
         uniffi.nz_ffi.AccountItemData(reference = ref, title = title, detail = detail, cover = null, on = on, inLibrary = inLibrary)
 
-    fun accounts(accounts: List<AccountData> = listOf(account())) = AccountsData(
+    val shelf = LinkableSourceData(id = "shelf", name = "Ma discothèque", label = "Jeton", help = "")
+
+    fun accounts(
+        accounts: List<AccountData> = listOf(account()),
+        linkable: List<LinkableSourceData> = emptyList(),
+    ) = AccountsData(
         accounts = accounts,
         canLink = listOf("youtube"),
+        linkable = linkable,
         default = accounts.firstOrNull { it.isDefault }?.id,
     )
 
@@ -334,6 +341,17 @@ class FakeSettingsService(
 
     override suspend fun linkDeezer(arl: String, mode: String?): AccountsData {
         record("linkDeezer")
+        return accounts
+    }
+
+    /** The credentials the server was handed; [failLinkSource] refuses the next. */
+    val secrets = mutableListOf<Pair<String, String>>()
+    var failLinkSource: Throwable? = null
+
+    override suspend fun linkSource(id: String, secret: String): AccountsData {
+        record("linkSource")
+        secrets += id to secret
+        failLinkSource?.let { throw it }
         return accounts
     }
 

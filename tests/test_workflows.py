@@ -1,124 +1,217 @@
-# This file is part of Neezer.
-#
-# Distributed under terms of the GNU AGPLv3 license.
+"""The CI steps themselves: red when what they run is, and run when it changes."""
 
-"""The CI workflows keep CLAUDE.md's promise: an artifact is published only
-after it was tested in its shipped form, and a cache cannot ship a stale one."""
-
+import ast
 import importlib.util
-import os
+import pathlib
 import re
+import subprocess
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+WORKFLOWS = ROOT / ".github" / "workflows"
 
-yaml = None
-if importlib.util.find_spec("yaml"):
-    import yaml
+spec = importlib.util.spec_from_file_location("ci_scope", ROOT / "tools" / "ci_scope.py")
+ci_scope = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci_scope)
 
-
-def load(name):
-    with open(os.path.join(WORKFLOWS, name), encoding="utf-8") as f:
-        return yaml.safe_load(f)
+SHELL = "defaults:\n{0}  run:\n{0}    shell: bash\n"
 
 
-def release_steps(job):
-    return [
-        step
-        for step in job.get("steps", [])
-        if "softprops/action-gh-release" in str(step.get("uses", ""))
+def bare_defaults(text):
+    """The levels of a workflow whose ``run`` steps have no ``pipefail``.
+
+    GitHub's default shell is ``bash -e``; only ``shell: bash``, by its name, adds
+    ``-o pipefail``, without which ``x | tee log`` is green whatever ``x`` did. And
+    a job's ``defaults`` replace the workflow's instead of joining them."""
+    bare = [] if f"\n{SHELL.format('')}" in text else ["the workflow"]
+    at = [m.start() + 1 for m in re.finditer(r"\n    defaults:\n", text)]
+    return bare + [
+        f"the job of line {text.count(chr(10), 0, i) + 1}"
+        for i in at
+        if not text[i:].startswith("    " + SHELL.format("    "))
     ]
 
 
-@unittest.skipUnless(yaml, "PyYAML absent")
-class PublishAfterTestsTestCase(unittest.TestCase):
-    def test_mobile_releases_only_from_publish_after_every_test(self):
-        jobs = load("mobile.yaml")["jobs"]
-        writers = [name for name, job in jobs.items() if release_steps(job)]
-        self.assertEqual(writers, ["publish"])
-        needs = set(jobs["publish"]["needs"])
-        self.assertTrue({"apk", "jvm", "lint", "emulator", "instrumented"} <= needs)
-        self.assertEqual(jobs["apk"]["permissions"], {"contents": "read"})
+def tracked():
+    done = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True)
+    return set(filter(None, done.stdout.split("\0")))
 
-    def test_android_releases_only_after_the_emulator(self):
-        jobs = load("android.yaml")["jobs"]
-        writers = [name for name, job in jobs.items() if release_steps(job)]
-        self.assertEqual(writers, ["publish"])
-        self.assertTrue({"apk", "emulator"} <= set(jobs["publish"]["needs"]))
 
-    def test_release_packages_are_attached_together_and_builds_cannot_write(self):
-        data = load("release.yaml")
-        self.assertEqual(data["permissions"], {"contents": "read"})
-        jobs = data["jobs"]
-        writers = sorted(name for name, job in jobs.items() if release_steps(job))
-        self.assertEqual(writers, ["files", "publish"])
+def python_paths(text):
+    """The paths a module builds from constants: ``join(X, "a", "b")``, ``X / "a" / "b"``."""
+    for node in ast.walk(ast.parse(text)):
+        parts = []
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "join":
+            parts = node.args
+        while isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            parts, node = [node.right, *parts], node.left
+        names = [p.value for p in parts if isinstance(p, ast.Constant) and isinstance(p.value, str)]
+        if names:
+            yield "/".join(names)
+
+
+class ShellTestCase(unittest.TestCase):
+    def test_every_run_step_fails_with_the_left_of_its_pipe(self):
+        """The old Android app's tests did not compile for two weeks: CI was green."""
+        for path in sorted(WORKFLOWS.glob("*.yaml")):
+            with self.subTest(path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(bare_defaults(text), [])
+                self.assertNotRegex(text, r"shell: (?!bash\n)|\+o pipefail")
+        self.assertEqual(bare_defaults("on: x\njobs:\n"), ["the workflow"])
         self.assertEqual(
-            set(jobs["publish"]["needs"]), {"arch", "deb", "rpm", "appimage", "flatpak"}
+            bare_defaults(f"on: x\n{SHELL.format('')}\njobs:\n  a:\n    defaults:\n      run:\n"),
+            ["the job of line 8"],
         )
 
-    def test_docker_public_tags_come_after_both_smokes(self):
-        steps = load("docker.yaml")["jobs"]["build"]["steps"]
-        names = [step.get("name", "") for step in steps]
+    def test_only_what_judges_nothing_may_fail_unseen(self):
+        """``continue-on-error`` outside security.yaml: named here, or not there."""
+        allowed = {
+            ("tests.yaml", "Upload coverage"),
+            ("desktop.yaml", "Why a test died (kernel log, memory pressure)"),
+        }
+        found = set()
+        for path in WORKFLOWS.glob("*.yaml"):
+            text = path.read_text(encoding="utf-8")
+            if path.name != "security.yaml":
+                for step in re.split(r"(?m)^ {6}- ", text)[1:]:
+                    if re.search(r"(?m)^\s+continue-on-error: true", step):
+                        found.add((path.name, step.splitlines()[0].removeprefix("name: ")))
+                self.assertNotRegex(text, r"(?m)^    continue-on-error:")
+        self.assertEqual(found, allowed)
 
-        def index(fragment):
-            return next(i for i, n in enumerate(names) if fragment in n)
+    def test_no_script_asks_a_pipe_whether_a_text_is_there(self):
+        """``dump | grep -q x`` under ``pipefail``: grep leaves at the first match, the
+        writer dies of the closed pipe, and « found » reads « absent ». A check that a
+        text is NOT there is then green when it is (200 times of 200, 4 000 lines)."""
+        found = []
+        for name in sorted(tracked()):
+            if not name.endswith((".sh", ".yaml", ".yml")):
+                continue
+            path = ROOT / name
+            text = path.read_text(encoding="utf-8") if path.is_file() else ""
+            if "pipefail" not in text and "shell: bash" not in text and name != "mobile/tools/ui.sh":
+                continue
+            for number, line in enumerate(text.splitlines(), 1):
+                code = "" if line.lstrip().startswith("#") else line
+                if re.search(r"(?<!\|)\|\s*grep -[a-zA-Z]*q", code):
+                    found.append(f"{name}:{number}: {line.strip()}")
+        # One word, written at once by its own process.
+        found = [f for f in found if "deno eval" not in f]
+        self.assertEqual(found, [], "read the text whole first: grep -q … <<<\"$(…)\"")
 
-        publish = index("Publish the tags")
-        self.assertGreater(publish, index("(amd64)"))
-        self.assertGreater(publish, index("(arm64"))
-        # The only build-push that pushes uses the staging tag, never the
-        # public ones.
-        for step in steps:
-            if "build-push-action" in str(step.get("uses", "")) and step["with"].get("push"):
-                self.assertIn("stage", step["with"]["tags"])
+
+class EveryTestRunsTestCase(unittest.TestCase):
+    def test_every_browser_bench_is_run_or_says_why_not(self):
+        """35 were in no list, and several of them red with nobody to know."""
+        text = (ROOT / "webapp/test/benches.mjs").read_text(encoding="utf-8")
+        lists = re.search(r"(?ms)^const BENCHES = \{(.*?)^\};.*?ELSEWHERE = \{(.*?)^\};", text)
+        listed, elsewhere = (re.findall(r"(?m)^  (\w+): ", part) for part in lists.groups())
+        there = [p.parent.name for p in (ROOT / "webapp/test").glob("*/run.mjs")]
+        self.assertEqual(sorted(listed + elsewhere), sorted(there))
+
+    def test_every_crate_with_tests_is_tested(self):
+        """The four crates behind the .wasm files had 36 tests that nothing ran."""
+        runs = {}
+        for name in ("webapp", "android", "desktop", "mobile"):
+            text = (WORKFLOWS / f"{name}.yaml").read_text(encoding="utf-8")
+            runs[name] = text
+        loop = re.search(r"for crate in ([\w ]+); do\n\s+cargo test", runs["webapp"]).group(1).split()
+        tested = {f"webapp/{crate}" for crate in loop} | {"android/nscore"}
+        self.assertRegex(runs["android"], r"cargo test")
+        self.assertRegex(runs["desktop"], r"cargo (test|nextest run) .*--workspace")
+        self.assertIn("mobile/tools/rust-tests.py", runs["mobile"])
+        for manifest in ROOT.glob("*/*/Cargo.toml"):
+            crate = manifest.parent.relative_to(ROOT).as_posix()
+            if "[package]" not in manifest.read_text() or crate.startswith(("desktop/", "mobile/")):
+                continue
+            if any("#[test]" in f.read_text() for f in (manifest.parent / "src").rglob("*.rs")):
+                self.assertIn(crate, tested)
 
 
-@unittest.skipUnless(yaml, "PyYAML absent")
-class NativeCacheKeyTestCase(unittest.TestCase):
-    def test_key_covers_every_crate_the_library_compiles(self):
-        jobs = load("mobile.yaml")["jobs"]
-        step = next(
-            s for s in jobs["native"]["steps"] if s.get("id") == "native"
-        )
-        key = step["with"]["key"]
-        for path in (
-            "android/nscore/**",
-            "webapp/measure/**",
-            "webapp/trainer/**",
-            "webapp/appcore/**",
-            "webapp/rhythm/**",
-            "desktop/crates/**",
-            "mobile/rust/crates/**",
-        ):
-            self.assertIn(f"'{path}'", key)
-        self.assertIn("env.NDK_VERSION", key)
-        self.assertIn("cargo-ndk-", key)
+class PathsTestCase(unittest.TestCase):
+    """A file that a suite reads starts the workflow that runs the suite."""
 
-    def test_every_local_path_dependency_is_hashed(self):
-        """A new `path =` dependency must be added to the key, or a stale
-        libnz_ffi.so ships."""
-        jobs = load("mobile.yaml")["jobs"]
-        key = next(s for s in jobs["native"]["steps"] if s.get("id") == "native")["with"]["key"]
-        hashed = re.findall(r"'([^']+)'", key)
-        roots = [h[:-3] for h in hashed if h.endswith("/**")]
-        seen = set()
-        for base in ("mobile/rust", "desktop/crates"):
-            for dirpath, _dirs, files in os.walk(os.path.join(ROOT, base)):
-                if "target" in dirpath.split(os.sep) or "Cargo.toml" not in files:
+    #: workflow: (the sources that read, the paths they read without a literal)
+    SUITES = {
+        "tests": (r"tests/.*\.py|docker/transcribe/test_worker\.py", ()),
+        "webapp": (r"webapp/test/.*\.m?js|webapp/src/.*\.(js|svelte)", ()),
+        "mobile": (
+            r"mobile/rust/.*\.rs|mobile/android/.*/src/(test|androidTest)/.*\.kt",
+            ("neezer/web.py", "webapp/test/wire/contracts/search/type.json"),
+        ),
+        "desktop": (r"desktop/.*\.rs", ("neezer/webui/__init__.py",)),
+    }
+    #: Paths a test only NAMES, never opens.
+    NAMES = {"tests/test_ci_scope.py", "tests/test_workflows.py"}
+    #: Run by the first job of the three workflows whose files it reads.
+    CLIENTS = "tests/test_client_names.py"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.files = tracked()
+        if not cls.files:
+            raise unittest.SkipTest("not a git checkout")
+
+    def read_by(self, sources):
+        """{a file of the repository: a source that holds its path}"""
+        found = {}
+        for name in sorted(self.files):
+            path = ROOT / name
+            if name in self.NAMES | {self.CLIENTS} or not re.fullmatch(sources, name) or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+            text = re.sub(r"(?m)^\s*(//|#|\*).*", "", text)
+            literals = set(re.findall(r"""["'`]((?:[\w.@-]+/)+[\w.@-]+)["'`]""", text))
+            if name.endswith(".py"):
+                literals.update(python_paths(path.read_text(encoding="utf-8")))
+            for literal in literals:
+                for base in (ROOT, path.parent):
+                    try:
+                        seen = (base / literal).resolve().relative_to(ROOT).as_posix()
+                    except ValueError:
+                        continue
+                    if seen in self.files:
+                        found.setdefault(seen, name)
+        return found
+
+    def test_what_a_suite_reads_starts_it(self):
+        for workflow, (sources, also) in self.SUITES.items():
+            read = {**self.read_by(sources), **dict.fromkeys(also, "its server")}
+            with self.subTest(workflow):
+                self.assertGreater(len(read), 5)
+                deaf = set(read) - set(ci_scope.watched(read, workflow))
+                self.assertEqual({f: read[f] for f in deaf}, {})
+
+    def test_the_clients_names_are_read_where_they_change(self):
+        for name in ("webapp", "mobile", "desktop"):
+            text = (WORKFLOWS / f"{name}.yaml").read_text(encoding="utf-8")
+            self.assertIn("python3 tests/test_client_names.py", text, name)
+
+    def test_a_crate_starts_every_workspace_that_builds_it(self):
+        for workflow, top in (("mobile", "mobile/rust"), ("desktop", "desktop")):
+            seen, todo = set(), [f for f in self.files if re.fullmatch(top + r"/(.*/)?Cargo\.toml", f)]
+            while todo:
+                manifest = todo.pop()
+                if manifest in seen or manifest not in self.files:
                     continue
-                with open(os.path.join(dirpath, "Cargo.toml"), encoding="utf-8") as f:
-                    text = f.read()
-                for rel in re.findall(r'path\s*=\s*"([^"]+)"', text):
-                    target = os.path.normpath(os.path.join(dirpath, rel))
-                    seen.add(os.path.relpath(target, ROOT))
-        missing = [
-            p
-            for p in sorted(seen)
-            if not any(p == r or p.startswith(r + "/") for r in roots)
-            and not any(p == h for h in hashed)
-        ]
-        self.assertEqual(missing, [], "path dependencies absent from the native cache key")
+                seen.add(manifest)
+                text = re.sub(r"(?m)^\s*#.*", "", (ROOT / manifest).read_text(encoding="utf-8"))
+                for path in re.findall(r'\bpath\s*=\s*"([^"]+)"', text):
+                    there = (ROOT / manifest).parent.joinpath(path, "Cargo.toml").resolve()
+                    todo.append(there.relative_to(ROOT).as_posix())
+            sources = [m.replace("Cargo.toml", "src/lib.rs") for m in seen]
+            with self.subTest(workflow):
+                self.assertGreater(len(seen), 12)
+                self.assertEqual(sorted(set(sources) - set(ci_scope.watched(sources, workflow))), [])
+
+    def test_a_push_and_a_pull_request_are_started_by_the_same_files(self):
+        for path in sorted(WORKFLOWS.glob("*.yaml")):
+            text = path.read_text(encoding="utf-8")
+            blocks = re.findall(r"(?m)^    paths:\n((?:      .*\n|\n)+)", text)
+            lists = {tuple(re.findall(r"(?m)^      - (.+)$", block)) for block in blocks}
+            with self.subTest(path.name):
+                self.assertLessEqual(len(lists), 1)
 
 
 if __name__ == "__main__":

@@ -39,6 +39,16 @@ const warmCore = () => import("./lib/appcore/core.js").then((m) => m.loadAppCore
 if ("requestIdleCallback" in window) requestIdleCallback(warmCore, { timeout: 1500 });
 else setTimeout(warmCore, 300);
 
+// A preset changed offline, in a session closed before the network came back: it
+// leaves now. Nothing waiting, nothing loaded.
+try {
+  const { pending } = JSON.parse(localStorage.getItem("fx.presetsSync")) || {};
+  if (pending && Object.values(pending).some((p) => !p.refused))
+    setTimeout(() => import("./lib/presetaccount.js").then((m) => m.start()).catch(() => {}), 4000);
+} catch {
+  /* nothing was ever exchanged */
+}
+
 // Register the PWA service worker (installability + offline shell). Scope /app/.
 // Dev (`npm run dev`) has no sw.js, so registration just fails silently.
 if ("serviceWorker" in navigator) {

@@ -28,12 +28,11 @@ step: every card is optional and an error never stops ``account/done``.
 
 from __future__ import annotations
 
-import json
 import logging
 
 from flask import Blueprint, current_app, jsonify, request
 
-from .. import access, linkimport
+from .. import access, jsonbody
 from .. import libraryimport as li
 from ..db import ProviderAccount
 from ..deezer import onboarding_pool as pool
@@ -109,7 +108,7 @@ def _json_body():
         if not raw.strip():
             return None, _failure(400, "invalid_body", "Requête invalide.")
         try:
-            data = json.loads(raw)
+            data = jsonbody.loads(raw)
         except (ValueError, UnicodeDecodeError):
             return None, _failure(400, "invalid_body", "Requête invalide.")
     else:
@@ -190,6 +189,7 @@ def account_options(user):
         _import_entry("spotify", "Spotify", True, None),
         _import_entry("apple", "Apple Music", True, None),
         _import_entry("youtube", "YouTube Music", yt_up, yt_reason),
+        *(_import_entry(p.id, p.name or p.id, True, None) for p in pool.link_sources(app, user)),
     ]
     return {
         "step": _step(user),
@@ -282,13 +282,9 @@ def onboarding_account_import():
     text = data.get("url")
     if not isinstance(text, str) or not text.strip():
         return _failure(400, "missing_url", "Colle le lien d'une playlist.")
-    link = linkimport.parse(text)
+    link = playlist_import.parse_link(text)
     if link is None:
-        return _failure(
-            400,
-            "invalid_link",
-            "Lien non reconnu : colle le lien d'une playlist Deezer, Spotify, YouTube ou Apple Music",
-        )
+        return _failure(400, "invalid_link", playlist_import.unknown_link())
     if link["source"] == "deezer" and not access.can(user, "deezer", "links"):
         return _failure(
             403, "deezer_denied", "Tu n'as pas accès aux liens Deezer sur ce serveur."

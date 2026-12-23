@@ -3,10 +3,10 @@
 // share (docs/agents/playback.md, « the order of the chain » and « the
 // transition gain never jumps »):
 //
-//  1. source → normalization → the person's volume → tone (EQ, bass shelf and
-//     its compressor) → LIMITER, the limiter being the last node the ear path
-//     crosses before the destination (a delay only delays) — with the
-//     mono/balance stage engaged too, since the balance can raise a sample;
+//  1. source → ONE level (normalization × « Gain » × the person's volume) → fade
+//     → tone (the bands not at 0 dB, the bass shelf and its compressor) → balance
+//     → LIMITER, the last node that can change a level, and each of them in the
+//     path only while it can do something;
 //  2. a transition gain re-armed by a new event starts from the value it HAS
 //     at that moment, sampled the way the audio thread renders it: no step;
 //  3. an instantaneous write to an AUDIBLE element's transition gain is a
@@ -48,45 +48,104 @@ function earPaths() {
   );
 }
 const kinds = (p) => p.map((n) => (n.kind === "biquad" ? `biquad:${n.type}` : n.kind));
-// The last node of a path before the destination that can change a level
-// (a delay only delays).
-const lastLeveller = (p) => [...p].reverse().find((n) => n.kind !== "destination" && n.kind !== "delay");
 
-test("the chain: normalization and volume, then tone, then the limiter last", () => {
+const only = (kind, p) => p.filter((n) => n.kind === kind);
+// A change of stages crosses over in 60 ms of audio; its clean-up then waits for
+// its timer (nothing renders here).
+const crossed = () => {
+  ctx.currentTime += 0.1;
+  return new Promise((r) => setTimeout(r, 260));
+};
+
+test("nothing set: the sound crosses unity gains and nothing else", () => {
+  const paths = earPaths();
+  assert.equal(paths.length, 1, "one way to the ears");
+  assert.deepEqual(kinds(paths[0]).filter((k) => k !== "gain"), ["source", "delay", "destination"]);
+  for (const g of only("gain", paths[0])) assert.equal(g.gain.at(0), 1);
+});
+
+test("the chain: one level per source, the tone, then the limiter last", async () => {
+  S.eqBands.set([3, 0, 0, 0, 0, 0, 0, 0, 0, -2]);
+  S.eqEnabled.set(true);
+  S.bassBoost.set(0.5);
+  await crossed();
   const paths = earPaths();
   assert.equal(paths.length, 1, "one way to the ears with the pan stage off");
-  const k = kinds(paths[0]);
-  assert.deepEqual(k, [
+  assert.deepEqual(kinds(paths[0]), [
     "source",
-    "gain", // normalization (per source)
-    "gain", // the transition fade (per source)
+    "gain", // the level: normalization × the « Gain » bar × the person's volume
+    "gain", // the transition fade
     "gain", // input: the sources sum here
-    "gain", // the person's volume (shared)
-    ...new Array(10).fill("biquad:peaking"), // the ten EQ bands
+    "biquad:peaking", // 31 Hz
+    "biquad:peaking", // 16 kHz: a band at 0 dB is not in the path
     "biquad:lowshelf", // the bass lift
     "compressor", // the bass lift's compressor
-    "compressor", // THE LIMITER
+    "gain", // this stretch's gate
     "gain", // output (the analysers tap here)
+    "gain", // where the ears' own stages end
+    "compressor", // THE LIMITER
+    "gain", // its gate
     "delay", // the look-ahead: a delay
     "destination",
   ]);
-  const comp = paths[0].filter((n) => n.kind === "compressor");
-  assert.equal(lastLeveller(paths[0]), paths[0][paths[0].indexOf(comp[1]) + 1], "only `output` (unity) follows the limiter");
-  assert.equal(comp[1].ratio.at(0), 20, "the last compressor is the brick-wall limiter");
-  assert.equal(comp[1].threshold.at(0), -0.5);
+  const limiter = only("compressor", paths[0])[1];
+  assert.equal(limiter.ratio.at(0), 20, "the last compressor is the brick-wall limiter");
+  assert.equal(limiter.threshold.at(0), 0, "and it is the identity up to full scale");
+  assert.deepEqual(G.pathState(el).stages, { bands: [0, 9], bass: true, limiter: true });
 });
 
-test("the person's volume is a node before the tone stage, and a routed element plays at unity", () => {
+test("a stage comes and goes without a hole nor a double: the gates add up to 1", async () => {
+  S.eqBands.set([3, 0, 0, 0, 0, 4, 0, 0, 0, -2]); // 1 kHz joins
+  const t0 = ctx.currentTime;
+  const paths = earPaths();
+  assert.equal(paths.length, 2, "both stretches are up during the crossing");
+  const gates = paths.map((p) => p[p.findIndex((n) => n.kind === "compressor") + 1]);
+  assert.notEqual(gates[0], gates[1]);
+  for (let ms = 0; ms <= 80; ms++) {
+    const sum = gates.reduce((a, g) => a + g.gain.at(t0 + ms / 1000), 0);
+    assert.ok(Math.abs(sum - 1) < 1e-6, `${ms} ms: ${sum}`);
+  }
+  await crossed();
+  assert.equal(earPaths().length, 1);
+  assert.deepEqual(G.pathState(el).stages.bands, [0, 5, 9]);
+  // A band moved while it is in the path is the same node, glided.
+  const band = only("biquad", earPaths()[0])[1];
+  S.eqBands.set([3, 0, 0, 0, 0, 6, 0, 0, 0, -2]);
+  assert.equal(only("biquad", earPaths()[0])[1], band);
+  // Back at 0 it stays a second (a hand crossing 0 dB rebuilds nothing)...
+  S.eqBands.set([3, 0, 0, 0, 0, 0, 0, 0, 0, -2]);
+  assert.equal(only("biquad", earPaths()[0]).length, 4);
+  await new Promise((r) => setTimeout(r, 1100));
+  await crossed();
+  assert.deepEqual(G.pathState(el).stages.bands, [0, 9], "...then leaves the path");
+  // Everything off: the untouched sound again.
+  S.eqEnabled.set(false);
+  S.bassBoost.set(0);
+  await new Promise((r) => setTimeout(r, 1100));
+  await crossed();
+  assert.deepEqual(G.pathState(el).stages, { bands: [], bass: false, limiter: false });
+  assert.deepEqual(kinds(earPaths()[0]).filter((k) => k !== "gain"), ["source", "delay", "destination"]);
+});
+
+test("normalization, « Gain » and volume are one multiplication, and it glides", () => {
+  G.setElementGain(el, -10); // replayGain = -(-10 + 18.4) = -8.4
+  S.normalization.set("medium"); // +5: -3.4 dB
+  S.fxGain.set(-2);
   G.setPlayerVolume(0.5, [el]);
   assert.equal(el.volume, 1, "the routed element no longer carries the level");
-  const p = earPaths()[0];
-  const volume = p[4];
-  ctx.currentTime = 1;
-  assert.ok(Math.abs(volume.gain.at(1) - 0.5) < 1e-3, `the volume node holds the level (${volume.gain.at(1)})`);
+  const level = [...source.outs][0];
+  const want = 0.5 * 10 ** (-5.4 / 20);
+  ctx.currentTime += 1;
+  assert.ok(Math.abs(level.gain.at(ctx.currentTime) - want) < 1e-3, `${level.gain.at(ctx.currentTime)} for ${want}`);
+  assert.equal([...level.outs][0].gain.at(ctx.currentTime), 1, "the fade is the transitions' own");
   // Smoothed: a slider step is not a step in the sound.
-  assert.ok(volume.gain.at(0.005) > 0.55, "a volume change glides (τ 10 ms), it does not step");
+  const t = ctx.currentTime;
   G.setPlayerVolume(1, [el]);
-  ctx.currentTime = 2;
+  const at5 = level.gain.at(t + 0.005) / want;
+  assert.ok(at5 > 1.2 && at5 < 1.6, `a volume change glides (τ 10 ms), it does not step (${at5})`);
+  S.fxGain.set(0);
+  S.normalization.set("off");
+  ctx.currentTime += 1;
   // An element nothing routes keeps its own volume, as before.
   const plain = fakeElement();
   G.setPlayerVolume(0.4, [plain]);
@@ -96,42 +155,58 @@ test("the person's volume is a node before the tone stage, and a routed element 
   G.setPlayerVolume(1, [plain]);
 });
 
-test("the share sheet's preview keeps its own volume: it joins after the volume node", () => {
+test("« Gain automatique » holds what the forecast asks for, whatever the volume, and the bar waits", () => {
+  S.eqBands.set([0, 6, 0, 0, 0, 0, 0, 0, 0, 0]);
+  S.eqEnabled.set(true);
+  S.fxGain.set(4);
+  S.fxGainAuto.set(true);
+  G.setElementGain(el, -8.4); // a -8 LUFS master
+  const auto = G.preampDb(-8.4);
+  assert.ok(auto < -3 && auto > -6, `62 Hz +6 dB asks for ${auto}`);
+  assert.equal(G.soundForecast(-8.4).risk, "none", "and then nothing is left to fear");
+  G.setPlayerVolume(0.3, [el]);
+  assert.equal(G.preampDb(-8.4), auto, "one number for the title: a volume move does not change it");
+  G.setPlayerVolume(1, [el]);
+  S.fxGainAuto.set(false);
+  assert.equal(G.preampDb(-8.4), 4);
+  assert.equal(G.soundForecast(-8.4).risk, "sure");
+  S.fxGain.set(0);
+  S.eqEnabled.set(false);
+});
+
+test("the share sheet's preview keeps its own volume: its level leaves the player's out", () => {
   const pv = fakeElement();
   pv.volume = 0.3; // the share sheet mirrors the player's level onto it
+  G.setPlayerVolume(0.3, [el]);
   G.wirePreview(pv);
+  ctx.currentTime += 1;
   const src = ctx.nodes.find((n) => n.kind === "source" && n.element === pv);
-  const p = pathsToDestination(src, ctx.destination).find((x) => !x.some((n) => n.kind === "analyser"));
-  assert.deepEqual(kinds(p).slice(0, 4), ["source", "gain", "gain", "biquad:peaking"], "norm, fade, then the tone stage");
+  assert.equal([...src.outs][0].gain.at(ctx.currentTime), 1);
   assert.equal(pv.volume, 0.3, "its level is left on the element");
   G.syncElementVolume(pv);
   G.releasePreview();
+  G.setPlayerVolume(1, [el]);
 });
 
-test("the analysers read the limited signal, before the balance", () => {
-  const all = pathsToDestination(source, ctx.destination);
-  const analyser = ctx.nodes.find((n) => n.kind === "analyser");
-  const output = earPaths()[0].at(-3);
-  assert.ok([...output.outs].some((n) => n.kind === "gain" && [...n.outs].includes(analyser)), "output → analysisBus → analysers");
-  assert.ok(all.length >= 1);
-});
-
-test("with the balance on, the ear path still ends on a limiter", async () => {
+test("with the balance on, the limiter is after it, and there is one", async () => {
   P.setBalance(0.6);
-  ctx.currentTime = 3;
+  await crossed();
+  ctx.currentTime += 1;
+  await crossed();
   // The stage is entered through a short dry/wet fade; the wet path is the
   // steady one.
-  const paths = earPaths();
-  const wet = paths.find((p) => p.some((n) => n.kind === "panner"));
+  const wet = earPaths().find((p) => p.some((n) => n.kind === "panner"));
   assert.ok(wet, "the stage is in the path");
   const k = kinds(wet);
-  const at = k.indexOf("panner");
-  assert.deepEqual(k.slice(at), ["panner", "compressor", "delay", "destination"], `after the panner: ${k.slice(at)}`);
-  assert.equal(lastLeveller(wet).kind, "compressor", "the balance cannot push a sample past the ceiling");
-  assert.equal(lastLeveller(wet).ratio.at(0), 20);
-  const state = G.pathState(el);
-  assert.equal(state.pan.limiter, true);
+  assert.deepEqual(k.slice(k.indexOf("panner")), ["panner", "gain", "compressor", "gain", "delay", "destination"]);
+  assert.equal(only("compressor", wet).length, 1);
+  assert.equal(only("compressor", wet)[0].ratio.at(0), 20);
+  // The analysers read before the balance: the original stereo image.
+  const output = wet[wet.indexOf(only("panner", wet)[0]) - 2];
+  const analyser = ctx.nodes.find((n) => n.kind === "analyser");
+  assert.ok([...output.outs].some((n) => n.kind === "gain" && [...n.outs].includes(analyser)), "output → analysisBus → analysers");
   P.setBalance(0);
+  await crossed();
 });
 
 // -- the transition gain -------------------------------------------------------

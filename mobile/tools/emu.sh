@@ -231,7 +231,7 @@ live_emulators() {
         pid="$(tr -dc '0-9' <"$f")"
         [[ -n "$pid" ]] || continue
         [[ -r "/proc/$pid/cmdline" ]] || continue
-        tr '\0' ' ' <"/proc/$pid/cmdline" | grep -q "emulator" || continue
+        grep -qaF emulator "/proc/$pid/cmdline" || continue
         n=$((n + 1))
     done
     printf '%s\n' "$n"

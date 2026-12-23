@@ -154,10 +154,8 @@ fun NzComponentSheet(width: Int) {
         }
 
         Section("Réglages : égaliseur") {
-            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                listOf(0.15f, 0.5f, 0.9f).forEach { value ->
-                    NzFader(value = value, onValueChange = {}, label = "Bande ${(value * 100).toInt()}", height = 120.dp)
-                }
+            listOf(0.15f, 0.5f, 0.9f).forEach { value ->
+                NzSlider(value = value, onValueChange = {}, label = "Bande ${(value * 100).toInt()}", origin = 0.5f)
             }
         }
 

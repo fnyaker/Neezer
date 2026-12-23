@@ -25,6 +25,64 @@ it to the hot paths, and the rules below are the current contract:
   `webui/refs.resolve_ref` prefers what `track_source`/`entity_ref` know, and `resolve_tracks` accepts
   `<provider>:<ref>` beside UUIDs and Deezer ids in at most two statements.
 
+## Ajouter une source
+
+One file: a class that extends `providers.base.Provider`, its `id` (at most 16 lowercase letters/digits, for good: the
+UUIDs derive from it), `name`, `role`, `capabilities`, and an entry point `neezer.providers` in its package. Nothing
+else is written: no screen, route, migration or client names it. The least there is (`search`, `offers`, `fetch`) is
+`tests/toy_source/sifflet.py`, under 30 lines; `tests/test_toy_source.py` installs it, uses it and counts what else names it (0),
+the native core plays it (`real_one_source.rs`), and `tests/test_source_names.py` (the clients: `test_client_names.py`) lists every name of a built-in source left in
+the server and the clients, with its reason: a new one fails. It is opened to everyone once, when first seen; the
+admin's grants decide after that. `providers/fake.py` is the example, `tests/test_one_source.py` (`FakeAlone`) the proof:
+a real server on it alone, from the invitation to the releases, without one request to anybody else.
+
+| Write | And it brings |
+|---|---|
+| `search`, `offers`, `fetch` (SEARCH, AUDIO) | search, play, like, playlists, download, offline, Subsonic, cast, party, the fallback order, auto-match, the import of anybody's playlist |
+| `fetch_cover` | its titles' covers |
+| `open_stream` | the first play heard from its first bytes instead of once whole |
+| `get_album`, `get_artist`, `get_artist_albums`, `get_playlist` (CATALOG) | the pages of what the library does not hold (`webui/catalogpage.py`) |
+| `parse_link`, `get_playlist` (LINKS) | its links pasted in the search box or in « Importer une playlist » |
+| `artist_releases`, `similar_artists`, `artist_top` (RELATED) | the « Nouveautés » shelf, the artists and titles to discover, the far end of the Flow, « who is close » |
+| `search_playlists`, `playlist_titles` | the Explorer's finds by style |
+| `popular_artists`, `fetch_artist_picture`, `fetch_album_cover` | its artists in the onboarding, their portraits, the covers of what is not here |
+| `sign_in`, `library` (LIBRARY) | an account linked from « Mes comptes » and its library imported |
+| `track_by_isrc` | an imported line matched without a search |
+| `archive`, `queue_archive`, `first_play`, `adopt` | only for a pipeline of its own (Deezer, YouTube): the defaults (`keep.py`) archive, queue and tail |
+
+Errors are the contract: `Gone`/`NotFound` only when the source ANSWERED so, `ProviderUnavailable` for the rest. Never a
+name matching the detach guard (`tests/test_detach_guard.py`). The reference auto-match compares with stays
+Deezer's, for its 30 s excerpts. The native apps have no form for a third
+source's account yet (the web has).
+
+- **A row's mark is the web's rule in one place per side**: `lib/sources.js` (`offMain`, `localFile`, `sourceTitle`) and
+  `Core::source_marks` (same words). Any source but the main one, by the server's list; YouTube says « YT ».
+- **What the screens show of a source's catalogue goes through `neezer/catalogues.py`**: Deezer's number is its id, any
+  other's is the UUID its row will have, and its images are served by us (the page's policy allows no third party's).
+  Before it, a fake source's releases were stored every night and shown to nobody: the screens read `"deezer"` rows only.
+- **An id a screen got opens after a restart, and an id nobody gave costs nothing.** `catalogues.listed` keeps on disk
+  what no table holds (a search, a page) with its picture's address; `_tables` lists what the job stored at most once a
+  minute, so fifty random UUIDs cost one listing (`tests/test_source_catalogue.py`), not fifty scans.
+- **YouTube Music's pages** (`providers/ytcatalog.py`) serve only where YouTube LEADS (`registry.catalogues`): behind
+  Deezer it is asked nothing more. One `get_artist` kept an hour gives the artist, five top titles (no duration), the
+  neighbours and the releases; those carry a YEAR only, so a release's day is its first title's `publishDate`
+  (`get_song`), two requests once per release, 8 releases per artist and round.
+- **A picture's address is somebody else's text.** A source declares `image_hosts` once; `Provider.picture_url`
+  (`providers/pictures.py`) holds every address to them in `hits.clean`, `catalogues.listed` and `catalogues.entry` (what
+  the tables or an older file kept), and `pictures.fetch` follows no redirect and stops at 4 MB and 16 megapixels in
+  every format. YouTube's four hosts were counted on its real answers. No host declared: no picture by address
+  (`tests/test_pictures.py`).
+- **The same walk, in the native core**: `mobile/rust/crates/nz-core/tests/real_one_source.rs` on `tests/solo_server.py`
+  (search, pages, hearts, download, Nouveautés, Explorer, Flow, sound). It found `/api/artist/<id>/discography` answering
+  404 for an artist the library does not hold: every such page lost its « Dernières sorties » and its singles.
+- **No excerpt: the Explorer asks what playlists agree on** (`neezer/stylelists.py`, `search_playlists` +
+  `playlist_titles`): one search and six playlists at most, one request each, for the five levels and everybody, kept a
+  week. Measured on YouTube Music: 7 requests, 2.3 to 3.4 s. Only a playlist NAMED after the style is read (« House »
+  brings « House of Gucci » first), a somebody's upload is no title (its artist is a channel), a title archived here is
+  judged by its analysis. Nothing was heard, so there is no `matched` and no screen says « vérifiés ».
+- **Whoever names a source outside `providers/` and `deezer/` says why** (`tests/test_source_names.py`: 232 names, 40
+  files, each with its reason and its number). Raise a number only for what no `Provider` method can say.
+
 **Providers, lot B: the three built-in adapters** (`providers/{deezer,youtube,local,builtin,http}.py`). They WRAP
 what exists; `/stream` now goes through them (lot E).
 
@@ -64,7 +122,10 @@ and YouTube's anonymous use to `all`, so an upgrade changes nothing. A server ac
 BEFORE the grants (or whose rows were written before this default) is lent to `all` once by
 `access.ensure_default_server_grant()` (Meta `acc.server_grant`), on the next snapshot after the upgrade:
 without it a newly invited member could not even fetch a sound the admin had just linked. An admin who
-closes the account afterwards stays closed — the key is written once. Enforcement: `webui._provider()` through the
+closes the account afterwards stays closed — the key is written once. **`access.py` names no source**: each declares
+`anonymous_use`, `anonymous_key` (YouTube's is `acc.boot`, any other `acc.anon.<id>`), `server_account` and
+`server_running/configured/holder`. A source just installed is therefore open to `all` for what it answers without an
+account, once, unless somebody already said who may use it (a grant row for it exists). Enforcement: `webui._provider()` through the
 `DEEZER_FEATURE` endpoint table (a refused person gets the route's local answer; a Deezer-only page is a 403
 `X-NS-Error: deezer-denied`), `webui/youtube.allowed`, and Subsonic's stream (`api/media._may_use`). `/api/me` carries
 `access` and the SPA hides what would be refused (`lib/access.js`). `tests/test_access.py`.
@@ -99,6 +160,10 @@ Neezer playlist is not a provider grant: groups never widen it, and an account i
 `owner` member row only for its own holder. The onboarding account step reuses the same
 `myaccounts.link_deezer`/`link_youtube_headers` engines, says `deezer_disabled`, `deezer_denied`,
 `absent` or `disabled` instead of pretending the option exists, and never writes to the provider.
+Any other source with `LIBRARY` and `sign_in` is linked from the same screen with one credential
+(`linkable`, `POST /me/accounts/source/<id>`) and imported by `HitSource`, which YouTube's class extends; switched off,
+its accounts stay, are not run, and are never marked refused. `tests/test_source_people.py`. The credential crosses
+once, web and native: never in a log, a saved state or a file of the phone (`wire_settings.rs` reads them all).
 Rules: each item is imported ONCE
 (`library_item`), so the local library counts after that; one unticked in the picker (`excluded`) is never imported and
 an artist's or album's star comes off; nothing is written to the account and nothing is downloaded. **One DEFAULT
@@ -130,29 +195,71 @@ alone (`accounts.public_api`, signed in as nobody), only for a feature the provi
 account whose status is `auth`, or that Deezer refused at its last sign-in, is passed over. The SOUND only goes
 through an account that may stream FLAC (`can_stream_lossless`, recorded at linking in `provider_account.options`,
 asked once for older rows): a Free account serves search and pages, the archive stays FLAC. The anonymous Deezer use
-is granted to `all` ONCE (`access.LATER_ANONYMOUS`, Meta `acc.anon.deezer`) so an admin's closing it sticks. With
+is granted to `all` ONCE (Meta `acc.anon.deezer`) so an admin's closing it sticks. With
 no account the album, playlist and discography pages are built from the public API (`_public_album_page`, paged by
 `next`); what needs the gateway is a 403 `deezer-denied`, never an outage. Deezer switched off on the server is no
 public API either. `tests/test_multi_p3.py`.
 
-**Archiving goes through the provider** (`Provider.archive` / `queue_archive` / `archive_pending`, dispatched by
+**Archiving goes through the provider** (`Provider.archive` / `queue_archive`, dispatched by
 `neezer/archiver.py`). A like, a playlist add, the sweep, « Télécharger » and the archive counts name ROWS; the
 archiver finds each row's source (legacy columns, else `track_source`, one statement per 500) and calls it. A provider
 with only AUDIO writes nothing: `providers/keep.py` does it from `offers` + `fetch` (staged, checked to be audio,
-then published; bounded at 512, next title before bulk, behind `quiet_wait`). Deezer and YouTube override with their
-own pools. **What nobody asked for is asked of the source that leads only** (`archiver.automatic`): a like never makes
+then published). Deezer and YouTube override `archive` with their own pipeline.
+**One download queue** (`neezer/downloads.py`, `downloads.of(app)`) takes the background work of every source and the
+podcast episodes, Subsonic's included; there were five (two of Deezer's, YouTube's, `keep.py`'s, `api/podcast`'s), each
+with its own order and bound, so a tap on a YouTube title could wait while Deezer's bulk ran. Its rules, all in that
+file: `USER` > `PREFETCH` > `BULK`, arrival order between equals; one job per title, at its most urgent; 5 000 waiting
+at most *as urgent as the new one or more*, so a full bulk never refuses a tap; `download_workers` places plus
+`preload_count` that only the next title takes; a source runs `archive_seats` at once (one unless it declares more:
+YouTube refuses whoever takes several); an outage holds that source and gives the place back (the job used to sleep up
+to 60 s in it); a job standing aside for a person's stream gives its place to a person's job. A new source plugs in
+with `queue_archive` or nothing at all; never start a worker of your own. `tests/test_workload.py` (`OneLineTestCase`).
+**The next titles are asked of any source** (`archiver.play_ahead`): on a play, and on an opened list only when the
+source bears several downloads at once. **What nobody asked for is asked of the source that leads only** (`archiver.automatic`): a like never makes
 a server with Deezer download from YouTube, `/api/download` without `why=prefetch` does. `tests/test_archiver.py`.
 **A walk on one source** (`tests/test_one_source.py`: a real process, no Deezer, search to replay after a restart)
-runs on YouTube and on `fake.py`; what the fake cannot do yet is asserted there, so the lot that gives it shows.
-`/api/search` asks the source that leads when that is not Deezer; `lead=0` is a page that asks it itself.
+runs the SAME steps on YouTube and on `fake.py` installed as a third party's: nothing in the walk is written for one.
+The same with eyes: `webapp/test/onesource/run.mjs`, every screen in Chromium. It found what routes hide: « Aucun
+résultat » over an answer, a heart that said 404, « Lire » that played nothing, « Deezer » on a server without it.
+**One play path** (`neezer/hits.py`, `webui/coldplay.py`, `livefile.py`). A hit is remembered under the UUID its row will
+have (`Provider.remember_hits`/`recall_hit`, memory + disk cache) and becomes that row on a play, a like, an add or a
+download (`archiver.materialize`), without asking the source. A title with no file is archived BY its first play:
+`Provider.first_play` gives a `LiveFile`, its listeners follow it from the first byte, a second one joins, one who leaves
+stops nothing. The default (`keep.LiveArchive`) writes what `open_stream` yields; a source that only has `fetch`
+(`NotImplementedError`) is heard once whole; MP4 is never tailed (its index may be last). A title that failed is not
+asked for again for 60 s (`keep.FAIL_SECONDS`). Deezer's live FLAC is a `LiveFile` too (`deezer/archive._LiveArchive`,
+its `first_play`) and adds what it needs: tags before the file is served, and a download that stops 1 s after its last
+listener left, the rest queued at BULK (five skipped titles must not hold the link). `/api/stream` opens it itself, with
+the account of the person who plays (`first_play` names nobody) and the transcode cache; Subsonic still waits for the
+whole FLAC. `/api/download` refuses with the codes of the play (`coldplay.refused`). So a new
+source needs `search`, `offers`, `open_stream` or `fetch`, `fetch_cover`, and nothing outside its file.
+`tests/test_first_play.py`: a gate holds the second half of the title back, so « heard before it is whole » is a fact.
+**One search path** (`webui/sourcesearch.py`, `lib/sourcesearch.js`, `nz-core` `search_sources`/`source_hits`). `/api/search`
+is the library and the source whose whole page it carries (`whole_page`, Deezer); any other is asked by itself at
+`/api/search/source/<id>` (`wide=1` when it declares `wide`): the one that leads, then the FIRST fallback that can be
+searched. A client reads which from `/me` (`sources[].search`, `.wide`), never from a name. **The library waits for no
+source**: `wait=800` answers it alone with `pending: true` past 800 ms, and the same request without `wait` joins the calls
+already flying (5 Deezer calls for the two requests, not 10); 800 ms is under the 1 s past which a person loses the thread
+(Nielsen, *Response Times: The 3 Important Limits*) and over Deezer's ordinary answer, so an ordinary search paints once.
+A refusal is `X-NS-Error: <id>-disabled|denied|unreachable`, never `[]`; 60 searches a minute per person and source.
+An older client sends neither `wait` nor `lead=0` and gets one whole answer, as before. `tests/test_source_search.py`.
+
+**A shared link is matched against the sources in that same order** (`webui/playlist_import.py`, `Matcher`;
+`sourcesearch.chain`). The library, then each source this person may search, the next only when the one before had
+nothing. The link's own titles are the answer of the source they come from: at once when it is made to lead, in its turn
+when it is a fallback. A whole catalogue is asked twice (« artist title », then the title), a fallback once. One that
+stops answering is left alone for the rest of the import and named in it. A source reads its own links with `parse_link`
+(text only) and `read_link` (by default `get_playlist`/`get_album`/`get_track`), saves a search with `track_by_isrc`, and
+the search box shows the title of its links. An import's threads hold no database connection: `_hit_track`, never a row.
+`tests/test_source_import.py`.
 
 **Order of the sources: main, then fallbacks** (`registry.sound/main/fallbacks/by_quality/set_sources`,
 `webui/sourcesapi.py`, `webapp/src/lib/sources.js`, `SourceOrder.svelte`). The main source is the first one ON that
 can lead (`role == main`: a whole catalogue). **With none ON, the first that declares `leads_alone = True` leads**
 (the owner's rule: YouTube with no Deezer runs the whole app). It is a declaration read by `Registry.main` /
 `can_lead` / `stands_first`, never an `if youtube`; with Deezer on nothing moves. The others ON are the fallbacks, asked in order, ONE at a time, the next
-only when the one before had nothing (`availability._fallback_closest`, `FALLBACK_SEARCH` maps a source to how it is
-searched: a source without an entry is not asked). Nobody ordered: those that can lead first, then the best
+only when the one before had nothing (`availability._fallback_closest`, through each source's own
+`search`). Nobody ordered: those that can lead first, then the best
 `ceiling` (the best offer a provider can deliver, `quality.py`). Between two equally safe matches the better quality
 wins and the order only breaks ties (Sonarr's "quality trumps all", indexer priority as tie-breaker; Music
 Assistant has no such rule and its users complain of lossy picked over FLAC). A provider whose switch would change

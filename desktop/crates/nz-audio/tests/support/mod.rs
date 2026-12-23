@@ -102,6 +102,19 @@ pub fn split_cosine(dir: &Path, freq: f64, rate: u32) -> (PathBuf, PathBuf, Path
     (first, second, whole)
 }
 
+/// The same audio in `codec`, in the container `to`'s extension names.
+pub fn encoded(flac: &Path, codec: &str, to: &Path) {
+    let mut args = vec!["-i", flac.to_str().unwrap(), "-c:a", codec];
+    if matches!(codec, "libvorbis" | "aac" | "libmp3lame") {
+        args.extend(["-b:a", "256k"]);
+    }
+    if to.extension().is_some_and(|ext| ext == "aifc") {
+        args.extend(["-f", "aiff"]);
+    }
+    args.push(to.to_str().unwrap());
+    ffmpeg(&args);
+}
+
 /// The same audio as Ogg Opus 128 kbit/s: the encoder writes a pre-skip and a
 /// final granule, and a decoder that ignores them is audibly wrong at both ends.
 pub fn opus_from_flac(flac: &Path, opus: &Path) {

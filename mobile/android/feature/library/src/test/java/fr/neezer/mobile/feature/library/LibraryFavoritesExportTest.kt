@@ -196,7 +196,7 @@ class LibraryFavoritesExportTest {
     }
 }
 
-private const val MORE = "Plus d'actions : exporter, archiver"
+private const val MORE = "Plus d'actions : Flow, exporter, archiver"
 
 /** The export port, answering at once and recording what the sheet asked. */
 internal class FakeExportService : ExportService {

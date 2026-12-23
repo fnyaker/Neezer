@@ -87,9 +87,9 @@ class PublicCoverTestCase(unittest.TestCase):
         os.remove(t.path)
         Track.update(youtube_id="dQw4w9WgXcQ").where(Track.id == t.id).execute()
         token = self._shared(t)
-        from neezer.webui import youtube
+        from neezer.webui import coldplay
 
-        with mock.patch.object(youtube, "cover") as thumbnail:
+        with mock.patch.object(coldplay, "cover") as thumbnail:
             r = self.app.test_client().get(f"/api/shared/playlist/{token}/cover/{t.id}")
         self.assertEqual(r.status_code, 404)
         self.assertEqual(thumbnail.call_count, 0)

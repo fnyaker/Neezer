@@ -134,15 +134,31 @@ impl Quality {
     }
 }
 
-/// How loudness is normalised (ReplayGain). The four levels are
-/// `nz_audio::dsp`'s, which are `graph.js`'s own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// How loudness is normalised (ReplayGain). The levels are `nz_audio::dsp`'s,
+/// which are `loudness.js`'s own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 pub enum Normalization {
     #[default]
     Off,
     Low,
+    LowMedium,
     Medium,
+    MediumHigh,
     High,
+}
+
+/// Stored as a name every version knows: an in-between as its lower neighbour
+/// (its step lives in `kv`, `audiofx::KEY_NORMALIZE_STEP`), so an older build
+/// reading the row keeps the person's settings.
+impl Serialize for Normalization {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Normalization::Off => "Off",
+            Normalization::Low | Normalization::LowMedium => "Low",
+            Normalization::Medium | Normalization::MediumHigh => "Medium",
+            Normalization::High => "High",
+        })
+    }
 }
 
 impl Normalization {
@@ -150,7 +166,9 @@ impl Normalization {
         match self {
             Normalization::Off => "off",
             Normalization::Low => "low",
+            Normalization::LowMedium => "low-medium",
             Normalization::Medium => "medium",
+            Normalization::MediumHigh => "medium-high",
             Normalization::High => "high",
         }
     }
@@ -158,7 +176,9 @@ impl Normalization {
     pub fn parse(value: &str) -> Normalization {
         match value {
             "low" => Normalization::Low,
+            "low-medium" => Normalization::LowMedium,
             "medium" => Normalization::Medium,
+            "medium-high" => Normalization::MediumHigh,
             "high" => Normalization::High,
             _ => Normalization::Off,
         }
@@ -168,7 +188,9 @@ impl Normalization {
         match self {
             Normalization::Off => nz_audio::Normalization::Off,
             Normalization::Low => nz_audio::Normalization::Low,
+            Normalization::LowMedium => nz_audio::Normalization::LowMedium,
             Normalization::Medium => nz_audio::Normalization::Medium,
+            Normalization::MediumHigh => nz_audio::Normalization::MediumHigh,
             Normalization::High => nz_audio::Normalization::High,
         }
     }
@@ -198,6 +220,12 @@ pub struct AudioSettings {
     pub eq_db: Vec<f32>,
     pub eq_preset: Option<String>,
     pub bass_db: f32,
+    /// The « Gain » bar under the equalizer, in dB, and « Gain automatique »: what
+    /// the saturation forecast asks for instead (`fx.gain`, `fx.gainAuto`).
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub gain_auto: bool,
     pub mono: bool,
     pub balance: f32,
     pub speed: f32,
@@ -220,6 +248,8 @@ impl Default for AudioSettings {
             eq_db: vec![0.0; BANDS],
             eq_preset: None,
             bass_db: 0.0,
+            gain_db: 0.0,
+            gain_auto: false,
             mono: false,
             balance: 0.0,
             speed: 1.0,
@@ -243,6 +273,12 @@ pub const WINDOW: usize = 3;
 impl AudioSettings {
     /// The key this whole value lives under in `nz-cache`'s `kv`.
     pub const KEY: &'static str = "player.audio";
+
+    /// Whether what plays depends on the title's loudness: the normalisation, and
+    /// the automatic gain, which is a forecast for THIS title.
+    pub fn wants_loudness(&self) -> bool {
+        self.normalization != Normalization::Off || self.gain_auto
+    }
 
     /// The quality the engine is asked for: the setting, stepped down by the
     /// ladder when it is `Auto`, and never above the metered ceiling.
@@ -543,7 +579,9 @@ mod tests {
         for level in [
             Normalization::Off,
             Normalization::Low,
+            Normalization::LowMedium,
             Normalization::Medium,
+            Normalization::MediumHigh,
             Normalization::High,
         ] {
             assert_eq!(Normalization::parse(level.as_str()), level);

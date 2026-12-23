@@ -599,7 +599,17 @@ def shared_playlist_stream(token, mid):
         resp.status_code = 409
         return resp
     _touch_used(share)
-    if opus:
+    from . import readable
+    from .cutoff import guarded
+    from .formats import shared_answer
+
+    def open_still():
+        return _live_row(share_id)
+
+    other = shared_answer(track)
+    if other is not None:
+        return _no_store(guarded(other, open_still))
+    if opus or not readable.as_it_is(track):  # an uploaded WMA: no page plays it
         import shutil
 
         from .trackshare import _requested_bitrate, opus_answer
@@ -608,8 +618,8 @@ def shared_playlist_stream(token, mid):
             resp = _no_store(jsonify({"error": "transcoder unavailable"}))
             resp.status_code = 503
             return resp
-        return _no_store(opus_answer(track, _requested_bitrate(), start))
-    return send_file(track.path, mimetype=track.mimetype, conditional=True)
+        return _no_store(guarded(opus_answer(track, _requested_bitrate(), start), open_still))
+    return guarded(send_file(track.path, mimetype=track.mimetype, conditional=True), open_still)
 
 
 @webapi.route("/shared/playlist/<token>/download/<mid>", methods=["GET", "HEAD"])

@@ -55,6 +55,7 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzToastHost
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.Sillon
@@ -80,8 +81,10 @@ import fr.neezer.mobile.feature.playlist.ImportEntry
 import fr.neezer.mobile.feature.playlist.PlaylistEntry
 import fr.neezer.mobile.feature.playlist.SharedPlaylistEntry
 import fr.neezer.mobile.feature.podcasts.ShowEntry
+import fr.neezer.mobile.feature.remote.DrivingBar
 import fr.neezer.mobile.feature.remote.RemoteClaimEntry
 import fr.neezer.mobile.feature.remote.RemoteHostNotice
+import fr.neezer.mobile.feature.remote.rememberDriving
 import fr.neezer.mobile.feature.settings.SettingsEntry
 import fr.neezer.mobile.feature.setup.LoginEntry
 import fr.neezer.mobile.feature.setup.SetupEntry
@@ -343,7 +346,16 @@ fun NzApp(graph: AppGraph) {
                         // SB3 : plein écran, la barre est couverte ET le mini-lecteur
                         // cesse de lire la position quatre fois par seconde pour
                         // personne.
-                        if (!NowPlayingState.open) MiniPlayer(onClick = { graph.openPlayer() })
+                        // « Appareils » : pendant que ce téléphone en pilote un autre,
+                        // la carte montre ce que joue CELUI-LÀ.
+                        val driving by rememberDriving()
+                        NzSwap(targetState = driving ?: "", label = "driven-card") { driven ->
+                            if (driven != "") {
+                                DrivingBar("$driven", onClick = { graph.go(uniffi.nz_ffi.AppLink.RemoteClaim("")) })
+                            } else if (!NowPlayingState.open) {
+                                MiniPlayer(onClick = { graph.openPlayer() })
+                            }
+                        }
                         // Wide, the rail holds the tabs: only the player stays below.
                         if (!wide) {
                             TabBarHost(

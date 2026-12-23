@@ -18,7 +18,7 @@ from os import makedirs, path
 from .config import IniConfig, app_config_from
 from .cache import Cache
 from .db import init_database, open_connection, close_connection
-from . import archiveroot, logsafe
+from . import archiveroot, jsonbody, logsafe
 from .utils import get_secret_key
 
 logger = logging.getLogger(__package__)
@@ -33,24 +33,16 @@ def setup_deezer(app):
     case where the proxy was off at boot (no ARL configured at all) and the
     admin has just supplied one.
     """
+    from . import downloads
     from .deezer import get_provider
 
+    downloads.configure(app)
     app.deezer = get_provider(app.config)
     app.deezer_prefetch = None
     if app.deezer is not None and app.config["DEEZER"].get("preload"):
         from .deezer.prefetch import DeezerPrefetcher
 
-        count = int(app.config["DEEZER"].get("preload_count") or 2)
-        # Parallel workers for explicit "download this now" requests (whole
-        # album/playlist pre-archiving). Higher than the play-ahead preloader so
-        # a batch download of a playlist finishes in a fraction of the time.
-        dl_count = int(app.config["DEEZER"].get("download_workers") or 4)
-        app.deezer_prefetch = DeezerPrefetcher(
-            app.deezer,
-            workers=min(max(1, count), 4),
-            dl_workers=min(max(1, dl_count), 8),
-            app=app,
-        )
+        app.deezer_prefetch = DeezerPrefetcher(app.deezer, app=app)
 
     # The library jobs a restart cut work on the files on disk, not on Deezer:
     # they are resumed whether or not a server account is configured. Inside
@@ -98,10 +90,6 @@ def setup_deezer(app):
 
         if not getattr(app, "_archive_jobs_resumed", False):
             app._archive_jobs_resumed = True
-            from .deezer import diskmigrate as _dm
-
-            _dm.resume_if_interrupted(app)
-
             # Covers fetched before the store existed live only in the cache:
             # the first boot after the upgrade copies them next to the sounds,
             # and a run cut by a restart picks itself back up.
@@ -136,6 +124,8 @@ def create_application(config=None):
 
     # Flask!
     app = Flask(__name__)
+    app.request_class = jsonbody.BodyRequest
+    app.json = jsonbody.Provider(app)
     app.config.from_object("neezer.config.DefaultConfig")
 
     if not config:  # pragma: nocover
@@ -222,13 +212,10 @@ def create_application(config=None):
             logger.exception("could not read the provider grants")
 
     # MusicBrainz enrichment: the options for the worker (it has no app
-    # context), and a catch-up run an interrupted restart left unfinished.
-    from .enrich import backfill as _enrich_backfill
+    # context). The catch-up itself belongs to the night (webui/nightly.py).
     from .enrich import queue as _enrich_queue
 
     _enrich_queue.configure(app.config.get("ENRICH"))
-    if not app.testing:
-        _enrich_backfill.resume_if_interrupted(app)
 
     # The releases of favourite artists and their close artists, every few
     # hours, from whichever provider can answer (never under test).
@@ -346,6 +333,8 @@ def create_application(config=None):
     # Library maintenance gives way to anybody listening (workload.Throttle). A
     # stream is the one request whose smoothness the whole box owes the person;
     # a prefetch (bg=1 / X-NS-Background) is nobody listening yet.
+    app.before_request(jsonbody.refuse_nul)
+
     @app.before_request
     def note_listening():
         path = request.path

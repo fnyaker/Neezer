@@ -11,6 +11,7 @@ oddly tagged file just yields fewer facts.
 
 import logging
 import re
+from types import SimpleNamespace
 
 logger = logging.getLogger(__name__)
 
@@ -125,3 +126,70 @@ def read_file_facts(path):
                 out[fact] = raw
                 break
     return out
+
+
+_ADTS_RATES = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+
+
+def _adts_audio(path):
+    """``(seconds, bits per second)`` of a bare AAC stream, or None. Its frames are
+    counted: nothing in the file says how long it is, and mutagen's guess from the
+    first ones is 33.1 s for 30.0 s at a variable rate."""
+    with open(path, "rb") as fh:
+        head = fh.read(10)
+        at = 0
+        if head[:3] == b"ID3" and len(head) == 10:
+            at = 10 + sum((b & 0x7F) << shift for b, shift in zip(head[6:], (21, 14, 7, 0), strict=True))
+        fh.seek(at)
+        seconds, size, frames, rest = 0.0, 0, 0, b""
+        while True:
+            read = fh.read(1 << 20)
+            block = rest + read
+            pos = 0
+            while pos + 7 <= len(block):
+                if block[pos] != 0xFF or block[pos + 1] & 0xF6 != 0xF0:
+                    pos = -1
+                    break
+                rate = (block[pos + 2] >> 2) & 15
+                length = (block[pos + 3] & 3) << 11 | block[pos + 4] << 3 | block[pos + 5] >> 5
+                if length < 7 or rate >= len(_ADTS_RATES):
+                    pos = -1
+                    break
+                if pos + length > len(block):
+                    break
+                seconds += 1024 * ((block[pos + 6] & 3) + 1) / _ADTS_RATES[rate]
+                size, frames, pos = size + length, frames + 1, pos + length
+            # What follows the last frame is an old tag, or the cut end of the file.
+            if pos < 0 or not read:
+                break
+            rest = block[pos:]
+    return (seconds, int(size * 8 / seconds)) if frames >= 2 else None
+
+
+def load_tags(path):
+    """The file's tags and length: ``mediafile``'s, which refuses a bare AAC stream;
+    that one's are its ID3 tag's, when it has one. None when it is no audio."""
+    import mediafile
+
+    try:
+        return mediafile.MediaFile(path)
+    except mediafile.UnreadableFileError:
+        if not str(path).lower().endswith(".aac"):
+            return None
+    found = _adts_audio(path)
+    if found is None:
+        return None
+    said = {}
+    try:
+        from mutagen.easyid3 import EasyID3
+
+        said = EasyID3(path)
+    except Exception:
+        logger.debug("filetags: no ID3 tag in %s", path)
+    first = {k: (said.get(k) or [None])[0] for k in ("artist", "albumartist", "album", "title", "genre")}
+    number = {k: int(m.group()) if (m := re.match(r"\d+", (said.get(k) or [""])[0])) else None
+              for k in ("discnumber", "tracknumber", "date")}
+    return SimpleNamespace(
+        **first, disc=number["discnumber"], track=number["tracknumber"], year=number["date"],
+        length=found[0], bitrate=found[1], images=[],
+    )

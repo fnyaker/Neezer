@@ -265,12 +265,12 @@ class RefsTestCase(_AppCase):
         self.assertLessEqual(sum(n.values()), 2, n)
 
     def test_a_remembered_youtube_hit_is_materialized_on_request(self):
-        from neezer.webui import refs, youtube
+        from neezer.webui import refs
 
         tid = uuid.uuid4()
         row = self.make_track("1")
-        original = youtube.materialize
-        youtube.materialize = lambda raw: row if str(raw) == str(tid) else None
+        original = refs.archiver.materialize
+        refs.archiver.materialize = lambda app, raw: row if str(raw) == str(tid) else None
         try:
             with self.app.test_request_context():
                 from flask import request
@@ -279,7 +279,7 @@ class RefsTestCase(_AppCase):
                 self.assertIsNone(refs.resolve_track(str(tid)))
                 self.assertEqual(refs.resolve_track(str(tid), materialize=True).id, row.id)
         finally:
-            youtube.materialize = original
+            refs.archiver.materialize = original
 
 
 class UpgradeTestCase(unittest.TestCase):

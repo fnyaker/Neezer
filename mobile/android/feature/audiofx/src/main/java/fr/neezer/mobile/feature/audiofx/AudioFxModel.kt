@@ -19,16 +19,26 @@ import uniffi.nz_ffi.FxState
  * device's own (the core is gone): the value is put back and the toast says why.
  *
  * **The meter belongs to the card.** [openMeter] on the card's first composition,
- * [closeMeter] when it leaves: the Rust side starts a 25 Hz thread for it and
- * stops AND JOINS it on close, so a closed card takes no reading at all
- * (`docs/agents/mobile.md`, MB12's acceptance). There is no timer in Kotlin.
+ * [closeMeter] when it leaves: the Rust side starts a thread for it and stops AND
+ * JOINS it on close, so a closed card takes no reading at all. The display's
+ * frames ask for the readings ([meterFrame]); there is no timer on either side.
  */
 internal class AudioFxModel(private val backend: AudioFxBackend) {
     /** The card's state, or `null` until the first read lands. */
     var state: FxState? by mutableStateOf(null)
         private set
 
-    /** The latest reading, or `null` while nothing has been measured. */
+    /** The bars, their peak marks and the limiter's lamp, drawn at every frame. */
+    val gauge = FxGauge()
+
+    @Volatile
+    private var latest: FxMeterFrame? = null
+    private var shownAt = 0L
+
+    /**
+     * The reading behind the figures: `null` while nothing has been measured. It
+     * follows [latest] four times a second, what an eye can read.
+     */
     var meter: FxMeterFrame? by mutableStateOf(null)
         private set
 
@@ -49,6 +59,11 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
         private set
 
     private var meterOpen = false
+
+    private companion object {
+        const val FIGURES_MS = 250L
+        const val UNDO_MS = 8_000L
+    }
 
     /**
      * The player's output volume and mute, as the card's « Volume » row shows
@@ -87,8 +102,10 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
         // A reading from a previous visit is not this visit's: the card waits for
         // its own first frame instead of painting a stale bar.
         meter = null
+        latest = null
+        gauge.clear()
         runCatching {
-            backend.subscribeMeter { frame -> meter = frame }
+            backend.subscribeMeter(::onReading)
         }.onFailure { failure = it.message }
     }
 
@@ -98,7 +115,40 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
         meterOpen = false
         runCatching { backend.unsubscribeMeter() }
         meter = null
+        latest = null
+        gauge.clear()
     }
+
+    private fun onReading(frame: FxMeterFrame) {
+        latest = frame
+        val shown = meter
+        val now = System.nanoTime() / 1_000_000
+        val news = shown == null || shown.measured != frame.measured ||
+            shown.available != frame.available || shown.risk != frame.risk || shown.gainDb != frame.gainDb
+        if (news || now - shownAt >= FIGURES_MS) {
+            shownAt = now
+            meter = frame
+        }
+    }
+
+    /** One frame of the display, at [now] ms: draw the last reading, ask for the next. */
+    fun meterFrame(now: Long) {
+        if (!meterOpen) return
+        val frame = latest
+        gauge.step(frame?.bands, frame?.reductionDb ?: 0.0, now)
+        backend.requestMeter()
+    }
+
+    /** Whether the settings make the limiter work on this title: `none`, `possible`, `sure`. */
+    val risk: String get() = meter?.risk ?: state?.risk ?: "none"
+
+    /** What the « Gain » bar holds: the person's value, or the automatic one, which follows the title. */
+    val gainDb: Float
+        get() {
+            val state = state ?: return 0f
+            if (!state.gainAuto) return state.gainDb
+            return (meter?.gainDb ?: state.gainShownDb).toFloat()
+        }
 
     // -- the controls ---------------------------------------------------------
 
@@ -114,7 +164,6 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
         muted = false
         runCatching {
             backend.setVolume(next)
-            backend.noteChange("volume")
             failure = null
         }.onFailure { error ->
             readVolume()
@@ -131,47 +180,104 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
         muted = !muted
         runCatching {
             backend.toggleMute()
-            backend.noteChange("volume")
         }.onFailure { readVolume() }
     }
 
-    fun setEqEnabled(on: Boolean) = write("eq") { backend.setEqEnabled(on) }
+    fun setEqEnabled(on: Boolean) = write { backend.setEqEnabled(on) }
 
-    fun setBand(index: Int, db: Float) = write("band:$index") { backend.setBand(index, db) }
+    fun setBand(index: Int, db: Float) = write { backend.setBand(index, db) }
 
-    fun setBass(lift: Float) = write("bass") { backend.setBass(lift.coerceIn(0f, 1f)) }
+    fun setBass(lift: Float) = write { backend.setBass(lift.coerceIn(0f, 1f)) }
 
-    fun setNormalization(level: String) = write("norm") { backend.setNormalization(level) }
+    fun setGain(db: Float) = write { backend.setGain(db) }
 
-    fun setMono(mono: Boolean) = write("mono") { backend.setMono(mono) }
+    fun setGainAuto(on: Boolean) = write { backend.setGainAuto(on) }
 
-    fun setBalance(balance: Float) = write("balance") { backend.setBalance(balance.coerceIn(-1f, 1f)) }
+    fun setNormalization(level: String) = write { backend.setNormalization(level) }
 
-    fun resetBalance() = write("balance") { backend.resetBalance() }
+    fun setMono(mono: Boolean) = write { backend.setMono(mono) }
+
+    fun setBalance(balance: Float) = write { backend.setBalance(balance.coerceIn(-1f, 1f)) }
+
+    fun resetBalance() = write { backend.resetBalance() }
 
     fun setCrossfade(enabled: Boolean, seconds: Float) =
-        write("fade") { backend.setCrossfade(enabled, seconds.coerceIn(0f, 12f)) }
+        write { backend.setCrossfade(enabled, seconds.coerceIn(0f, 12f)) }
 
     fun setSkipFade(enabled: Boolean, seconds: Float) =
-        write("fade") { backend.setSkipFade(enabled, seconds.coerceIn(0f, 5f)) }
+        write { backend.setSkipFade(enabled, seconds.coerceIn(0f, 5f)) }
 
-    fun setTrim(on: Boolean) = write("trim") { backend.setTrim(on) }
+    fun setTrim(on: Boolean) = write { backend.setTrim(on) }
 
     /** Whole dB inside the web's −70…−25: the next title is measured at it. */
-    fun setTrimDb(db: Float) = write("trimDb") {
+    fun setTrimDb(db: Float) = write {
         backend.setTrimDb(kotlin.math.round(db).coerceIn(FxCopy.TRIM_DB_MIN, FxCopy.TRIM_DB_MAX))
     }
 
-    fun setOutput(mode: String) = write("output") { backend.setOutput(mode) }
+    fun setOutput(mode: String) = write { backend.setOutput(mode) }
 
     /** The preset chip. A built-in replaces the curve; one of mine restores all. */
     fun usePreset(preset: FxPreset) {
+        if (choosing) tried = true
         selected = preset.id
-        write("preset") { backend.applyPreset(preset.id)?.let { it } ?: backend.state() }
+        write { backend.applyPreset(preset.id)?.let { it } ?: backend.state() }
     }
 
     /** The card's own selection, when the chain matches a preset. */
     fun selectedId(): String? = selected ?: state?.activePreset
+
+    /** The sheet of every preset. */
+    var choosing: Boolean by mutableStateOf(false)
+        private set
+
+    /** Something was tried in the sheet: « Revenir » can give the rest back. */
+    var tried: Boolean by mutableStateOf(false)
+        private set
+    var sortByName: Boolean by mutableStateOf(false)
+    private var before: Pair<FxState, String?>? = null
+
+    fun openPresets() {
+        before = state?.let { it to selected }
+        tried = false
+        draftName = null
+        choosing = true
+    }
+
+    fun closePresets() {
+        choosing = false
+    }
+
+    fun revertPreset() {
+        val (was, picked) = before ?: return
+        write { backend.revert(was) }
+        selected = picked
+        tried = false
+    }
+
+    fun renamePreset(preset: FxPreset, name: String) {
+        if (name.isBlank() || name.trim() == preset.name) return
+        presets { backend.renamePreset(preset.id, name) }
+    }
+
+    fun favouritePreset(preset: FxPreset) = presets { backend.favouritePreset(preset.id, !preset.fav) }
+
+    fun copyPreset(preset: FxPreset) = presets { backend.copyPreset(preset.id) }
+
+    /** A change of the list, which the account learns a moment later. */
+    private fun presets(block: () -> FxState) {
+        write(block)
+        syncPresets(soon = true)
+    }
+
+    /** The account's presets: on opening the card, and after a change. */
+    fun syncPresets(soon: Boolean = false) {
+        runCatching {
+            backend.syncPresets(soon) { synced ->
+                if (synced.changed) reloadState()
+                if (synced.refused > 0u) NzToasts.show(FxCopy.accountFull(synced.refused.toInt()))
+            }
+        }
+    }
 
     fun openNaming() {
         draftName = ""
@@ -194,6 +300,7 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
         selected = saved.id
         state = runCatching { backend.state() }.getOrNull() ?: state
         NzToasts.show(FxCopy.saved(saved.name))
+        syncPresets(soon = true)
     }
 
     fun updateSelected() {
@@ -202,69 +309,40 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
         selected = updated.id
         state = runCatching { backend.state() }.getOrNull() ?: state
         NzToasts.show(FxCopy.updated(updated.name))
+        syncPresets(soon = true)
     }
 
-    fun deleteSelected() {
-        val id = selectedId() ?: return
-        val preset = state?.presets?.firstOrNull { it.id == id } ?: return
+    fun deletePreset(preset: FxPreset) {
+        val id = preset.id
         val removed = runCatching { backend.deletePreset(id) }.getOrDefault(false)
         if (!removed) return
         if (selected == id) selected = null
         state = runCatching { backend.state() }.getOrNull() ?: state
-        NzToasts.show(FxCopy.deleted(preset.name))
+        syncPresets(soon = true)
+        NzToasts.show(FxCopy.deleted(preset.name), FxCopy.CANCEL, UNDO_MS) {
+            presets { backend.restorePreset() }
+        }
     }
 
     /** « Réessayer maintenant » under a verdict. */
-    fun retryNow() = write("output") {
+    fun retryNow() = write {
         backend.retryNow()
         backend.state()
     }
 
-    fun forgetGlitch(key: String) = write("output") {
+    fun forgetGlitch(key: String) = write {
         backend.forgetGlitch(key)
         backend.state()
     }
 
-    /**
-     * The warning's own button: the player's volume, pulled back by the measured
-     * cut, with one toast to undo it. No engine write, no automatic change of the
-     * sound — the SPA's own rule.
-     */
-    fun reduceVolume(cutDb: Double) {
-        val before = runCatching { backend.volume() to backend.isMuted() }.getOrNull() ?: return
-        val gain = Math.pow(10.0, -cutDb.coerceAtLeast(0.0) / 20.0).toFloat()
-        val target = (before.first * gain).coerceIn(0f, 1f)
-        if (target >= before.first - 0.0005f) return
-        runCatching {
-            backend.setVolume(target)
-            backend.noteChange("volume")
-        }.onFailure { failure = it.message }
-        readVolume()
-        NzToasts.show(
-            FxCopy.volumeReduced(FxFormat.db(cutDb)),
-            FxCopy.undo(),
-        ) {
-            runCatching {
-                backend.setVolume(before.first)
-                if (before.second && !backend.isMuted()) backend.toggleMute()
-            }
-            readVolume()
-        }
-    }
-
-    /**
-     * One write, answered by the store. `key` names the control for the warning's
-     * new episode: a band, a preset, the switch, the level — each starts one
-     * (`resetRiskHold`).
-     */
-    private fun write(key: String, block: () -> FxState) {
+    /** One write, answered by the store. */
+    private fun write(block: () -> FxState) {
         val before = state
         busy = true
         runCatching {
             val next = block()
             state = next
             failure = null
-            backend.noteChange(key)
         }.onFailure { error ->
             state = before
             val cause = error.message ?: error::class.java.simpleName

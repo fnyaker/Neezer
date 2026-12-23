@@ -24,10 +24,14 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use nz_core::core::{Core, CoreConfig};
+use nz_core::player::{Command as Press, Player, TrackRef};
 
 /// The password every account of the bench has (`perf_api.BENCH_PASSWORD`): a
 /// throwaway library on loopback, so a fixture and not a secret.
 pub const PASSWORD: &str = "Bench1";
+
+/// The account of [`Bench::solo`] (`tests/solo_server.py`), a fixture as well.
+pub const SOLO_PASSWORD: &str = "Zx9-corbeau-lune";
 
 /// The repository root (`mobile/rust/crates/nz-core` → up four).
 pub fn repo_root() -> PathBuf {
@@ -37,7 +41,14 @@ pub fn repo_root() -> PathBuf {
         .expect("the repository root")
 }
 
-fn python() -> String {
+/// Asked once a binary: the question itself starts an interpreter and imports
+/// the server (0.3 s), and a binary starts up to 36 servers.
+fn python() -> &'static str {
+    static FOUND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FOUND.get_or_init(find_python)
+}
+
+fn find_python() -> String {
     let candidates: Vec<String> = std::env::var("NZ_PYTHON")
         .ok()
         .into_iter()
@@ -77,6 +88,8 @@ pub struct Bench {
     /// The test-only failure rules (`tools/wirelog.py#Faults`, `--fault-file`):
     /// [`Bench::fault`] arms one, the same way `run.mjs`'s `ctx.fault` does.
     pub faults: PathBuf,
+    /// A [`Bench::solo`] server's own directory, removed on drop.
+    home: Option<PathBuf>,
 }
 
 impl Bench {
@@ -99,8 +112,9 @@ impl Bench {
                 "4",
                 "--big-playlist",
                 "6",
+                // The seed and the server, no timing of 27 routes: half the start.
                 "--runs",
-                "1",
+                "0",
                 "--serve",
                 "--port",
                 "0",
@@ -149,7 +163,90 @@ impl Bench {
             ids,
             wire_log,
             faults,
+            home: None,
         }
+    }
+
+    /// The real application led by ONE source and no Deezer
+    /// (`tests/solo_server.py`, the server of `test_one_source.py`): its account
+    /// is `alice` / [`SOLO_PASSWORD`].
+    pub fn solo(source: &str) -> Self {
+        let home = std::env::temp_dir().join(format!(
+            "nz-core-solo-{}-{}",
+            std::process::id(),
+            WIRE_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("the server's directory");
+        let config = home.join("neezer.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "[base]\ndatabase_uri = sqlite:///{0}/neezer.db\n[webapp]\ncache_dir = {0}/cache\n\
+                 mount_webui = on\nmount_api = on\n",
+                home.display()
+            ),
+        )
+        .expect("its configuration");
+        let ports = home.join("port");
+        let mut command = Command::new(python());
+        for (name, _) in std::env::vars_os() {
+            // No setting of this machine reaches it, a credential least of all.
+            let text = name.to_string_lossy();
+            if ["DEEZER_", "NEEZER_", "SUPYSONIC_"]
+                .iter()
+                .any(|prefix| text.starts_with(prefix))
+            {
+                command.env_remove(&name);
+            }
+        }
+        let mut child = command
+            .args(["-m", "tests.solo_server"])
+            .arg(&config)
+            .arg(source)
+            .arg(&ports)
+            .current_dir(repo_root())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("start tests.solo_server");
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let port = loop {
+            // Written under another name then renamed: never read by half.
+            if let Some(port) = std::fs::read_to_string(&ports)
+                .ok()
+                .and_then(|text| text.trim().parse::<u16>().ok())
+            {
+                break port;
+            }
+            let gone = child.try_wait().ok().flatten();
+            assert!(gone.is_none(), "tests.solo_server ended: {gone:?}");
+            assert!(
+                Instant::now() < deadline,
+                "tests.solo_server never listened"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        Self {
+            child,
+            port,
+            ids: serde_json::Value::Null,
+            wire_log: home.join("wire.jsonl"),
+            faults: home.join("faults.json"),
+            home: Some(home),
+        }
+    }
+
+    /// The requests a [`Bench::solo`] server tried to send, and what its source
+    /// was asked, one line each.
+    pub fn asked_outside(&self) -> Vec<String> {
+        let home = self.home.as_ref().expect("a solo server");
+        std::fs::read_to_string(home.join("port.out"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Makes the server fail the next `method path` with `status`: `after`
@@ -223,7 +320,9 @@ impl Bench {
         let loose = strings("loose");
         let counted = |wire: &Wire| {
             let path = token_shaped(&wire.p);
-            (path.starts_with("/api/") || path.starts_with("/rest/"))
+            // « Appareils »: said at the pace the server sets (normalize.mjs#counted).
+            path != "/api/remote/here"
+                && (path.starts_with("/api/") || path.starts_with("/rest/"))
                 && !ignore.iter().any(|rule| ignored(rule, &path))
         };
         let unheaded = |mut wire: Wire| {
@@ -270,6 +369,15 @@ impl Bench {
             "{contract}: the native core's requests differ from the web's ({})",
             path.display()
         );
+    }
+
+    /// The core's NEXT offline warm starts at once, its reads 20 ms apart: the same
+    /// requests in the same order, without the ten seconds the app leaves to the
+    /// screens (a warm after that one waits as in the app: its reads stay out of
+    /// what a test measures). Called before the first list; [`Bench::wait_warm`] still waits for
+    /// every one of them.
+    pub fn warm_at_once(&self, core: &Core) {
+        core.set_warm_pace(Duration::from_millis(50), Duration::from_millis(20));
     }
 
     /// Waits, on the wire log (never a sleep), until the core's offline warm
@@ -324,6 +432,10 @@ impl Bench {
     /// A core, as a phone builds it, signed in as `user`. `tag` keeps two
     /// devices of one test in two directories.
     pub async fn device(&self, user: &str, tag: &str) -> (Core, PathBuf) {
+        self.device_as(user, PASSWORD, tag).await
+    }
+
+    pub async fn device_as(&self, user: &str, password: &str, tag: &str) -> (Core, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "nz-core-real-{}-{}-{tag}",
             std::process::id(),
@@ -342,7 +454,7 @@ impl Bench {
         })
         .expect("a core");
         core.set_server(&self.base()).await.expect("the server");
-        core.login(user, PASSWORD).await.expect("a real login");
+        core.login(user, password).await.expect("a real login");
         (core, dir)
     }
 }
@@ -352,6 +464,9 @@ impl Drop for Bench {
         stop(&mut self.child);
         let _ = std::fs::remove_file(&self.wire_log);
         let _ = std::fs::remove_file(&self.faults);
+        if let Some(home) = &self.home {
+            let _ = std::fs::remove_dir_all(home);
+        }
     }
 }
 
@@ -474,8 +589,8 @@ pub fn ignored(rule: &str, path: &str) -> bool {
 }
 
 /// `{id}` for an id, `{token}` for a capability, the text itself otherwise — the same rule as
-/// `webapp/test/wire/normalize.mjs`: a UUID or a long hex anywhere, a number of
-/// 3+ digits only in the path (in the query it is a limit or an offset).
+/// `webapp/test/wire/normalize.mjs`: a UUID or a long hex anywhere, a number
+/// only in the path (the fourth tag is 4) (in the query it is a limit or an offset).
 pub fn id_shape(part: &str, in_path: bool) -> String {
     if is_token(part) {
         return "{token}".to_owned();
@@ -483,7 +598,7 @@ pub fn id_shape(part: &str, in_path: bool) -> String {
     let hex = part.len() >= 16
         && part.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
         && part.chars().any(|c| c.is_ascii_digit());
-    let number = in_path && part.len() >= 3 && part.chars().all(|c| c.is_ascii_digit());
+    let number = in_path && !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
     if hex || number {
         "{id}".to_owned()
     } else {
@@ -499,4 +614,51 @@ fn read_wire(path: &std::path::Path) -> Vec<Wire> {
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect()
+}
+
+fn to_play(id: &str, title: &str) -> TrackRef {
+    TrackRef {
+        key: id.to_owned(),
+        id: id.to_owned(),
+        title: title.to_owned(),
+        artists: String::new(),
+        album: String::new(),
+        album_id: None,
+        artist_id: None,
+        cover: None,
+        duration_s: 3,
+        episode: false,
+        liked: false,
+        artist_refs: Vec::new(),
+        source: None,
+    }
+}
+
+/// Plays `id` from the server until something is heard, as a device's callback
+/// asks for it.
+pub fn hear(player: &Player, sink: &mut nz_audio::ExternalSink, id: &str, title: &str) {
+    player.command(
+        Press::PlayQueue {
+            tracks: vec![to_play(id, title)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut buffer = vec![0.0f32; 480 * 2];
+    loop {
+        buffer.fill(0.0);
+        sink.render(&mut buffer);
+        if buffer.iter().any(|sample| sample.abs() > 1e-3) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "« {title} » never sounded: {:?} {:?}",
+            player.position(),
+            player.snapshot()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

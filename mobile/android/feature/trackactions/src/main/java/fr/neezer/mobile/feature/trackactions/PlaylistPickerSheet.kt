@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.trackactions
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -279,7 +280,7 @@ private fun PlaylistRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
-        CoverImage(url = choice.cover, sizeDp = 40.dp, seed = choice.id)
+        CoverImage(url = choice.cover, sizeDp = 40.dp, seed = choice.id, art = NzArt.Playlist)
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

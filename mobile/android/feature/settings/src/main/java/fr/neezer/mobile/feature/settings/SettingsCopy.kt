@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.settings
 
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.nzCount
 import uniffi.nz_ffi.AccountData
 import uniffi.nz_ffi.CountData
 import uniffi.nz_ffi.SourceData
@@ -24,6 +25,8 @@ data class SettingCategory(
     val group: SettingGroup,
     /** Only an administrator sees it (the server enforces it again). */
     val adminOnly: Boolean = false,
+    /** A row that opens a screen of its own instead of a page of cards. */
+    val door: Boolean = false,
 )
 
 enum class SettingGroup(val label: String) {
@@ -37,8 +40,11 @@ val SETTING_CATEGORIES: List<SettingCategory> = listOf(
     SettingCategory("playback", "Lecture & son", NzGlyph.Speaker, SettingGroup.Listen),
     SettingCategory("appearance", "Apparence", NzGlyph.Moon, SettingGroup.Listen),
     SettingCategory("viz", "Animations", NzGlyph.Sparkles, SettingGroup.Listen),
+    // Neither a look nor an animation: listed where one looks for them.
+    SettingCategory("car", "Mode voiture", NzGlyph.Car, SettingGroup.Listen, door = true),
     SettingCategory("downloads", "Téléchargements", NzGlyph.Download, SettingGroup.Library),
     SettingCategory("discovery", "Découverte", NzGlyph.Compass, SettingGroup.Library),
+    SettingCategory("genres", "Genres", NzGlyph.Sliders, SettingGroup.Library, adminOnly = true, door = true),
     SettingCategory("sources", "Sources", NzGlyph.Link, SettingGroup.Accounts),
     SettingCategory("lan", "Appareils et amis", NzGlyph.Monitor, SettingGroup.Accounts),
     SettingCategory("account", "Compte", NzGlyph.User, SettingGroup.Accounts),
@@ -265,9 +271,9 @@ val QUALITY_RUNGS: Map<String, uniffi.nz_ffi.Quality> = mapOf(
     "OPUS_64" to uniffi.nz_ffi.Quality.OPUS64,
 )
 
-/** `format.js#bytes`: 1,2 Go / 340 Mo / 12 ko, in French. */
+/** `format.js#bytes`: 1,2 Go / 340 Mo / 12 Ko, in French. */
 fun formatBytes(bytes: Long): String {
-    val units = listOf("o", "ko", "Mo", "Go", "To")
+    val units = listOf("o", "Ko", "Mo", "Go", "To")
     var value = bytes.toDouble()
     var unit = 0
     while (value >= 1024 && unit < units.lastIndex) {
@@ -290,7 +296,10 @@ val THEME_CHOICES: List<Pair<String, String>> = listOf(
 )
 
 /** The discovery steps, `lib/discovery.js#STEPS`. */
-data class DiscoveryStep(val name: String, val from: Double)
+data class DiscoveryStep(val name: String, val from: Double) {
+    /** Where the slider rests for it: the middle of its quarter, 0 for the first. */
+    val rest: Double get() = if (from == 0.0) 0.0 else from + 0.125
+}
 
 val DISCOVERY_STEPS: List<DiscoveryStep> = listOf(
     DiscoveryStep("Proche", 0.0),
@@ -305,7 +314,9 @@ fun discoveryStepOf(level: Double): DiscoveryStep =
 
 /** « Nouveautés »'s count line, word for word the web's. */
 fun releasesStats(rel: uniffi.nz_ffi.ReleaseSettingsData): String =
-    "${rel.watched} artistes suivis (dont ${rel.favourites} favoris) · ${rel.releases} sorties connues"
+    nzCount(rel.watched, "artiste suivi", "artistes suivis") +
+        (if (rel.favourites > 0u && rel.favourites <= rel.watched) ", dont ${nzCount(rel.favourites, "favori")}" else "") +
+        " · " + nzCount(rel.releases, "sortie connue", "sorties connues")
 
 /**
  * `new Date(last_run).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })`:

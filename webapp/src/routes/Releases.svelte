@@ -129,25 +129,24 @@
 
 <script>
   // Everything newly released by the artists this person follows or listens
-  // to — as two shelves (their artists, and what is close to those artists)
-  // plus the per-release list underneath. The server keeps it fresh on its
-  // own; this page only reads it, and opening it marks it seen.
+  // to: a grid of cards, shown at once, newest first. Above it, the doors to the
+  // same feed as two plain lists of titles (their artists, and what is close to
+  // those artists). The server keeps it fresh on its own; this page only reads
+  // it, and opening it marks it seen.
   import { onMount } from "svelte";
   import { push } from "svelte-spa-router";
   import { dislikedArtists, player, wanted } from "../lib/stores.js";
-  import { toggleEntityFavorite, entityMeta, buildEntityMenu } from "../lib/actions.js";
-  import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
-  import { CAN_KEEP } from "../lib/remote/mode.js";
+  import { playEntity, toggleEntityFavorite, entityMeta, buildEntityMenu } from "../lib/actions.js";
+  import { openMenuAt } from "../lib/trackmenu.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
-  import Card from "../components/Card.svelte";
+  import { STEP, nearEnd } from "../lib/grow.js";
   import Icon from "../components/Icon.svelte";
   import PlayAllButton from "../components/PlayAllButton.svelte";
-  import Cover from "../components/Cover.svelte";
-  import ArtistLine from "../components/ArtistLine.svelte";
   import TrackList from "../components/TrackList.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import ReleaseCard from "../components/ReleaseCard.svelte";
+  import ReleaseTile from "../components/ReleaseTile.svelte";
   import { fadeIn } from "../lib/motion.js";
 
   let items = [];
@@ -157,12 +156,19 @@
   let newCount = 0;
   let loading = true;
   let loadError = null;
-  // "Toutes les sorties" is a view state, and the card click is a traversal
-  // away from this entry: remember it (lib/nav.js) so Back returns to the page
-  // as it was left — and so the scroll restore is not clamped by a list that
-  // collapsed in the meantime.
+  // How far the grid was mounted and which release lay open: Back finds the page
+  // as it was left, tall enough for its scroll to be restored (lib/nav.js).
   const left = recallScreen();
-  let showAll = !!(left && left.releasesAll);
+  let shown = (left && left.releasesShown) || STEP;
+  let opened = (left && left.releasesOpen) || null;
+  function more() {
+    shown += STEP;
+    rememberScreen({ releasesShown: shown });
+  }
+  function toggle(id) {
+    opened = opened === id ? null : id;
+    rememberScreen({ releasesOpen: opened });
+  }
 
   const KIND = { album: "Album", single: "Single", ep: "EP", compile: "Compilation", compilation: "Compilation" };
 
@@ -173,56 +179,46 @@
       title: SHELF_COPY[key].title,
     }))
     .filter((s) => s.tracks.length);
-  $: listed = new Set(tracks.map((t) => t.release?.deezer_id).filter(Boolean));
-  $: albumsOnly = items.filter((r) => !listed.has(r.deezer_id));
-  $: groups = groupReleases(tracks);
-  $: allTracks = groups.flatMap((g) => g.tracks);
-  $: releaseTotal = groups.length + albumsOnly.length;
+  $: releases = listReleases(wanted($dislikedArtists, items), tracks);
+  $: allTracks = releases.flatMap((r) => r.tracks);
   $: freshLabel = `${newCount} nouvelle${newCount > 1 ? "s" : ""} sortie${newCount > 1 ? "s" : ""}`;
-  // When there is nothing to put in a shelf (the server has not read the
-  // titles yet), the only thing worth showing is the per-release list: open it
-  // instead of leaving the page on a collapsed heading.
-  $: if (!loading && !cards.length && releaseTotal && !showAll) showAll = true;
 
-  function toggleAll() {
-    showAll = !showAll;
-    rememberScreen({ releasesAll: showAll });
+  function day(iso) {
+    const when = iso ? new Date(iso + "T12:00:00") : null;
+    return when && !isNaN(when) ? when.toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) : "";
   }
 
-  // The flat payload already carries each title's release, so both the shelves
-  // and this page's cards need no request and keep the server's order (newest
-  // release first, each release's titles in its own order).
-  let opened = new Set();
-  function toggleGroup(id) {
-    const next = new Set(opened);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    opened = next;
-  }
-
-  function groupReleases(list) {
-    const out = [];
+  // The flat payload already carries each title's release: the cards need no
+  // request and keep the server's order (newest release first, each release's
+  // titles in its own order). A release whose titles are not read yet is a card
+  // like the others, without its titles.
+  function listReleases(cards, list) {
     const byId = new Map();
+    const add = (r, people) => {
+      const release = {
+        id: r.deezer_id,
+        title: r.title,
+        cover: r.cover,
+        kind: KIND[r.kind] || "Sortie",
+        date: day(r.released),
+        closeTo: r.close_to || "",
+        count: r.nb_tracks || 0,
+        people,
+        tracks: [],
+        isNew: !!r.new,
+      };
+      byId.set(String(r.deezer_id), release);
+      return release;
+    };
+    for (const r of cards) if (r?.deezer_id != null) add(r, [{ ...(r.artist || {}), name: r.artist?.name || "", role: "Main" }]);
     for (const t of list) {
       const r = t.release;
       if (!r?.deezer_id) continue;
-      let g = byId.get(r.deezer_id);
-      if (!g) {
-        g = {
-          id: r.deezer_id,
-          meta: r,
-          artist: t.display_artist || t.artist?.name || "",
-          people: releasePeople(t),
-          tracks: [],
-          isNew: false,
-        };
-        byId.set(r.deezer_id, g);
-        out.push(g);
-      }
-      g.tracks.push(t);
-      if (t.new) g.isNew = true;
+      const release = byId.get(String(r.deezer_id)) || add(r, releasePeople(t));
+      release.tracks.push(t);
+      if (t.new) release.isNew = true;
     }
-    return out;
+    return [...byId.values()];
   }
 
   // Whose release it is: its own artist when the row names them (a link to their
@@ -234,17 +230,17 @@
 
   function playGroup(g) {
     if (g.tracks.length) player.playQueue(g.tracks, 0, { kind: "album", id: g.id });
+    else playEntity("album", g.id);
   }
 
   // The release as the cards' menu and its favourite name it.
   const albumOf = (g) => ({
     deezer_id: g.id,
-    title: g.meta.title,
-    cover: g.meta.cover,
-    artist: { deezer_id: g.tracks[0]?.artist?.deezer_id, name: g.artist },
+    title: g.title,
+    cover: g.cover,
+    artist: { deezer_id: g.people[0].deezer_id, name: g.people[0].name },
   });
   function menu(e, g) {
-    if (keepNativeMenu(e)) return;
     openMenuAt(e, buildEntityMenu("album", albumOf(g), push), e.currentTarget);
   }
 
@@ -258,14 +254,6 @@
   }
   function favoriteGroup(g) {
     toggleEntityFavorite("album", g.id, !saved.has(g.id), entityMeta("album", albumOf(g)), (on) => paintHeart(g.id, on));
-  }
-
-  function card(r) {
-    const when = r.released ? new Date(r.released + "T12:00:00") : null;
-    const date = when && !isNaN(when) ? when.toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) : "";
-    const kind = r.kind === "single" ? "Single" : r.kind === "ep" ? "EP" : "";
-    const who = r.close_to ? `${r.artist.name} · proche de ${r.close_to}` : r.artist.name;
-    return { ...r, subtitle: [who, kind, date].filter(Boolean).join(" · ") };
   }
 
   function take(d) {
@@ -346,7 +334,7 @@
 
   {#if cards.length}
     <div class="shelves-wrap" in:fadeIn>
-      <div class="shelves" class:two={cards.length > 1}>
+      <div class="shelves">
         {#each cards as s (s.key)}
           <ReleaseCard shelf={s} />
         {/each}
@@ -354,77 +342,34 @@
     </div>
   {/if}
 
-  {#if releaseTotal}
-    <section class="all">
-      <div class="section-head all-head">
-        <h2 class="section-title">Toutes les sorties <span class="mono count">{releaseTotal}</span></h2>
-        <button class="btn btn-ghost btn-sm" on:click={toggleAll} aria-expanded={showAll}>
-          <span class="chev" class:rot={showAll}><Icon name="chevronDown" size={15} /></span>
-          {showAll ? "Replier" : "Afficher"}
-        </button>
-      </div>
-      {#if showAll}
-        {#if pending}
-          <p class="muted all-hint">
-            {pending} sortie{pending > 1 ? "s" : ""} en cours de lecture.
-          </p>
-        {/if}
-        {#if groups.length}
-          <div class="rels" in:fadeIn>
-            {#each groups as g (g.id)}
-              <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-              <section
-                class="rel"
-                data-hold
-                on:contextmenu={(e) => menu(e, g)}
-                on:keydown={(e) => menuKey(e, (ev) => menu(ev, g))}
-              >
-                <a class="rel-cover" href={"#/album/" + g.id} tabindex="-1" aria-hidden="true"><Cover src={g.meta.cover} alt={g.meta.title} kind="album" /></a>
-                <div class="rel-body">
-                  <span class="label-mono kind">
-                    {KIND[g.meta.kind] || "Sortie"} · {g.tracks.length} titre{g.tracks.length > 1 ? "s" : ""}{g.isNew ? " · Nouveau" : ""}
-                  </span>
-                  <h3 class="rel-title"><a href={"#/album/" + g.id}>{g.meta.title}</a></h3>
-                  <span class="muted rel-artist"><ArtistLine list={g.people} /></span>
-                  <div class="rel-actions">
-                    <button class="btn btn-primary btn-sm" on:click={() => playGroup(g)}><Icon name="play" size={14} /> Lire</button>
-                    {#if CAN_KEEP}
-                      <button
-                        class="btn btn-ghost btn-sm fav"
-                        on:click={() => favoriteGroup(g)}
-                        aria-label={saved.has(g.id) ? "Retirer des favoris" : "Ajouter aux favoris"}
-                        aria-pressed={saved.has(g.id)}>
-                        <Icon name={saved.has(g.id) ? "heartFilled" : "heart"} size={15} />
-                        <span class="lbl">{saved.has(g.id) ? "Dans tes favoris" : "Ajouter aux favoris"}</span>
-                      </button>
-                    {/if}
-                    <button
-                      class="btn btn-ghost btn-sm"
-                      on:click={() => toggleGroup(g.id)}
-                      aria-expanded={opened.has(g.id)}>
-                      <span class="chev" class:rot={opened.has(g.id)}><Icon name="chevronDown" size={15} /></span>
-                      {opened.has(g.id) ? "Masquer les titres" : g.tracks.length > 1 ? `Voir les ${g.tracks.length} titres` : "Voir le titre"}
-                    </button>
-                  </div>
-                  {#if opened.has(g.id)}
-                    <div class="rel-tracks" in:fadeIn>
-                      <TrackList tracks={g.tracks} numbered showAlbum={false} showCover={false} context={{ kind: "album", id: g.id }} />
-                    </div>
-                  {/if}
-                </div>
-              </section>
-            {/each}
-          </div>
-        {/if}
-        {#if albumsOnly.length}
-          <h3 class="sub-title">{groups.length ? "Autres sorties" : "Sorties"}</h3>
-          <div class="grid" in:fadeIn>
-            {#each albumsOnly as r (r.deezer_id)}
-              <div class="cell" class:new={r.new}><Card item={card(r)} kind="album" /></div>
-            {/each}
-          </div>
-        {/if}
+  {#if releases.length}
+    <section class="all" in:fadeIn>
+      <h2 class="section-title">Toutes les sorties <span class="mono count">{releases.length}</span></h2>
+      {#if pending}
+        <p class="muted all-hint" role="status">
+          {pending} sortie{pending > 1 ? "s" : ""} en cours de lecture.
+        </p>
       {/if}
+      <div class="releases">
+        {#each releases.slice(0, shown) as g (g.id)}
+          <ReleaseTile
+            release={g}
+            open={opened === g.id}
+            saved={saved.has(g.id)}
+            onplay={() => playGroup(g)}
+            ontoggle={() => toggle(g.id)}
+            onfavorite={() => favoriteGroup(g)}
+            onmenu={(e) => menu(e, g)}
+          />
+          {#if opened === g.id}
+            <!-- After its card in the page, under its whole row on the screen. -->
+            <section class="opened" aria-label={g.title} in:fadeIn>
+              <TrackList tracks={g.tracks} numbered showAlbum={false} showCover={false} context={{ kind: "album", id: g.id }} />
+            </section>
+          {/if}
+        {/each}
+      </div>
+      {#if releases.length > shown}<div use:nearEnd={more}></div>{/if}
     </section>
   {/if}
 {/if}
@@ -468,21 +413,18 @@
   .shelves {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 18px;
+    gap: 10px;
   }
-  @container shelves (min-width: 860px) {
-    .shelves.two {
+  @container shelves (min-width: 640px) {
+    .shelves {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
   .all {
     margin-top: 34px;
   }
-  .all-head {
-    align-items: center;
-  }
-  .all-head .section-title {
-    display: inline-flex;
+  .all .section-title {
+    display: flex;
     align-items: baseline;
     gap: 9px;
   }
@@ -498,115 +440,23 @@
     font-size: 13px;
     line-height: 1.45;
   }
-  .rels {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
+  /* `dense`: an opened release takes a whole line of its own and the cards
+     after it still fill the row it was opened from. */
+  .releases {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    grid-auto-flow: row dense;
+    align-items: start;
+    gap: 16px;
     margin-top: 14px;
   }
-  .rel {
-    display: flex;
-    align-items: flex-start;
-    gap: 14px;
-    padding: 12px;
-    background: var(--s1);
+  .opened {
+    grid-column: 1 / -1;
+    min-width: 0;
+    padding: 10px 12px;
     border: 1px solid var(--ln);
     border-radius: var(--r-card);
-    /* A long list of release cards is cheap to keep and free to skip. */
-    content-visibility: auto;
-    contain-intrinsic-size: auto 132px;
-  }
-  .rel-cover {
-    display: block;
-    flex: none;
-    width: 84px;
-  }
-  .rel-title a {
-    color: inherit;
-    text-decoration: none;
-  }
-  .rel-title a:hover {
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-underline-offset: 3px;
-  }
-  .rel-body {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-    flex: 1;
-  }
-  .kind {
-    font-size: 11px;
-  }
-  .rel-title {
-    margin: 0;
-    font-family: var(--font-display);
-    font-size: 20px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    line-height: 1.1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .rel-artist {
-    font-size: 13.5px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .rel-actions {
-    display: flex;
-    gap: 7px;
-    flex-wrap: wrap;
-    margin-top: 6px;
-  }
-  /* I4: the disclosure chevron turns (a chevronDown rotated 180° IS the
-     chevronUp it used to mount), --dur-base on EASE.standard. */
-  .chev {
-    display: inline-flex;
-    transition: transform var(--dur-base) var(--ease-standard);
-  }
-  .chev.rot {
-    transform: rotate(180deg);
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .chev {
-      transition: none;
-    }
-  }
-  .rel-tracks {
-    margin-top: 10px;
-    padding-top: 8px;
-    border-top: 1px solid var(--ln);
-  }
-  .sub-title {
-    margin: 24px 0 12px;
-    font-family: var(--font-display);
-    font-size: 19px;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-  }
-  .cell {
-    position: relative;
-  }
-  /* "Nouveau" is worn by the card, not over its sleeve. */
-  .cell.new::after {
-    content: "Nouveau";
-    position: absolute;
-    bottom: 68px;
-    left: 20px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: var(--ac);
-    color: var(--onac);
-    font-family: var(--font-mono);
-    font-size: 10px;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    pointer-events: none;
+    background: var(--s1);
   }
   .empty {
     display: flex;
@@ -646,58 +496,12 @@
     .all {
       margin-top: 28px;
     }
-    /* §9: a release is a short band — a 72 px sleeve with the label, title and
-       artist beside it, then the actions on ONE row across the full card. */
-    .rel {
-      display: grid;
-      grid-template-columns: 72px minmax(0, 1fr);
-      column-gap: 12px;
-      row-gap: 3px;
-      padding: 10px;
-      align-items: start;
+    .releases {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
     }
-    .rel-cover {
-      grid-column: 1;
-      grid-row: 1 / span 3;
-      width: 72px;
-    }
-    .rel-body {
-      display: contents;
-    }
-    .rel-body > * {
-      min-width: 0;
-    }
-    .rel-title {
-      font-size: 18px;
-    }
-    .rel-actions {
-      grid-column: 1 / -1;
-      gap: 6px;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-      margin-top: 6px;
-      padding-bottom: 2px;
-    }
-    .rel-actions::-webkit-scrollbar {
-      display: none;
-    }
-    .rel-actions .btn {
-      flex: none;
-      min-height: 44px;
-    }
-    /* Three pills do not fit one phone row with their full labels: the
-       favourite becomes its heart (the label stays in the accessible name),
-       and the row still scrolls if a release title is unusually long. */
-    .rel-actions .fav {
-      width: 44px;
-      padding: 0;
-    }
-    .rel-actions .fav .lbl {
-      display: none;
-    }
-    .rel-tracks {
-      grid-column: 1 / -1;
+    .opened {
+      padding: 4px 6px;
     }
   }
 </style>

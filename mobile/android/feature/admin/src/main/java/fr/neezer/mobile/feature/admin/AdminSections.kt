@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -52,11 +50,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.bridge.NzWrites
@@ -67,7 +62,6 @@ import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzBackHandler
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
-import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzDur
 import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzGlyph
@@ -77,15 +71,14 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
+import fr.neezer.mobile.designsystem.NzValueSlider
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzSearchActions
 import fr.neezer.mobile.designsystem.nzSideScroll
 import uniffi.nz_ffi.AdminCleanup
 import uniffi.nz_ffi.AdminCredits
-import uniffi.nz_ffi.AdminEnrich
 import uniffi.nz_ffi.AdminInviteRow
-import uniffi.nz_ffi.AdminMigrate
 import uniffi.nz_ffi.AdminPlan
 import uniffi.nz_ffi.AdminRules
 import uniffi.nz_ffi.AdminSimilar
@@ -447,10 +440,11 @@ private fun AccountTable(model: AdminModel, state: AdminModel.State) {
                 name = user.name,
                 role = AdminCopy.roleLabel(user),
                 admin = user.admin,
-                stateText = AdminCopy.stateLabel(user),
-                stateGlyph = if (user.disabled) NzGlyph.MinusCircle else NzGlyph.Check,
-                stateStrong = !user.disabled,
-                detail = "Dernière connexion : " + AdminCopy.lastSeenLabel(user),
+                // Only the exception is said, and no date for an account that
+                // has none (from before the server noted it).
+                stateText = if (user.disabled) AdminCopy.stateLabel(user) else null,
+                stateGlyph = NzGlyph.MinusCircle,
+                detail = user.lastLogin?.let { "Dernière connexion : " + AdminCopy.lastSeenLabel(user) },
                 isMe = user.name == state.adminName,
                 isInvite = false,
                 onClick = { model.openUser(user) },
@@ -474,14 +468,13 @@ private fun AccountTable(model: AdminModel, state: AdminModel.State) {
                     name = AdminCopy.inviteName(invite),
                     role = "Membre",
                     admin = false,
-                    stateText = AdminCopy.inviteStateLabel(invite),
+                    // « Invité » is the section's own heading.
+                    stateText = if (key == "invite") null else AdminCopy.inviteStateLabel(invite),
                     stateGlyph = when (key) {
-                        "invite" -> NzGlyph.Link
                         "expired" -> NzGlyph.Timer
                         "revoked" -> NzGlyph.MinusCircle
                         else -> NzGlyph.Check
                     },
-                    stateStrong = false,
                     detail = "Invitation créée " + AdminCopy.relativeTime(invite.created) +
                         " · " + AdminCopy.lastSeenLabel(invite),
                     isMe = false,
@@ -502,7 +495,7 @@ private fun Modifier.hairline(color: Color, top: Boolean): Modifier = drawBehind
 
 /**
  * One `.row-card`: the groove avatar (40), the name in the display face with
- * « VOUS » in a bordered mono pill and the chevron at the end, the role (the
+ * « TOI » in a bordered mono pill and the chevron at the end, the role (the
  * shield and the ink for an admin) beside the state with its glyph, then the
  * last connection — 88 dp tall, a hairline under it.
  */
@@ -512,10 +505,9 @@ private fun AccountRowItem(
     name: String,
     role: String,
     admin: Boolean,
-    stateText: String,
+    stateText: String?,
     stateGlyph: NzGlyph,
-    stateStrong: Boolean,
-    detail: String,
+    detail: String?,
     isMe: Boolean,
     isInvite: Boolean,
     onClick: () -> Unit,
@@ -532,7 +524,7 @@ private fun AccountRowItem(
             .semantics(mergeDescendants = true) {
                 contentDescription = if (isInvite) "Ouvrir l'invitation $name" else "Ouvrir le compte de $name"
             },
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Avatar(name = name, sizeDp = 40.dp)
@@ -558,7 +550,7 @@ private fun AccountRowItem(
                 )
                 if (isMe) {
                     Text(
-                        text = "VOUS",
+                        text = "TOI",
                         style = Sillon.type.mono.copy(fontSize = 10.sp, lineHeight = 12.sp, letterSpacing = 0.04.em),
                         color = colors.dim,
                         modifier = Modifier
@@ -582,17 +574,20 @@ private fun AccountRowItem(
                         maxLines = 1,
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val ink = if (stateStrong) colors.tx else colors.dim
-                    Icon(glyph = stateGlyph, size = 14.dp, tint = ink)
-                    Text(stateText, style = small, color = ink, maxLines = 1)
+                if (stateText != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(glyph = stateGlyph, size = 14.dp, tint = colors.dim)
+                        Text(stateText, style = small, color = colors.dim, maxLines = 1)
+                    }
                 }
             }
-            Text(
-                text = detail,
-                style = Sillon.type.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 17.5.sp),
-                color = colors.dim,
-            )
+            if (detail != null) {
+                Text(
+                    text = detail,
+                    style = Sillon.type.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 17.5.sp),
+                    color = colors.dim,
+                )
+            }
         }
     }
 }
@@ -674,11 +669,13 @@ private fun UserSheet(model: AdminModel, state: AdminModel.State, user: AdminUse
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Dernière connexion : " + AdminCopy.relativeTime(user.lastLogin),
-                    style = Sillon.type.bodySmall,
-                    color = colors.dim,
-                )
+                user.lastLogin?.let {
+                    Text(
+                        text = "Dernière connexion : " + AdminCopy.relativeTime(it),
+                        style = Sillon.type.bodySmall,
+                        color = colors.dim,
+                    )
+                }
                 Text(
                     text = "Adresse e-mail : " + (user.mail ?: "—"),
                     style = Sillon.type.bodySmall,
@@ -986,9 +983,8 @@ internal fun copyToClipboard(context: Context, text: String) {
 private fun ServerPage(model: AdminModel, state: AdminModel.State) {
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
         state.actionError?.let { AdminError(it) }
+        NightCard(model, state)
         ArchiveCard(model, state)
-        MigrateCard(model, state)
-        EnrichCard(model, state)
         CreditsCard(model, state)
         RulesCard(model, state)
         CleanupCard(model, state)
@@ -1045,99 +1041,78 @@ private fun ArchiveCard(model: AdminModel, state: AdminModel.State) {
     }
 }
 
+/**
+ * « Travaux de nuit » (`NightJobs.svelte`): when the server looks after the
+ * library and for how long, then where each job stands. Nothing to press: they
+ * start by themselves and stop as soon as somebody listens.
+ */
 @Composable
-private fun MigrateCard(model: AdminModel, state: AdminModel.State) {
-    val section = state.migrate
-    AdminCard(
-        title = "Mise à niveau des fichiers",
-    ) {
-        AdminLoadingHint(section)
-        section.data?.let { migrate -> MigrateBody(model, migrate) }
-        section.failure?.let { AdminCardFailure(it, { model.retryCard("migrate") }) }
+private fun NightCard(model: AdminModel, state: AdminModel.State) {
+    AdminCard(title = "Travaux de nuit") {
+        AdminLoadingHint(state.plan)
+        state.plan.data?.let { plan -> NightWindow(model, plan) }
+        state.plan.failure?.let { AdminCardFailure(it, { model.retryCard("plan") }) }
+        NightRow("Mise à niveau des fichiers", state.migrate, { model.retryCard("migrate") }) { migrate ->
+            when {
+                migrate.running -> "En cours · ${nzCount(migrate.done, "fichier")}"
+                migrate.done == 0u && migrate.failed == 0u -> "Au prochain passage"
+                else -> "${nzCount(migrate.done, "fichier")} au dernier passage" +
+                    if (migrate.failed > 0u) ", ${nzCount(migrate.failed, "échec")}" else ""
+            }
+        }
+        state.migrate.data?.error?.let { AdminHint(it, warn = true) }
+        NightRow("Compléter avec MusicBrainz", state.enrich, { model.retryCard("enrich") }) { AdminCopy.enrichLine(it) }
+        state.enrich.data?.error?.let { AdminHint(it, warn = true) }
+        NightRow("Analyse de la bibliothèque", state.plan, null) { plan ->
+            val left = (plan.total - plan.current).coerceAtLeast(0u)
+            when {
+                state.analysis.data?.running == true -> "En cours · ${state.analysis.data?.done} analysés"
+                left == 0u -> "À jour"
+                else -> "${nzCount(left, "titre")} à analyser"
+            }
+        }
     }
 }
 
 @Composable
-private fun MigrateBody(model: AdminModel, migrate: AdminMigrate) {
-    if (migrate.running) {
-        AdminGauge(
-            fraction = 0f,
-            label = "Mise à niveau en cours… ${nzCount(migrate.done, "fichier")}",
-            detail = nzCount(migrate.counts.firstOrNull { it.name == "tags" }?.count ?: 0u, "étiquette") + " · " +
-                nzCount(migrate.counts.firstOrNull { it.name == "bpm" }?.count ?: 0u, "tempo appris", "tempos appris"),
-            indeterminate = true,
-        )
-    } else {
-        NzButton(
-            text = "Mettre à niveau",
-            onClick = model::startMigrate,
-            glyph = NzGlyph.Refresh,
-            kind = NzButtonKind.Secondary,
-        )
-        if (migrate.done > 0u || migrate.failed > 0u) {
-            AdminHint(
-                "Dernier passage : ${nzCount(migrate.done, "fichier")}" +
-                    (if (migrate.failed > 0u) ", ${nzCount(migrate.failed, "échec")}" else "") + ".",
-            )
-        }
-    }
-    migrate.error?.let { AdminHint(it, warn = true) }
-}
-
-@Composable
-private fun EnrichCard(model: AdminModel, state: AdminModel.State) {
-    val section = state.enrich
-    AdminCard(
-        title = "Faits complétés par MusicBrainz",
-    ) {
-        AdminLoadingHint(section)
-        section.data?.let { enrich -> EnrichBody(model, enrich) }
-        section.failure?.let { AdminCardFailure(it, { model.retryCard("enrich") }) }
+private fun <T : Any> NightRow(name: String, section: AdminModel.Section<T>, onRetry: (() -> Unit)?, line: (T) -> String) {
+    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+        Text(name, style = Sillon.type.label, color = Sillon.colors.tx)
+        section.data?.let { Text(line(it), style = Sillon.type.bodySmall, color = Sillon.colors.dim) }
+        if (onRetry != null) section.failure?.let { AdminCardFailure(it, onRetry) }
     }
 }
 
 @Composable
-private fun EnrichBody(model: AdminModel, enrich: AdminEnrich) {
-    if (enrich.running) {
-        AdminGauge(
-            fraction = if (enrich.tried + enrich.untried == 0u) 0f else
-                enrich.tried.toFloat() / (enrich.tried + enrich.untried).toFloat(),
-            label = nzCount(enrich.tried, "titre essayé", "titres essayés"),
-            indeterminate = true,
+private fun NightWindow(model: AdminModel, plan: AdminPlan) {
+    AdminSwitchRow(
+        title = "Chaque nuit",
+        checked = plan.schedule.enabled,
+        onChange = { on -> model.saveSchedule(on, plan.schedule.at, plan.schedule.hours) },
+    )
+    if (plan.schedule.enabled) {
+        var at by remember(plan.schedule.at) { mutableStateOf(plan.schedule.at) }
+        val typed = AdminCopy.clock(at)
+        AdminField(
+            label = "Heure de début",
+            value = at,
+            onValue = { text -> at = text.filter { it.isDigit() || it == ':' }.take(5) },
+            onDone = {
+                if (typed != null) {
+                    at = typed
+                    if (typed != plan.schedule.at) model.saveSchedule(true, typed, plan.schedule.hours)
+                }
+            },
+            hint = if (typed == null) "Une heure entre 00:00 et 23:59." else null,
         )
-    } else {
-        AdminActions {
-            NzButton(
-                text = "Compléter les faits",
-                onClick = { model.startEnrich(false) },
-                glyph = NzGlyph.Refresh,
-                kind = NzButtonKind.Secondary,
-                enabled = enrich.enabled,
-            )
-            NzButton(
-                text = "Tout recommencer",
-                onClick = { model.startEnrich(true) },
-                kind = NzButtonKind.Secondary,
-                enabled = enrich.enabled,
-            )
-        }
-        val found = enrich.found.sumOf { it.count.toInt() }
-        when {
-            !enrich.enabled -> AdminHint("Désactivé dans la configuration ([enrich] enabled).")
-            enrich.tried > 0u -> AdminHint(
-                buildString {
-                    append(nzCount(found, "titre complété", "titres complétés"))
-                    if (enrich.found.isNotEmpty()) {
-                        append(" (")
-                        append(enrich.found.joinToString(", ") { "${it.count} par ${AdminCopy.ENRICH_METHODS[it.name] ?: it.name}" })
-                        append(")")
-                    }
-                    append(", ${nzCount(enrich.untried, "pas encore essayé", "pas encore essayés")}.")
-                },
-            )
-        }
+        NzValueSlider(
+            title = "Durée maximale",
+            values = AdminCopy.SCHEDULE_HOURS,
+            value = plan.schedule.hours.toDouble(),
+            onPick = { hours -> model.saveSchedule(true, plan.schedule.at, hours.toInt().toUInt()) },
+            text = { "${it.toInt()} h" },
+        )
     }
-    enrich.error?.let { AdminHint(it, warn = true) }
 }
 
 @Composable
@@ -1215,11 +1190,12 @@ private fun RulesBody(model: AdminModel, rules: AdminRules) {
         enabled = rules.events.firstOrNull { it.id == "on_fav_artist" }?.on == true,
     )
     if (rules.rules.artistScope != "all") {
-        AdminSubtitle("Combien en prendre (N)")
-        AdminChips(
-            options = listOf("10", "25", "50", "100", "250").map { it to "N = $it" },
-            selected = rules.rules.artistLimit.toString(),
-            onSelect = { limit -> model.saveRule("artist_limit", limit) },
+        NzValueSlider(
+            title = "Combien en prendre",
+            values = AdminCopy.ARTIST_LIMITS,
+            value = rules.rules.artistLimit.toDouble(),
+            onPick = { limit -> model.saveRule("artist_limit", limit.toInt().toString()) },
+            text = { "${it.toInt()} titres" },
             enabled = rules.events.firstOrNull { it.id == "on_fav_artist" }?.on == true,
         )
     }
@@ -1265,18 +1241,22 @@ private fun CleanupCard(model: AdminModel, state: AdminModel.State) {
 
 @Composable
 private fun CleanupPolicy(model: AdminModel, rules: AdminRules) {
-    AdminChips(
-        options = listOf("5", "10", "20", "50", "100").map { it to "$it Go libres" },
-        selected = rules.rules.cleanMinFreeGb.toInt().toString(),
-        onSelect = { gb -> model.saveRule("clean_min_free_gb", gb) },
+    NzValueSlider(
+        title = "Espace à garder libre",
+        values = AdminCopy.FREE_GB,
+        value = rules.rules.cleanMinFreeGb,
+        onPick = { gb -> model.saveRule("clean_min_free_gb", gb.toInt().toString()) },
+        text = { "${it.toInt()} Go" },
     )
     if (rules.rules.cleanMinFreeGb <= 0.0) {
         AdminHint("Seuil à 0 Go : rien ne sera jamais supprimé.", warn = true)
     }
-    AdminChips(
-        options = listOf("30", "90", "180", "365").map { it to "pas écouté depuis $it j" },
-        selected = rules.rules.cleanStaleDays.toString(),
-        onSelect = { days -> model.saveRule("clean_stale_days", days) },
+    NzValueSlider(
+        title = "Pas écouté depuis",
+        values = AdminCopy.STALE_DAYS,
+        value = rules.rules.cleanStaleDays.toDouble(),
+        onPick = { days -> model.saveRule("clean_stale_days", days.toInt().toString()) },
+        text = { "${it.toInt()} jours" },
     )
     AdminSubtitle("Ce qui est protégé")
     AdminSwitchRow(
@@ -1445,24 +1425,6 @@ private fun PlanBody(model: AdminModel, plan: AdminPlan) {
         selected = plan.place,
         onSelect = model::saveAnalysisPlace,
     )
-    AdminSubtitle("Analyse automatique")
-    AdminSwitchRow(
-        title = "Chaque nuit",
-        checked = plan.schedule.enabled,
-        onChange = { on -> model.saveSchedule(on, plan.schedule.at, plan.schedule.hours) },
-    )
-    if (plan.schedule.enabled) {
-        AdminChips(
-            options = listOf("01:00", "02:00", "03:00", "04:00").map { it to "à $it" },
-            selected = plan.schedule.at,
-            onSelect = { at -> model.saveSchedule(true, at, plan.schedule.hours) },
-        )
-        AdminChips(
-            options = AdminCopy.SCHEDULE_HOURS.map { it.toString() to "pendant $it h" },
-            selected = plan.schedule.hours.toString(),
-            onSelect = { hours -> model.saveSchedule(true, plan.schedule.at, hours.toUInt()) },
-        )
-    }
     AdminActions {
         NzButton(
             text = "Mesurer maintenant",
@@ -1651,15 +1613,16 @@ private fun TranscribeBody(model: AdminModel, settings: AdminTranscribe, probing
         selected = settings.language,
         onSelect = { code -> model.saveTranscribe("language", "\"$code\"") },
     )
-    AdminSubtitle("Durée maximale d'un épisode")
-    AdminChips(
-        options = AdminCopy.MINUTE_SHORTCUTS.map { it.toString() to "$it min" },
-        selected = settings.maxMinutes.toString(),
-        onSelect = { minutes -> model.saveTranscribe("max_minutes", minutes) },
+    NzValueSlider(
+        title = "Durée maximale d'un épisode",
+        values = AdminCopy.MINUTE_SHORTCUTS,
+        value = settings.maxMinutes.toDouble(),
+        onPick = { minutes -> model.saveTranscribe("max_minutes", minutes.toInt().toString()) },
+        text = AdminCopy::minutes,
     )
     var minutesDraft by remember(settings.maxMinutes) { mutableStateOf(settings.maxMinutes.toString()) }
     AdminField(
-        label = "Durée maximale d'un épisode (minutes)",
+        label = "Valeur exacte (minutes)",
         value = minutesDraft,
         onValue = { minutesDraft = it.filter(Char::isDigit).take(4) },
         suffix = "min",
@@ -1671,13 +1634,13 @@ private fun TranscribeBody(model: AdminModel, settings: AdminTranscribe, probing
             }
         },
     )
-    AdminSubtitle("Budget automatique par jour")
-    AdminChips(
-        options = listOf("0", "30", "60", "120", "240").map { it to "$it min" },
-        selected = settings.dailyMinutes.toString(),
-        onSelect = { minutes -> model.saveTranscribe("daily_minutes", minutes) },
+    NzValueSlider(
+        title = "Budget automatique par jour",
+        values = AdminCopy.DAILY_MINUTES,
+        value = settings.dailyMinutes.toDouble(),
+        onPick = { minutes -> model.saveTranscribe("daily_minutes", minutes.toInt().toString()) },
+        text = { if (it < 1.0) "Illimité" else AdminCopy.minutes(it) },
     )
-    AdminHint("0 = illimité.")
     AdminSubtitle("Recherche dans les transcriptions")
     AdminHint(
         if (settings.searchSegments > 0uL) {

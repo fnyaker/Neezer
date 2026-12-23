@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import logging
 import threading
 import time
@@ -29,7 +28,7 @@ from datetime import datetime
 
 from flask import Blueprint, current_app, jsonify, request, session
 
-from .. import audit, invites
+from .. import audit, invites, jsonbody
 from ..db import Invite, User, db, now
 from ..managers.user import (
     InvalidUserName,
@@ -197,7 +196,7 @@ def _json_body():
         if not raw.strip():
             return None, _failure("Requête invalide.", "invalid_body", 400)
         try:
-            data = json.loads(raw)
+            data = jsonbody.loads(raw)
         except (ValueError, UnicodeDecodeError):
             return None, _failure("Requête invalide.", "invalid_body", 400)
     else:

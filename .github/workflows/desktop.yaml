@@ -37,11 +37,19 @@ on:
       - desktop/**
       - webapp/rhythm/**
       - webapp/appcore/**
+      - webapp/measure/**
+      - webapp/trainer/**
+      # The servers two suites start.
+      - webapp/test/party/server.py
+      - webapp/test/remote/server.py
       - android/nscore/**
       - neezer/webui/**
       - neezer/api/**
       - neezer/transcribe/**
       - tools/perf_api.py
+      - tools/ci_scope.py
+      - tests/test_client_names.py
+      - tools/ci-retry.sh
       - .github/workflows/desktop.yaml
       # The composite action the `System dependencies` steps call: a change to it
       # is a change to what every job installs.
@@ -51,11 +59,19 @@ on:
       - desktop/**
       - webapp/rhythm/**
       - webapp/appcore/**
+      - webapp/measure/**
+      - webapp/trainer/**
+      # The servers two suites start.
+      - webapp/test/party/server.py
+      - webapp/test/remote/server.py
       - android/nscore/**
       - neezer/webui/**
       - neezer/api/**
       - neezer/transcribe/**
       - tools/perf_api.py
+      - tools/ci_scope.py
+      - tests/test_client_names.py
+      - tools/ci-retry.sh
       - .github/workflows/desktop.yaml
       # The composite action the `System dependencies` steps call: a change to it
       # is a change to what every job installs.
@@ -71,6 +87,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # A registry that answers badly is asked again; a build never is.
+  CARGO_NET_RETRY: "10"
   # File and line in a backtrace, and nothing more: nobody attaches a debugger
   # here, and full debug info is most of what `target/` weighs in the cache.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -99,13 +117,44 @@ env:
     xvfb xauth
     ffmpeg
 
+# `bash` by its name adds `pipefail`: without it a step is green whatever the left
+# side of a `|` did (tests/test_workflows.py). A job's own `defaults` REPLACES this.
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  # WHAT THIS CHANGE CAN BREAK (tools/ci_scope.py): on a pull request, the jobs
+  # and modules its files reach; on master, on a tag, at night and by hand,
+  # everything. A file the script does not know runs everything.
+  scope:
+    name: What this change can reach
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.scope.outputs.rust }}
+      floor: ${{ steps.scope.outputs.floor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: python3 tools/ci_scope.py desktop
+      - name: No source named without a reason
+        run: python3 tests/test_client_names.py
+
+  # A change to the Python server alone reaches the desktop through `test`, whose
+  # benches start it: no Rust line moved, so nothing here has anything to say.
   fmt:
     name: cargo fmt
+    needs: scope
+    if: needs.scope.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
+        shell: bash
         working-directory: desktop
     steps:
       - name: Checkout
@@ -133,10 +182,13 @@ jobs:
 
   clippy:
     name: cargo clippy
+    needs: scope
+    if: needs.scope.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     defaults:
       run:
+        shell: bash
         working-directory: desktop
     steps:
       - name: Checkout
@@ -153,21 +205,7 @@ jobs:
         with:
           line: desktop
           packages: ${{ env.APT_DEPS }}
-      # whisper.cpp's CMake build needs the Vulkan HEADERS on the include path;
-      # on Linux `whisper-rs-sys` does not read VULKAN_SDK itself, CMake's
-      # `FindVulkan` does. CI keeps them in $RUNNER_TEMP so no system package
-      # is required (Arch's `vulkan-headers` + `shaderc` are the local
-      # equivalents).
-      - name: Vulkan headers for whisper.cpp
-        run: |
-          curl -sSL -o "$RUNNER_TEMP/vk.tar.gz" \
-            https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.333.tar.gz
-          mkdir -p "$RUNNER_TEMP/vk"
-          tar xzf "$RUNNER_TEMP/vk.tar.gz" -C "$RUNNER_TEMP/vk" --strip-components=1
-          mkdir -p "$RUNNER_TEMP/vk/lib"
-          ln -sf "$(ldconfig -p | awk '/libvulkan\.so\.1 /{print $NF; exit}')" \
-            "$RUNNER_TEMP/vk/lib/libvulkan.so"
-          echo "VULKAN_SDK=$RUNNER_TEMP/vk" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/vulkan-headers
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
@@ -192,6 +230,7 @@ jobs:
     timeout-minutes: 80
     defaults:
       run:
+        shell: bash
         working-directory: desktop
     steps:
       - name: Checkout
@@ -207,16 +246,7 @@ jobs:
         with:
           line: desktop
           packages: ${{ env.APT_DEPS }}
-      - name: Vulkan headers for whisper.cpp
-        run: |
-          curl -sSL -o "$RUNNER_TEMP/vk.tar.gz" \
-            https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.333.tar.gz
-          mkdir -p "$RUNNER_TEMP/vk"
-          tar xzf "$RUNNER_TEMP/vk.tar.gz" -C "$RUNNER_TEMP/vk" --strip-components=1
-          mkdir -p "$RUNNER_TEMP/vk/lib"
-          ln -sf "$(ldconfig -p | awk '/libvulkan\.so\.1 /{print $NF; exit}')" \
-            "$RUNNER_TEMP/vk/lib/libvulkan.so"
-          echo "VULKAN_SDK=$RUNNER_TEMP/vk" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/vulkan-headers
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
@@ -242,30 +272,9 @@ jobs:
       - name: Install the server the benches start
         run: pip install --disable-pip-version-check -e .
         working-directory: ${{ github.workspace }}
-      # Local transcription is proven on a REAL model, not a stub: eleven seconds
-      # of speech (whisper.cpp's `jfk.wav`, at the tag this build vendors) go
-      # through `neezer-transcribe file` on the CPU and on `lavapipe` (the
-      # software Vulkan device `mesa-vulkan-drivers` installs), and the two
-      # transcripts must be identical. `ggml-tiny` is 78 MB, so it is cached by
-      # its pinned sizes and hashes: a bumped model is a new key, never a silent
-      # change, and both files are checked with `sha256sum -c` on every run.
-      - name: Cache the transcription fixtures
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/whisper
-          key: whisper-fixtures-tiny-be07e048-59dfb9a4
-      - name: Fetch the transcription fixtures (SHA-256 pinned)
-        run: |
-          mkdir -p "$RUNNER_TEMP/whisper"
-          cd "$RUNNER_TEMP/whisper"
-          test -f ggml-tiny.bin || curl -sSLo ggml-tiny.bin \
-            https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
-          test -f jfk.wav || curl -sSLo jfk.wav \
-            https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.3/samples/jfk.wav
-          echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  ggml-tiny.bin" \
-            | sha256sum -c -
-          echo "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e  jfk.wav" \
-            | sha256sum -c -
+      # The same model on the CPU and on `lavapipe` (the software Vulkan device
+      # `mesa-vulkan-drivers` installs): the two transcripts must be identical.
+      - uses: ./.github/actions/whisper-fixtures
       - name: Test the workspace
         # The netns harness has its own step below, with the namespace it needs
         # and the right to fail: here it could only print that it was skipped,
@@ -371,7 +380,7 @@ jobs:
           xvfb-run -a --server-args="-screen 0 1280x800x24" \
             ./target/debug/neezer-desktop --self-test-quit-after-first-frame \
             | tee "$RUNNER_TEMP/first-frame.log"
-          grep -E '^first_frame_ms=[0-9]+$' "$RUNNER_TEMP/first-frame.log"
+          grep -Eo 'first_frame_ms=[0-9]+' "$RUNNER_TEMP/first-frame.log"
       - name: The transcription binary reports what it links
         run: ./target/debug/neezer-transcribe --version
 
@@ -392,11 +401,16 @@ jobs:
   # be rebuilt cold half the time. The cost is one cold run, once.
   floor:
     name: CPU floor (engine children)
+    # It builds `nz-transcribe` alone: a change outside the engine, its crates,
+    # the lock file and the tools gives the same binaries (tools/ci_scope.py).
+    needs: scope
+    if: needs.scope.outputs.floor == 'true'
     runs-on: ubuntu-24.04
     # The slowest run measured is 30 min.
     timeout-minutes: 80
     defaults:
       run:
+        shell: bash
         working-directory: desktop
     steps:
       - name: Checkout
@@ -412,21 +426,7 @@ jobs:
         with:
           line: desktop
           packages: ${{ env.APT_DEPS }}
-      # whisper.cpp's CMake build needs the Vulkan HEADERS on the include path;
-      # on Linux `whisper-rs-sys` does not read VULKAN_SDK itself, CMake's
-      # `FindVulkan` does. CI keeps them in $RUNNER_TEMP so no system package
-      # is required (Arch's `vulkan-headers` + `shaderc` are the local
-      # equivalents).
-      - name: Vulkan headers for whisper.cpp
-        run: |
-          curl -sSL -o "$RUNNER_TEMP/vk.tar.gz" \
-            https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.333.tar.gz
-          mkdir -p "$RUNNER_TEMP/vk"
-          tar xzf "$RUNNER_TEMP/vk.tar.gz" -C "$RUNNER_TEMP/vk" --strip-components=1
-          mkdir -p "$RUNNER_TEMP/vk/lib"
-          ln -sf "$(ldconfig -p | awk '/libvulkan\.so\.1 /{print $NF; exit}')" \
-            "$RUNNER_TEMP/vk/lib/libvulkan.so"
-          echo "VULKAN_SDK=$RUNNER_TEMP/vk" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/vulkan-headers
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
@@ -440,30 +440,9 @@ jobs:
           # Only master writes: an entry a pull request saves can be read by
           # that pull request alone.
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      # Local transcription is proven on a REAL model, not a stub: eleven seconds
-      # of speech (whisper.cpp's `jfk.wav`, at the tag this build vendors) go
-      # through `neezer-transcribe file` on the CPU and on `lavapipe` (the
-      # software Vulkan device `mesa-vulkan-drivers` installs), and the two
-      # transcripts must be identical. `ggml-tiny` is 78 MB, so it is cached by
-      # its pinned sizes and hashes: a bumped model is a new key, never a silent
-      # change, and both files are checked with `sha256sum -c` on every run.
-      - name: Cache the transcription fixtures
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/whisper
-          key: whisper-fixtures-tiny-be07e048-59dfb9a4
-      - name: Fetch the transcription fixtures (SHA-256 pinned)
-        run: |
-          mkdir -p "$RUNNER_TEMP/whisper"
-          cd "$RUNNER_TEMP/whisper"
-          test -f ggml-tiny.bin || curl -sSLo ggml-tiny.bin \
-            https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
-          test -f jfk.wav || curl -sSLo jfk.wav \
-            https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.3/samples/jfk.wav
-          echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  ggml-tiny.bin" \
-            | sha256sum -c -
-          echo "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e  jfk.wav" \
-            | sha256sum -c -
+      # The same model on the CPU and on `lavapipe` (the software Vulkan device
+      # `mesa-vulkan-drivers` installs): the two transcripts must be identical.
+      - uses: ./.github/actions/whisper-fixtures
       # The floor binary the census, the emulated run and the dispatch all read.
       # ITS crate, not the workspace: GPUI and the window took 7 min 40 to build
       # here and no step of this job reads them.
@@ -504,7 +483,7 @@ jobs:
       # under an EMULATED x86-64-v2 CPU, the `-v3` one natively, and the dispatch.
       - name: Both CPU floors hold, and the dispatch picks right
         run: |
-          sudo apt-get install -y --no-install-recommends qemu-user
+          ../tools/ci-retry.sh sudo apt-get install -y --no-install-recommends qemu-user
           tools/check_cpu_floor.sh target/debug/neezer-transcribe
         env:
           NZ_WHISPER_MODEL: ${{ runner.temp }}/whisper/ggml-tiny.bin
@@ -520,6 +499,7 @@ jobs:
     timeout-minutes: 80
     defaults:
       run:
+        shell: bash
         working-directory: desktop
     steps:
       - name: Checkout
@@ -535,16 +515,7 @@ jobs:
         with:
           line: desktop
           packages: ${{ env.APT_DEPS }}
-      - name: Vulkan headers for whisper.cpp
-        run: |
-          curl -sSL -o "$RUNNER_TEMP/vk.tar.gz" \
-            https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.333.tar.gz
-          mkdir -p "$RUNNER_TEMP/vk"
-          tar xzf "$RUNNER_TEMP/vk.tar.gz" -C "$RUNNER_TEMP/vk" --strip-components=1
-          mkdir -p "$RUNNER_TEMP/vk/lib"
-          ln -sf "$(ldconfig -p | awk '/libvulkan\.so\.1 /{print $NF; exit}')" \
-            "$RUNNER_TEMP/vk/lib/libvulkan.so"
-          echo "VULKAN_SDK=$RUNNER_TEMP/vk" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/vulkan-headers
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
@@ -582,7 +553,7 @@ jobs:
           xvfb-run -a --server-args="-screen 0 1280x800x24" \
             ./target/release/neezer-desktop --self-test-quit-after-first-frame \
             | tee "$RUNNER_TEMP/first-frame-release.log"
-          grep -E '^first_frame_ms=[0-9]+$' "$RUNNER_TEMP/first-frame-release.log"
+          grep -Eo 'first_frame_ms=[0-9]+' "$RUNNER_TEMP/first-frame-release.log"
           ./target/release/neezer-transcribe --version
       - name: Binary sizes
         run: |
@@ -606,6 +577,7 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
+        shell: bash
         working-directory: desktop
     steps:
       - name: Checkout
@@ -626,7 +598,8 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
           # A PR checkout is the merge commit: HEAD^1 is the base.
-          if git diff --name-only HEAD^1 HEAD | grep -Eq '^desktop/(.*/)?Cargo\.(lock|toml)$'; then
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          if grep -Eq '^desktop/(.*/)?Cargo\.(lock|toml)$' <<<"$changed"; then
             echo run=true >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"; echo "No desktop Cargo file changed: the advisory audit runs on master and weekly (security.yaml)."

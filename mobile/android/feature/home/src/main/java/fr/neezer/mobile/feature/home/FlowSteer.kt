@@ -63,7 +63,7 @@ fun FlowSteer(
             actions = HomeActions(
                 pickStyle = model::pickStyle,
                 clearStyles = model::clearStyles,
-                launchFlow = model::launchFlow,
+                launchFlow = { model.launchFlow(again = true) },
                 flowPanel = model::flowPanel,
                 moreLikeThis = { model.pressFlow(uniffi.nz_ffi.FlowPress.MORE) },
                 lessLikeThis = { model.pressFlow(uniffi.nz_ffi.FlowPress.LESS) },

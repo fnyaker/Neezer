@@ -21,7 +21,7 @@ from ..db import (
     RatingFolder,
     User,
 )
-from ..db import now, random
+from ..db import now, random, rows_by_id
 
 from ..numparse import read_int
 from . import api_routing, get_root_folder
@@ -41,18 +41,23 @@ def _bounded(value, default, maximum=MAX_LIST_SIZE):
 
 
 def _primed_stars(query):
-    """Starred-track rows with their tracks' credits already loaded.
+    """The starred titles of ``query``, with all a listing reads per title.
 
     getStarred(2) serializes every favourite the user has — thousands of rows
-    for a heavy user — so the per-track credits lookup has to be batched.
+    for a heavy user — so nothing may be looked up per row (4 000 favourites and
+    500 albums: 22 548 statements before).
     """
-    rows = list(query)
-    tracks = [r.starred for r in rows]
-    Track.prime_credits(tracks)
-    # The caller's star, rating and the average: three statements for the
-    # list instead of three per track (40 favourites: 328 -> 211 statements).
-    Track.prime_subsonic(tracks, request.user)
-    return rows
+    ids = [row[0] for row in query.tuples()]
+    rows = Track.read_list(Track.select().where(Track.id.in_(query)), request.user)
+    rows = {track.id: track for track in rows}
+    return [rows[i] for i in ids if i in rows]
+
+
+def _starred_rows(model, query):
+    """The rows a query of stars points at, in the query's own order."""
+    ids = [star.starred_id for star in query]
+    rows = rows_by_id(model, ids)
+    return [rows[i] for i in ids if i in rows]
 
 
 @api_routing("/getRandomSongs")
@@ -82,7 +87,9 @@ def rand_songs():
         {
             "song": [
                 t.as_subsonic_child(request.user, request.client)
-                for t in Track.prime_credits(query.order_by(random()).limit(size))
+                for t in Track.read_list(
+                    query.order_by(random()).limit(size), request.user
+                )
             ]
         },
     )
@@ -107,7 +114,9 @@ def album_list():
             {
                 "album": [
                     f.as_subsonic_child(request.user)
-                    for f in query.order_by(random()).limit(size)
+                    for f in Folder.prime_subsonic(
+                        query.order_by(random()).limit(size), request.user
+                    )
                 ]
             },
         )
@@ -155,7 +164,9 @@ def album_list():
         {
             "album": [
                 f.as_subsonic_child(request.user)
-                for f in query.limit(size).offset(offset)
+                for f in Folder.prime_subsonic(
+                    query.limit(size).offset(offset), request.user
+                )
             ]
         },
     )
@@ -183,7 +194,9 @@ def album_list_id3():
             {
                 "album": [
                     a.as_subsonic_album(request.user)
-                    for a in query.order_by(random()).limit(size)
+                    for a in Album.prime_subsonic(
+                        query.order_by(random()).limit(size), request.user
+                    )
                 ]
             },
         )
@@ -229,7 +242,9 @@ def album_list_id3():
         {
             "album": [
                 a.as_subsonic_album(request.user)
-                for a in query.limit(size).offset(offset)
+                for a in Album.prime_subsonic(
+                    query.limit(size).offset(offset), request.user
+                )
             ]
         },
     )
@@ -252,7 +267,9 @@ def songs_by_genre():
         {
             "song": [
                 t.as_subsonic_child(request.user, request.client)
-                for t in Track.prime_credits(query.limit(count).offset(offset))
+                for t in Track.read_list(
+                    query.limit(count).offset(offset), request.user
+                )
             ]
         },
     )
@@ -295,7 +312,8 @@ def get_starred():
         .join(Folder)
         .join(Track, on=Track.folder)
         .where(StarredFolder.user == request.user)
-        .group_by(Folder)
+        # Both: PostgreSQL refuses to select the star's own key otherwise.
+        .group_by(Folder.id, StarredFolder.starred)
     )
     if root is not None:
         folders = folders.where(Folder.path.startswith(root.path))
@@ -314,11 +332,19 @@ def get_starred():
     return request.formatter(
         "starred",
         {
-            "artist": [sf.starred.as_subsonic_artist(request.user) for sf in arq],
-            "album": [sf.starred.as_subsonic_child(request.user) for sf in alq],
+            "artist": [
+                f.as_subsonic_artist(request.user)
+                for f in Folder.prime_subsonic(
+                    _starred_rows(Folder, arq), request.user, children=False
+                )
+            ],
+            "album": [
+                f.as_subsonic_child(request.user)
+                for f in Folder.prime_subsonic(_starred_rows(Folder, alq), request.user)
+            ],
             "song": [
-                st.starred.as_subsonic_child(request.user, request.client)
-                for st in _primed_stars(trq)
+                t.as_subsonic_child(request.user, request.client)
+                for t in _primed_stars(trq)
             ],
         },
     )
@@ -354,11 +380,19 @@ def get_starred_id3():
     return request.formatter(
         "starred2",
         {
-            "artist": [sa.starred.as_subsonic_artist(request.user) for sa in arq],
-            "album": [sa.starred.as_subsonic_album(request.user) for sa in alq],
+            "artist": [
+                a.as_subsonic_artist(request.user)
+                for a in Artist.prime_subsonic(
+                    _starred_rows(Artist, arq), request.user
+                )
+            ],
+            "album": [
+                a.as_subsonic_album(request.user)
+                for a in Album.prime_subsonic(_starred_rows(Album, alq), request.user)
+            ],
             "song": [
-                st.starred.as_subsonic_child(request.user, request.client)
-                for st in _primed_stars(trq)
+                t.as_subsonic_child(request.user, request.client)
+                for t in _primed_stars(trq)
             ],
         },
     )

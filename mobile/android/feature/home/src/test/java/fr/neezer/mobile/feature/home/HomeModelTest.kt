@@ -116,7 +116,7 @@ class HomeModelTest {
 
         var startGate: CompletableDeferred<Unit>? = null
 
-        override suspend fun startFlow(): FlowStartData {
+        override suspend fun startFlow(again: Boolean): FlowStartData {
             startGate?.await()
             failStart?.let { throw it }
             flowStarts++
@@ -158,9 +158,6 @@ class HomeModelTest {
             return recent
         }
 
-        var resume: Resume = Resume.Unknown
-
-        override fun resume(): Resume = resume
     }
 
     /** A `PlayerPort` that records the commands a click sends. */
@@ -249,29 +246,21 @@ class HomeModelTest {
     }
 
     /**
-     * « Reprendre » is the saved queue's title and playhead NOW, as the web's
-     * `ResumeCard` reads `$current`: it stayed on the launch's title (reported
-     * 2026-12-03). The device says it on the next refresh, no home request; a
-     * device that cannot say (`Unknown`) leaves the card as it was.
+     * The hero's slider: a preset chosen leaves the settings open (the chip that
+     * opened them shuts them), and let go anywhere the level saved is a preset.
      */
     @Test
-    fun theResumeCardFollowsWhatPlaysSinceTheHomeWasRead() {
-        val harness = Harness()
-        val model = harness.loaded()
-        val launched = model.state.value.data?.resume
-        model.refreshRecent()
-        assertEquals("the device cannot say: the card stays", launched, model.state.value.data?.resume)
-
-        val now = launched!!.copy(key = "row-7", title = "Autre chose", positionS = 12.0)
-        harness.service.resume = Resume.Known(now)
-        model.refreshRecent()
-        assertEquals("Autre chose", model.state.value.data?.resume?.title)
-        assertEquals(12.0, model.state.value.data?.resume?.positionS ?: 0.0, 0.001)
-
-        harness.service.resume = Resume.Known(null)
-        model.refreshRecent()
-        assertEquals("the queue was emptied: no card", null, model.state.value.data?.resume)
-        assertEquals("the home itself is read once", 1, harness.service.freshCalls)
+    fun aPresetKeepsTheSettingsOpenAndIsTheNearestOne() {
+        val model = Harness().loaded()
+        model.tune(true)
+        val steps = model.state.value.discoverySteps
+        assertEquals(listOf(0, 0, 1, 1, 2, 3, 3), listOf(0f, 0.18f, 0.19f, 0.4f, 0.6f, 0.8f, 1f).map { HomeModel.nearestStep(steps, it) })
+        model.chooseDiscovery(HomeModel.tuneLevel(1, steps[1].value))
+        assertEquals(0.375, model.state.value.level, 1e-9)
+        assertEquals("Voisin", model.state.value.litDiscoveryStep?.name)
+        assertTrue("the settings stay open", model.state.value.tuneOpen)
+        model.tune(false)
+        assertTrue(!model.state.value.tuneOpen)
     }
 
     /**

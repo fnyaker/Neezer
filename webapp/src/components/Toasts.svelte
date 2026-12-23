@@ -97,6 +97,10 @@
     max-width: min(92vw, 520px);
     pointer-events: none;
   }
+  /* Over the page, not over the player docked beside it. */
+  .toasts.page {
+    left: calc((100% - var(--dock-w)) / 2);
+  }
   /* Anchored at the top: it must not cover the sheet's own bottom action. */
   .toasts.top {
     top: calc(env(safe-area-inset-top, 0px) + 16px);

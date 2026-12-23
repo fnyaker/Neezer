@@ -1,7 +1,6 @@
 // The equalizer card's own rules, without a browser: the built-in curves, what
 // makes a saved preset "the one I am on", what "Mettre à jour" is allowed to
-// write, the meter's risk vocabulary, and the lifetime of the meter's one
-// subscription. `components/AudioEffects.svelte` is the only consumer;
+// write, and the lifetime of the meter's one subscription. `components/AudioEffects.svelte` is the only consumer;
 // `test/eqpresets.test.mjs` holds these rules on their own.
 //
 // WHY THE PRESET RULES MOVED OUT. They were inline in the card's markup, where
@@ -11,7 +10,7 @@
 // else that name held) and cannot be offered on a built-in.
 //
 // THE UPDATE CONTRACT, and why it is narrow: "Mettre à jour" writes the ten
-// band gains and the bass lift, and ONLY the fields the preset already carries
+// band gains, the bass lift and the « Gain » bar, and ONLY the fields the preset already carries
 // (a preset stored by an older build without a curve keeps its shape rather
 // than gaining a half-defined one). It leaves the preset's EQ on/off flag and
 // its normalization level alone: those describe how the preset is applied, not
@@ -20,6 +19,8 @@
 //
 // A built-in is never writable. It has no stored row; "Enregistrer comme…"
 // creates a user preset from the current chain instead.
+
+import { clampPreamp, joinNorm } from "./audio/loudness.js";
 
 /** The ten sliders, low to high: the count every rule below assumes. */
 export const EQ_BAND_COUNT = 10;
@@ -40,6 +41,10 @@ const BUILTIN_IDS = new Set(BUILTIN_PRESETS.map((p) => p.id));
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const bandArray = (v) =>
   Array.isArray(v) && v.length === EQ_BAND_COUNT && v.every((n) => Number.isFinite(+n)) ? v : null;
+const sameGain = (p, chain) =>
+  // A preset from before the bar holds 0 dB and says nothing of the automatic one.
+  (p.gainAuto === undefined ? !!chain.gainAuto : !!p.gainAuto) === !!chain.gainAuto &&
+  (!!chain.gainAuto || Math.abs((+p.gain || 0) - (+chain.gain || 0)) < 0.005);
 const sameBass = (a, b) => Math.abs((+a || 0) - (+b || 0)) < 0.005;
 
 /**
@@ -80,13 +85,15 @@ export function bandsEqual(a, b) {
 
 /**
  * A saved preset is the current chain when it agrees on everything it
- * restores: EQ on/off, the curve, the bass lift and the normalization level.
+ * restores: EQ on/off, the curve, the bass lift, the gain and the normalization
+ * level.
  */
 export function presetMatches(p, chain) {
   if (!p || !chain) return false;
   if (!!p.eq !== !!chain.eq) return false;
-  if (p.norm !== chain.norm) return false;
+  if (joinNorm(p.norm, p.normStep) !== chain.norm) return false;
   if (!sameBass(p.bass, chain.bass)) return false;
+  if (!sameGain(p, chain)) return false;
   return bandsEqual(p.bands, chain.bands);
 }
 
@@ -110,7 +117,7 @@ export function presetUpdatable(p) {
 }
 
 /**
- * Would "Mettre à jour" change the preset? Only the two fields it writes are
+ * Would "Mettre à jour" change the preset? Only the fields it writes are
  * compared — a preset whose normalization level differs from the live chain is
  * not "modified" for this button, since pressing it would not change that.
  */
@@ -118,7 +125,7 @@ export function presetNeedsUpdate(p, chain) {
   if (!isUserPreset(p) || !chain) return false;
   if (bandArray(p.bands) && !bandsEqual(p.bands, chain.bands)) return true;
   if (Number.isFinite(+p.bass) && !sameBass(p.bass, chain.bass)) return true;
-  return false;
+  return !sameGain(p, chain);
 }
 
 /**
@@ -132,105 +139,68 @@ export function updatedPreset(p, chain) {
   if (bandArray(p.bands) && bandArray(chain.bands)) next.bands = chain.bands.map((v) => +v || 0);
   if (Number.isFinite(+p.bass) && Number.isFinite(+chain.bass))
     next.bass = clamp(+chain.bass, 0, 1);
+  next.gain = clampPreamp(chain.gain);
+  next.gainAuto = !!chain.gainAuto;
   return next;
 }
 
-// -- the meter's vocabulary ---------------------------------------------------
+// -- fifty of them -------------------------------------------------------------
 
-/** The three states the engine reports; anything else is treated as safe. */
-export const RISK_TONES = Object.freeze(["ok", "warn", "clip"]);
+const fold = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
-/**
- * The risk as a CSS tone. Unknown values fall back to "ok" rather than to a
- * warning: a bug in a reading must not paint the screen red.
- */
-export function riskTone(risk) {
-  return risk === "warn" || risk === "clip" ? risk : "ok";
-}
-
-/**
- * The risk a SETTING can cause, not the one a loud recording shows. A bypassed
- * equalizer, a flat curve and a curve made only of cuts add no energy: the
- * limiter working on a loud master is then the recording's level, and the card
- * says nothing. Only a band above 0 dB can make the equalizer the cause.
- */
-export function eqRisk(risk, enabled, bands) {
-  if (!enabled) return "ok";
-  let boost = 0;
-  for (const v of bands || []) {
-    const g = +v;
-    if (g > boost) boost = g;
+/** A name nobody has yet: « Casque », then « Casque 2 ». Forty characters at most. */
+export function freeName(name, list) {
+  const taken = new Set((list || []).map((p) => String(p.name).toLowerCase()));
+  const base = String(name || "").trim().slice(0, 40) || "Sans nom";
+  if (!taken.has(base.toLowerCase())) return base;
+  // The copy of « Casque 2 » is « Casque 3 », not « Casque 2 2 ».
+  const stem = base.replace(/ \d{1,3}$/, "");
+  for (let n = 2; ; n++) {
+    const next = `${stem.slice(0, 40 - String(n).length - 1).trimEnd()} ${n}`;
+    if (!taken.has(next.toLowerCase())) return next;
   }
-  return boost > 0 ? riskTone(risk) : "ok";
 }
 
 /**
- * One warning episode. It starts at the first warning and STAYS until the
- * person changes the setting: a peak that falls back 40 ms later must not take
- * the banner away under the reader's eyes. While it lasts, its numbers keep the
- * highest value seen. `fold` answers the episode to show (null before the
- * first warning); `begin` starts a new one.
+ * The sheet's groups: the favourites, the person's own, the built-ins. Inside a
+ * group, the last used first (`used`: id → ms) or by name. A search looks at the
+ * words of the name, accents aside.
  */
-export function createRiskHold({ gestureMs = 900 } = {}) {
-  let tone = "ok";
-  let reduction = 0;
-  let shown = null;
-  let base = null;
-  let lastAt = -Infinity;
-  let lastKey = null;
-
-  return {
-    get current() {
-      return shown;
-    },
-    get baseline() {
-      return base;
-    },
-    begin(reference = null, now = 0, key = null) {
-      const same =
-        base !== null && key !== null && key === lastKey && now - lastAt <= gestureMs;
-      if (!same) {
-        const red = reference && Number.isFinite(+reference.reduction) ? +reference.reduction : null;
-        base =
-          red === null
-            ? null
-            : {
-                reduction: Math.max(0, red),
-                peak: Number.isFinite(+reference.peak) ? +reference.peak : null,
-              };
-      }
-      lastAt = now;
-      lastKey = key;
-      tone = "ok";
-      reduction = 0;
-      shown = null;
-      return base;
-    },
-    net(rawReductionDb, rawPeakDb) {
-      const red = Math.max(0, +rawReductionDb || 0);
-      const peak = Number.isFinite(+rawPeakDb) ? +rawPeakDb : 0;
-      if (!base) return { reduction: red, peak, fromChange: false };
-      return {
-        reduction: Math.max(0, red - base.reduction),
-        peak: base.peak === null ? 0 : Math.max(0, peak - base.peak),
-        fromChange: true,
-      };
-    },
-    fold(nextTone, netReductionDb = 0, fromChange = false) {
-      const t = riskTone(nextTone);
-      if (t === "ok") return shown;
-      tone = t === "clip" || tone === "clip" ? "clip" : "warn";
-      reduction = Math.max(reduction, +netReductionDb || 0);
-      shown = { tone, reduction, fromChange: !!fromChange };
-      return shown;
-    },
-    reset() {
-      tone = "ok";
-      reduction = 0;
-      shown = null;
-    },
-  };
+export function presetGroups(items, { query = "", sort = "recent", used = {} } = {}) {
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  const kept = words.length ? items.filter((p) => words.every((w) => fold(p.name).includes(w))) : items;
+  const byName = (a, b) => a.name.localeCompare(b.name, "fr", { sensitivity: "base", numeric: true });
+  const at = (p) => +used[p.id] || 0;
+  const order = sort === "name" ? byName : (a, b) => at(b) - at(a) || byName(a, b);
+  const mine = kept.filter((p) => !p.builtin).sort(order);
+  return [
+    { id: "fav", title: "Favoris", items: mine.filter((p) => p.fav) },
+    { id: "mine", title: "Mes préréglages", items: mine.filter((p) => !p.fav) },
+    // Five of them, always in the same place.
+    { id: "builtin", title: "Intégrés", items: kept.filter((p) => p.builtin) },
+  ].filter((g) => g.items.length);
 }
+
+/** A preset's curve in a `w` × `h` box, 0 dB in the middle: one smooth stroke. */
+export function curvePath(bands, w, h) {
+  const v = bandArray(bands) || Array(EQ_BAND_COUNT).fill(0);
+  const pts = v.map((db, i) => [
+    2 + (i * (w - 4)) / (EQ_BAND_COUNT - 1),
+    h / 2 - (clamp(+db, -16, 16) / 16) * (h / 2 - 2),
+  ]);
+  const f = (n) => +n.toFixed(1);
+  let d = `M${f(pts[0][0])} ${f(pts[0][1])}`;
+  // Catmull-Rom: each point's slope is its neighbours', so ten steps read as a curve.
+  const slope = (i) => (pts[Math.min(i + 1, pts.length - 1)][1] - pts[Math.max(i - 1, 0)][1]) / 6;
+  const third = (w - 4) / (EQ_BAND_COUNT - 1) / 3;
+  for (let i = 1; i < pts.length; i++) {
+    const [a, b] = [pts[i - 1], pts[i]];
+    d += `C${f(a[0] + third)} ${f(a[1] + slope(i - 1))} ${f(b[0] - third)} ${f(b[1] - slope(i))} ${f(b[0])} ${f(b[1])}`;
+  }
+  return d;
+}
+
+// -- the meter's words ---------------------------------------------------------
 
 // French decimals with a real minus sign, one decimal as the meter publishes
 // them. "-0.0" is not a reading: anything under half a tenth is zero.
@@ -241,21 +211,6 @@ export function fmtDb(value, { plus = false, unit = true } = {}) {
   const body = Math.abs(shown).toFixed(1).replace(".", ",");
   const sign = shown < 0 ? MINUS : plus && shown > 0 ? "+" : "";
   return unit ? `${sign}${body} dB` : `${sign}${body}`;
-}
-
-/**
- * How much to pull the level back to release the limiter: the measured
- * reduction, rounded to half a decibel (a whole number of clicks on a phone),
- * never below 0.5 so the button always does something.
- */
-export function volumeCutDb(reductionDb) {
-  const m = Math.max(0, +reductionDb || 0);
-  return Math.max(0.5, Math.round(m * 2) / 2);
-}
-
-/** dB of attenuation as a linear gain (0.5 for -6 dB, 1 for 0). */
-export function dbToGain(db) {
-  return Math.pow(10, -Math.max(0, +db || 0) / 20);
 }
 
 // -- the meter's subscription, on a leash --------------------------------

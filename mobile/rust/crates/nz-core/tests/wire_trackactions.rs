@@ -49,6 +49,7 @@ async fn on_the_page(bench: &Bench, playlists: usize) -> (Core, PathBuf, nz_core
     let (core, dir) = bench.device("bench", "phone").await;
     // `NzLikes.refresh` (NzLikes.kt): the starred ids, once a session exists.
     core.favorite_ids().await.expect("the starred ids");
+    bench.warm_at_once(&core);
     let from = bench.wire_mark();
     let tree = core
         .library_playlists()
@@ -404,6 +405,7 @@ async fn a_playlist_cards_heart_sends_what_the_web_sends() {
     let bench = Bench::start(&["--deezer-playlist"]);
     let (core, dir) = bench.device("bench", "phone").await;
     core.favorite_ids().await.expect("the starred ids");
+    bench.warm_at_once(&core);
     let from = bench.wire_mark();
     let tree = core.library_playlists().await.expect("the list");
     let ids: Vec<String> = tree.playlists.iter().map(|card| card.id.clone()).collect();

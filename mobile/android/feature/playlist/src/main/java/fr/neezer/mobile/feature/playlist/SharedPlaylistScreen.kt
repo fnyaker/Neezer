@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.playlist
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -288,7 +289,7 @@ private fun SharedHero(
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
             verticalAlignment = Alignment.Bottom,
         ) {
-            CoverImage(url = data.header.cover, sizeDp = HERO_COVER, seed = data.contextId.ifEmpty { data.header.title })
+            CoverImage(url = data.header.cover, sizeDp = HERO_COVER, seed = data.contextId.ifEmpty { data.header.title }, art = NzArt.Playlist)
             Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
                 Text("Playlist", style = Sillon.type.labelSmall, color = colors.dim)
                 Text(

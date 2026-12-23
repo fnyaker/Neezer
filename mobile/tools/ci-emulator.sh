@@ -174,9 +174,9 @@ fi
 if [[ -z "$apk" || ! -f "$apk" ]]; then
     note "no APK built yet: assembling the release one (the workflow hands it over as an artifact)"
     if native_artifacts_present; then
-        nz_gradle_android :app:assembleRelease -PskipRust >/dev/null
+        nz_gradle_android_build :app:assembleRelease -PskipRust >/dev/null
     else
-        nz_gradle_android :app:assembleRelease >/dev/null
+        nz_gradle_android_build :app:assembleRelease >/dev/null
     fi
     apk="$(nz_android_project)/app/build/outputs/apk/release/app-universal-release.apk"
 fi
@@ -186,7 +186,7 @@ fi
 }
 note "installing $apk ($(stat -c %s "$apk") bytes)"
 adb_dev install -r -g "$apk" 2>&1 | tail -2
-nz_launcher_component "$serial" | grep -q "fr.neezer.mobile/" || {
+grep -q "fr.neezer.mobile/" <<<"$(nz_launcher_component "$serial")" || {
     note "fr.neezer.mobile does not resolve its launcher after the install"
     exit 1
 }
@@ -229,7 +229,7 @@ dump_ui() {
 await_text_timeout() {
     local needle="$1" budget="${2:-10}" started=$SECONDS
     while (( SECONDS - started < budget )); do
-        if dump_ui | grep -qF -- "$needle"; then
+        if grep -qF -- "$needle" <<<"$(dump_ui)"; then
             return 0
         fi
     done
@@ -261,12 +261,12 @@ tap_text() {
 scroll_to_text() {
     local needle="$1" attempt
     for attempt in 1 2 3 4 5; do
-        if dump_ui | grep -qF -- "text=\"$needle\""; then
+        if grep -qF -- "text=\"$needle\"" <<<"$(dump_ui)"; then
             return 0
         fi
         adb_dev shell input swipe 540 1600 540 800 240 >/dev/null
     done
-    dump_ui | grep -qF -- "text=\"$needle\""
+    grep -qF -- "text=\"$needle\"" <<<"$(dump_ui)"
 }
 
 # The app's own process, or nothing: a `am start` that returns 0 proves a task was
@@ -674,7 +674,7 @@ else
         build_tasks+=("$module:assembleDebugAndroidTest")
     done
     step "build the test APKs (no device work yet)"
-    nz_gradle_android "${build_tasks[@]}" "${gradle_args[@]}"
+    nz_gradle_android_build "${build_tasks[@]}" "${gradle_args[@]}"
     # Only on a CI runner: elsewhere the pattern would kill other lots' Kotlin
     # daemons on a shared machine (emu.sh: never pkill).
     [[ -z ${CI:-} ]] || pkill -f 'KotlinCompileDaemon' 2>/dev/null || true
@@ -757,6 +757,16 @@ else
         exit 1
     fi
     kill "$logcat_pid" "$guest_top_pid" "$host_top_pid" 2>/dev/null || true
+    # Gradle is green on a test that skipped itself. Not on a developer's phone,
+    # where the measures of skipped-tests.py's KNOWN do run.
+    if [[ -n ${CI:-} ]]; then
+        module_dirs=()
+        for module in "${test_modules[@]}"; do
+            path="${module#:}"
+            module_dirs+=("$(nz_android_project)/${path//://}")
+        done
+        python3 "$here/skipped-tests.py" androidTest "${module_dirs[@]}"
+    fi
 fi
 
 fi # phase != smoke

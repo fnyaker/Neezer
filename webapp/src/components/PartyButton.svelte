@@ -4,6 +4,7 @@
   // people are hearing this right now, and how many.
   import { openPartySheet } from "../lib/stores.js";
   import { partyHost } from "../lib/party/hostbridge.js";
+  import { driving } from "../lib/remote/driving.js";
   import { swap } from "../lib/motion.js";
   import Icon from "./Icon.svelte";
 
@@ -16,12 +17,13 @@
     : "Soirée d'écoute";
 </script>
 
-<button class="pb" class:live on:click|stopPropagation={openPartySheet} title={label} aria-label={label}>
+<!-- The party plays from THIS device's engine: not while another one is driven. -->
+{#if !$driving}<button class="pb" class:live on:click|stopPropagation={openPartySheet} title={label} aria-label={label}>
   <Icon name="party" {size} />
   {#if live}
     <span class="n" in:swap>{n}</span>
   {/if}
-</button>
+</button>{/if}
 
 <style>
   .pb {

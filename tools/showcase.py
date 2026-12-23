@@ -29,6 +29,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import neezer  # noqa: E402,F401 - before numpy: it settles the BLAS threads
 import numpy as np  # noqa: E402
 from PIL import Image, ImageFilter  # noqa: E402
 

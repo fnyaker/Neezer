@@ -220,6 +220,16 @@ impl Host {
     }
 
     /// Stop answering. Nothing is sent anywhere afterwards.
+    /// Answer the account's own device that took control, for as long as it
+    /// does: no link, so nothing to remember for the next launch.
+    pub(crate) fn answer(&self, runtime: tokio::runtime::Handle) {
+        self.ensure(runtime);
+        if let Some(host) = RemoteHost::get() {
+            self.hand_over_settings(&host, true);
+            host.answer();
+        }
+    }
+
     pub(crate) fn stop(&self) {
         if let Some(host) = RemoteHost::get() {
             host.stop();
@@ -358,7 +368,7 @@ fn published(now: HostNow) -> Published {
 /// A 5 000-track queue crosses in full whenever it changes, and a podcast
 /// episode's description alone can be a paragraph: the keys below are the SPA's
 /// own list, cut to what a [`Row`] carries.
-fn slim_track(row: &Row) -> Value {
+pub(super) fn slim_track(row: &Row) -> Value {
     let id = if playable(&row.id) {
         row.id.clone()
     } else {
@@ -373,10 +383,10 @@ fn slim_track(row: &Row) -> Value {
         "unavailable": row.unavailable,
         "local": row.source == "local",
     });
-    if row.source == "youtube" {
+    if nz_player::is_other_source(&row.source) {
         // `slimTrack`'s `source`: the controller's « YT » chip, and a title it
         // sends back stays one.
-        out["source"] = json!("youtube");
+        out["source"] = json!(row.source);
     }
     if !row.artists.is_empty() {
         out["artist"] = json!({ "name": row.artists });
@@ -416,7 +426,7 @@ pub(crate) fn entry_of(row: &Row) -> nz_player::Entry {
     entry.duration = row.duration_s;
     entry.cover = row.cover.clone();
     entry.local = (row.source == "local").then_some(true);
-    entry.source = (row.source == "youtube").then(|| row.source.clone());
+    entry.source = nz_player::is_other_source(&row.source).then(|| row.source.clone());
     entry.unavailable = row.unavailable.then_some(true);
     entry.explicit = row.explicit.then_some(true);
     if !row.artists.is_empty() {
@@ -522,10 +532,18 @@ pub(crate) fn core_commands(command: WireCommand, shuffle_now: bool) -> Vec<play
         Wire::PlayNext { args } => vec![player::Command::PlayNext {
             tracks: tracks_of(args.tracks),
         }],
-        Wire::PlayQueue { args } => vec![player::Command::PlayQueue {
-            tracks: tracks_of(args.tracks),
-            start: args.start as u32,
-            context: args.context,
+        Wire::PlayQueue { args } => vec![match args.at {
+            None => player::Command::PlayQueue {
+                tracks: tracks_of(args.tracks),
+                start: args.start as u32,
+                context: args.context,
+            },
+            Some(at_s) => player::Command::PlayAt {
+                tracks: tracks_of(args.tracks),
+                start: args.start as u32,
+                at_s,
+                context: args.context,
+            },
         }],
         // `stores.js#shufflePlay`, the player's own: the WHOLE list shuffled
         // from its first row. As « play in order, then shuffle on » the first

@@ -187,12 +187,8 @@ fn artist_line(track: &Track) -> String {
 }
 
 /// What the source chip says (`lib/sources.js#sourceTitle`'s four cases).
-fn source_of(track: &Track) -> &'static str {
-    match track.source.as_deref() {
-        Some("youtube") => "youtube",
-        _ if track.local => "upload",
-        _ => "deezer",
-    }
+fn source_of(track: &Track) -> &str {
+    crate::lists::source_of(track, "upload")
 }
 
 /// `lib/trackkey.js#trackKey`: the row's UUID when it has one (the same key the

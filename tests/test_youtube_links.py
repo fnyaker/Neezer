@@ -18,6 +18,7 @@ import unittest
 
 from neezer.db import Track
 from neezer.deezer import youtube as yt
+from neezer.webui import sourcesearch
 from neezer.webui import youtube as Y
 
 from . import test_youtube
@@ -109,7 +110,7 @@ class _Case(unittest.TestCase):
     def setUp(self):
         _Youtube["setUp"](self)
         self.fake = FakeYTMusic()
-        Y._search_limiter.clear()
+        sourcesearch._limiter.clear()
 
     def _wide(self, q="alors on danse"):
         rv = self.client.get("/api/youtube/search", query_string={"q": q, "wide": "1"})
@@ -332,7 +333,7 @@ class LinkTestCase(_Case):
 
     def test_one_account_cannot_look_up_links_without_limit(self):
         self._login()
-        cap = Y.SEARCH_PER_MINUTE
+        cap = sourcesearch.PER_MINUTE
         for n in range(cap):
             self.fake.player[f"v{n:010d}"] = {
                 "videoDetails": dict(PLAYER["videoDetails"], videoId=f"v{n:010d}")

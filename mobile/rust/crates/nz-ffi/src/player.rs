@@ -75,13 +75,15 @@ pub enum Quality {
     Flac,
 }
 
-/// How loudness is normalised (ReplayGain). The four levels are the chain's and
-/// Réglages' own (`graph.js`).
+/// How loudness is normalised (ReplayGain): the switch and its five notches
+/// (`loudness.js#NORM_NOTCHES`).
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Normalization {
     Off,
     Low,
+    LowMedium,
     Medium,
+    MediumHigh,
     High,
 }
 
@@ -282,6 +284,14 @@ pub enum PlayerCommand {
     PlayQueue {
         tracks: Vec<TrackRef>,
         start: u32,
+        context: Option<PlayContext>,
+    },
+    /// The list gone on with: from second `at_s` of row `start`, in its own
+    /// order whatever the shuffle was (`stores.js#playQueue`'s `at`).
+    PlayAt {
+        tracks: Vec<TrackRef>,
+        start: u32,
+        at_s: f64,
         context: Option<PlayContext>,
     },
     /// « Lecture aléatoire » of a list the screen holds (`stores.js#shufflePlay`):
@@ -545,7 +555,7 @@ impl PlayerApi {
                     episode: false,
                     liked: row.liked,
                     artist_refs: people(row.artist_refs),
-                    source: (row.source == "youtube").then_some(row.source),
+                    source: nz_core::lists::is_other_source(&row.source).then_some(row.source),
                 })
                 .collect(),
             None => Vec::new(),
@@ -573,11 +583,13 @@ impl PlayerApi {
     /// Persists (in the settings store) and applies at once.
     pub fn set_audio(&self, settings: AudioSettings) {
         if let Some(player) = self.player() {
-            // The skip fade is the audio-effects card's (`fx_set_skip_fade`) and
-            // is not in this record: a quality or speed change keeps it.
+            // The skip fade and the gain are the audio-effects card's
+            // (`fx_set_skip_fade`, `fx_set_gain`) and are not in this record: a quality or speed change keeps it.
             let current = player.audio();
             player.set_audio(core::AudioSettings {
                 skip_fade_s: current.skip_fade_s,
+                gain_db: current.gain_db,
+                gain_auto: current.gain_auto,
                 ..core_audio(settings)
             });
         }
@@ -964,6 +976,21 @@ fn core_command(cmd: PlayerCommand) -> core::Command {
                 title: None,
             }),
         },
+        PlayerCommand::PlayAt {
+            tracks,
+            start,
+            at_s,
+            context,
+        } => core::Command::PlayAt {
+            tracks: tracks.into_iter().map(core_track).collect(),
+            start,
+            at_s,
+            context: context.map(|context| core::Context {
+                kind: context.kind,
+                id: Some(context.id).filter(|id| !id.is_empty()),
+                title: None,
+            }),
+        },
         PlayerCommand::ShufflePlay { tracks, context } => core::Command::ShufflePlay {
             tracks: tracks.into_iter().map(core_track).collect(),
             context: context.map(|context| core::Context {
@@ -1143,6 +1170,8 @@ pub(crate) fn normalization_of(level: core::Normalization) -> Normalization {
     match level {
         core::Normalization::Off => Normalization::Off,
         core::Normalization::Low => Normalization::Low,
+        core::Normalization::LowMedium => Normalization::LowMedium,
+        core::Normalization::MediumHigh => Normalization::MediumHigh,
         core::Normalization::Medium => Normalization::Medium,
         core::Normalization::High => Normalization::High,
     }
@@ -1152,6 +1181,8 @@ pub(crate) fn core_normalization(level: Normalization) -> core::Normalization {
     match level {
         Normalization::Off => core::Normalization::Off,
         Normalization::Low => core::Normalization::Low,
+        Normalization::LowMedium => core::Normalization::LowMedium,
+        Normalization::MediumHigh => core::Normalization::MediumHigh,
         Normalization::Medium => core::Normalization::Medium,
         Normalization::High => core::Normalization::High,
     }
@@ -1185,6 +1216,8 @@ fn core_audio(audio: AudioSettings) -> core::AudioSettings {
         eq_db: audio.eq_db,
         eq_preset: audio.eq_preset,
         bass_db: audio.bass_db,
+        gain_db: 0.0,
+        gain_auto: false,
         mono: audio.mono,
         balance: audio.balance,
         speed: audio.speed,
@@ -1747,6 +1780,20 @@ mod tests {
                         id: context.id.unwrap_or_default(),
                     }),
                 },
+                core::Command::PlayAt {
+                    tracks,
+                    start,
+                    at_s,
+                    context,
+                } => PlayerCommand::PlayAt {
+                    tracks: tracks.into_iter().map(track_ref).collect(),
+                    start,
+                    at_s,
+                    context: context.map(|context| PlayContext {
+                        kind: context.kind,
+                        id: context.id.unwrap_or_default(),
+                    }),
+                },
             };
             assert_eq!(back, command);
         }
@@ -1758,7 +1805,9 @@ mod tests {
         for level in [
             Normalization::Off,
             Normalization::Low,
+            Normalization::LowMedium,
             Normalization::Medium,
+            Normalization::MediumHigh,
             Normalization::High,
         ] {
             let settings = AudioSettings {

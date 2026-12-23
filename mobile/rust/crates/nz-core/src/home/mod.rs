@@ -662,8 +662,12 @@ impl Core {
     /// The queue then holds the playing title and AT MOST the next; the player's
     /// own refill asks for more at the end of each row, with the level the
     /// server now holds for this account.
-    pub async fn start_flow(&self) -> Result<FlowStart, CoreError> {
-        let (session, body) = self.flow_start_body(None);
+    ///
+    /// `again`: the steering panel relaunches what plays, so a Flow launched
+    /// from a list stays on it.
+    pub async fn start_flow(&self, again: bool) -> Result<FlowStart, CoreError> {
+        let from = again.then(|| self.flow_session().from).flatten();
+        let (session, body) = self.flow_start_body(None, from);
         home_session(self, |kept| kept.reserve = None);
         let api = self.api()?;
         let api = Arc::new(api.with_tag(TAG_HOME));
@@ -934,7 +938,12 @@ impl Core {
     /// a fresh id, nothing heard, no press, three titles (the two queued and
     /// the reserve). `style` is a start aimed at one genre (a station, the car):
     /// it stands in for the styles the person chose on the home.
-    pub(crate) fn flow_start_body(&self, style: Option<&str>) -> (Session, serde_json::Value) {
+    /// `from` is the list it is launched from ([`Session::from`]).
+    pub(crate) fn flow_start_body(
+        &self,
+        style: Option<&str>,
+        from: Option<String>,
+    ) -> (Session, serde_json::Value) {
         let mut prefs = self.home_prefs();
         if let Some(style) = style.filter(|style| !style.is_empty()) {
             prefs.styles = vec![style.to_owned()];
@@ -942,6 +951,7 @@ impl Core {
         let session = prefs::update_session(self, |session| {
             *session = Session {
                 sid: Session::new_sid(),
+                from,
                 ..Session::default()
             };
         });
@@ -996,7 +1006,7 @@ impl Core {
         // Two decimals: the server rounds to its own notch (`flow.js#body`
         // sends `Number(level.toFixed(2))`).
         let level = (prefs.level * 100.0).round() / 100.0;
-        serde_json::json!({
+        let mut body = serde_json::json!({
             "sid": if session.sid.is_empty() { serde_json::Value::Null } else { session.sid.clone().into() },
             "d": level,
             "energy": prefs.energy,
@@ -1010,7 +1020,11 @@ impl Core {
             "less": session.less,
             "exclude": exclude,
             "n": n,
-        })
+        });
+        if let Some(from) = &session.from {
+            body["from"] = from.clone().into();
+        }
+        body
     }
 
     /// Books one screen-open's traffic in the core's meter, so `NzCore::stats()`
@@ -1687,7 +1701,7 @@ mod lot_tests {
         core.store_level(0.8);
         server.forget();
 
-        let start = core.start_flow().await.expect("a Flow");
+        let start = core.start_flow(false).await.expect("a Flow");
         assert_eq!(
             server.routes(),
             vec!["POST /api/flow/next".to_owned()],

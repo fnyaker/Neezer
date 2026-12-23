@@ -947,9 +947,16 @@ impl RemoteHost {
     /// at the session). Idempotent, and it records that this device is lent, so
     /// the next launch resumes without being asked.
     pub fn start(&self) {
+        // A link may outlive this process: the next launch asks for it once.
         if let Some(cache) = lock(&self.shared.cache).clone() {
-            let _ = cache.kv().set(HOSTED_KEY, &true);
+            Self::note_hosted(&cache);
         }
+        self.answer();
+    }
+
+    /// Answer a controller for as long as there is one, with no link made: one
+    /// of the account's own devices took control (« Appareils »).
+    pub fn answer(&self) {
         *lock(&self.shared.stop) = false;
         {
             let mut looping = lock(&self.shared.looping);
@@ -965,9 +972,6 @@ impl RemoteHost {
             *lock(&self.shared.looping) = false;
             return;
         };
-        if let Some(cache) = lock(&self.shared.cache).clone() {
-            Self::note_hosted(&cache);
-        }
         let this = self.clone();
         runtime.spawn(async move { this.poll_loop(api).await });
         info!(device = %self.device(), "contrôle à distance : ce lecteur répond");

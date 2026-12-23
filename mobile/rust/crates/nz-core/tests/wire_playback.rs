@@ -95,6 +95,7 @@ async fn on_the_page(bench: &Bench) -> (Arc<Core>, PathBuf, nz_core::playlist::D
     let (core, dir) = bench.device("bench", "phone").await;
     // `NzLikes.refresh` (NzLikes.kt): the starred ids, once a session exists.
     core.favorite_ids().await.expect("the starred ids");
+    bench.warm_at_once(&core);
     let from = bench.wire_mark();
     let tree = core
         .library_playlists()
@@ -463,4 +464,165 @@ fn a_radio_from_a_title_sends_what_the_web_sends() {
     );
     player.shutdown();
     cleanup(dir);
+}
+
+/// A playlist goes on where it was left, on another device: a title played
+/// twenty seconds in, a pause that lasts, ONE `PUT …/resume` — and the second
+/// phone opens the page, reads the title and the second, and « Reprendre »
+/// (`NZPlaylistPlayer.resume`: the queue, then a seek) sounds from there and
+/// nowhere before.
+#[test]
+fn a_playlist_goes_on_where_it_was_left_on_another_device() {
+    let bench = bench(&[]);
+    let runtime = runtime();
+    let id = share_playlist(&bench);
+    let resume = format!("/api/playlist/{id}/resume");
+    let (core, dir, page) = runtime.block_on(on_the_page(&bench));
+    assert_eq!(core.playlist_left(&id), None, "never begun");
+    let player = Player::open(Arc::clone(&core)).expect("the player");
+    nz_core::playlist::watch(&core, &player);
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let mark = bench.wire_mark();
+    play_page(&player, &bench, &page, 1);
+    pump_until(&mut sink, 60.0, "the second title sounds", || {
+        sounding(&player, 1, 0.3)
+    });
+    player.command(Command::Seek { s: 20.0 }, 2);
+    pump_until(&mut sink, 60.0, "it is twenty seconds in", || {
+        sounding(&player, 1, 20.2)
+    });
+    player.command(Command::Pause, 3);
+    pump_until(&mut sink, 60.0, "the bookmark is sent", || {
+        logged(&bench, mark, "PUT", &resume)
+    });
+    let puts = || {
+        bench
+            .wire_since(mark, 0)
+            .iter()
+            .filter(|wire| wire.m == "PUT")
+            .count()
+    };
+    assert_eq!(puts(), 1, "one request for the whole listening");
+    let here = core.playlist_left(&id).expect("this device knows at once");
+    assert_eq!(
+        (here.index, here.title.as_str()),
+        (1, page.rows[1].title.as_str())
+    );
+    player.shutdown();
+    drop(player);
+    cleanup(dir);
+
+    let (core, dir, page) = runtime.block_on(on_the_page(&bench));
+    let left = core.playlist_left(&id).expect("the other device knows");
+    println!("MEASURE resume: {left:?}, {} PUT", puts());
+    assert_eq!((left.index, left.at_s), (1, here.at_s));
+    assert!((20..30).contains(&left.at_s), "{left:?}");
+    let player = Player::open(Arc::clone(&core)).expect("the player");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    play_page(&player, &bench, &page, left.index);
+    let at = f64::from(left.at_s);
+    player.command(Command::Seek { s: at }, 1);
+    let mut lowest = f64::MAX;
+    pump_until(&mut sink, 60.0, "« Reprendre » sounds from there", || {
+        if player.position().playing {
+            lowest = lowest.min(player.position().position_s);
+        }
+        sounding(&player, 1, at + 0.5)
+    });
+    assert!(
+        lowest >= at - 0.5,
+        "nothing of the start was heard: {lowest}"
+    );
+    player.shutdown();
+    cleanup(dir);
+
+    // A third device that never opened the page: a card, the search, the car.
+    let (core, dir) = runtime.block_on(bench.device("bench", "car"));
+    let core = Arc::new(core);
+    let said = Arc::new(Said::default());
+    core.subscribe_resumed(Arc::clone(&said) as Arc<dyn nz_core::playlist::ResumedSink>);
+    let player = Player::open(Arc::clone(&core)).expect("the player");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let start = |kind: &str| Command::PlayEntity {
+        kind: kind.to_owned(),
+        id: id.clone(),
+        shuffle: false,
+    };
+    player.command(Command::SetShuffle { on: true }, 1);
+    let read = bench.wire_mark();
+    player.command(start("playlist"), 2);
+    let mut lowest = f64::MAX;
+    pump_until(&mut sink, 60.0, "the card goes on from there", || {
+        if player.position().playing {
+            lowest = lowest.min(player.position().position_s);
+        }
+        sounding(&player, 1, at + 0.5)
+    });
+    assert!(lowest >= at - 0.5, "the start was heard: {lowest}");
+    assert!(
+        !player.snapshot().shuffle,
+        "a place in the list's own order"
+    );
+    let title = page.rows[1].title.clone();
+    assert_eq!(*said.0.lock().unwrap(), [(id.clone(), title)]);
+    let page_of = format!("/api/playlist/{id}");
+    let reads = || {
+        let asked = bench.wire_since(read, 0);
+        asked.iter().filter(|wire| wire.p == page_of).count()
+    };
+    assert_eq!(reads(), 1);
+
+    // Another player is driven from here: that one keeps the bookmark.
+    player.command(Command::Pause, 3);
+    runtime.block_on(core.playlist(&id)).expect("its page");
+    nz_core::playlist::watch(&core, &player);
+    let writes = bench.wire_mark();
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let wire = Arc::clone(&sent);
+    player.set_driver(Some(Arc::new(move |command| {
+        wire.lock().unwrap().push(command);
+    })));
+    player.command(start("playlist"), 4);
+    pump_until(&mut sink, 60.0, "the other one starts", || {
+        !sent.lock().unwrap().is_empty()
+    });
+    let first = match &sent.lock().unwrap()[..] {
+        [nz_core::player::Errand::Send(nz_player::Command::PlayQueue { args })] => {
+            (args.start, args.at)
+        }
+        other => panic!("one command: {other:?}"),
+    };
+    assert_eq!(first, (1, Some(at)), "where it was left");
+    play_page(&player, &bench, &page, 3);
+    player.command(Command::Pause, 5);
+    let from = Instant::now();
+    pump_until(&mut sink, 60.0, "a pause that lasts", || {
+        from.elapsed() > Duration::from_secs(4)
+    });
+    let own = core.playlist_left(&id).expect("its own copy");
+    assert_eq!(own.index, 1, "not what the other one plays");
+    assert!(
+        !logged(&bench, writes, "PUT", &resume),
+        "nothing is written"
+    );
+    player.set_driver(None);
+
+    let read = bench.wire_mark();
+    player.command(start("playlist-top"), 6);
+    pump_until(&mut sink, 60.0, "« Depuis le début »", || {
+        sounding(&player, 0, 0.3)
+    });
+    assert!(!logged(&bench, read, "GET", &page_of), "the list is there");
+    player.shutdown();
+    cleanup(dir);
+}
+
+#[derive(Default)]
+struct Said(std::sync::Mutex<Vec<(String, String)>>);
+
+impl nz_core::playlist::ResumedSink for Said {
+    fn resumed(&self, id: &str, title: &str) {
+        let one = (id.to_owned(), title.to_owned());
+        self.0.lock().unwrap().push(one);
+    }
 }

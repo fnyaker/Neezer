@@ -50,6 +50,7 @@
 
 import { clamp, hsl } from "../util.js";
 import { ScopeCore, vizCore } from "../core.js";
+import { accentShare, beadColour, css, parseHex } from "../row.js";
 
 // The phosphor. Expressed as a TIME CONSTANT and converted per frame, so the
 // trail lasts as long at a 30 fps cap as at 144 — the alternative is a
@@ -86,6 +87,18 @@ const FALLBACK = {
   exact: false, fine: false, interp: false, divisions: 6, passes: 2,
 };
 
+// IN THE PLAYER'S STRIP (`layout: "strip"`): the same triggered signal as one
+// beam across the row the bars would take. A band 40 px tall has no room for an
+// instrument's face (two lanes, a graticule, two letters) and a smoked-glass
+// rectangle there would sit ON the sleeve's blur. So: a cleared canvas, both
+// channels on one axis, the left in front and the right a paler ghost behind it
+// (they part where the mix is wide), in the row's own colours (row.js).
+const STRIP_STOPS = 7;
+const STRIP_CORE = 1.8;
+const STRIP_HALO = 6;
+const STRIP_GHOST = 0.45;
+const STRIP_GLOW = 0.2;
+
 export const SCOPE_ORIENTATIONS = [
   { id: "horizontal", label: "Horizontal", hint: "Deux bandes, l'une sous l'autre." },
   { id: "vertical", label: "Vertical", hint: "Deux colonnes, côte à côte." },
@@ -117,6 +130,11 @@ export function createScopeScene(opts = {}) {
   let intensity = clamp(opts.intensity ?? 0.7, 0, 1);
   let orientation = ORIENTATIONS.has(opts.orientation) ? opts.orientation : "horizontal";
   let tint = COLOURS.has(opts.colour) ? opts.colour : "duo";
+  const strip = opts.layout === "strip";
+  let light = !!opts.light;
+  let solid = parseHex(opts.solid);
+  let share = null;
+  const bead = [0, 0, 0];
 
   // How many columns the lanes are reduced to (the Rust core holds them).
   let cols = 0;
@@ -140,6 +158,8 @@ export function createScopeScene(opts = {}) {
       if (lastSize) layout(lastSize[0], lastSize[1], lastSize[2]);
     }
     if (COLOURS.has(o.colour)) tint = o.colour;
+    if (o.light != null) light = !!o.light;
+    if (typeof o.solid === "string") solid = parseHex(o.solid);
   }
 
   /**
@@ -155,6 +175,13 @@ export function createScopeScene(opts = {}) {
    */
   function layout(w, h, geom) {
     lastSize = [w, h, geom];
+    if (strip) {
+      const pad = STRIP_HALO / 2;
+      const lane = { horiz: true, ox: pad, oy: h / 2, ax: w - 2 * pad, ay: 0, vx: 0, vy: -(h / 2 - pad), len: w - 2 * pad, span: h / 2 - pad };
+      lanes = [lane, lane];
+      setCols(clamp(Math.round(lane.len), 32, Math.min(sc.points, rs.maxCols)));
+      return;
+    }
     const horiz = orientation === "horizontal";
     const hole = geom && geom.hole > 0;
     let a;
@@ -209,6 +236,10 @@ export function createScopeScene(opts = {}) {
     // precisely what a scope with less resolution looks like.
     const coarse = clamp(Math.sqrt(len / Math.max(1, want)), 1, 2.2);
     coreW = clamp(Math.min(lanes[0].span, lanes[1].span) * 0.013, 1, 2.2) * coarse;
+    setCols(want);
+  }
+
+  function setCols(want) {
     if (want === cols) return;
     cols = want;
     rs.cols(cols);
@@ -371,6 +402,10 @@ export function createScopeScene(opts = {}) {
     const now = (typeof performance !== "undefined" ? performance.now() : Date.now()) / 1000;
     const pdt = lastDraw ? Math.min(0.25, Math.max(0.001, now - lastDraw)) : 1 / 60;
     lastDraw = now;
+    if (strip) {
+      drawStrip(g, w, h, pal, pdt);
+      return;
+    }
     // The phosphor, as a time constant rather than a per-frame alpha.
     const wash = 1 - Math.exp(-pdt / PERSIST);
 
@@ -415,6 +450,29 @@ export function createScopeScene(opts = {}) {
         strokeStyleFor(g, lane, ch, pal, 0.88, 1), coreW, wash * CORE_BRIGHT);
     }
     g.globalCompositeOperation = "source-over";
+  }
+
+  function drawStrip(g, w, h, pal, dt) {
+    g.clearRect(0, 0, w, h);
+    share = accentShare(share, pal, !!solid, dt);
+    const lane = lanes[0];
+    const paint = (alpha) => {
+      const grad = g.createLinearGradient(lane.ox, 0, lane.ox + lane.ax, 0);
+      for (let i = 0; i < STRIP_STOPS; i++) {
+        const t = i / (STRIP_STOPS - 1);
+        beadColour(pal, t, light, bead);
+        if (share > 0 && solid) for (let k = 0; k < 3; k++) bead[k] += (solid[k] - bead[k]) * share;
+        grad.addColorStop(t, css(bead, alpha));
+      }
+      return grad;
+    };
+    g.lineJoin = "round";
+    g.lineCap = "round";
+    const tr = rs.trace();
+    const scale = gain * DEFLECT * (0.3 + intensity);
+    strokeLane(g, lane, tr, B, scale, paint(STRIP_GHOST), STRIP_CORE, 1);
+    strokeLane(g, lane, tr, 0, scale, paint(STRIP_GLOW), STRIP_HALO, 1);
+    strokeLane(g, lane, tr, 0, scale, paint(0.999), STRIP_CORE, 1);
   }
 
   function dispose() {

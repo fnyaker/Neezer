@@ -215,7 +215,7 @@ class FolderCrudTestCase(_FolderCase):
 
     def test_a_rename_needs_a_title_too(self):
         fid = self._folder()["id"]
-        for body in ({}, {"title": ""}, {"title": "x" * 81}, {"title": "a\x00b"}):
+        for body in ({}, {"title": ""}, {"title": "x" * 81}, {"title": "a\x07b"}):
             rv = self.client.patch("/api/playlist-folders/" + fid, json=body)
             self.assertEqual(rv.status_code, 400, body)
         self.assertEqual(PlaylistFolder.get().name, "Travail")

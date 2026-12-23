@@ -38,7 +38,9 @@ class CarPrefsUpgradeTest {
         val prefs = CarPrefs(context)
         // Still readable (an old value is not a crash)…
         assertEquals(2, prefs.maxLetters)
-        assertTrue(prefs.invertSwipe)
+        // It meant « left is the next title », which is the default now: natural stays.
+        assertFalse(prefs.invertSwipe)
+        assertEquals(true, CarGesture.skipsForward(CarSwipe.LEFT, prefs.invertSwipe))
         // …and the keyboard no longer reads it: the 3rd letter extends.
         assertEquals("ABC", CarSearchView.typed("AB", 'C'))
     }

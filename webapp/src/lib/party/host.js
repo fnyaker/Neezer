@@ -20,7 +20,8 @@ import { shortLink } from "../applink.js";
 import { get } from "svelte/store";
 import { api } from "../api.js";
 import { current, normalization, player } from "../stores.js";
-import { getContext, isWired, lookaheadSeconds } from "../audio/graph.js";
+import { splitNorm } from "../audio/loudness.js";
+import { compressorsIn, getContext, isWired, lookaheadSeconds } from "../audio/graph.js";
 import { elementLag, outputClockGeneration, sampleOutputClock } from "../audio/latency.js";
 import { gainFor } from "../gaincache.js";
 import { artistLine } from "../format.js";
@@ -271,7 +272,7 @@ function clearSaved() {
 // currentTime already; one routed through the Web Audio graph (effects,
 // crossfade, visualizer) is heard after the graph: the context's lag behind
 // the listener at that very instant (the OS-reported output latency, a render
-// burst at a time), the analysis look-ahead and the two compressors. The
+// burst at a time), the analysis look-ahead and the compressors in the path. The
 // device's own trim comes on top either way.
 //
 // This used to be baseLatency + outputLatency, a constant. The context runs
@@ -289,7 +290,7 @@ function latencyOf(el, nowMs = performance.now(), ctxTime) {
     wired,
     ctx,
     lookahead: lookaheadSeconds(),
-    graphDelay: 2 * (session ? session.comp : 0),
+    graphDelay: compressorsIn() * (session ? session.comp : 0),
     nowMs,
     ctxTime,
   });
@@ -341,7 +342,8 @@ function measure() {
   // holds is off by that step. Start the line again, as after a seek — the
   // median fit would otherwise take seconds to walk across it, and measured
   // end to end the guests followed a line 21.6 ms off for 4.5 s.
-  const gen = outputClockGeneration();
+  // Likewise a compressor that entered or left the path (6 ms each).
+  const gen = `${outputClockGeneration()}/${compressorsIn()}`;
   if (gen !== s.clockGen) {
     s.clockGen = gen;
     s.fit.reset();
@@ -500,7 +502,10 @@ async function flush(s) {
           p: st.p,
           xfade: st.xfade,
           next: st.next,
-          norm: st.norm,
+          // The in-between levels travel as their neighbour plus a step: a
+          // guest or a server that does not know them plays the neighbour.
+          norm: splitNorm(st.norm).level,
+          normStep: splitNorm(st.norm).step,
         };
   try {
     const view = await api.partyPublish(s.id, body);

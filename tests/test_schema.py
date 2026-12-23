@@ -81,6 +81,26 @@ class SchemaVersionTestCase(unittest.TestCase):
                 f"{provider} is missing (or has extra) migrations vs sqlite",
             )
 
+    def test_the_mysql_schema_names_no_table_before_it_exists(self):
+        """MySQL 8 ignores an inline REFERENCES; MariaDB and MySQL 9 make the key, and
+        refuses the table (errno 150) when the other one is not there yet."""
+        path = os.path.join(os.path.dirname(dbmod.__file__), "schema", "mysql.sql")
+        with open(path, encoding="utf-8") as f:
+            script = f.read()
+        known, early = set(), []
+        for statement in dbmod.split_sql_script(script):
+            table = re.match(r"\s*CREATE TABLE IF NOT EXISTS `?(\w+)", statement)
+            if table is None:
+                continue
+            known.add(table[1])
+            early += [
+                f"{table[1]} -> {other}"
+                for other in re.findall(r"REFERENCES `?(\w+)", statement)
+                if other not in known
+            ]
+        self.assertGreater(len(known), 40)
+        self.assertEqual(early, [])
+
     def test_schema_version_matches_the_latest_migration(self):
         """SCHEMA_VERSION is what decides which migrations still have to run. If
         it lags behind the newest file, that migration never runs; if it leads,

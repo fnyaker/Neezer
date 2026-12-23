@@ -134,6 +134,10 @@ pub struct StatusView {
     pub faults: u64,
     /// Bumped on every change.
     pub version: u64,
+    /// The account's own device this one drives (« Appareils »).
+    pub driving: Option<String>,
+    /// Moves when another device changed the hearts or the playlists.
+    pub elsewhere: u64,
 }
 
 impl Default for StatusView {
@@ -154,6 +158,8 @@ impl Default for StatusView {
             fault: None,
             faults: 0,
             version: 0,
+            driving: None,
+            elsewhere: 0,
         }
     }
 }
@@ -191,4 +197,6 @@ pub struct NowView {
     /// The version of the queue those rows belong to (`/remote/queue`'s `qv`):
     /// the screen re-windows its handle only when this moves.
     pub queue_version: u64,
+    /// The list it plays: a page's « Lire » of that list pauses it.
+    pub context: Option<nz_player::Context>,
 }

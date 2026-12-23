@@ -2,25 +2,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startServer, checker } from "../harness.mjs";
-
-async function loadPlaywright() {
-  const specs = [
-    process.env.PLAYWRIGHT,
-    "playwright",
-    "playwright-core",
-    "/tmp/opencode/r1/node_modules/playwright-core/index.mjs",
-  ].filter(Boolean);
-  let last;
-  for (const spec of specs) {
-    try {
-      return await import(spec);
-    } catch (e) {
-      last = e;
-    }
-  }
-  throw last;
-}
+import { loadPlaywright, startServer, checker } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -50,9 +32,9 @@ const server = await startServer([
 ]);
 const seed = server.ids && server.ids.admin;
 if (!seed) {
-  console.log("skip: tools/perf_api.py --admin-users did not seed accounts");
+  console.error("FAIL tools/perf_api.py --admin-users did not seed accounts");
   server.stop();
-  process.exit(0);
+  process.exit(1);
 }
 
 const browser = await chromium.launch({ executablePath, args: ["--no-sandbox"] });

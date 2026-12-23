@@ -17,6 +17,8 @@ provider they came from.
 import re
 from typing import TypedDict
 
+from . import pictures
+
 # -- capabilities --------------------------------------------------------------
 
 SEARCH = "search"
@@ -46,7 +48,7 @@ CAPABILITIES = frozenset(
 # a bug in the provider, found at registration rather than at the first click).
 METHODS = {
     SEARCH: ("search",),
-    AUDIO: ("offers", "fetch", "open_stream", "fetch_cover"),
+    AUDIO: ("offers", "fetch"),
     CATALOG: ("get_track", "get_album", "get_artist", "get_artist_albums", "get_playlist"),
     ACCOUNT: ("account", "import_account"),
     LINKS: ("parse_link",),
@@ -152,11 +154,20 @@ class Provider:
     # The detailed declaration (features.py): ``{feature: {"auth": "none" |
     # "account", "fields": [...]}}``. Empty: derived from the capabilities.
     features = {}
+    # The hosts its pictures come from. An address it names elsewhere is dropped
+    # (``pictures.py``), so a source without any shows no picture by address.
+    image_hosts = frozenset()
     # How a person signs in: ``[{"id": "arl", "label", "help", "app_only"}]``.
     auth_modes = ()
     # Whether the adapter can serve its anonymous features without any
     # account (Deezer's needs the server's for now: plan §15, lot P3).
     anonymous_use = True
+    # The ``Meta`` key that says this anonymous use was opened to everybody, once
+    # (``neezer/access.py``). None: ``acc.anon.<id>``.
+    anonymous_key = None
+    # The server itself may hold an account here, in its configuration, that
+    # serves everybody it is lent to (``server_running``, ``server_configured``).
+    server_account = False
     # The best the provider can deliver (an ``OfferDict``, quality.py): what
     # Réglages → Sources shows, and what orders the sources nobody ordered.
     ceiling = {}
@@ -169,6 +180,32 @@ class Provider:
     # code reaches whenever it is configured (Deezer, the catalogue) has none:
     # a switch that changes nothing would lie.
     switchable = True
+
+    # SEARCH answers with a whole page (titles, albums, artists, playlists, shows)
+    # that ``/api/search`` carries itself. The others are asked one by one, each
+    # on its own request (``webui/sourcesearch.py``).
+    whole_page = False
+    # Has a wider search to offer (``search_wide``, the arguments of ``search``).
+    wide = False
+
+    # How many of its titles may be archived at once, whatever room the queue has:
+    # one, unless the source is known to bear more.
+    archive_seats = 1
+
+    @classmethod
+    def server_running(cls, app) -> bool:
+        """Is the server's own account in use right now? Instant, no database."""
+        return False
+
+    @classmethod
+    def server_configured(cls, app) -> bool:
+        """Has the server an account of its own here, in use or not?"""
+        return cls.server_running(app)
+
+    @classmethod
+    def server_holder(cls, app):
+        """The name of the user the configuration says holds it, or None."""
+        return None
 
     def setup_hint(self) -> str:
         """What is missing when ``configured()`` is False, in French, for the
@@ -226,10 +263,16 @@ class Provider:
         self._missing("fetch")
 
     def open_stream(self, ref, offer):
+        """The same bytes, in blocks as they come. Optional: a first play is then
+        heard from its first block, and once fetched otherwise."""
         self._missing("open_stream")
 
-    def fetch_cover(self, ref, size=1000) -> bytes:
-        self._missing("fetch_cover")
+    def fetch_cover(self, ref, size=1000) -> bytes | None:
+        """The title's JPEG or PNG. Optional: without it, no picture."""
+        return None
+
+    def search_wide(self, query, kinds=("track",), limit=20) -> SearchResult:
+        self._missing("search_wide")
 
     # AUDIO, kept: how a title of this provider joins the archive. A provider
     # overrides them when it has a path of its own; ``keep.py`` does it from
@@ -242,19 +285,58 @@ class Provider:
 
         keep.archive(app, self, track, ref)
 
+    def adopt(self, app, track, ref, path) -> None:
+        """The row's archive is ``path``, a file ``fetch`` made (the auto-match
+        listened to it): moved in, and nothing is asked twice."""
+        from . import keep
+
+        keep.adopt(self, track, ref, path)
+
     def queue_archive(self, app, refs, priority) -> int:
         """Queue these refs for archiving behind whoever is listening: how many
-        were accepted, always the first ones (the queue is bounded). Raises
+        were accepted, always the first ones. There is one queue for every
+        source (``neezer/downloads.py``): its order, its bound, its yielding. Raises
         ``ProviderUnavailable`` when nothing can be queued at all."""
         from . import keep
 
         return keep.enqueue(app, self, refs, priority)
 
-    def archive_pending(self, app) -> int:
-        """Titles of this provider still waiting in its queue."""
+    # AUDIO, heard: a title nobody has yet (``webui/coldplay.py``).
+    def first_play(self, app, track, ref):
+        """The row's archive, started now and heard as it is written: a
+        ``livefile.LiveFile``."""
         from . import keep
 
-        return keep.pending(self.id)
+        return keep.start_live(self, track, ref)
+
+    def failed_recently(self, ref) -> int:
+        """Seconds during which a title that just failed is not asked for again."""
+        from . import keep
+
+        return keep.failed_recently(self, ref)
+
+    def as_error(self, exc, ref=None):
+        """What went wrong in a fetch, as a provider error; never a verdict
+        unless the provider answered one."""
+        from .errors import ProviderError, ProviderUnavailable
+
+        return exc if isinstance(exc, ProviderError) else ProviderUnavailable(str(exc), provider=self.id)
+
+    # SEARCH, afterwards: a hit is a title before it has a row (``neezer/hits.py``).
+    def remember_hits(self, app, hits) -> None:
+        from .. import hits as memory
+
+        memory.remember(app, self, hits)
+
+    def recall_hit(self, app, tid):
+        """The TrackHit shown under this row id, if it is still known. Asks nobody."""
+        from .. import hits as memory
+
+        return memory.recall(app, self, tid)
+
+    def cover_key(self, tid, ref) -> str:
+        """Where the art of a title that has no file yet is kept."""
+        return f"hit-cover-{tid}"
 
     # CATALOG
     def get_track(self, ref) -> TrackHit:
@@ -272,6 +354,15 @@ class Provider:
     def get_playlist(self, ref) -> dict:
         self._missing("get_playlist")
 
+    # CATALOG, for the Explorer (``neezer/stylelists.py``). Optional: the two together.
+    def search_playlists(self, query, limit=20) -> list:
+        """``[{ref, title, cover_url}]``, the public playlists of that name."""
+        self._missing("search_playlists")
+
+    def playlist_titles(self, ref) -> list:
+        """The first titles of one, as TrackHits: a sample, in ONE request."""
+        return self.get_playlist(ref)["tracks"][:100]
+
     # ACCOUNT
     def account(self) -> dict:
         self._missing("account")
@@ -279,9 +370,24 @@ class Provider:
     def import_account(self):
         self._missing("import_account")
 
+    def track_by_isrc(self, isrc):
+        """The TrackHit of that very recording, or None: a source that can look
+        one up saves an import a search, and a doubt. Optional."""
+        return None
+
     # LINKS
     def parse_link(self, url):
+        """The ``Ref`` a link of this provider names, or None. Reads the text only."""
         self._missing("parse_link")
+
+    def read_link(self, ref) -> dict:
+        """What the ``Ref`` of ``parse_link`` lists: ``{title, cover_url, tracks:
+        [TrackHit], total}`` (``neezer/linkimport.py``)."""
+        kind, ident = ref["kind"], ref["ref"]
+        if kind == "track":
+            hit = self.get_track(ident)
+            return {"title": hit.get("title"), "cover_url": hit.get("cover_url"), "tracks": [hit]}
+        return self.get_album(ident) if kind == "album" else self.get_playlist(ident)
 
     # PODCASTS
     def search_shows(self, query, limit=20) -> list:
@@ -307,6 +413,26 @@ class Provider:
         """The artist's most played titles, as TrackHits, most played first."""
         self._missing("artist_top")
 
+    # CATALOG, for somebody who has chosen nobody yet (the onboarding). Optional.
+    def popular_artists(self, limit=200):
+        """``[{ref, name, cover_url, fans, genres: [str], countries: ["FR"]}]``,
+        the best known first (all but ``ref`` and ``name`` optional); None when
+        the source has no such list. Asked once a day, in the background."""
+        return None
+
+    def picture_url(self, url) -> str | None:
+        """``url`` when it is on one of ``image_hosts``, else None."""
+        return pictures.allowed(self.image_hosts, url)
+
+    def fetch_artist_picture(self, ref) -> bytes | None:
+        """A small JPEG or PNG of the artist, or None. Optional."""
+        return None
+
+    def fetch_album_cover(self, ref, url=None) -> bytes | None:
+        """The JPEG or PNG of an album the library does not hold, ``url`` being the
+        ``cover_url`` it was shown with. Optional: without it, no picture."""
+        return None
+
     # INFO
     def info(self, feature, query) -> dict:
         """Facts for ``feature`` (``track_info``, ``artist_info``,
@@ -319,8 +445,27 @@ class Provider:
     # LIBRARY
     def library(self, kind, account=None):
         """The holder's own ``kind`` (``tracks``, ``albums``, ``artists``,
-        ``playlists``, ``shows``) on ``account``: a generator, read only."""
+        ``playlists``, ``shows``) on ``account``: a generator, read only.
+        ``account`` is what ``open_account`` made of the credential."""
         self._missing("library")
+
+    def sign_in(self, secret) -> dict:
+        """Whose credential this is: ``{"name"}``. ``ProviderAuth`` when it is
+        refused. A provider that has it can be linked from « Mes comptes », with
+        the label and the help of its first ``auth_modes``."""
+        self._missing("sign_in")
+
+    def open_account(self, secret):
+        """What ``library`` takes: the credential itself, unless told otherwise."""
+        return secret
+
+    def library_album(self, ref, account):
+        """Every title of an album of that library, as TrackHits."""
+        return self.get_album(ref)["tracks"]
+
+    def library_playlist(self, ref, account):
+        """Every title of a playlist of that library, as TrackHits."""
+        return self.get_playlist(ref)["tracks"]
 
 
 def check_declared(provider: Provider) -> None:

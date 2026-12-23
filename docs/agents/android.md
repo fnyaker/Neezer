@@ -651,3 +651,7 @@ favourites launch and its empty/401/offline answers); `npm test` 455 and
 
 - **`Net.get` lève une `HttpStatusException` typée** pour que Media3 classe un 4xx comme verdict (pas de nouvel essai) et non comme panne réseau.
 - **Toute URL construite depuis `baseUrl()` passe par `CarPlaylistSource.apiUrlFor`** (retire `/app`) : sinon la voiture interroge une route de la SPA.
+
+**The page tells the car mode which way a swipe goes** (`NSNative.setSwipeInverted`, optional: the page calls it only
+where it exists). Left is the next title by default; the retired `invertSwipe` key is never read, because a person
+turned it on to get exactly that.

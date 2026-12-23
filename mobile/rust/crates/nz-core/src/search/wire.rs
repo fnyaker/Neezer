@@ -1,4 +1,4 @@
-//! The search's wire: the three reads (`/api/search`, `/api/youtube/search`,
+//! The search's wire: the three reads (`/api/search`, `/api/search/source/<id>`,
 //! `/api/transcripts/search`), the rows the screen draws, the one file the
 //! device keeps between two visits, and the account's recent searches.
 //!
@@ -79,20 +79,46 @@ pub struct TranscriptAnswer {
     pub truncated: bool,
 }
 
-/// `GET /api/search?q=` — the five families in one answer.
+/// How long the library waits for the source that leads before it is drawn
+/// without it (`Search.svelte#LIBRARY_WAIT`): under Nielsen's one second, past
+/// which a person notices the wait, and over what that source takes on an
+/// ordinary day, so an ordinary search paints once.
+pub const LIBRARY_WAIT_MS: u32 = 800;
+
+/// `GET /api/search?q=` — the five families in one answer, and whether it is
+/// the library's alone (`pending`).
 ///
 /// The server's own `limit` default is 25, which is exactly the SPA's number
 /// (`searchrank.js`'s fixtures and `Search.svelte` ask for 25 of each family), so
 /// the phone sends none: the two screens spend the same bytes on the same query.
-pub(super) async fn fetch_search(api: &Api, term: &str) -> Result<Catalogue, CoreError> {
-    let answer = api.search(term).await?;
-    Ok(Catalogue {
-        tracks: answer.tracks,
-        artists: answer.artists,
-        albums: answer.albums,
-        playlists: answer.playlists,
-        podcasts: answer.podcasts,
-    })
+/// `carried` is false when the source that leads is asked by itself: the server
+/// then answers the library at once (`lead=0`). An older server ignores both
+/// words and answers all of it (rule 7).
+pub(super) async fn fetch_search(
+    api: &Api,
+    term: &str,
+    carried: bool,
+    wait: bool,
+) -> Result<(Catalogue, bool), CoreError> {
+    let mut path = format!("/search?q={}", encode(term));
+    if !carried {
+        path.push_str("&lead=0");
+    }
+    if wait {
+        path.push_str(&format!("&wait={LIBRARY_WAIT_MS}"));
+    }
+    let answer: SearchResults = api.get(Lane::User, &path).await?.value;
+    let pending = answer.pending;
+    Ok((
+        Catalogue {
+            tracks: answer.tracks,
+            artists: answer.artists,
+            albums: answer.albums,
+            playlists: answer.playlists,
+            podcasts: answer.podcasts,
+        },
+        pending,
+    ))
 }
 
 /// `GET /api/search?q=&bias=car` — the same five families, re-ranked by the
@@ -135,21 +161,27 @@ fn encode(value: &str) -> String {
     out
 }
 
-/// `GET /api/youtube/search?q=` — the fallback's hits, shaped as ordinary
-/// tracks. A refusal is an error (`X-NS-Error`), never an empty list, so the
-/// screen can say WHY it has nothing to add.
-pub(super) async fn fetch_youtube(api: &Api, term: &str) -> Result<Vec<Track>, CoreError> {
-    Ok(api.youtube_search(term).await?.tracks)
-}
-
-/// `GET /api/youtube/search?q=&wide=1` — « Chercher plus largement sur
-/// YouTube »: ONE YouTube request on the server (videos too, not only the
-/// songs), on [`nz_api::Lane::User`] — the person pressed the button and waits.
-/// The same refusals as the plain fallback (`503`/`403` with `X-NS-Error`,
-/// `429`), so the screen says the same sentences. An older server ignores
-/// `wide` and answers its plain search: still hits, never an error (rule 7).
-pub(super) async fn fetch_youtube_wide(api: &Api, term: &str) -> Result<Vec<Track>, CoreError> {
-    let path = format!("/youtube/search?q={}&wide=1", encode(term));
+/// `GET /api/search/source/<id>?q=` — one source's hits, shaped as ordinary
+/// tracks, on [`nz_api::Lane::User`]. A refusal is an error (`X-NS-Error`),
+/// never an empty list, so the screen can say WHY it has nothing to add.
+///
+/// `wide` is « Chercher plus largement »: one press, one wider search of that
+/// source, with the same refusals. A server that predates the route had YouTube
+/// alone, at its own (rule 7).
+pub(super) async fn fetch_source(
+    api: &Api,
+    source: &super::SearchSource,
+    term: &str,
+    wide: bool,
+) -> Result<Vec<Track>, CoreError> {
+    let mut path = if source.first_door {
+        format!("/youtube/search?q={}", encode(term))
+    } else {
+        format!("/search/source/{}?q={}", encode(&source.id), encode(term))
+    };
+    if wide {
+        path.push_str("&wide=1");
+    }
     let answer: nz_model::TrackList = api.get(Lane::User, &path).await?.value;
     Ok(answer.tracks)
 }
@@ -357,11 +389,7 @@ pub(super) fn artist_line(track: &Track) -> String {
 pub(super) fn row(track: &Track, position: u32) -> Row {
     let row_id = track.id.as_ref().map(ToString::to_string);
     let deezer = track.deezer_id.to_string();
-    let source = match track.source.as_deref() {
-        Some("youtube") => "youtube",
-        _ if track.local => "upload",
-        _ => "deezer",
-    };
+    let source = crate::lists::source_of(track, "upload");
     Row {
         artist_refs: crate::lists::artist_refs(track),
         key: row_id.clone().unwrap_or_else(|| deezer.clone()),
@@ -416,10 +444,20 @@ pub(super) struct Stored {
     pub term: String,
     pub scope: Scope,
     pub catalogue: Catalogue,
+    /// The library alone was kept: the source that leads had not answered.
+    #[serde(default)]
+    pub pending: bool,
+    /// What the source that leads answered when it is asked by itself: this
+    /// server's catalogue, after the library.
+    #[serde(default)]
+    pub leads: Vec<Track>,
+    /// The sources that answered by themselves for this term.
+    #[serde(default)]
+    pub answered: Vec<String>,
     /// The fallback's hits, once that source answered (empty before).
     #[serde(default)]
     pub youtube: Vec<Track>,
-    /// Whether the fallback answered AT ALL for this term — an empty answer and
+    /// Whether every source asked by itself answered AT ALL for this term — an empty answer and
     /// no answer are not the same thing, and the screen says which.
     #[serde(default)]
     pub youtube_answered: bool,
@@ -428,9 +466,38 @@ pub(super) struct Stored {
     /// The shows-only answer (scope [`Scope::Shows`]).
     #[serde(default)]
     pub shows: Vec<PodcastCard>,
-    /// Why the fallback's last answer was a failure, if it was.
-    #[serde(default)]
-    pub youtube_failure: Option<super::YoutubeFailure>,
+}
+
+impl Stored {
+    /// The titles the list weaves: the catalogue (the library, then the source
+    /// that leads, whoever carried it), and the fallback's. `chip` off leaves
+    /// every source asked by itself out.
+    pub fn woven(&self, chip: bool) -> (Vec<Track>, &[Track]) {
+        let mut catalogue = self.catalogue.tracks.clone();
+        if !chip {
+            return (catalogue, &[]);
+        }
+        let held: std::collections::HashSet<String> = catalogue
+            .iter()
+            .map(|track| track.deezer_id.to_string())
+            .collect();
+        catalogue.extend(
+            self.leads
+                .iter()
+                .filter(|track| !held.contains(&track.deezer_id.to_string()))
+                .cloned(),
+        );
+        (catalogue, &self.youtube)
+    }
+
+    /// What the sources asked by themselves answered, taken from an older copy
+    /// of the same term.
+    pub fn keep_sources(&mut self, previous: Stored) {
+        self.leads = previous.leads;
+        self.answered = previous.answered;
+        self.youtube = previous.youtube;
+        self.youtube_answered = previous.youtube_answered;
+    }
 }
 
 pub(super) fn read_snapshot(core: &Core, term: &str, scope: Scope) -> Option<Stored> {
@@ -695,11 +762,13 @@ mod round_trip_tests {
             term: "daft punk".to_owned(),
             scope: Scope::Library,
             catalogue,
+            pending: false,
+            leads: Vec::new(),
+            answered: Vec::new(),
             youtube: Vec::new(),
             youtube_answered: true,
             transcript: None,
             shows: Vec::new(),
-            youtube_failure: Some(super::super::YoutubeFailure::Unavailable),
         };
         let body = serde_json::to_string(&stored).expect("stored as JSON");
         let back: Stored = serde_json::from_str(&body).expect("read back");

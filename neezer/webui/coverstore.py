@@ -13,7 +13,7 @@ so nobody has to press anything for rule 7 to hold.
 
 from flask import current_app, jsonify, request
 
-from . import admin_required, login_required, webapi
+from . import _json_object, admin_required, login_required, webapi
 
 
 @webapi.route("/archive/covers", methods=["POST"])
@@ -22,7 +22,7 @@ from . import admin_required, login_required, webapi
 def archive_covers_start():
     from ..deezer import coverstore
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     app = current_app._get_current_object()
     started = coverstore.start(app, force=bool(data.get("force")))
     return jsonify({"ok": True, "started": started, **coverstore.status(app.deezer)})

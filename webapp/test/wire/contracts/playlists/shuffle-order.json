@@ -1,0 +1,45 @@
+{
+  "action": "playlists/shuffle-order",
+  "web": "webapp/src/routes/Playlist.svelte shuffleOrder (⋯ « Mélanger l'ordre des titres »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/playlist/86e62560-737a-4dda-a9fa-de317d269ab8/shuffle",
+      "q": {},
+      "b": [
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/playlist/86e62560-737a-4dda-a9fa-de317d269ab8/shuffle",
+      "q": {},
+      "b": [
+        "undo",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

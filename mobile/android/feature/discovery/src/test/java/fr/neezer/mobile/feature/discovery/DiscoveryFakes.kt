@@ -16,7 +16,6 @@ import uniffi.nz_ffi.RecapChipData
 import uniffi.nz_ffi.RecapRowData
 import uniffi.nz_ffi.RecapSlideData
 import uniffi.nz_ffi.RecapYearsData
-import uniffi.nz_ffi.ReleaseGroupData
 import uniffi.nz_ffi.ReleaseRowData
 import uniffi.nz_ffi.ReleaseShelfData
 import uniffi.nz_ffi.ReleasesData
@@ -67,6 +66,9 @@ object DiscoveryFixtures {
         date: String,
         closeTo: String? = null,
         new: Boolean = false,
+        /** Its titles the feed holds; 0 while the server has not read them. */
+        read: Int = 2,
+        titles: Int = read,
     ) = ReleaseRowData(
         key = key,
         title = title,
@@ -76,16 +78,16 @@ object DiscoveryFixtures {
         kind = kind,
         kindLabel = label,
         dateLabel = date,
-        nbTracks = 2u,
+        nbTracks = titles.toUInt(),
         closeTo = closeTo,
         subtitle = if (closeTo != null) "$artist · proche de $closeTo · $label · $date" else "$artist · $label · $date",
         new = new,
-        trackCount = 2u,
+        trackCount = read.toUInt(),
     )
 
     fun releases(): ReleasesData {
         val morning = release("501", "Le matin", "Ascenseur", "album", "Album", "12 nov.", new = true)
-        val neighbour = release("502", "Voisin", "June", "single", "Single", "10 nov.", closeTo = "Ascenseur", new = true)
+        val neighbour = release("502", "Voisin", "June", "single", "Single", "10 nov.", closeTo = "Ascenseur", new = true, read = 1)
         return ReleasesData(
             count = 3u,
             unseen = 2u,
@@ -102,7 +104,6 @@ object DiscoveryFixtures {
                     durationS = 390u,
                     mosaic = listOf("/api/cover/501"),
                     closeNames = emptyList(),
-                    preview = rows().take(2),
                 ),
                 ReleaseShelfData(
                     key = "discovery",
@@ -113,32 +114,19 @@ object DiscoveryFixtures {
                     durationS = 200u,
                     mosaic = listOf("/api/cover/502"),
                     closeNames = listOf("Ascenseur"),
-                    preview = rows().drop(2),
                 ),
             ),
-            groups = listOf(
-                ReleaseGroupData(
-                    release = morning,
-                    artist = "Ascenseur",
-                    label = "Album · 2 titres · Nouveau",
-                    trackCount = 2u,
-                ),
-                ReleaseGroupData(
-                    release = neighbour,
-                    artist = "June",
-                    label = "Single · 1 titre · Nouveau",
-                    trackCount = 1u,
-                ),
-            ),
-            others = listOf(release("503", "Pas encore lue", "Nina", "ep", "EP", "1 nov.")),
-            releaseTotal = 3u,
+            // The server's order: one not read yet keeps its place between the two.
+            cards = listOf(morning, release("503", "Pas encore lue", "Nina", "ep", "EP", "11 nov.", read = 0, titles = 3), neighbour),
             trackCount = 3u,
             empty = false,
         )
     }
 
-    /** The same feed with no shelf at all: the list opens by itself. */
-    fun releasesWithoutShelves(): ReleasesData = releases().copy(shelves = emptyList(), unseen = 0u)
+    /** A feed of [count] releases of one title each, « Sortie 1 » first. */
+    fun manyReleases(count: Int): ReleasesData = releases().copy(
+        cards = (1..count).map { release("r$it", "Sortie $it", "Ascenseur", "single", "Single", "12 nov.", read = 1) },
+    )
 
     fun emptyReleases(): ReleasesData = ReleasesData(
         count = 0u,
@@ -147,9 +135,7 @@ object DiscoveryFixtures {
         freshLabel = "",
         pendingLabel = "",
         shelves = emptyList(),
-        groups = emptyList(),
-        others = emptyList(),
-        releaseTotal = 0u,
+        cards = emptyList(),
         trackCount = 0u,
         empty = true,
     )
@@ -290,10 +276,10 @@ object DiscoveryFixtures {
 
     fun explorerStyles(): ExplorerStylesData = ExplorerStylesData(
         tiles = listOf(
-            StyleTileData("Techno", "12 titres", 12u, 100u),
-            StyleTileData("House", "4 titres", 4u, 33u),
-            StyleTileData("Électronique", "16 titres", 16u, 100u),
-            StyleTileData("Detroit", "2 titres", 2u, 16u),
+            StyleTileData("Techno", "12 titres", 12u, 100u, "/api/cover/501"),
+            StyleTileData("House", "4 titres", 4u, 33u, "/api/cover/502"),
+            StyleTileData("Électronique", "16 titres", 16u, 100u, null),
+            StyleTileData("Detroit", "2 titres", 2u, 16u, null),
         ),
         source = "history",
         tracks = 34u,

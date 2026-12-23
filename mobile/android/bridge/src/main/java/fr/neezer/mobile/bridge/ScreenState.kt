@@ -31,8 +31,11 @@ sealed interface ScreenState<out T> {
         val refreshing: Boolean = false,
     ) : ScreenState<T>
 
-    /** Nothing to draw and a failure to name. [retry] collects the read again. */
-    data class Failed(val cause: String, val retry: () -> Unit) : ScreenState<Nothing>
+    /**
+     * Nothing to draw and a failure to name. [retry] collects the read again;
+     * [missing]: the server says there is no such page, so there is no point.
+     */
+    data class Failed(val cause: String, val missing: Boolean = false, val retry: () -> Unit) : ScreenState<Nothing>
 }
 
 /**
@@ -106,7 +109,7 @@ fun <T> screenFlow(
                 send(ScreenState.Ready(copy() ?: kept, stale = true))
                 return@channelFlow
             }
-            send(ScreenState.Failed(NzErrors.text(e)) { retries.trySend(Unit) })
+            send(ScreenState.Failed(NzErrors.text(e), NzErrors.missing(e)) { retries.trySend(Unit) })
             retries.receive()
             // The tap must show: without a new `Loading` the screen kept the
             // failure on display for the whole attempt (MOBILEKT01-03).

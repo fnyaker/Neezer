@@ -519,9 +519,10 @@ impl Screens {
 
     /// "Lancer le Flow": the SPA's own body — the notch, the level and the
     /// styles really steer the first pick. One request, two titles.
-    pub async fn start_flow(&self) -> Result<FlowStartData, NzError> {
+    /// `again` keeps the list a Flow was launched from (the steering panel).
+    pub async fn start_flow(&self, again: bool) -> Result<FlowStartData, NzError> {
         self.core()
-            .start_flow()
+            .start_flow(again)
             .await
             .map(|start| FlowStartData {
                 sid: start.sid,

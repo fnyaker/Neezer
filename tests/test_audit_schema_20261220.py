@@ -84,7 +84,7 @@ class _UpgradeMixin:
 
     def test_a_marker_in_milliseconds_is_brought_back_to_seconds(self):
         self._boot()
-        self.assertEqual(Meta["schema_version"].value, "20261220")
+        self.assertEqual(Meta["schema_version"].value, dbmod.SCHEMA_VERSION)
         self.assertEqual(_positions(self.seeded), _expected(self.seeded))
         self.assertEqual(PodcastMarker.select().count(), len(self.seeded))
         self.assertEqual(PodcastEpisode[self._hour()].duration, 3600)

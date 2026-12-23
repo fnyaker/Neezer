@@ -16,4 +16,7 @@ object NzErrors {
         is NzException -> nzErrorText(e)
         else -> e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
     }
+
+    /** A `404`: what was asked does not exist (a deleted playlist, an old link). */
+    fun missing(e: Throwable): Boolean = (e as? NzException.Server)?.status?.toInt() == 404
 }

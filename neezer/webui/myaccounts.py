@@ -11,6 +11,8 @@ they bring into that person's library (the engine is neezer/libraryimport.py).
   went. A YouTube Music session linked for the export is an account here.
 - ``POST /me/accounts/deezer``: link my own Deezer with an ARL (typed, or read
   from Deezer's own login page by the Android app). Checked by signing in.
+- ``POST /me/accounts/source/<id>``: link my own account at any other source that
+  can say whose credential it is (``Provider.sign_in``); ``linkable`` lists them.
 - ``DELETE /me/accounts/<id>``: unlink it (nothing imported is removed).
 - ``PUT /me/accounts/<id>``: what is imported automatically.
 - ``PUT /me/accounts/default``: my default platform, the ONE whose favourites
@@ -43,6 +45,7 @@ from peewee import IntegrityError
 
 from .. import access, libraryimport as li
 from ..db import Meta, ProviderAccount, ServiceLink, db, now
+from ..deezer import onboarding_pool
 from ..providers.errors import ProviderAuth, ProviderError, ProviderUnavailable
 from ..ratelimit import WindowLimiter
 from . import _json_object
@@ -52,6 +55,7 @@ logger = logging.getLogger(__name__)
 DEEZER_LINK = WindowLimiter(10, 900)
 
 ARL_MAX = 512
+SECRET_MAX = 4096
 NAMES = {"deezer": "Deezer", "youtube": "YouTube Music"}
 
 #: How long the listing of one account and kind is reused before a background
@@ -71,6 +75,13 @@ def _me():
     return request.webuser
 
 
+def _name(provider_id):
+    if provider_id in NAMES:
+        return NAMES[provider_id]
+    source = current_app.providers.get(provider_id)
+    return (source.name if source is not None else None) or provider_id
+
+
 def _row(account_id):
     """My account of that id, or None (somebody else's is as good as absent)."""
     try:
@@ -80,7 +91,7 @@ def _row(account_id):
     row = ProviderAccount.get_or_none(ProviderAccount.id == account_id)
     if row is None or row.user_id is None or str(row.user_id) != str(_me().id):
         return None
-    if row.provider not in li.SOURCES:
+    if row.provider not in li.importable(current_app):
         return None
     return row
 
@@ -169,7 +180,7 @@ def _account_json(row, default_id=None):
     return {
         "id": str(row.id),
         "provider": row.provider,
-        "name": NAMES.get(row.provider, row.provider),
+        "name": _name(row.provider),
         "label": row.label,
         "mode": row.mode,
         "server": row.mode == access.SERVER,
@@ -194,7 +205,7 @@ def _safe_account_json(row, default_id):
         return {
             "id": str(row.id),
             "provider": row.provider,
-            "name": NAMES.get(row.provider, row.provider),
+            "name": _name(row.provider),
             "label": row.label,
             "mode": row.mode,
             "server": row.mode == access.SERVER,
@@ -243,7 +254,11 @@ def my_accounts_payload(**extra):
             "default": str(default_id) if default_id is not None else None,
             # A personal Deezer next to the server's is one account too many:
             # whoever holds the server's imports from it.
-            "can_link": {"deezer": not holds_server},
+            "can_link": {"deezer": not holds_server and onboarding_pool.deezer_enabled(current_app)},
+            "linkable": [
+                _link_form(p) for p in li.linkable(current_app)
+                if all(r.provider != p.id for r in rows)
+            ],
             **extra,
         }
     )
@@ -412,6 +427,61 @@ def my_accounts_link_deezer():
         return response
     status, payload = link_deezer(user, _json_object())
     return jsonify(payload), status
+
+
+def _link_form(source):
+    mode = next(iter(source.auth_modes or ()), {})
+    return {
+        "id": source.id, "name": _name(source.id),
+        "label": mode.get("label") or "Jeton", "help": mode.get("help") or "",
+    }
+
+
+@webapi.route("/me/accounts/source/<source_id>", methods=["POST"])
+@login_required
+def my_accounts_link_source(source_id):
+    """Link my own account at a source with one credential to give; it is checked
+    by signing in, kept encrypted, and never logged nor returned."""
+    from ..managers.user import encrypt_password
+
+    user = _me()
+    source = next((p for p in li.linkable(current_app) if p.id == source_id), None)
+    if source is None:
+        return jsonify({"error": "source inconnue"}), 404
+    allowed, retry = DEEZER_LINK.allow(f"{source.id}-link:{user.id}")
+    if not allowed:
+        response = jsonify({"error": "Trop de tentatives : réessaie dans un moment.", "code": "rate_limited"})
+        response.status_code = 429
+        response.headers["Retry-After"] = str(retry)
+        return response
+    secret = _json_object().get("secret")
+    secret = secret.strip() if isinstance(secret, str) else ""
+    if not secret or len(secret) > SECRET_MAX:
+        return jsonify({"error": "Identifiant vide ou trop long.", "code": "invalid_secret"}), 400
+    name = _name(source.id)
+    try:
+        who = str(source.sign_in(secret).get("name") or name)[:64]
+    except ProviderAuth:
+        return jsonify({"error": f"{name} refuse cet identifiant.", "code": "provider_refused"}), 400
+    except Exception as exc:
+        logger.warning("linking an account at %s failed: %s", source.id, type(exc).__name__)
+        return jsonify({"error": f"{name} ne répond pas : réessaie dans un moment.", "code": "provider_unreachable"}), 503
+    blob, mine = encrypt_password(secret), (
+        (ProviderAccount.provider == source.id) & (ProviderAccount.user == user.id)
+    )
+    fresh = {"secret": blob, "label": who, "mode": "token", "status": "ok", "checked": now()}
+    try:
+        with db.atomic():
+            row = ProviderAccount.create(provider=source.id, user=user.id, created=now(), **fresh)
+    except IntegrityError:  # linked already: a new credential for it
+        ProviderAccount.update(**fresh).where(mine).execute()
+        row = ProviderAccount.get(mine)
+    li.keep_default(user.id, row.id)
+    access.bump()
+    default = li.default_account(user.id)
+    if default is not None and default.id == row.id:
+        li.start(current_app._get_current_object(), row.id)
+    return jsonify({"account": _account_json(row, default.id if default is not None else None)})
 
 
 @webapi.route("/me/accounts/<account_id>", methods=["DELETE"])

@@ -154,14 +154,15 @@ class LanCaptureTest {
 
     /**
      * The acceptance's own battery line: **screen off and not playing → NSD
-     * stopped and the multicast lock released within 60 s**.
+     * stopped and the multicast lock released** once the grace is over.
      *
      * The real chain, not a simulated flag: the activity moves to CREATED, which
      * is Android's ON_STOP (what the screen going off causes),
-     * `ProcessLifecycleOwner` tells the host, the host tells the core, and 60 s
-     * of grace later the browse, the announcement and the lock are gone. The wait
-     * is an event (`StateFlow.first`) with a bound, and the elapsed time is the
-     * measured number.
+     * `ProcessLifecycleOwner` tells the host, the host tells the core, and one
+     * grace later the browse, the announcement and the lock are gone. The grace is
+     * [SHORT_GRACE_MS] here: that the app's own is 60 s, to the millisecond, is
+     * `LanActivityTest`'s (virtual clock), and waiting it for real twice was 2 of
+     * the suite's 3.4 minutes. The wait is an event (`StateFlow.first`) with a bound.
      */
     @Test
     fun screen_off_and_not_playing_stops_the_discovery_and_frees_the_lock() = runBlocking {
@@ -169,7 +170,7 @@ class LanCaptureTest {
         val app = context.applicationContext as android.app.Application
         val port = FakeLan(advertised = PORT)
         main { LanHost.shutdown() }
-        main { LanHost.install(app, lanPort = port, graceMs = LanActivityScheduler.SLEEP_GRACE_MS) }
+        main { LanHost.install(app, lanPort = port, graceMs = SHORT_GRACE_MS) }
         // The activity is what makes the host see the foreground (its own
         // ProcessLifecycleOwner observer, the app's real signal).
         rule.waitForIdle()
@@ -188,12 +189,9 @@ class LanCaptureTest {
         assertFalse(LanHost.active.value)
         assertEquals(Triple(false, false, false), port.activeFlags)
         println("SCREEN-OFF-STOP ms=$elapsedMs advertising=${discovery.state.value.advertising} lock=${discovery.lockIsHeld}")
-        // The note's "within 60 s": the grace is 60 s, the event lands at 58 057 ms
-        // on this emulator (measured), and the bound is what the acceptance asks.
-        assertTrue(
-            "the stop came at $elapsedMs ms: inside the 60 s acceptance, after a real grace",
-            elapsedMs in 50_000..180_000,
-        )
+        // A stop at once would drop the node at every glance away from the app. The
+        // slack is what the lifecycle may have seen before `stoppedAt` was read.
+        assertTrue("the stop came at $elapsedMs ms, before the grace was over", elapsedMs >= SHORT_GRACE_MS / 2)
     }
 
     /**
@@ -211,7 +209,7 @@ class LanCaptureTest {
         val app = context.applicationContext as android.app.Application
         val port = FakeLan(advertised = PORT)
         main { LanHost.shutdown() }
-        main { LanHost.install(app, lanPort = port, graceMs = LanActivityScheduler.SLEEP_GRACE_MS) }
+        main { LanHost.install(app, lanPort = port, graceMs = SHORT_GRACE_MS) }
 
         val startedAt = android.os.SystemClock.elapsedRealtime()
         LanHost.update(foreground = true, playing = false, downloading = false)
@@ -373,6 +371,9 @@ private class FakeLan(
 /** The measured window of the CPU test: the interval itself, not a settling wait. */
 private const val WINDOW_MS = 30_000L
 
+/** A grace short enough to wait for; the app's is `LanActivityScheduler.SLEEP_GRACE_MS`. */
+private const val SHORT_GRACE_MS = 5_000L
+
 /**
  * `/proc/self/stat` in clock ticks (utime + stime), the counted CPU figure the
  * note asks for: fields 14 and 15, i.e. indexes 11 and 12 after the `)` that ends
@@ -437,6 +438,7 @@ private fun device(
     created = "2026-11-01T10:00:00Z",
     lastSeen = "2026-11-18T09:00:00Z",
     revoked = null,
+    expired = false,
     current = current,
 )
 

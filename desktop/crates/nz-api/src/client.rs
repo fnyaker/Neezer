@@ -235,7 +235,8 @@ pub const GET_PATIENCE: Duration = Duration::from_secs(8);
 /// archive, asking YouTube): the SPA's `SLOW_GET_MS`.
 pub const SLOW_GET_DEADLINE: Duration = Duration::from_secs(120);
 /// The routes the SPA gives [`SLOW_GET_DEADLINE`] (`api.js`, `SLOW_GET`).
-pub const SLOW_GETS: [&str; 5] = [
+pub const SLOW_GETS: [&str; 6] = [
+    "/search/source/",
     "/youtube/search",
     "/youtube/video",
     "/archive/cleanup/preview",
@@ -319,6 +320,11 @@ pub const BACKGROUND_HEADER: &str = "X-NS-Background";
 pub const DOWNLOAD_HEADER: &str = "X-NS-Download";
 /// The header that makes a failure about the PROVIDER, not this server.
 pub const NO_RETRY_HEADER: &str = "X-NS-Error";
+/// The formats `nz-audio` reads beyond what any browser does. The server sends an
+/// uploaded file as it is only to a client that says so, and Opus to the others
+/// (`neezer/webui/readable.py`); an older server ignores it.
+pub const READS_HEADER: &str = "x-ns-reads";
+pub const READS: &str = "aiff, alac";
 /// Where the server says an earlier stream actually began (`?start=`).
 pub const START_HEADER: &str = "X-NS-Start";
 /// How many redirect hops one request may take before it is refused. The same
@@ -2508,6 +2514,11 @@ impl ApiBuilder {
             .map(|leaf| PinState::new(leaf, base_url.host_str().unwrap_or_default().to_owned()));
         let mut http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
+            // On every request: `/ready` must describe what `/stream` will send.
+            .default_headers(HeaderMap::from_iter([(
+                reqwest::header::HeaderName::from_static(READS_HEADER),
+                reqwest::header::HeaderValue::from_static(READS),
+            )]))
             // The jar, scoped to the configured origin: a redirect to another
             // host carries no cookie, and no off-origin `Set-Cookie` reaches the
             // person's session file (`Net.kt`'s rule).

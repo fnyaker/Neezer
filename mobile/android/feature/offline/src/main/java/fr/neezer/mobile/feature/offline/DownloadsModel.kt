@@ -666,12 +666,12 @@ class DownloadsModel(
         const val PREFETCH_MAX = 10
 
         /** `settings.svelte`'s five caps, in bytes and as they are read. */
-        val CACHE_CAPS: List<Pair<Long, String>> = listOf(
-            256L * 1024 * 1024 to "256 Mo",
-            512L * 1024 * 1024 to "512 Mo",
-            1024L * 1024 * 1024 to "1 Go",
-            2L * 1024 * 1024 * 1024 to "2 Go",
-            4L * 1024 * 1024 * 1024 to "4 Go",
+        val CACHE_CAPS: List<Long> = listOf(
+            256L * 1024 * 1024,
+            512L * 1024 * 1024,
+            1024L * 1024 * 1024,
+            2L * 1024 * 1024 * 1024,
+            4L * 1024 * 1024 * 1024,
         )
 
         /**

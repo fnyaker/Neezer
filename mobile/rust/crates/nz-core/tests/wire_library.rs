@@ -37,6 +37,7 @@ async fn on_the_library(bench: &Bench) -> (Core, PathBuf) {
     // The Home's « Artistes » shelf (`/me/artists`), the screen both apps open
     // first: it is why the Artistes leaf revalidates (`If-None-Match`).
     core.artists().await.expect("the Home's artists");
+    bench.warm_at_once(&core);
     let from = bench.wire_mark();
     let tree = core
         .library_playlists()
@@ -197,6 +198,7 @@ async fn a_playlist_download_sends_what_the_web_sends() {
     let bench = Bench::start(&["--audio-all"]);
     let (core, dir) = bench.device("bench", "phone").await;
     core.favorite_ids().await.expect("the starred ids");
+    bench.warm_at_once(&core);
     let from = bench.wire_mark();
     let tree = core.library_playlists().await.expect("the playlists");
     let ids: Vec<String> = tree.playlists.iter().map(|card| card.id.clone()).collect();

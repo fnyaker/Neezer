@@ -3,7 +3,8 @@
 #
 # Distributed under terms of the GNU AGPLv3 license.
 
-"""The button that completes the library's facts from MusicBrainz.
+"""Completing the library's facts from MusicBrainz: its state, and the start an
+older app still asks for (the night does it by itself, ``nightly.py``).
 
 Admin-only, a worker and a poll, like the other library jobs: nothing here holds
 a request, and nothing here reaches MusicBrainz — the worker does, at its pace.
@@ -15,7 +16,7 @@ from flask import current_app, jsonify, request
 
 from ..db import now
 from ..enrich import backfill, queue as enrich_queue
-from . import _json_object
+from . import _json_object, nightly
 from . import admin_required, login_required, webapi
 
 def _truthy(value):
@@ -31,11 +32,12 @@ def _snapshot():
     with _lock:
         job, started = _job, _started
     if job is None or not job.snapshot()["running"]:
-        # A catch-up resumed at boot was not started by this route: it is the
-        # live one all the same, and the screen must say it is running.
-        job = backfill.current() or job
+        # The night's catch-up was not started by this route: it is the live
+        # one all the same, and the screen must say it is running.
+        job = backfill.last() or job
     snap = job.snapshot() if job is not None else {"running": False}
     snap["started"] = started
+    snap["paused"] = nightly.paused() if snap["running"] else None
     snap["coverage"] = backfill.coverage()
     opts = enrich_queue.options()
     snap["enabled"] = bool(opts.get("enabled"))

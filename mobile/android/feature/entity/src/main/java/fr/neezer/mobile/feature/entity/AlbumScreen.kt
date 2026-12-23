@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.entity
 
+import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.CoverImage
+import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzActionLine
 import fr.neezer.mobile.designsystem.NzFacts
@@ -45,6 +47,7 @@ import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.itemKey
 import fr.neezer.mobile.designsystem.nzHold
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberNzListPlace
@@ -109,7 +112,7 @@ data class AlbumActions(
  * The band is the SPA's `--s2` row: a 96 dp sleeve, the facts above the title
  * (« Album · 1998 · 12 titres · 43:12 ») and the artist under it as a link. Then
  * « Lire », « Mélanger », « Télécharger » (MB15's own button), the heart — and
- * the tracklist, windowed, followed by « Disponible sur Deezer » when the library
+ * the tracklist, windowed, followed by « Disponible sur … » when the library
  * does not hold the whole release.
  */
 @Composable
@@ -139,11 +142,15 @@ fun AlbumScreen(
         val failed = state.screen as? ScreenState.Failed
         if (failed != null) {
             Column(enter.fillMaxWidth().padding(NzSpacing.pageX)) {
-                LoadFailed(
-                    cause = failed.cause,
-                    onRetry = actions.retry,
-                    title = "Cet album n'a pas pu se charger",
-                )
+                if (failed.missing) {
+                    EmptyState(title = "Album introuvable", glyph = NzGlyph.Search)
+                } else {
+                    LoadFailed(
+                        cause = failed.cause,
+                        onRetry = actions.retry,
+                        title = "Cet album n'a pas pu se charger",
+                    )
+                }
             }
             return@Box
         }
@@ -184,10 +191,8 @@ fun AlbumScreen(
             val pad = Modifier.padding(horizontal = NzSpacing.pageX)
             // A row's key is the TRACK's identity, not its rank: an indexed key
             // makes every row below a removal a new item, so `animateItem` has
-            // nothing to move (measured in X5). An album holds each title once, so
-            // the identity is unique here; a page that has not landed yet draws a
-            // skeleton under its own `pending-<index>` key.
-            items(count = page.tracks.len(), key = { index -> window?.rowAt(index)?.key ?: "pending-$index" }) { index ->
+            // nothing to move (measured in X5).
+            items(count = page.tracks.len(), key = { index -> window?.itemKey(index) ?: "skeleton:$index" }) { index ->
                 val row = window?.rowAt(index)
                 if (row == null) {
                     // D4: the skeleton's key leaves as the row's arrives; nothing
@@ -210,20 +215,20 @@ fun AlbumScreen(
                     )
                 }
             }
-            // « Disponible sur Deezer »: the rest of the tracklist, the SPA's own
+            // « Disponible sur … »: the rest of the tracklist, the SPA's own
             // section under the library's rows. It is ONE album's remainder, so it
             // crosses whole and is composed as ordinary (virtualised) items.
             if (page.library) {
                 when {
                     state.onDeezerBusy && !state.onDeezerFetched -> item(key = "more-skeleton") {
                         Column(enter.then(pad)) {
-                            SectionTitle("Disponible sur Deezer")
+                            SectionTitle("Disponible sur ${state.elsewhere}")
                             Skeleton(kind = NzSkeletonKind.List, count = 3)
                         }
                     }
                     state.onDeezer.isNotEmpty() -> {
                         item(key = "more-title") {
-                            SectionTitle("Disponible sur Deezer", enter.then(pad).padding(top = NzSpacing.xl))
+                            SectionTitle("Disponible sur ${state.elsewhere}", enter.then(pad).padding(top = NzSpacing.xl))
                         }
                         items(
                             count = state.onDeezer.size,
@@ -242,7 +247,7 @@ fun AlbumScreen(
                     }
                     state.deezerDown -> item(key = "more-down") {
                         MutedNote(
-                            "Deezer est injoignable : la suite de l'album n'est pas affichée.",
+                            "${state.elsewhere} est injoignable : la suite de l'album n'est pas affichée.",
                             pad.padding(top = NzSpacing.l),
                         )
                     }
@@ -277,7 +282,7 @@ private fun AlbumBand(
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
         ) {
             val held = nzHold(actions.menu, ALBUM_MENU_LABEL)
-            CoverImage(url = page.cover, sizeDp = 96.dp, seed = page.id, modifier = held)
+            CoverImage(url = page.cover, sizeDp = 96.dp, seed = page.id, art = NzArt.Album, modifier = held)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
@@ -354,7 +359,7 @@ private fun AlbumBand(
                 null
             },
         )
-        NzSheetWindow(visible = more, onDismiss = { more = false }) {
+        NzSheetWindow(visible = more, onDismiss = { more = false }, scrolls = true) {
             Text("Album", style = Sillon.type.titleSmall, color = colors.tx)
             actions.export?.let { open ->
                 NzMoreRow("Exporter", NzGlyph.Archive) {

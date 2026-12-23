@@ -181,6 +181,52 @@ def _calm_machine():
 _calm_machine()
 
 
+class LeftTheMachine(BaseException):
+    """Not an ``Exception``: the code under test catches those as « no network »."""
+
+
+_cut_off = []
+
+
+def no_network(test):
+    """For a test that walks through code that asks the outside: from here on it
+    meets what a server without Internet meets, at once."""
+    _cut_off.append(test)
+    test.addCleanup(_cut_off.remove, test)
+
+
+def _stay_on_this_machine():
+    """A request to the outside ends the test that made it.
+
+    27 tests asked MusicBrainz, LRCLIB or Deezer for real. Nobody saw it while a
+    refusal came at once; the day MusicBrainz answered « wait » (2026-12-23),
+    each slept its 30 s and one worker stood still for a quarter of an hour.
+    A thread meets a dead network instead: ending it would break whoever
+    shares it.
+    """
+    import threading
+    from urllib.parse import urlsplit
+
+    from requests import ConnectionError
+    from requests.adapters import HTTPAdapter
+
+    send = HTTPAdapter.send
+
+    def guarded(self, request, *args, **kwargs):
+        host = urlsplit(request.url).hostname or ""
+        # `.test` names nobody (RFC 2606): a test resolves it to its own server.
+        if host in ("localhost", "::1") or host.startswith("127.") or host.endswith(".test"):
+            return send(self, request, *args, **kwargs)
+        if _cut_off or threading.current_thread() is not threading.main_thread():
+            raise ConnectionError(f"no network in tests ({host})", request=request)
+        raise LeftTheMachine(f"a test asked {host}: give it a fake, or call no_network(self)")
+
+    HTTPAdapter.send = guarded
+
+
+_stay_on_this_machine()
+
+
 def load_tests(loader, tests, pattern):
     this_dir = os.path.dirname(__file__)
     tests.addTests(loader.discover(start_dir=this_dir, pattern="test*.py"))

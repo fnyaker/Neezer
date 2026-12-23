@@ -231,7 +231,7 @@
         <TrackList tracks={similar} numbered context={{ kind: "similar", id }} showAlbum={false} />
       {:else}
         <p class="muted status">
-          {similarFailed ? "Deezer ne répond pas pour le moment." : "Aucun titre similaire trouvé."}
+          {similarFailed ? "Titres similaires indisponibles pour le moment." : "Aucun titre similaire trouvé."}
           {#if similarFailed}<button class="link" on:click={retry}>Réessayer</button>{/if}
         </p>
       {/if}

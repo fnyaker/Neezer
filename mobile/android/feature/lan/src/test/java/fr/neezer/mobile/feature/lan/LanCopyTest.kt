@@ -48,7 +48,7 @@ class LanCopyTest {
     @Test
     fun bytes_follow_the_spas_rule() {
         assertEquals("0 o", bytesText(0))
-        assertEquals("812 ko", bytesText(812 * 1024L))
+        assertEquals("812 Ko", bytesText(812 * 1024L))
         assertEquals("9,5 Mo", bytesText((9.5 * 1024 * 1024).toLong()))
         assertEquals("350 Mo", bytesText(350L * 1024 * 1024))
         assertEquals("1,2 Go", bytesText((1.2 * 1024 * 1024 * 1024).toLong()))

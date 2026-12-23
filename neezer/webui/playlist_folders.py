@@ -53,7 +53,6 @@ folder ids cannot be probed.
 from __future__ import annotations
 
 import datetime
-import json
 import logging
 import unicodedata
 import uuid
@@ -61,6 +60,7 @@ import uuid
 from flask import Blueprint, jsonify, request
 from peewee import Case, IntegrityError, fn
 
+from .. import jsonbody
 from ..db import Playlist, PlaylistFolder, PlaylistMember, PlaylistPlacement, db
 
 from . import _uuid_text, login_required, same_origin_guard
@@ -129,7 +129,7 @@ def _json_body():
         if len(raw) > MAX_BODY:
             return None, (jsonify({"error": "body too large"}), 413)
         try:
-            data = json.loads(raw)
+            data = jsonbody.loads(raw)
         except (ValueError, UnicodeDecodeError):
             return None, (jsonify({"error": "invalid body"}), 400)
     else:

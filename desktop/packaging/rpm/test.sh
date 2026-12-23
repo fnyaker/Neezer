@@ -28,8 +28,9 @@ neezer_check_desktop_file /usr/share/applications/neezer-desktop.desktop
 neezer_check_sidecar_installed /usr/bin neezer-transcribe
 
 for binary in /usr/bin/neezer-desktop /usr/bin/neezer-transcribe; do
-  if ldd "$binary" | grep -q 'not found'; then
-    ldd "$binary" | grep 'not found' >&2
+  # Not `ldd | grep -q`: under pipefail a match can read as « nothing missing ».
+  if missing="$(ldd "$binary" | grep 'not found')"; then
+    printf '%s\n' "$missing" >&2
     neezer_die "$binary a une bibliothèque non résolue"
   fi
 done

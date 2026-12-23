@@ -3,17 +3,19 @@
 #
 # Distributed under terms of the GNU AGPLv3 license.
 
-"""Import a playlist somebody shared (Deezer, Spotify, YouTube, Apple Music).
+"""Import a playlist somebody shared (Deezer, Spotify, YouTube, Apple Music, or
+any source that reads its own links).
 
 Pasting the link reads its tracklist (``neezer.linkimport``) and matches
-every line to a sound this server can play, best source first:
+every line to a sound this server can play, best first:
 
 1. **the library** — a file already on disk (an upload, an archived track) is
    the one answer that costs nothing and can never vanish;
-2. **Deezer** — the FLAC source: its ISRC when the link gave one, else a search
-   on the artist and the title. A Deezer link's own tracks ARE that answer;
-3. **YouTube** — the fallback, as everywhere: a YouTube link's own video, or
-   one search on YouTube Music when Deezer had nothing.
+2. **the sources, in the order a missing title is asked of them** (the one that
+   leads, then the fallbacks: ``sourcesearch.chain``), the next only when the one
+   before had nothing. A link's own titles ARE the answer of the source they
+   come from: at once when it is made to lead, in its turn when it is a fallback
+   (a FLAC of the same song is worth more than the video).
 
 A line is only matched to something that is the same song by the replacement
 sheet's own rule (``availability.match_score``: same title once versions are
@@ -23,8 +25,8 @@ within 15 s), or — ``sure: false`` — to something that looks very close to i
 song in a playlist is worse than a hole.
 
 The result is TEMPORARY: it lives in this process's memory (a job, polled) and
-in the page, and plays as it is — a Deezer id or a YouTube hit plays through
-``/api/stream`` like a search result. Nothing is written until the user asks
+in the page, and plays as it is — any source's hit plays through ``/api/stream``
+like a search result. Nothing is written until the user asks
 to keep it (``/save``), which makes a LOCAL playlist (not created on the Deezer
 account) and queues its tracks for archiving.
 
@@ -45,13 +47,17 @@ from types import SimpleNamespace
 
 from flask import current_app, jsonify, request
 
-from .. import linkimport
+from .. import archiver, linkimport
 from ..db import Album, Artist, Playlist, Track
+from ..deezer.ids import entity_uuid
+from ..providers.base import LINKS, MAIN
+from ..providers.errors import ProviderAuth, ProviderHeld, ProviderUnavailable
 from ..ratelimit import WindowLimiter
 from ..utils import like_term
-from . import _json_object
+from . import _json_object, sourcesearch
 from . import (
     _db_tracks,
+    _hit_track,
     _provider,
     _track_api,
     _valid_id,
@@ -66,6 +72,7 @@ JOBS_MAX = 32          # jobs kept in memory (oldest finished ones go first)
 JOB_TTL = 3 * 3600     # s a finished import stays listenable without saving it
 RUNNING_PER_USER = 2   # imports one user may have running at once
 MATCH_WORKERS = 4      # searches in flight for one import (Deezer allows ~10/s)
+SEARCHED = 15          # results of one search looked at
 TITLE_MAX = 200
 IMPORT_HOURLY = 10     # imports one account may start per hour
 
@@ -195,88 +202,136 @@ def _local_candidates(line, visible) -> list:
     return _db_tracks(q.order_by(Track.title).limit(25))
 
 
-class _Matcher:
-    """The network half of matching, shared by an import's worker threads."""
+class _Asked:
+    """One source, asked for an import's lines from its worker threads."""
 
-    def __init__(self, api, yt_on, store, dead):
-        self.api = api
-        self.yt_on = yt_on
-        self.store = store
-        self.dead = dead
-        self.deezer_down = False
-        self.yt_down = False
+    def __init__(self, app, source, dead):
+        self.id, self.name = source.id, source.name
+        self.leads = source.role == MAIN
+        self.down = False  # stop paying the timeout on every line
+        self._app, self._source, self._dead = app, source, dead
 
-    def deezer(self, line):
-        if self.api is None or self.deezer_down:
-            return None
-        from deezerpy.errors import is_transport_failure
+    # What a source is: the four a subclass may change.
 
-        if line.get("isrc"):
-            # Its own try: Deezer not knowing an ISRC is an error answer (800),
-            # and it must leave the title search to be tried, not skip it.
-            try:
-                raw = self.api.get_track_by_ISRC(line["isrc"])
-            except Exception as exc:
-                if is_transport_failure(exc):
-                    self.deezer_down = True
-                    logger.info("Import: Deezer unreachable for %r", line["title"], exc_info=True)
-                    return None
-                raw = None
-            cand = _track_api(raw) if isinstance(raw, dict) else None
-            # An ISRC names one recording; the title is only checked loosely
-            # (a store may spell it its own way).
-            if cand and cand["deezer_id"] not in self.dead and closeness(_line_track(line), cand) >= 0.6:
-                return cand, True
+    def _own(self, line):
+        """The line itself, when it comes from a link of this very source."""
+        return self._cards([line["hit"]]) if line.get("of") == self.id and line.get("hit") else []
+
+    def _isrc(self, isrc):
+        hit = self._source.track_by_isrc(isrc)
+        return self._cards([hit]) if hit else []
+
+    def _search(self, query):
+        return self._cards(self._source.search(query, ("track",), SEARCHED).get("tracks") or [])
+
+    def _outage(self, exc) -> bool:
+        """Did it fail to answer (and will for the next line too)?"""
+        return isinstance(exc, ProviderUnavailable | ProviderHeld | ProviderAuth)
+
+    def _cards(self, hits):
+        """Hits as the API's tracks, under the id their row has or will have. No
+        statement: an import's threads hold no database connection."""
+        hits = [h for h in hits if h.get("ref")]
+        self._source.remember_hits(self._app, hits)
+        return [_hit_track(self._source, entity_uuid(self.id, "track", h["ref"]), h) for h in hits]
+
+    # Asking it: one way for all.
+
+    def own(self, line):
+        got = self._alive(self._own(line))
+        return (got[0], True) if got else None
+
+    def _alive(self, cards):
+        return [c for c in cards if c and c["deezer_id"] not in self._dead]
+
+    def _ask(self, call, *args):
         try:
-            seen, found = set(), None
-            for query in (_query(line), _core_title(line["title"])):
-                if not query or query in seen:
-                    continue
-                seen.add(query)
-                res = self.api.search(query, limit=15) or {}
-                cands = [c for c in (_track_api(r) for r in res.get("data") or []) if c]
-                cands = [c for c in cands if c["deezer_id"] not in self.dead]
-                found = _pick(line, cands)
-                if found:
-                    return found
+            return self._alive(call(*args))
         except Exception as exc:
-            if is_transport_failure(exc):
-                self.deezer_down = True  # stop paying the timeout on every line
-            logger.info("Import: Deezer search failed for %r", line["title"], exc_info=True)
+            self.down = self.down or self._outage(exc)
+            logger.info("Import: %s failed", self.id, exc_info=True)
+            return []
+
+    def find(self, line):
+        """``(track, sure)``, or None."""
+        if line.get("isrc") and not self.down:
+            # An ISRC names one recording; the title is only checked loosely (a
+            # store may spell it its own way). One the source does not know
+            # leaves the title search to be tried.
+            for cand in self._ask(self._isrc, line["isrc"]):
+                if closeness(_line_track(line), cand) >= 0.6:
+                    return cand, True
+        # The title alone is a second request: for a whole catalogue only, a
+        # fallback counts the ones it is asked.
+        queries = [_query(line)] + ([_core_title(line["title"])] if self.leads else [])
+        for query in dict.fromkeys(q for q in queries if q):
+            if self.down:
+                return None
+            got = _pick(line, self._ask(self._search, query))
+            if got:
+                return got
         return None
 
-    def youtube(self, line):
-        from ..deezer import youtube as yt
-        from .youtube import hit_track
 
-        own = line.get("yt")
-        if own is not None:
-            # A YouTube link's own video: kept as the fallback, no request.
-            yt.remember(own, self.store)
-            return hit_track(own), True
-        if not self.yt_on or self.yt_down:
-            return None
-        try:
-            hits = yt.search(_query(line), store=self.store)
-        except yt.YoutubeError:
-            self.yt_down = True  # held or unreachable: leave it alone for this import
-            return None
-        return _pick(line, [hit_track(h) for h in hits])
+class _DeezerAsked(_Asked):
+    """Deezer through the PERSON's client (their account, the server's, one lent:
+    ``_deezer_for``), its tracks numbered as every client knows them."""
+
+    def __init__(self, app, api, dead):
+        super().__init__(app, archiver.provider(app, "deezer"), dead)
+        self._api = api
+
+    def _own(self, line):
+        return [_track_api(line["raw"])] if line.get("raw") is not None else []
+
+    def _isrc(self, isrc):
+        raw = self._api.get_track_by_ISRC(isrc)
+        return [_track_api(raw)] if isinstance(raw, dict) else []
+
+    def _search(self, query):
+        found = self._api.search(query, limit=SEARCHED) or {}
+        return [_track_api(t) for t in found.get("data") or []]
+
+    def _outage(self, exc):
+        from deezerpy.errors import is_transport_failure
+
+        return is_transport_failure(exc)
+
+
+class Matcher:
+    """The network half of matching: the sources asked in turn for a line the
+    library did not have, shared by an import's worker threads."""
+
+    def __init__(self, asked):
+        self.asked = asked
+
+    @classmethod
+    def of(cls, app, others, api=None, dead=()):
+        """``others``: the sources asked by themselves this person may search;
+        ``api``: the Deezer client they may use, or None; ``dead``: ids never to
+        match."""
+        asked = {p.id: _Asked(app, p, dead) for p in others}
+        order = [p.id for p in sourcesearch.chain(app)]
+        if api is not None:
+            asked["deezer"] = _DeezerAsked(app, api, dead)
+        # One that is not in the chain (a personal account on a server that has
+        # none) is still made to lead.
+        return cls(sorted(asked.values(), key=lambda a: order.index(a.id) if a.id in order else -1))
 
     def network(self, line):
-        """``(track, via, sure)`` for a line the library did not have."""
-        raw = line.get("raw")
-        if raw is not None:  # a Deezer link: the line IS a Deezer track
-            cand = _track_api(raw)
-            if cand and cand["deezer_id"] not in self.dead:
-                return cand, "deezer", True
-        got = self.deezer(line)
-        if got:
-            return got[0], "deezer", got[1]
-        got = self.youtube(line)
-        if got:
-            return got[0], "youtube", got[1]
+        """``(track, via, sure)`` for ``line``."""
+        for source in self.asked:
+            got = source.own(line) if source.leads else None
+            if got:
+                return got[0], source.id, got[1]
+        for source in self.asked:
+            got = source.own(line) or (None if source.down else source.find(line))
+            if got:
+                return got[0], source.id, got[1]
         return None, None, False
+
+    def silent(self) -> list:
+        return [source.name for source in self.asked if source.down]
 
 
 def _public_line(line) -> dict:
@@ -298,14 +353,14 @@ def _deezer_for(user, feature):
     return dz_accounts.serving(current_app._get_current_object(), user, feature)[0]
 
 
-def _run_import(app, job, link, user_id, admin, provider=_SERVER):
+def _run_import(app, job, link, user_id, admin, provider=_SERVER, others=()):
     from ..db import close_connection, open_connection
 
     try:
         with app.app_context():
             open_connection(reuse=True)
             try:
-                _do_import(app, job, link, user_id, admin, provider)
+                _do_import(app, job, link, user_id, admin, provider, others)
             finally:
                 close_connection()
     except linkimport.LinkError as exc:
@@ -315,15 +370,39 @@ def _run_import(app, job, link, user_id, admin, provider=_SERVER):
         _update(job, state="error", error=f"L'import a échoué ({type(exc).__name__})")
 
 
+def _read_own(app, link):
+    """The tracklist of a link whose service is one of the server's sources."""
+    source = archiver.provider(app, link["source"])
+    if not archiver.is_on(app, source):
+        raise linkimport.LinkError(f"{source.name} est désactivé sur ce serveur")
+    reader = {"youtube": linkimport.read_youtube}.get(source.id)
+    return reader(link) if reader else linkimport.read_source(source, link)
+
+
+def _link_readers(app) -> list:
+    """The sources that read links of their own."""
+    return [p for p in sourcesearch.chain(app) if p.has(LINKS)]
+
+
+def parse_link(text):
+    """What a pasted link names, or None: the services everybody shares from,
+    then the server's own sources."""
+    app = current_app._get_current_object()
+    return linkimport.parse(text) or linkimport.parse_source(text, _link_readers(app))
+
+
+def unknown_link() -> str:
+    names = [p.name for p in _link_readers(current_app._get_current_object())]
+    return f"Lien non reconnu : colle le lien d'une playlist {linkimport.readable(names)}"
+
+
 def _session():
     from deezerpy import _Session
 
     return _Session()
 
 
-def _do_import(app, job, link, user_id, admin, provider=_SERVER):
-    from . import youtube as ytweb
-
+def _do_import(app, job, link, user_id, admin, provider=_SERVER, others=()):
     if provider is _SERVER:
         provider = getattr(app, "deezer", None)
     api = None
@@ -349,9 +428,7 @@ def _do_import(app, job, link, user_id, admin, provider=_SERVER):
         elif source == "apple":
             playlist = linkimport.read_apple(session, link)
         else:
-            if not ytweb.enabled():
-                raise linkimport.LinkError("YouTube est désactivé sur ce serveur")
-            playlist = linkimport.read_youtube(link)
+            playlist = _read_own(app, link)
     finally:
         session.close()
 
@@ -380,12 +457,11 @@ def _do_import(app, job, link, user_id, admin, provider=_SERVER):
             rest.append(i)
 
     dead = {
-        str(d)
-        for (d,) in Track.select(Track.deezer_id)
-        .where(Track.unavailable.is_null(False) & Track.deezer_id.is_null(False))
-        .tuples()
+        str(x)
+        for row in Track.select(Track.id, Track.deezer_id).where(Track.unavailable.is_null(False)).tuples()
+        for x in row if x
     }
-    matcher = _Matcher(api, ytweb.enabled(), getattr(app, "cache", None), dead)
+    matcher = Matcher.of(app, others, api, dead)
 
     def one(i):
         try:
@@ -407,9 +483,9 @@ def _do_import(app, job, link, user_id, admin, provider=_SERVER):
     for i, line in enumerate(lines):
         track, via, sure = results[i] or (None, None, False)
         items.append({"line": _public_line(line), "track": track, "via": via, "sure": bool(sure)})
-    notes = []
-    if matcher.deezer_down:
-        notes.append("Deezer ne répondait pas : certains titres n'ont pas pu être cherchés")
+    notes = [
+        f"{name} ne répondait pas : certains titres n'ont pas pu être cherchés" for name in matcher.silent()
+    ]
     _update(job, state="done", items=items, error=" · ".join(notes) or None)
 
 
@@ -429,9 +505,8 @@ def _rows_for(provider, ids, user_id, admin) -> list:
     """Track rows for the kept items, in order. Same rules as adding to a
     playlist: a UUID is a library row (someone else's upload is refused) or a
     remembered YouTube hit, a number a Deezer track whose row is made now."""
-    from ..deezer import archive, ids as dz_ids, library
+    from ..deezer import ids as dz_ids, library
     from . import _ensure_track_row
-    from . import youtube as ytweb
 
     ids = [str(sid) for sid in ids]
     wanted = []
@@ -455,7 +530,7 @@ def _rows_for(provider, ids, user_id, admin) -> list:
         if tid is not None:
             row = local.get(tid)
             if row is None:
-                row = ytweb.materialize(sid)
+                row = archiver.materialize(current_app._get_current_object(), sid)
             elif row.owner_id is not None and not admin and row.owner_id != user_id:
                 row = None
             if row is not None:
@@ -542,12 +617,9 @@ def start_link(text, user):
     (``linkimport``)."""
     if not isinstance(text, str) or not text.strip():
         return 400, {"error": "missing url", "code": "missing_url"}
-    link = linkimport.parse(text)
+    link = parse_link(text)
     if link is None:
-        return 400, {
-            "error": "Lien non reconnu : colle le lien d'une playlist Deezer, Spotify, YouTube ou Apple Music",
-            "code": "invalid_link",
-        }
+        return 400, {"error": unknown_link(), "code": "invalid_link"}
     if link["source"] == "deezer":
         provider = _provider()
         if provider is None:
@@ -556,10 +628,12 @@ def start_link(text, user):
                 "code": "deezer_unavailable",
             }
     else:
-        # Another service's link is matched against the library, YouTube and —
-        # only for somebody who may search it — Deezer.
+        # Another service's link is matched against the library and the sources
+        # this person may search, Deezer included.
         provider = _deezer_for(user, "search")
 
+    app = current_app._get_current_object()
+    others = sourcesearch.searchable(app, user)
     now = time.time()
     with _lock:
         _prune(now)
@@ -584,7 +658,7 @@ def start_link(text, user):
             "user_id": user.id,
             "state": "reading",
             "source": link["source"],
-            "source_label": linkimport.LABELS[link["source"]],
+            "source_label": linkimport.LABELS.get(link["source"]) or archiver.provider(app, link["source"]).name,
             "kind": link["kind"],
             "url": linkimport.find_url(text),
             "name": None,
@@ -601,8 +675,7 @@ def start_link(text, user):
             "updated": now,
         }
         _jobs[jid] = job
-    app = current_app._get_current_object()
-    args = (app, job, link, user.id, bool(user.admin), provider)
+    args = (app, job, link, user.id, bool(user.admin), provider, others)
     _start(_run_import, args, "playlist-import")
     return 200, {"id": jid}
 

@@ -1,0 +1,11 @@
+// Google's own mirror of Maven Central, in Central's place: what a retry of
+// ci-gradle.sh asks once Central refused a runner (429), instead of asking the
+// same server again. Plugins and dependencies alike.
+def mirror = "https://maven-central.storage-download.googleapis.com/maven2"
+settingsEvaluated { s ->
+    [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+        if (repos.removeIf { it instanceof MavenArtifactRepository && it.url.host == "repo.maven.apache.org" }) {
+            repos.maven { r -> r.url = URI.create(mirror) }
+        }
+    }
+}

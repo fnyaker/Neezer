@@ -77,9 +77,11 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzTabReselect
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
+import fr.neezer.mobile.designsystem.itemKey
 import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberPaneEnter
+import fr.neezer.mobile.designsystem.nzUniqueKeys
 import fr.neezer.mobile.feature.offline.DownloadButton
 import fr.neezer.mobile.feature.playlist.ArchiveJob
 import fr.neezer.mobile.feature.playlist.ExportActions
@@ -108,6 +110,8 @@ class LibraryActions(
     val reverseLeaf: (LibraryLeaf) -> Unit = {},
     val playLeaf: (LibraryLeaf) -> Unit = {},
     val shuffleFavorites: () -> Unit = {},
+    /** « Lancer en Flow » of the favourites' ⋯. */
+    val flowFavorites: () -> Unit = {},
     /** « Mélanger » on the files and downloads leaves: the whole list, shuffled once. */
     val shuffleLeaf: (LibraryLeaf) -> Unit = {},
     /** « Exporter » of the favourites: the export sheet on `favorites:me` (`Library.svelte`). */
@@ -412,6 +416,10 @@ fun LibraryScreen(
             }
             if (favoritesMore) {
                 LibraryOverlay(title = "Favoris", onDismiss = { favoritesMore = false }) {
+                    NzMoreRow("Lancer en Flow", NzGlyph.Radio) {
+                        favoritesMore = false
+                        actions.flowFavorites()
+                    }
                     NzMoreRow("Exporter", NzGlyph.Archive) {
                         favoritesMore = false
                         actions.openExport()
@@ -714,7 +722,7 @@ private fun LeafTools(
                     more = {
                         NzIconButton(
                             glyph = NzGlyph.More,
-                            contentDescription = "Plus d'actions : exporter, archiver",
+                            contentDescription = "Plus d'actions : Flow, exporter, archiver",
                             onClick = openMore,
                             outlined = true,
                         )
@@ -889,6 +897,7 @@ private fun LazyListScope.leaf(
                                     id = artist.id,
                                     title = artist.name,
                                     cover = artist.picture,
+                                    kept = true,
                                 ),
                             )
                         },
@@ -943,6 +952,7 @@ private fun LazyListScope.leaf(
                                     title = album.title,
                                     cover = album.cover,
                                     artist = album.artist.ifEmpty { null },
+                                    kept = true,
                                 ),
                             )
                         },
@@ -1306,7 +1316,8 @@ private fun LazyListScope.organizer(
         }
         return
     }
-    items(rows.size, key = { index -> "org:${rows[index].id}" }) { index ->
+    val keys = nzUniqueKeys(rows) { "org:${it.id}" }
+    items(rows.size, key = { index -> keys[index] }) { index ->
         val row = rows[index]
         OrganizeRowView(
             row = row,
@@ -1365,7 +1376,7 @@ internal fun LazyListScope.dislikedRows(
     specs: NzItemSpecs,
 ) {
     val enter = Modifier.nzPaneEnter(pane)
-    items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
+    items(window.len, key = { index -> window.itemKey(index) }) { index ->
         val row = window.rowAt(index)
         if (row == null) {
             SkeletonRow(modifier = enter)

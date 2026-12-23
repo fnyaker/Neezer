@@ -147,11 +147,16 @@ impl PartyVoice {
     /// Apply what the guest queued. Called at the top of every buffer, like the
     /// mixer's own command drain; `now_s` is the stream position the buffer
     /// starts at, which is what tells a segment that already sounds from one
-    /// that has not begun.
-    pub(crate) fn drain(&mut self, now_s: f64) {
+    /// that has not begun. `chain_s` is what the look-aheads after the mix hold
+    /// back: a segment is written that much sooner, to be HEARD when it was asked.
+    pub(crate) fn drain(&mut self, now_s: f64, chain_s: f64) {
         while let Ok(cmd) = self.cmds.pop() {
             match cmd {
-                PartyCmd::Schedule(segment) => self.place(segment),
+                PartyCmd::Schedule(mut segment) => {
+                    segment.from_s -= chain_s;
+                    segment.to_s -= chain_s;
+                    self.place(segment);
+                }
                 // A correction, a pause, a skip: whatever has not started goes,
                 // and what sounds is cut over one edge — the web player's
                 // `stopVoice(v, now + LEAD, EDGE)`, so the room hears a 12 ms
@@ -292,7 +297,7 @@ mod tests {
             tone(48_000, 0.25),
         )))
         .ok();
-        voice.drain(47_990.0 / 48_000.0);
+        voice.drain(47_990.0 / 48_000.0, 0.0);
         // Frames 47 990..48 010 of the stream: the tone starts at 48 000.
         let mut out = vec![0.0f32; 40 * 2];
         voice.mix(&mut out, 47_990.0 / 48_000.0, 48_000.0, 40);
@@ -315,7 +320,7 @@ mod tests {
             )))
             .ok();
         }
-        voice.drain(0.0);
+        voice.drain(0.0, 0.0);
         assert_eq!(voice.slots.len(), SLOTS);
         assert_eq!(voice.slots[0].from_s, 0.0);
         assert_eq!(voice.slots[SLOTS - 1].from_s, (SLOTS - 1) as f64 * 6.0);
@@ -336,9 +341,9 @@ mod tests {
             tone(290_400, 0.1),
         )))
         .ok();
-        voice.drain(0.0);
+        voice.drain(0.0, 0.0);
         tx.push(PartyCmd::ClearFuture).ok();
-        voice.drain(3.0);
+        voice.drain(3.0, 0.0);
         assert_eq!(voice.slots.len(), 1);
         // Untouched: it ends where its chunk ends (6.05 s), still crossfading over
         // the 50 ms overlap the server cut into its tail.
@@ -361,10 +366,10 @@ mod tests {
             tone(291_600, 0.1),
         )))
         .ok();
-        voice.drain(0.0);
+        voice.drain(0.0, 0.0);
         assert_eq!(voice.slots.len(), 2);
         tx.push(PartyCmd::Clear).ok();
-        voice.drain(3.0);
+        voice.drain(3.0, 0.0);
         // The one sounding is cut over one edge (12 ms), the one still to come
         // is gone: a correction never leaves the old track playing under the new
         // one (the bug `party-remote.md` records).
@@ -382,7 +387,7 @@ mod tests {
             tone(48_000, 1.0),
         )))
         .ok();
-        voice.drain(0.0);
+        voice.drain(0.0, 0.0);
         let mut out = vec![0.0f32; 48_000 * 2];
         assert!(voice.mix(&mut out, 0.0, 48_000.0, 48_000));
         // 12 ms in, at full gain.
@@ -416,7 +421,7 @@ mod tests {
             data: tone(6 * 48_000, 0.5),
         }))
         .ok();
-        voice.drain(5.95);
+        voice.drain(5.95, 0.0);
         let mut out = vec![0.0f32; 48_000 * 2];
         // The seam at 6 s: complementary ramps over the chunks' 50 ms overlap, so
         // the sum stays at the track's own level — no hole, no 6 dB swell.
@@ -436,7 +441,7 @@ mod tests {
         assert_eq!(Arc::strong_count(&data), 2);
         tx.push(PartyCmd::Schedule(Segment::at(0.0, 48_000.0, data)))
             .ok();
-        voice.drain(0.0);
+        voice.drain(0.0, 0.0);
         // Past its end: the mixer retires it, the callback's copy goes, and the
         // caller's clone is what frees the memory — on the guest's own thread.
         voice.retire(7.0);
@@ -448,10 +453,10 @@ mod tests {
     fn taking_over_is_what_the_mixer_reads_to_leave_the_local_voices_alone() {
         let (mut voice, mut tx, _) = voice();
         tx.push(PartyCmd::TakeOver(true)).ok();
-        voice.drain(0.0);
+        voice.drain(0.0, 0.0);
         assert!(voice.taken_over());
         tx.push(PartyCmd::TakeOver(false)).ok();
-        voice.drain(0.0);
+        voice.drain(0.0, 0.0);
         assert!(!voice.taken_over());
     }
 }

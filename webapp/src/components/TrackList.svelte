@@ -13,6 +13,10 @@
   // Titles that stand on their own (the home, search results, suggestions):
   // a tap plays THAT title and then its radio, not the rows under it.
   export let radio = false;
+  // Handed to each row: `(track, index) => options` of its menu, and
+  // `(track) => { label, action, disabled }` of its « + » (see TrackRow).
+  export let menuOptions = null;
+  export let adds = null;
   // Optional column headings (`# · Titre · Album · Qualité · [actions] · Durée`),
   // rendered once ABOVE the window — never per row — so they cost nothing to
   // scroll and cannot drift out of alignment with the virtual list. Additive:
@@ -164,7 +168,7 @@
   }
 </script>
 
-<div class="tl" class:flush={over && !headers}>
+<div class="tl" class:flush={over && !headers} class:noalb={!showAlbum}>
   {#if headers}
     <div class="heads" class:noalbum={!showAlbum} class:over aria-hidden="true">
       {#if !over}<span class="h-num">#</span>{/if}
@@ -192,6 +196,8 @@
             {showAlbum}
             {showCover}
             onplay={() => playFrom(start + i)}
+            menuOptions={menuOptions && (() => menuOptions(track, start + i))}
+            adds={adds && adds(track)}
           />
         </div>
       {/each}
@@ -261,6 +267,42 @@
   @container tracklist (max-width: 520px) {
     .heads {
       display: none;
+    }
+  }
+  /* The rows' own columns on a big window (TrackRow.svelte). */
+  @media (min-width: 1800px) {
+    .tl.noalb {
+      max-width: 1040px;
+    }
+    @container tracklist (min-width: 780px) {
+      .heads,
+      .heads.noalbum {
+        grid-template-columns:
+          [play] var(--track-play-col) [titles] minmax(0, var(--track-title-col)) [acts] var(--track-acts-col)
+          [more] 40px [alb] minmax(0, 1fr) [q] 64px [dur] 56px;
+      }
+      .heads.over,
+      .heads.over.noalbum {
+        grid-template-columns:
+          [titles] minmax(0, var(--track-title-col)) [acts] var(--track-acts-col) [more] 40px
+          [alb] minmax(0, 1fr) [q] 64px [dur] 56px;
+      }
+      .h-title {
+        grid-column: titles;
+      }
+      .h-alb {
+        grid-column: alb;
+      }
+      .h-q {
+        grid-column: q;
+      }
+      .h-acts {
+        grid-column: acts;
+        grid-row: 1;
+      }
+      .h-dur {
+        grid-column: dur;
+      }
     }
   }
   .list {

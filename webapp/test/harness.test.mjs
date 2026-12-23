@@ -37,7 +37,7 @@ test("a path matcher reads the pathname only", () => {
 
 test("login throws when the account is refused, and passes when it is not", async () => {
   const { login } = await import("./harness.mjs");
-  const page = (result) => ({ goto: async () => {}, evaluate: async () => result });
+  const page = (result) => ({ on: () => {}, goto: async () => {}, evaluate: async () => result });
   await assert.rejects(login(page({ status: 401, uid: null }), "http://x"), /status 401/);
   await assert.rejects(login(page({ status: 200, uid: null }), "http://x"), /account id null/);
   await login(page({ status: 200, uid: 7 }), "http://x");

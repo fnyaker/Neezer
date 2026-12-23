@@ -19,6 +19,8 @@
   import { rise, veil, dialog, animate, DUR, EASE_CSS, MOVE } from "../lib/motion.js";
   import { immersiveOpen } from "../lib/stores.js";
   import { remoteStatus, leaveRemote, reloadHome } from "../lib/remote/controller.js";
+  import { driving, comeBack } from "../lib/remote/driving.js";
+  import { devicesSheet } from "../lib/stores.js";
   import { LEVEL_INFO } from "../lib/remote/mode.js";
   import Icon from "./Icon.svelte";
 
@@ -43,12 +45,19 @@
       ? { cls: "wait", text: "Reconnexion…" }
       : st.phase === "connecting"
         ? { cls: "wait", text: "Connexion…" }
+        : st.waking
+          ? { cls: "wait", text: "Connexion…" }
+        : st.screen && !st.online
+          ? { cls: "wait", text: "En attente de l'écran" }
+        : st.blocked
+          ? { cls: "wait", text: "Active le son sur l'écran" }
         : !st.online
           ? { cls: "off", text: "Lecteur hors ligne" }
           : { cls: "ok", text: "En direct" };
 
   async function leave() {
     if (leaving) return;
+    if ($driving) return comeBack();
     leaving = true;
     await leaveRemote();
   }
@@ -70,15 +79,20 @@
   </div>
 {:else}
   <div class="pill" class:top={$immersiveOpen} transition:rise={{ y: MOVE.m }} bind:this={pillEl} role="status">
-    <span class="who">
+    <svelte:element this={$driving ? "button" : "span"} class="who" on:click={() => $driving && devicesSheet.set(true)} role={$driving ? "button" : undefined}>
       <span class="dot {state.cls}" aria-hidden="true" data-motion="status"></span>
       <Icon name="remote" size={15} />
       <span class="txt">
-        <span class="l1">Lecteur de {st.owner || "…"}{#if st.device}<span class="dev">· {st.device}</span>{/if}</span>
-        <span class="l2">{state.text} · {info.short}</span>
+        {#if $driving}
+          <span class="l1">{st.device}</span>
+          <span class="l2">{state.text}</span>
+        {:else}
+          <span class="l1">Lecteur de {st.owner || "…"}{#if st.device}<span class="dev">· {st.device}</span>{/if}</span>
+          <span class="l2">{state.text} · {info.short}</span>
+        {/if}
       </span>
-    </span>
-    <button class="quit" on:click={leave} disabled={leaving} aria-label="Quitter le contrôle à distance">
+    </svelte:element>
+    <button class="quit" on:click={leave} disabled={leaving} aria-label={$driving ? "Revenir à cet appareil" : "Quitter le contrôle à distance"}>
       <Icon name="logOut" size={15} />
       <span>Quitter</span>
     </button>
@@ -88,7 +102,7 @@
 <style>
   .pill {
     position: fixed;
-    left: 50%;
+    left: calc((100% - var(--dock-w)) / 2);
     transform: translateX(-50%);
     bottom: calc(var(--player-h, 88px) + 12px);
     z-index: 260;
@@ -105,6 +119,7 @@
     color: #fff;
   }
   .pill.top {
+    left: 50%; /* over the full-screen player, docked or not under it */
     bottom: auto;
     top: calc(env(safe-area-inset-top, 0px) + 64px);
   }

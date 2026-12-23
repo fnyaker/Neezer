@@ -1,4 +1,5 @@
 <script>
+  import Slider from "./Slider.svelte";
   import { confirmDialog, promptDialog } from "../lib/dialog.js";
   import { filterField } from "../lib/fieldkeys.js";
   // The genre hierarchy: who is under whom. A genre may sit under several
@@ -410,11 +411,11 @@
       {#if wr}
         <div class="picker" in:fadeIn>
           <strong>Lien « {wr.name} » → « {wr.parent} »</strong>
-          <label class="slider">
+          <div class="weight">
             <span>Lié</span>
-            <input type="range" min="0.1" max="1" step="0.05" value={wr.weight} on:change={(e) => setWeight(wr, Number(e.currentTarget.value))} />
+            <Slider min={0.1} max={1} step={0.05} value={wr.weight} label={`Lien « ${wr.name} » → « ${wr.parent} »`} text={(v) => `${Math.round(v * 100)} %`} on:change={(e) => e.detail !== wr.weight && setWeight(wr, e.detail)} />
             <span>Sous-genre franc</span>
-          </label>
+          </div>
           <button class="btn" on:click={() => (weightFor = null)}>Fermer</button>
         </div>
       {/if}
@@ -587,12 +588,6 @@
     border: 1px solid var(--border, #2a2d33);
     border-radius: 10px;
   }
-  .tree input[type="range"] {
-    padding: 0;
-    min-height: 0;
-    border: 0;
-    background: none;
-  }
   .btn.icon-btn {
     min-width: 32px;
     min-height: 32px;
@@ -637,13 +632,13 @@
     min-height: 40px;
     cursor: pointer;
   }
-  .slider {
+  .weight {
     display: flex;
     align-items: center;
     gap: 10px;
     font-size: 12px;
   }
-  .slider input {
+  .weight input {
     flex: 1;
   }
   .more {

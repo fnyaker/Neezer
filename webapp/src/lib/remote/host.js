@@ -192,7 +192,9 @@ function recentFault() {
 }
 
 function publishSoon(ms) {
-  if (!running) return;
+  // No channel yet: the first poll names it and publishes everything. A publish
+  // sent before it was answered went twice as soon as that poll took > 80 ms.
+  if (!running || !chan) return;
   if (pubTimer) return;
   pubTimer = setTimeout(() => {
     pubTimer = null;

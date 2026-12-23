@@ -31,7 +31,6 @@ on:
       - tests/**
       - tools/partest.py
       - tools/_partest_worker.py
-      - mobile/tools/rust-tests.py
       - ci-requirements.txt
       - .coveragerc
       - pyproject.toml
@@ -48,6 +47,7 @@ on:
       - opencode.json
       - .opencode/**
       - tools/perf_api.py
+      - tools/ci_scope.py
       - tools/wirelog.py
       - webapp/src/lib/entity.js
       - webapp/test/entity.test.mjs
@@ -55,6 +55,29 @@ on:
       - docker/transcribe/**
       - docker-compose.transcribe.yml
       - tools/fetch-whisper-model.sh
+      # The tools, configuration and web modules other tests open (held by
+      # tests/test_workflows.py).
+      - config/neezer.conf.example
+      - config.sample
+      - .env.example
+      - docker-compose.yml
+      - docker/default.conf
+      - docker/gunicorn.conf.py
+      - desktop/tools/check_cpu_baseline.py
+      - mobile/tools/**
+      - mobile/android/**/build.gradle.kts
+      - mobile/android/settings.gradle.kts
+      - mobile/android/app/src/main/java/fr/neezer/mobile/app/NavGraph.kt
+      - tools/ci-retry.sh
+      - webapp/measure/**
+      - tools/deezer_explore/**
+      - tools/loadmeter.py
+      - webapp/src/lib/audio/loudness.js
+      - webapp/src/lib/genretree.js
+      - webapp/src/lib/trackkey.js
+      - webapp/test/data/genre-families.json
+      - webapp/test/songs.mjs
+      - webapp/test/trackkey.test.mjs
       # tests/test_workflows.py reads every workflow, and the crates' manifests
       # that mobile.yaml's filter must follow.
       - .github/workflows/**
@@ -67,7 +90,6 @@ on:
       - tests/**
       - tools/partest.py
       - tools/_partest_worker.py
-      - mobile/tools/rust-tests.py
       - ci-requirements.txt
       - .coveragerc
       - pyproject.toml
@@ -84,6 +106,7 @@ on:
       - opencode.json
       - .opencode/**
       - tools/perf_api.py
+      - tools/ci_scope.py
       - tools/wirelog.py
       - webapp/src/lib/entity.js
       - webapp/test/entity.test.mjs
@@ -91,6 +114,29 @@ on:
       - docker/transcribe/**
       - docker-compose.transcribe.yml
       - tools/fetch-whisper-model.sh
+      # The tools, configuration and web modules other tests open (held by
+      # tests/test_workflows.py).
+      - config/neezer.conf.example
+      - config.sample
+      - .env.example
+      - docker-compose.yml
+      - docker/default.conf
+      - docker/gunicorn.conf.py
+      - desktop/tools/check_cpu_baseline.py
+      - mobile/tools/**
+      - mobile/android/**/build.gradle.kts
+      - mobile/android/settings.gradle.kts
+      - mobile/android/app/src/main/java/fr/neezer/mobile/app/NavGraph.kt
+      - tools/ci-retry.sh
+      - webapp/measure/**
+      - tools/deezer_explore/**
+      - tools/loadmeter.py
+      - webapp/src/lib/audio/loudness.js
+      - webapp/src/lib/genretree.js
+      - webapp/src/lib/trackkey.js
+      - webapp/test/data/genre-families.json
+      - webapp/test/songs.mjs
+      - webapp/test/trackkey.test.mjs
       # tests/test_workflows.py reads every workflow, and the crates' manifests
       # that mobile.yaml's filter must follow.
       - .github/workflows/**
@@ -104,6 +150,12 @@ concurrency:
 
 permissions:
   contents: read
+
+# `bash` by its name adds `pipefail`: without it a step is green whatever the left
+# side of a `|` did (tests/test_workflows.py). A job's own `defaults` REPLACES this.
+defaults:
+  run:
+    shell: bash
 
 jobs:
   python:
@@ -138,17 +190,8 @@ jobs:
       # The ffmpeg the image ships, not the one the runner's distribution
       # packages: this job exists to test what the image runs, and the pinned
       # FROM line in the Dockerfile is the one place its version is written.
-      - name: Install ffmpeg (the image's static build)
+      - uses: ./.github/actions/image-ffmpeg
         if: matrix.full
-        run: |
-          ref="$(sed -n 's/^FROM \(mwader\/static-ffmpeg:[^ ]*@sha256:[0-9a-f]\{64\}\) AS ffmpeg$/\1/p' Dockerfile)"
-          [ -n "$ref" ] || { echo "no pinned static ffmpeg in the Dockerfile" >&2; exit 1; }
-          id="$(docker create "$ref")"
-          mkdir -p "$RUNNER_TEMP/ffmpeg"
-          docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
-          docker rm "$id" > /dev/null
-          "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n1
-          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: |
@@ -171,10 +214,23 @@ jobs:
           python -m pip install pyyaml
           python docker/transcribe/test_worker.py -v
 
+      # tests/test_measure.py holds the phone's measures to the server's: without
+      # these three programs it skipped, and no job had ever run it.
+      - name: Build the measures core
+        if: matrix.full
+        run: cargo build --release --examples --manifest-path webapp/measure/Cargo.toml
+
       - name: Run tests
         env:
           NS_REQUIRE_FFMPEG: ${{ matrix.full && '1' || '0' }}
-        run: python tools/partest.py ${{ matrix.full && '--coverage' || '' }}
+        # A test that skips itself is green: on the full environment, only these may
+        # (another job's databases, and two programs run by hand).
+        run: >-
+          python tools/partest.py ${{ matrix.full && '--coverage
+          --allow-skip "NEEZER_TEST_DATABASE is not"
+          --allow-skip "no (MySQL driver|psycopg2) installed"
+          --allow-skip NS_FLOW_DAY=1
+          --allow-skip NS_WHISPER=1' || '' }}
 
       - name: Save test timings
         if: always()
@@ -220,6 +276,11 @@ jobs:
             python: "3.13"
             extra: mysql
             uri: "mysql://neezer:neezer@127.0.0.1:3306/neezer_test"
+          # Not a spare MySQL: it enforces the inline REFERENCES MySQL ignores.
+          - name: MariaDB 10.11
+            python: "3.13"
+            extra: mysql
+            uri: "mysql://neezer:neezer@127.0.0.1:3307/neezer_test"
     services:
       postgres:
         image: postgres:16
@@ -248,6 +309,20 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: neezer_test
+          MARIADB_USER: neezer
+          MARIADB_PASSWORD: neezer
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -267,7 +342,7 @@ jobs:
           python -m pip install -e ".[${{ matrix.extra }}]"
           # MySQL 8 authenticates with caching_sha2_password; PyMySQL needs
           # cryptography for the RSA exchange on a plain TCP connection.
-          python -m pip install cryptography
+          python -m pip install cryptography lxml
 
       - name: Run the external schema suite
         env:

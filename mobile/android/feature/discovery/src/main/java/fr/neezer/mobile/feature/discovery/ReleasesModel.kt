@@ -10,6 +10,7 @@ import fr.neezer.mobile.bridge.heartWrite
 import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.said
 import fr.neezer.mobile.bridge.screenFlow
+import fr.neezer.mobile.feature.trackactions.EntityActions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -23,7 +24,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import uniffi.nz_ffi.ReleaseGroupData
 import uniffi.nz_ffi.ReleaseRowData
 import uniffi.nz_ffi.ReleaseShelfData
 import uniffi.nz_ffi.ReleasesData
@@ -40,11 +40,11 @@ import uniffi.nz_ffi.TrackRow
  *   a warm open shows what the last visit kept and refreshes behind it; a dead
  *   link keeps it with « Hors ligne · version mémorisée »; with nothing, the
  *   cause and « Réessayer » (rule 3).
- * - **A card click costs nothing**: a shelf page and a group's titles are read
+ * - **A card click costs nothing**: a shelf page and a release's titles are read
  *   from the feed already in memory (`ReleaseShelf.svelte`'s module scope), so
  *   the tap is answered in the frame.
- * - **"Toutes les sorties" is a view state**, remembered across the traversal
- *   the way the SPA's `lib/nav.js` remembers it.
+ * - **The releases show at once**, behind no button, and one of them at a time
+ *   lies open on its titles: a view state, found again by « Retour ».
  * - **One request for the whole screen**: `GET /releases` (and the badge's
  *   `POST /releases/seen` only when something is unseen).
  */
@@ -60,18 +60,16 @@ class ReleasesModel(
      * (audit 2026-12-03, finding 3). A test hands in its own.
      */
     private val writes: CoroutineScope = NzWrites.scope,
+    /** « Lire » of a release whose titles the feed does not hold: the album itself. */
+    private val playAlbum: (String) -> Unit = { id -> EntityActions.play(CONTEXT_ALBUM, id) },
 ) {
     data class State(
         /** What to draw: loading, the feed (with the cache flag), or the cause. */
         val screen: ScreenState<ReleasesData> = ScreenState.Loading,
-        /** "Toutes les sorties" is open. */
-        val showAll: Boolean = false,
-        /** The groups whose titles are shown, by release id. */
-        val opened: Set<String> = emptySet(),
-        /** The group whose titles are being read from the feed. */
-        val opening: String? = null,
-        /** A group's rows, once asked for (the handle's first page is drawn). */
-        val groupRows: Map<String, List<TrackRow>> = emptyMap(),
+        /** The release whose titles are laid open, one at a time (`Releases.svelte#toggle`). */
+        val opened: String? = null,
+        /** A release's titles, once asked for, by release id. */
+        val titles: Map<String, List<TrackRow>> = emptyMap(),
         /** Releases put in the favourites this visit (`Releases.svelte#saved`). */
         val saved: Set<String> = emptySet(),
     ) {
@@ -81,10 +79,7 @@ class ReleasesModel(
 
         val shelves: List<ReleaseShelfData> get() = data?.shelves.orEmpty()
 
-        val groups: List<ReleaseGroupData> get() = data?.groups.orEmpty()
-
-        val others: List<ReleaseRowData> get() = data?.others.orEmpty()
-
+        val cards: List<ReleaseRowData> get() = data?.cards.orEmpty()
     }
 
     private val _state = MutableStateFlow(State())
@@ -107,7 +102,7 @@ class ReleasesModel(
         } catch (_: Exception) {
             return
         }
-        _state.update { it.copy(screen = ScreenState.Ready(fresh), groupRows = emptyMap(), opened = emptySet()) }
+        _state.update { it.copy(screen = ScreenState.Ready(fresh), titles = emptyMap(), opened = null) }
     }
 
     /** Reads the feed: the device's copy, then the server's own answer. */
@@ -119,16 +114,7 @@ class ReleasesModel(
             screenFlow(
                 cached = { withContext(io) { service.cachedReleases() } },
                 fresh = { withContext(io) { service.releases() } },
-            ).collect { screen ->
-                _state.update { state ->
-                    val all = (screen as? ScreenState.Ready)?.data
-                    state.copy(
-                        screen = screen,
-                        showAll = state.showAll ||
-                            (all != null && all.shelves.isEmpty() && all.releaseTotal > 0u),
-                    )
-                }
-            }
+            ).collect { screen -> _state.update { it.copy(screen = screen) } }
         }
     }
 
@@ -138,29 +124,17 @@ class ReleasesModel(
         failed.retry()
     }
 
-    /** "Toutes les sorties": the SPA's `toggleAll`, remembered across the trip. */
-    fun toggleAll() = _state.update { it.copy(showAll = !it.showAll) }
-
     /**
-     * A per-release disclosure: the group's titles are read from the kept feed
-     * when first opened — no request, and the window is only the first page.
+     * « N titres »: lays a release open on its titles and closes the one that was,
+     * or closes it. They are read from the kept feed the first time: no request.
      */
-    fun toggleGroup(id: String) {
-        val opened = _state.value.opened
-        if (opened.contains(id)) {
-            _state.update { it.copy(opened = opened - id) }
-            return
-        }
-        if (_state.value.groupRows.containsKey(id)) {
-            _state.update { it.copy(opened = opened + id) }
-            return
-        }
-        _state.update { it.copy(opened = opened + id, opening = id) }
+    fun toggle(id: String) {
+        val open = _state.value.opened != id
+        _state.update { it.copy(opened = if (open) id else null) }
+        if (!open || id in _state.value.titles) return
         scope.launch {
             val rows = withContext(io) { runCatching { service.releaseGroupTracks(id).window(0, 64) }.getOrDefault(emptyList()) }
-            _state.update {
-                it.copy(opening = null, groupRows = it.groupRows + (id to rows))
-            }
+            _state.update { it.copy(titles = it.titles + (id to rows)) }
         }
     }
 
@@ -179,31 +153,34 @@ class ReleasesModel(
      * A release's heart (`favoriteGroup`): it answers at once (rule 4) and a
      * second tap takes it back, as every heart of the app.
      */
-    fun favoriteGroup(group: ReleaseGroupData) {
-        val key = group.release.key
+    fun favorite(release: ReleaseRowData) {
+        val key = release.key
         val on = key !in _state.value.saved
         fun paint(on: Boolean) = _state.update { it.copy(saved = if (on) it.saved + key else it.saved - key) }
         paint(on)
         writes.launch {
-            val heart = heartWrite(io, on) { service.favoriteRelease(group.release, on) } ?: return@launch
+            val heart = heartWrite(io, on) { service.favoriteRelease(release, on) } ?: return@launch
             // Tapped again since the answer: that tap draws its own.
             if ((key in _state.value.saved) == on) paint(heart.on)
             toast(heart.said())
         }
     }
 
-    /** One release's « Lire »: its own titles, from its first (`context:{album,id}`). */
-    fun playGroup(group: ReleaseGroupData) = playGroupAt(group, 0)
+    /**
+     * One release's « Lire »: its own titles, from its first (`context:{album,id}`).
+     * One whose titles are not read yet plays as the album (`Releases.svelte#playGroup`).
+     */
+    fun play(release: ReleaseRowData) = playAt(release, 0)
 
-    /** A row of an open group: the same queue, started at that title. */
-    fun playGroupAt(group: ReleaseGroupData, start: Int) {
-        starts.begin("${group.release.key}:$start", player, ::notStarted) { player ->
-            val rows = withContext(io) { service.releaseGroupTracks(group.release.key) }
+    /** A title of the open release: the same queue, started there. */
+    fun playAt(release: ReleaseRowData, start: Int) {
+        starts.begin("${release.key}:$start", player, ::notStarted) { player ->
+            val rows = withContext(io) { service.releaseGroupTracks(release.key) }
             if (rows.len() == 0) {
-                if (player.stillChosen()) toast("Cette sortie n'a pas encore ses titres.")
+                if (player.stillChosen()) playAlbum(release.key)
                 return@begin
             }
-            player.playList(withContext(io) { rows.all() }, start, CONTEXT_ALBUM, group.release.key)
+            player.playList(withContext(io) { rows.all() }, start, CONTEXT_ALBUM, release.key)
         }
     }
 

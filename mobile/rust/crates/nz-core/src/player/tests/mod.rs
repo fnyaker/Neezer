@@ -20,6 +20,7 @@ mod account;
 mod audio;
 mod burst;
 mod credits;
+mod driver;
 mod fade;
 mod head;
 mod latest;

@@ -16,6 +16,7 @@ instead of a 404 so the rest of the server keeps working.
 
 from __future__ import annotations
 
+import glob
 import html
 import os.path
 import re
@@ -298,3 +299,84 @@ def track_share_link(token: str):
     from .trackshare import track_page
 
     return track_page(token.strip())
+
+
+# « Diffuser » (cast.py): the page IS the player, for any browser that has none
+# of ours — a 2016 television included — so it is one small page of its own, not
+# the app. /tv is the address a television can be typed: it shows a code, and
+# the phone names the screen (RFC 8628's flow for a device with no keyboard).
+_SCREEN_FONTS = {
+    "title.woff2": "bricolage-grotesque-latin-*.woff2",
+    "text.woff2": "instrument-sans-latin-*.woff2",
+}
+_SCREEN_PAGE = string.Template(
+    "<!doctype html><html lang=fr><head><meta charset=utf-8>"
+    "<meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'>"
+    "<title>$title</title><meta name=robots content='noindex,nofollow'>"
+    "<meta name=referrer content=no-referrer><meta name=theme-color content='#0c0c0b'>"
+    "<meta property='og:title' content='$title'><meta property='og:site_name' content='Neezer'>"
+    "<link rel=icon href='$root/app/icon.svg'>"
+    "<link rel=stylesheet href='$root/app/screen/cast.css'></head>"
+    "<body data-root='$root' data-view=title $api>"
+    "<div id=ground></div><div id=scrim></div>"
+    "<div id=stage><canvas id=viz aria-hidden=true></canvas><div id=art></div>"
+    "<div id=side><div id=words><h1 id=title></h1><p id=artist></p></div>"
+    "<div id=line><div id=track><div id=fill></div></div>"
+    "<div id=times><span id=cur></span><span id=dur></span></div></div>"
+    "<ol id=next></ol></div></div>"
+    "<div id=note role=status><div id=mark></div><h2 id=note-title></h2><p id=note-text></p>"
+    "<div id=code><div id=qr></div><div id=code-text></div></div></div>"
+    "<button id=go type=button disabled>Activer le son</button>"
+    "<div id=lost role=status>Reconnexion…</div>"
+    "<audio id=audio preload=auto></audio>"
+    "$scripts</body></html>"
+)
+_SCREEN_SCRIPT = string.Template("<script src='$root/app/screen/$name.js'></script>")
+
+
+def _screen_page(title, scripts, token=None):
+    root = html.escape(request.script_root.rstrip("/"))
+    resp = make_response(
+        _SCREEN_PAGE.substitute(
+            title=html.escape(title),
+            root=root,
+            api=f"data-api='{root}/api/cast/{html.escape(token)}'" if token else "",
+            scripts="".join(_SCREEN_SCRIPT.substitute(root=root, name=s) for s in scripts),
+        )
+    )
+    resp.headers["Content-Type"] = "text/html; charset=utf-8"
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = (
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; font-src 'self'; media-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+    return resp
+
+
+@spa.route("/cast/<token>")
+def cast_page(token: str):
+    if not _SHARE_TOKEN.fullmatch(token):
+        abort(404)
+    # The same page whatever the token is worth: its first word to the server
+    # says whether it plays or is over.
+    return _screen_page("Diffuser sur cet écran", ("formats", "cast"), token)
+
+
+@spa.route("/tv")
+def cast_pair_page():
+    return _screen_page("Diffuser sur cet écran", ("qrcode", "formats", "cast"))
+
+
+@spa.route("/app/screen/<any('title.woff2', 'text.woff2'):name>")
+def screen_font(name: str):
+    """The app's own faces, whose names carry a hash of the build."""
+    found = sorted(glob.glob(os.path.join(DIST_DIR, "assets", _SCREEN_FONTS[name])))
+    found = [f for f in found if "-latin-ext-" not in os.path.basename(f)]
+    if not found:
+        abort(404)
+    resp = send_from_directory(os.path.join(DIST_DIR, "assets"), os.path.basename(found[0]), mimetype="font/woff2")
+    resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp

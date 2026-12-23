@@ -46,6 +46,7 @@ pub const KNOWN: &[&str] = &[
     "cache.limit",
     "cache.prefetch",
     "cache.prefetchCount",
+    "play.resumePlaylists",
 ];
 
 /// `lib/theme.js#THEMES` — the three Sillon themes, Encre first.
@@ -277,6 +278,7 @@ fn check(key: &str, value: &Value) -> Result<Value, CoreError> {
         | "viz.beat"
         | "offline.onlyDownloaded"
         | "cache.prefetch"
+        | "play.resumePlaylists"
         | "offline.preferServerQuality" => value
             .as_bool()
             .map(Value::Bool)

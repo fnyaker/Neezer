@@ -513,12 +513,6 @@ class FakeAdminService(
         return migrateJob
     }
 
-    override suspend fun startMigrate(force: Boolean): AdminMigrate {
-        record("startMigrate")
-        migrateJob = AdminFixtures.migrate(running = true)
-        return migrateJob
-    }
-
     override fun cachedPlan(): AdminPlan? = null
 
     override suspend fun plan(): AdminPlan {
@@ -568,12 +562,6 @@ class FakeAdminService(
 
     override suspend fun enrich(): AdminEnrich {
         record("enrich")
-        return enrichJob
-    }
-
-    override suspend fun startEnrich(force: Boolean): AdminEnrich {
-        record("startEnrich")
-        enrichJob = AdminFixtures.enrich().copy(running = true)
         return enrichJob
     }
 

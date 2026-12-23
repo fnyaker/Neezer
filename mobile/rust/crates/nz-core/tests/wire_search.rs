@@ -180,7 +180,7 @@ async fn the_flow_start_sends_what_the_web_sends() {
     let bench = Bench::start(&[]);
     let (core, dir) = booted(&bench).await;
     let mark = bench.wire_mark();
-    let start = core.start_flow().await.expect("the Flow's answer");
+    let start = core.start_flow(false).await.expect("the Flow's answer");
     assert!(
         start.tracks.len() <= 2,
         "two titles queued at most, the rest held"

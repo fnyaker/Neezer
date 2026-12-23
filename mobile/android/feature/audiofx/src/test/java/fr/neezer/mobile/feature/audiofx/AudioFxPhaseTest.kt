@@ -10,6 +10,8 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.NzDur
@@ -60,7 +62,9 @@ class AudioFxPhaseTest {
         model.start()
         rule.waitForIdle()
         rule.onNodeWithText("Sortie audio").assertExists()
-        rule.onNodeWithText("Égaliseur").assertExists()
+        // The card's title comes first; the preset in force may say it holds the
+        // « Égaliseur » alone, in the same word.
+        rule.onAllNodesWithText("Égaliseur").onFirst().assertExists()
         rule.onNodeWithText("Lecture des réglages…").assertDoesNotExist()
         // Une ligne d'aide sous un titre ou un réglage est du « texte inutile »
         // (C5, décision du propriétaire 2026-11-27). Cette garde nomme les
@@ -78,7 +82,7 @@ class AudioFxPhaseTest {
 
     /**
      * `.pstate` and « Mettre à jour » (`AudioEffects.svelte`): one of mine reads
-     * « « Voiture » », becomes « · modifié » once the curve moved, and only
+     * « Voiture », becomes « Modifié » once the curve moved, and only
      * then can be updated; with no preset matched the line says « Réglage
      * personnalisé ». Before, the line said « · à jour. » whatever the curve,
      * and the button wrote an unchanged preset.
@@ -97,13 +101,14 @@ class AudioFxPhaseTest {
             }
         }
         rule.waitForIdle()
-        rule.onNodeWithText("« Voiture »").assertExists()
+        rule.onNodeWithText("Voiture").assertExists()
+        rule.onNodeWithText(FxCopy.HOLDS_ALL).assertExists()
         rule.onNodeWithText(FxCopy.UPDATE).assertIsNotEnabled()
 
         backend.state = mine(modified = true)
         model.setBand(0, 3f)
         rule.waitForIdle()
-        rule.onNodeWithText("« Voiture » · modifié").assertExists()
+        rule.onNodeWithText(FxCopy.MODIFIED).assertExists()
         rule.onNodeWithText(FxCopy.UPDATE).assertIsEnabled()
     }
 
@@ -180,7 +185,7 @@ class AudioFxPhaseTest {
             FxCopy.EQ_TITLE,
             FxCopy.TRANSITIONS_TITLE,
         )
-        val tops = titles.map { rule.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
+        val tops = titles.map { rule.onAllNodesWithText(it).onFirst().fetchSemanticsNode().boundsInRoot.top }
         println("MEASURE audiofx card tops: ${tops.joinToString(" ") { it.toInt().toString() }} px")
         val gap = with(rule.density) { 24.dp.toPx() }
         tops.zipWithNext().forEachIndexed { index, (above, below) ->

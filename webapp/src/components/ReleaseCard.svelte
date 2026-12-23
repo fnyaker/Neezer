@@ -1,28 +1,13 @@
 <script>
-  // A shelf is an APERÇU, not a tracklist: the header says how much there is,
-  // six compact rows say what it sounds like, and the whole card is ONE link
-  // to the full page (never a play button hidden in a link, never an editable
-  // list). The rows are deliberately not TrackList: no album column, no
-  // quality, no per-row menu — 40 px of sleeve, the names, the duration.
+  // The door to one half of the feed as a plain list of titles: four sleeves,
+  // its name, how much it holds. One link, and nothing the grid of releases
+  // under it already shows.
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
-  import { push } from "svelte-spa-router";
-  import { buildTrackMenu } from "../lib/actions.js";
-  import { openMenuAt, keepNativeMenu } from "../lib/trackmenu.js";
-  import { artistLine, duration as fmtDuration } from "../lib/format.js";
+  import { keyed } from "../lib/keyed.js";
 
-  export let shelf; // { key, title, subtitle, tracks, releases }
-  export let limit = 6;
+  export let shelf; // { key, title, tracks, releases }
 
-  // A preview row is still a title: right-click / long press gives it the same
-  // menu as any other list, without turning the six-line preview into a
-  // tracklist (no per-row buttons, no tab stop — the card stays one link).
-  function menu(e, track) {
-    if (keepNativeMenu(e)) return;
-    openMenuAt(e, buildTrackMenu(track, push), e.currentTarget);
-  }
-
-  $: shown = shelf.tracks.slice(0, limit);
   $: trackCount = shelf.tracks.length;
   $: releaseCount = shelf.releases.length;
   $: count = `${trackCount} titre${trackCount > 1 ? "s" : ""} · ${releaseCount} sortie${releaseCount > 1 ? "s" : ""}`;
@@ -40,7 +25,7 @@
   href={"#/releases/" + shelf.key}
   aria-labelledby="{titleId} {countId}"
 >
-  <header class="rc-head">
+  <span class="rc-head">
     <span
       class="rc-mosaic"
       class:one={cells === 1}
@@ -49,7 +34,7 @@
       class:four={cells === 4}
       aria-hidden="true"
     >
-      {#each mosaic as r, i (r?.deezer_id || i)}
+      {#each keyed(mosaic, (r) => r?.deezer_id) as { item: r, rowKey }, i (rowKey)}
         <span class="rc-cell">
           <Cover src={r?.cover || null} alt={r?.title || ""} kind="album" />
         </span>
@@ -59,33 +44,7 @@
       <h2 class="rc-title" id={titleId}>{shelf.title}</h2>
       <span class="rc-count mono" id={countId}>{count}</span>
     </span>
-  </header>
-
-  <ol class="rc-list">
-    {#each shown as t (t.deezer_id || t.title)}
-      <!-- svelte-ignore a11y-no-static-element-interactions a11y-no-noninteractive-element-interactions -->
-      <li
-        class="rc-row"
-        tabindex="-1"
-        data-hold
-        on:contextmenu={(e) => menu(e, t)}
-      >
-        <span class="rc-art">
-          <Cover src={t.release?.cover || null} alt="" kind="album" />
-        </span>
-        <span class="rc-lines">
-          <span class="rc-t">{t.title}</span>
-          <span class="rc-a">{artistLine(t)}</span>
-        </span>
-        <span class="rc-dur mono">{fmtDuration(t.duration)}</span>
-      </li>
-    {/each}
-  </ol>
-
-  <!-- The cue, not a second control: the card itself is the target. -->
-  <span class="rc-foot">
-    <span>Tout voir</span>
-    <Icon name="chevronRight" size={15} />
+    <span class="rc-go"><Icon name="chevronRight" size={18} /></span>
   </span>
 </a>
 
@@ -94,7 +53,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    padding: 18px 18px 12px;
+    padding: 12px 18px 12px 12px;
     color: var(--tx);
     text-decoration: none;
     transition:
@@ -112,18 +71,18 @@
   }
   .rc-head {
     display: flex;
-    align-items: flex-start;
-    gap: 16px;
+    align-items: center;
+    gap: 14px;
     min-width: 0;
   }
   .rc-mosaic {
     flex: none;
     display: grid;
     gap: 2px;
-    width: 84px;
+    width: 64px;
     aspect-ratio: 1 / 1;
     overflow: hidden;
-    border-radius: 14px;
+    border-radius: 12px;
     background: var(--s2);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx) 8%, transparent);
   }
@@ -159,7 +118,7 @@
   .rc-title {
     margin: 0;
     font-family: var(--font-display);
-    font-size: 24px;
+    font-size: 20px;
     font-weight: 700;
     letter-spacing: -0.02em;
     line-height: 1.05;
@@ -170,121 +129,21 @@
     font-size: 11.5px;
     letter-spacing: 0.02em;
   }
-  .rc-list {
-    display: flex;
-    flex-direction: column;
-    margin: 14px 0 0;
-    padding: 0;
-    list-style: none;
-    min-width: 0;
-  }
-  .rc-row {
-    display: flex;
-    align-items: center;
-    gap: 11px;
-    min-width: 0;
-    min-height: 50px;
-    padding: 5px 0;
-    border-top: 1px solid var(--ln);
-  }
-  .rc-row:first-child {
-    border-top: none;
-  }
-  .rc-art {
+  .rc-go {
     flex: none;
-    width: 40px;
-  }
-  .rc-art :global(.cover) {
-    border-radius: 8px;
-  }
-  .rc-lines {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    min-width: 0;
-    flex: 1;
-  }
-  .rc-t,
-  .rc-a {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .rc-t {
-    font-size: 14px;
-    font-weight: 600;
-    letter-spacing: -0.005em;
-  }
-  .rc-a {
+    display: inline-flex;
     color: var(--dim);
-    font-size: 12.5px;
   }
-  .rc-dur {
-    flex: none;
-    color: var(--dim);
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
-  }
-  .rc-foot {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 2px;
-    min-height: 32px;
-    margin-top: 4px;
-    padding-top: 6px;
-    border-top: 1px solid var(--ln);
-    color: var(--dim);
-    font-size: 12.5px;
-    font-weight: 600;
-  }
-  .rc:hover .rc-foot {
+  .rc:hover .rc-go {
     color: var(--ac-text);
-  }
-
-  /* One card alone gets the whole row, so its six titles read in two columns
-     instead of six half-empty lines across a metre of desktop. */
-  @container shelves (min-width: 900px) {
-    .rc:only-child .rc-list {
-      display: grid;
-      grid-auto-flow: column;
-      grid-template-rows: repeat(3, auto);
-      column-gap: 28px;
-    }
-    .rc:only-child .rc-row:nth-child(4) {
-      border-top: none;
-    }
   }
 
   @media (max-width: 640px) {
     .rc {
-      padding: 14px 14px 8px;
-    }
-    .rc-head {
-      gap: 12px;
-    }
-    .rc-mosaic {
-      width: 64px;
-      border-radius: 12px;
+      padding: 10px 12px 10px 10px;
     }
     .rc-title {
-      font-size: 22px;
-    }
-    .rc-count {
-      font-size: 11px;
-    }
-    .rc-list {
-      margin-top: 10px;
-    }
-    .rc-row {
-      min-height: 48px;
-      gap: 10px;
-    }
-    .rc-art {
-      width: 40px;
-    }
-    .rc-foot {
-      min-height: 36px;
+      font-size: 18px;
     }
   }
 </style>

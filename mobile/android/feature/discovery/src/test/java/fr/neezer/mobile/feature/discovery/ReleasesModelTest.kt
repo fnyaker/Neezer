@@ -19,7 +19,7 @@ import org.junit.Test
 
 /**
  * Nouveautés' rules, on the JVM: the cache-first read, the failure that keeps
- * what was painted, the badge posted once, the list that opens by itself and the
+ * what was painted, the badge posted once, the one release open at a time and the
  * commands a tap sends. No `.so`, no device — and nothing waits on a clock
  * (`runTest`'s virtual time, opened by `advanceUntilIdle`).
  */
@@ -33,6 +33,8 @@ class ReleasesModelTest {
         page: CoroutineScope? = null,
         /** What the model talks to, when a test wraps [service]. */
         core: DiscoveryService = service,
+        /** The albums played as such, the feed holding none of their titles. */
+        albums: MutableList<String> = mutableListOf(),
     ): Triple<ReleasesModel, FakeDiscoveryService, FakePlayPort> {
         // UNCONFINED, and that is the point: a model's `launch` (a read, a
         // discovery) runs to completion EAGERLY, so a test never depends on how
@@ -54,6 +56,7 @@ class ReleasesModelTest {
             // seconds. Unconfined runs the block inline, on every machine.
             io = Dispatchers.Unconfined,
             toast = toasts::record,
+            playAlbum = { albums += it },
             // The process's write scope (`NzWrites.scope`), stood in for.
             writes = CoroutineScope(SupervisorJob() + dispatcher),
         )
@@ -126,59 +129,65 @@ class ReleasesModelTest {
         assertEquals(3u, model.state.value.data?.count)
     }
 
-    /**
-     * A feed whose shelves hold nothing opens the per-release list by itself:
-     * never a collapsed heading over an empty page (`Releases.svelte`'s own
-     * `showAll` rule).
-     */
-    @Test
-    fun aFeedWithNoShelfOpensTheListByItself() = runTest {
-        val service = FakeDiscoveryService(
-            cachedFeed = DiscoveryFixtures.releasesWithoutShelves(),
-            feed = { DiscoveryFixtures.releasesWithoutShelves() },
-        )
-        val (model, _, _) = harness(service)
-        model.load()
-        advanceUntilIdle()
-        assertTrue("the list is the only thing worth showing", model.state.value.showAll)
-    }
-
     /** « Retour » on the page (N26): what was open stays open, and nothing is asked again. */
     @Test
     fun comingBackKeepsWhatWasOpenAndAsksNothing() = runTest {
         val (model, service, _) = harness()
         model.load()
         advanceUntilIdle()
-        model.toggleAll()
-        val open = model.state.value.showAll
+        model.toggle("501")
+        advanceUntilIdle()
         model.load()
         advanceUntilIdle()
-        assertEquals(open, model.state.value.showAll)
+        assertEquals("501", model.state.value.opened)
         assertEquals("one read of the feed for the two visits", 1, service.feedReads)
     }
 
-    /** A group's titles are read from the kept feed ONCE, then cached in state. */
+    /** One release is open at a time, and its titles are read from the kept feed ONCE. */
     @Test
-    fun aGroupOpenedTwiceReadsItsRowsOnce() = runTest {
+    fun oneReleaseIsOpenAndItsTitlesAreReadOnce() = runTest {
         val (model, service, _) = harness()
         model.load()
         advanceUntilIdle()
-        val rowsBefore = service.groupReads
+        val before = service.groupReads
 
-        model.toggleGroup("501")
+        model.toggle("501")
         advanceUntilIdle()
-        assertEquals(rowsBefore + 1, service.groupReads)
-        assertEquals(2, model.state.value.groupRows["501"]?.size)
+        assertEquals("501", model.state.value.opened)
+        assertEquals(before + 1, service.groupReads)
+        assertEquals(2, model.state.value.titles["501"]?.size)
 
-        model.toggleGroup("501")
+        model.toggle("502")
         advanceUntilIdle()
-        model.toggleGroup("501")
+        assertEquals("the other one closed", "502", model.state.value.opened)
+
+        model.toggle("501")
+        model.toggle("501")
         advanceUntilIdle()
-        assertEquals("the rows stay in memory", rowsBefore + 1, service.groupReads)
+        assertNull(model.state.value.opened)
+        assertEquals("the rows stay in memory", before + 2, service.groupReads)
+    }
+
+    /** The open release's titles go under its whole row, once they are read. */
+    @Test
+    fun theTitlesGoUnderTheWholeRow() {
+        val rows = DiscoveryFixtures.rows()
+        fun keys(open: String, columns: Int, read: Boolean = true) = releaseCells(
+            ReleasesModel.State(
+                screen = ScreenState.Ready(DiscoveryFixtures.releases()),
+                opened = open,
+                titles = if (read) mapOf(open to rows) else emptyMap(),
+            ),
+            columns,
+        ).map { it.key }
+        assertEquals(listOf("release-501", "release-503", "titles-501", "release-502"), keys("501", 2))
+        assertEquals("the last row is not full", listOf("release-501", "release-503", "release-502", "titles-502"), keys("502", 2))
+        assertEquals(listOf("release-501", "release-503", "release-502", "titles-501"), keys("501", 4))
+        assertEquals(listOf("release-501", "release-503", "release-502"), keys("501", 2, read = false))
     }
 
     /**
-     * « Ajouter aux favoris » (`favoriteGroup`): the heart fills before the
+     * « Ajouter aux favoris » (`Releases.svelte#favoriteGroup`): the heart fills before the
      * write lands, ONE write with the album's own facts, and a second tap takes
      * it back (a wrong tap had no way back but the album's page).
      */
@@ -187,9 +196,9 @@ class ReleasesModelTest {
         val (model, service, _) = harness()
         model.load()
         advanceUntilIdle()
-        val group = model.state.value.groups.first { it.release.key == "501" }
+        val release = model.state.value.cards.first { it.key == "501" }
 
-        model.favoriteGroup(group)
+        model.favorite(release)
         assertTrue("501" in model.state.value.saved)
         advanceUntilIdle()
 
@@ -198,7 +207,7 @@ class ReleasesModelTest {
         assertEquals("Ascenseur", service.favorited[0].artist)
         assertTrue("501" in model.state.value.saved)
 
-        model.favoriteGroup(group)
+        model.favorite(release)
         assertFalse("501" in model.state.value.saved)
         advanceUntilIdle()
         assertEquals(listOf("501"), service.unfavorited.map { it.key })
@@ -227,7 +236,7 @@ class ReleasesModelTest {
         model.load()
         advanceUntilIdle()
 
-        model.favoriteGroup(model.state.value.groups.first { it.release.key == "501" })
+        model.favorite(model.state.value.cards.first { it.key == "501" })
         advanceUntilIdle()
         assertEquals("the request is in flight", 0, service.favorited.size)
         page.cancel()
@@ -249,14 +258,14 @@ class ReleasesModelTest {
         model.load()
         advanceUntilIdle()
 
-        model.favoriteGroup(model.state.value.groups.first { it.release.key == "501" })
+        model.favorite(model.state.value.cards.first { it.key == "501" })
         advanceUntilIdle()
 
         assertFalse("501" in model.state.value.saved)
         assertTrue(toasts.said.toString(), toasts.said.contains("Échec de la mise à jour : hors ligne"))
     }
 
-    /** « Tout lire » queues the whole feed, and a group's « Lire » its own titles. */
+    /** « Tout lire » queues the whole feed, and a release's « Lire » its own titles. */
     @Test
     fun playingQueuesTheFeedOrOneRelease() = runTest {
         val (model, _, player) = harness()
@@ -269,16 +278,37 @@ class ReleasesModelTest {
         assertEquals(3, player.played[0].rows.size)
         assertEquals(ReleasesModel.CONTEXT_RELEASES, player.played[0].kind)
 
-        val group = model.state.value.groups.first()
-        model.playGroup(group)
+        val release = model.state.value.cards.first()
+        model.play(release)
         advanceUntilIdle()
         assertEquals(2, player.played.size)
-        assertEquals(group.release.key, player.played[1].id)
+        assertEquals(release.key, player.played[1].id)
         assertEquals(ReleasesModel.CONTEXT_ALBUM, player.played[1].kind)
 
-        model.playGroupAt(group, 1)
+        model.playAt(release, 1)
         advanceUntilIdle()
         assertEquals(1, player.played[2].start)
+    }
+
+    /** « Lire » of a release whose titles are not read yet plays the album. */
+    @Test
+    fun aReleaseNotReadYetPlaysAsTheAlbum() = runTest {
+        val service = FakeDiscoveryService()
+        val unread = object : DiscoveryService by service {
+            override fun releaseGroupTracks(releaseId: String): DiscoveryRows = PlainRows(emptyList())
+        }
+        val albums = mutableListOf<String>()
+        val toasts = Toasts()
+        val (model, _, player) = harness(service = service, toasts = toasts, core = unread, albums = albums)
+        model.load()
+        advanceUntilIdle()
+
+        model.play(model.state.value.cards.first { it.key == "503" })
+        advanceUntilIdle()
+
+        assertEquals(listOf("503"), albums)
+        assertEquals(0, player.played.size)
+        assertEquals(emptyList<String>(), toasts.said)
     }
 
     /**

@@ -25,6 +25,7 @@ from flask import current_app, jsonify, request
 
 from ..providers import quality
 from . import admin_required, login_required, webapi
+from .sourcesearch import on_its_own
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,10 @@ def sources_brief():
                 "rank": rank,
                 "quality": quality.label(note) if note.cls else "",
                 "lossless": note.lossless,
+                # Asked on its own (``/api/search/source/<id>``), and its wider
+                # search; without a word, /api/search answers for it.
+                "search": on_its_own(p),
+                "wide": p.wide,
             }
         )
     return out

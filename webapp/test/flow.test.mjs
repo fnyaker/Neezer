@@ -246,3 +246,16 @@ test("the short aim keeps the breadth when the genre names run out of room", () 
   assert.equal(flow.flowAimShort(["Techno", "House", "Trance"], 0.8), "3 genres · Aventure");
   assert.equal(flow.flowAimShort(["A", "B", "C", "D", "E", "F", "G"], 1), "6 genres · Large");
 });
+
+test("a Flow launched from a list names it at every choice, and an ordinary one names nothing", async () => {
+  asked.length = 0;
+  await flow.flowFrom("favorites");
+  await settle();
+  assert.equal(asked[0].from, "favorites");
+  player.next();
+  flow.tick(get(player));
+  await settle();
+  assert.equal(asked.at(-1).from, "favorites", "the next title is chosen from the list too");
+  await started();
+  assert.equal("from" in asked[0], false);
+});

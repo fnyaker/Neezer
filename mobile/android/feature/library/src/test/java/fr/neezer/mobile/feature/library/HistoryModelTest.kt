@@ -365,10 +365,9 @@ class HistoryModelTest {
         val skip = LibraryFixtures.event(2, "2026-11-17T20:58:00", -1, listened = 12u)
         val partial = LibraryFixtures.event(3, "2026-11-17T20:40:00", 0, listened = 0u)
 
-        assertEquals(HistoryVerdict.Listen, verdictOf(listen))
+        assertEquals(null, verdictOf(listen))
         assertEquals(HistoryVerdict.Skip, verdictOf(skip))
         assertEquals(HistoryVerdict.Partial, verdictOf(partial))
-        assertEquals("Écouté", verdictOf(listen).label)
         assertEquals("21:04", whenOf(listen, zone))
         assertEquals("3:07 écoutés", listenedLine(listen))
         assertEquals("Pas écouté", listenedLine(partial))

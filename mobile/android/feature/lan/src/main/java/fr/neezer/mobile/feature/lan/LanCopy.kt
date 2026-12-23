@@ -5,6 +5,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import uniffi.nz_ffi.LanDeviceFfi
 import uniffi.nz_ffi.LanDirectionFfi
 import uniffi.nz_ffi.LanPeerFfi
 import uniffi.nz_ffi.LanSnapshotFfi
@@ -101,7 +102,7 @@ fun wireQualityText(quality: String): String = qualityText(quality)
  * does not have.
  */
 fun bytesText(bytes: Long): String {
-    val units = listOf("o", "ko", "Mo", "Go", "To")
+    val units = listOf("o", "Ko", "Mo", "Go", "To")
     var value = bytes.coerceAtLeast(0).toDouble()
     var unit = 0
     while (value >= 1024 && unit < units.lastIndex) {
@@ -157,6 +158,9 @@ fun setDetailText(tracks: Int, local: Int, complete: Boolean, peer: String = "")
 
 /** « complet » / « partiel », the word the row's right side carries. */
 fun completenessText(complete: Boolean): String = if (complete) "complet" else "partiel"
+
+/** Revoked by a decision (`lan.js#deviceState`): a key that ran out by itself is not one. */
+fun revokedForGood(device: LanDeviceFfi): Boolean = device.revoked != null && !device.expired
 
 /**
  * When a device was last seen, in French and never as an ISO instant (the first

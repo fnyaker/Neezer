@@ -253,9 +253,13 @@ val repoRoot = rootProject.layout.projectDirectory.dir("../..")
 
 // The one committed golden root (T3, see `:testkit`), by absolute path.
 val goldenRoot = rootProject.layout.projectDirectory.dir("screenshots")
+// The first word of this module's goldens (`ScreenGoldenRule` refuses another):
+// a picture redrawn in one module does not rerun the tests of the seventeen others.
+val goldens = listOf("app")
 
 tasks.withType<Test>().configureEach {
     systemProperty("nz.repoRoot", repoRoot.asFile.absolutePath)
     systemProperty("nz.goldens", goldenRoot.asFile.absolutePath)
-    inputs.dir(goldenRoot)
+    systemProperty("nz.goldens.mine", goldens.joinToString(","))
+    inputs.files(fileTree(goldenRoot) { include(goldens.map { "$it-*.png" }) })
 }

@@ -12,7 +12,8 @@
   import { trackKey, trackRef } from "../lib/trackkey.js";
   import { push } from "svelte-spa-router";
   import { onMount, tick } from "svelte";
-  import { fadeIn, swap, motionLevel } from "../lib/motion.js";
+  import { fade, fadeIn, swap, motionLevel } from "../lib/motion.js";
+  import { dock } from "../lib/dock.js";
   import { tracker, settle, eventTime } from "../lib/gesture.js";
   import { MINI, miniAxis, miniRelease, miniFollow, miniFade } from "../lib/minigesture.js";
   import {
@@ -20,11 +21,11 @@
     current,
     favorites,
     nowPlayingOpen,
+    dockOpen,
     immersiveOpen,
-    seekTo,
-    buffered,
     openMenu,
     openPlaylistPicker,
+    swipeInverted,
   } from "../lib/stores.js";
   import { playbackLabel, playbackBusy } from "../lib/playback.js";
   import { toggleFavorite, buildTrackMenu } from "../lib/actions.js";
@@ -36,7 +37,8 @@
   import TimeEnd from "./TimeEnd.svelte";
   import { wheelVolume } from "../lib/wheelvolume.js";
   import Icon from "./Icon.svelte";
-  import ChapterTicks from "./ChapterTicks.svelte";
+  import SeekBar from "./SeekBar.svelte";
+  import Slider from "./Slider.svelte";
   import ImmersivePlayer from "./ImmersivePlayer.svelte";
   import PartyButton from "./PartyButton.svelte";
   import RemoteButton from "./RemoteButton.svelte";
@@ -88,7 +90,8 @@
   }
 
   // -- the phone card's swipes (lib/minigesture.js) ---------------------------
-  // Up opens the full-screen player, left is « Suivant », right « Précédent » —
+  // Up opens the full-screen player, left is « Suivant », right « Précédent »
+  // (the other way round with $swipeInverted) —
   // the SAME store commands as the buttons, so the priority and preload rules
   // are theirs. A tap is never touched: nothing here runs before the browser's
   // own click, and a finger that stays inside the slop decides nothing. Once a
@@ -176,6 +179,7 @@
       pastY: e.clientY - g.y0 - g.dirY * MINI.SLOP,
       vx: v.x,
       vy: v.y,
+      inverted: $swipeInverted,
     });
     if (act === "open") openFull();
     else if (act === "next" || act === "prev") {
@@ -211,12 +215,6 @@
     e.stopPropagation();
   }
 
-  // Through `seekTo`, like every other view: the engine chases it on a live
-  // stream (performSeek), a remote control sends it to the player it drives.
-  function seek(e) {
-    seekTo.set(+e.target.value);
-  }
-
   // What a remote control may touch: a narrower level sees the bar without the
   // controls it could not use (the server would refuse them anyway).
   const canKeep = atLeast("full");
@@ -226,12 +224,9 @@
   $: if ($current) document.documentElement.dataset.player = "on";
 
   $: progress = $player.duration ? ($player.currentTime / $player.duration) * 100 : 0;
-  // Buffered region (lighter fill), clamped to never read below the playhead.
-  $: bufferedPct = $player.duration
-    ? Math.min(100, Math.max(progress, ($buffered / $player.duration) * 100))
-    : 0;
   $: repeatIconName = $player.repeat === "one" ? "repeat1" : "repeat";
   $: volPct = Math.round(($player.muted ? 0 : $player.volume) * 100);
+  let at = 0;
   $: chapterList = $current?.podcast
     ? $chaptersByEpisode[String($current.id || "")]?.chapters || []
     : [];
@@ -241,9 +236,12 @@
 
 <!-- The phone card's whole surface opens the player; `.now` remains the
      keyboard and screen-reader control (this handler only widens the target). -->
+<!-- The docked player shows all of this already (lib/dock.js): no bar then. -->
+{#if !$dock.on}
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions a11y_no_noninteractive_element_interactions -->
 <footer
   class="player"
+  transition:fade
   class:empty={!$current}
   class:held
   on:click|capture={swallowDragClick}
@@ -260,7 +258,7 @@
         <!-- The sleeve and the names: on a phone they follow a sideways swipe
              (`--mx`, written by the gesture only; a layout box on desktop). -->
         <span class="follow" style={slideX ? `--mx:${slideX.toFixed(1)}px; --mo:${miniFade(slideX).toFixed(3)}` : undefined}>
-          <Cover src={$current.album?.cover} alt={$current.title} size={mobile ? 44 : 56} kind={$current.podcast ? "podcast" : "album"} fallbackId={trackRef($current)} eager />
+          <Cover src={$current.album?.cover} alt={$current.title} size={mobile ? 44 : 56} kind={$current.podcast ? "podcast" : "track"} fallbackId={trackRef($current)} eager />
           <!-- P15: the bar leaves its empty state with a fade (its own intro, so
                only the FIRST play animates, not every track). P12: inside it, the
                title/artist block swaps on the track's STRING key (P7's rule). -->
@@ -316,22 +314,9 @@
       {/if}
     </div>
     <div class="seek">
-      <span class="time">{fmtDuration($player.currentTime)}</span>
-      <div class="rail">
-        <input
-          type="range"
-          min="0"
-          max={$player.duration || 0}
-          value={$player.currentTime}
-          on:input={seek}
-          style={`--p:${progress}%; --b:${bufferedPct}%`}
-          aria-label="Position dans le titre"
-        />
-        {#if $current?.podcast}
-          <ChapterTicks chapters={chapterList} duration={$player.duration} thumb={13} />
-        {/if}
-      </div>
-      <span class="time"><TimeEnd /></span>
+      <span class="time">{fmtDuration(at)}</span>
+      <SeekBar bind:at chapters={chapterList} />
+      <span class="time"><TimeEnd {at} /></span>
     </div>
   </div>
 
@@ -347,7 +332,11 @@
       <PartyButton size={18} />
       <RemoteButton size={18} />
     {/if}
-    {#if canQueue}
+    {#if $dock.able}
+      <button class="sm" on:click={() => dockOpen.set(true)} disabled={!$current} title="Déplier le lecteur" aria-label="Déplier le lecteur">
+        <Icon name="panelRight" size={18} />
+      </button>
+    {:else if canQueue}
       <button class="sm" class:on={$nowPlayingOpen} aria-pressed={$nowPlayingOpen} on:click={() => nowPlayingOpen.update((v) => !v)} title="File d'attente" aria-label="File d'attente">
         <Icon name="queue" size={18} />
       </button>
@@ -355,21 +344,14 @@
     <button class="sm vol-ic" on:click={() => player.toggleMute()} aria-label={$player.muted || $player.volume === 0 ? "Rétablir le son" : "Couper le son"}>
       <Icon name={$player.muted || $player.volume === 0 ? "mute" : "volume"} size={18} />
     </button>
-    <div class="vol-wrap" use:wheelVolume style={`--p:${($player.muted ? 0 : $player.volume).toFixed(3)}`}>
-      <span class="vol-track" aria-hidden="true"><span class="vol-fill"></span></span>
-      <span class="vol-thumb" aria-hidden="true"></span>
-      <span class="vol-val" aria-hidden="true">{volPct} %</span>
-      <input
-        class="vol"
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
+    <div class="vol-wrap" use:wheelVolume>
+      <Slider
+        label="Volume"
         value={$player.muted ? 0 : $player.volume}
-        on:input={(e) => player.setVolume(+e.target.value)}
-        aria-label="Volume"
-        aria-valuetext={`${volPct} %`}
+        text={() => `${volPct} %`}
+        on:input={(e) => player.setVolume(e.detail)}
       />
+      <span class="vol-val" aria-hidden="true">{volPct} %</span>
     </div>
     {#if canQueue}
       <button class="sm" on:click={trackMenu} title="Plus d'options" aria-label="Plus d'options"><Icon name="more" size={18} /></button>
@@ -380,6 +362,7 @@
   <!-- phone only: the 2 px progress line along the mini card's bottom edge -->
   <div class="mini-progress" style={`--p:${progress}%`} aria-hidden="true"></div>
 </footer>
+{/if}
 
 <!-- mobile full-screen now playing -->
 <ImmersivePlayer />
@@ -521,6 +504,9 @@
     align-items: center;
     justify-content: center;
     gap: 16px;
+    /* Under a finger the seek's 44 px box reaches up here: the buttons win. */
+    position: relative;
+    z-index: 1;
   }
   /* The transport's other buttons inherit the text colour; play/pause is a
      solid --btn disc and keeps its --onbtn glyph (this rule used to win on
@@ -529,6 +515,12 @@
     color: var(--tx);
   }
   .transport .sm {
+    display: grid;
+    place-items: center;
+    /* The same 34 px box as the right-hand controls, drawn where it was. */
+    width: 34px;
+    height: 34px;
+    margin: 0 -7px;
     color: var(--dim);
     /* P14: shuffle/repeat light up in colour, never in a jump (M6). */
     transition: color var(--dur-instant);
@@ -576,13 +568,6 @@
     width: 100%;
     max-width: 520px;
   }
-  .rail {
-    position: relative;
-    display: flex;
-    align-items: center;
-    flex: 1;
-    min-width: 0;
-  }
   .time {
     font-family: var(--font-mono);
     font-size: 11px;
@@ -591,69 +576,12 @@
     min-width: 34px;
     text-align: center;
   }
-  input[type="range"] {
-    -webkit-appearance: none;
-    appearance: none;
-    flex: 1;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--ln);
-    cursor: pointer;
-  }
-  .seek input[type="range"] {
-    background: linear-gradient(
-      90deg,
-      var(--ac-mark) var(--p, 0%),
-      color-mix(in srgb, var(--tx) 32%, transparent) var(--p, 0%),
-      color-mix(in srgb, var(--tx) 32%, transparent) var(--b, 0%),
-      var(--ln) var(--b, 0%)
-    );
-  }
-  /* The level: an 8 px track, a 22 px thumb whose centre rides the track's own
-     ends, a 44 px hit box, and the value under it on hover — the same language as the
-     equaliser's faders, sized for the bar. The native input is invisible and
-     does the keyboard, the screen reader and the pointer mapping (its thumb is
-     22 px, so a click at 14 % of the TRACK is 14 %). */
+  /* The app's slider in a 44 px box, and the value under it on hover. */
   .vol-wrap {
     position: relative;
     width: 84px;
     height: 44px;
     flex: none;
-  }
-  .vol-track {
-    position: absolute;
-    left: 11px;
-    right: 11px;
-    top: 50%;
-    height: 8px;
-    border-radius: 4px;
-    background: var(--bg);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx) 14%, transparent);
-    transform: translateY(-50%);
-    overflow: hidden;
-  }
-  .vol-fill {
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: calc(var(--p, 0) * 100%);
-    border-radius: 4px;
-    background: var(--ac-mark);
-  }
-  .vol-thumb {
-    position: absolute;
-    left: calc(11px + (100% - 22px) * var(--p, 0));
-    top: 50%;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: var(--tx);
-    box-shadow:
-      0 0 0 2px var(--s1),
-      0 1px 3px rgba(0, 0, 0, 0.35);
-    transform: translate(-50%, -50%);
-    pointer-events: none;
   }
   .vol-val {
     position: absolute;
@@ -674,51 +602,6 @@
   .vol-wrap:focus-within .vol-val {
     opacity: 1;
   }
-  input.vol {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    margin: 0;
-    border-radius: 0;
-    background: none;
-    flex: none;
-    opacity: 0;
-    cursor: pointer;
-  }
-  .vol-wrap input.vol::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: transparent;
-  }
-  .vol-wrap input.vol::-moz-range-thumb {
-    width: 22px;
-    height: 22px;
-    border: none;
-    border-radius: 50%;
-    background: transparent;
-  }
-  .vol-wrap:has(input.vol:focus-visible) .vol-thumb {
-    outline: 2px solid var(--ac-text);
-    outline-offset: 2px;
-  }
-  input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--tx);
-  }
-  input[type="range"]::-moz-range-thumb {
-    width: 10px;
-    height: 10px;
-    border: none;
-    border-radius: 50%;
-    background: var(--tx);
-  }
-
   /* right: the room's controls */
   .extra {
     display: flex;

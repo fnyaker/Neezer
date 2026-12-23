@@ -34,7 +34,6 @@ class StartupJobsTestCase(unittest.TestCase):
     )
     ARCHIVE = (
         "neezer.deezer.scheduler.maybe_start",
-        "neezer.deezer.diskmigrate.resume_if_interrupted",
         "neezer.deezer.coverstore.autostart",
         "neezer.deezer.episodefiles.start_healing",
         "neezer.trackcredits.start_if_needed",
@@ -76,7 +75,7 @@ class StartupJobsTestCase(unittest.TestCase):
             web.setup_deezer(app)
             web.setup_deezer(app)
         self.assertEqual(self.mocks["neezer.trackcredits.start_if_needed"].call_count, 2)
-        for name in self.ARCHIVE[1:4]:
+        for name in self.ARCHIVE[:-1]:
             self.assertEqual(self.mocks[name].call_count, 1, name)
 
     def test_with_deezer_everything_starts_once(self):

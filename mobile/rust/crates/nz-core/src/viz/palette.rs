@@ -106,6 +106,11 @@ pub const ZONE_COUNT: usize = 7;
 const ACCENT_HUE: f64 = 73.8;
 /// `palette.js#setZones`: a zone with no hue of its own borrows the sleeve's.
 const GREY_SAT: f64 = 0.08;
+/// `palette.js#HUELESS_CHROMA`: HSL saturation explodes near black and white, so
+/// under this chroma (in bytes) a colour is the grey it looks like.
+const HUELESS_CHROMA: u8 = 10;
+/// How fast the next sleeve's stops take over the last one's, in seconds.
+const ZONE_TAU: f64 = 0.2;
 /// `palette.js#update`'s no-tempo bar length, in seconds.
 const FALLBACK_BAR_S: f64 = 2.4;
 /// A full turn of the drift every this many bars.
@@ -188,6 +193,11 @@ pub struct PaletteState {
     walk: [Zone; ZONE_COUNT],
     /// `zoneGrey` as a bitmask: stop `i` has no hue of its own.
     grey: u8,
+    /// The sleeve's own colour has no hue either: with every stop grey, the
+    /// sleeve is black and white and the row is silver.
+    cover_grey: bool,
+    /// The last frame already walked a sleeve: the next stops ease in.
+    walked: bool,
     /// Whether the sleeve's zones are known. The walk is live only with the
     /// cover source too ([`PaletteState::has_zones`]).
     has_zones: bool,
@@ -210,6 +220,8 @@ impl PaletteState {
             stops: [Zone::default(); ZONE_COUNT],
             walk: [Zone::default(); ZONE_COUNT],
             grey: 0,
+            cover_grey: false,
+            walked: false,
             has_zones: false,
         }
     }
@@ -227,6 +239,7 @@ impl PaletteState {
     /// is "there is no artwork", which goes back to the accent rather than
     /// keeping the last sleeve's colour.
     pub fn set_cover(&mut self, rgb: Option<[u8; 3]>) {
+        self.cover_grey = false;
         let Some(rgb) = rgb else {
             self.cover_hue = ACCENT_HUE;
             self.cover_sat = 1.0;
@@ -236,7 +249,9 @@ impl PaletteState {
         // A sleeve with no hue at all — a monochrome sleeve, the grey
         // placeholder disc of a missing file — gets the Sillon accent rather
         // than hue 0: red is a colour the artwork does not contain.
-        self.cover_hue = if sat < GREY_SAT { ACCENT_HUE } else { hue };
+        self.cover_grey = hueless(rgb, sat);
+        let sat = if self.cover_grey { 0.0 } else { sat };
+        self.cover_hue = if self.cover_grey { ACCENT_HUE } else { hue };
         self.cover_sat = clamp(sat * 0.85 + 0.25, 0.35, 0.92);
     }
 
@@ -254,7 +269,8 @@ impl PaletteState {
             // Resampled exactly as the SPA does: `round(i * (n - 1) / 6)` over
             // the three anchors this lot hands in.
             let at = ((i * (zones.len() - 1)) as f64 / (ZONE_COUNT - 1) as f64).round() as usize;
-            let (hue, sat, light) = rgb_to_hsl(zones[at.min(zones.len() - 1)]);
+            let rgb = zones[at.min(zones.len() - 1)];
+            let (hue, sat, light) = rgb_to_hsl(rgb);
             self.stops[i] = Zone {
                 hue,
                 // The same floors `setCover` applies: a washed-out zone would
@@ -262,12 +278,16 @@ impl PaletteState {
                 sat: clamp(sat * 0.85 + 0.25, 0.35, 0.92),
                 light,
             };
-            if sat < GREY_SAT {
+            if hueless(rgb, sat) {
                 self.grey |= 1 << i;
             }
         }
         self.has_zones = true;
-        self.fold_walk();
+        // The first stops land at once (no row was drawn with any); the next
+        // sleeve's ease in, frame by frame.
+        if !self.walked {
+            self.fold_walk(0.0);
+        }
     }
 
     /// `palette.js#update`: one analysis frame, eased.
@@ -313,26 +333,41 @@ impl PaletteState {
         self.colours.sat = approach(self.colours.sat, target_sat, 0.4, dt);
         self.colours.light = approach(self.colours.light, target_light, 0.4, dt);
         self.colours.spread = approach(self.colours.spread, target_spread, 0.7, dt);
-        self.fold_walk();
+        self.fold_walk(dt);
+        self.walked = self.walks();
     }
 
     /// The walk: the artwork's own hue (the sleeve's for a grey stop), folded
     /// with the row's own value so a dark sleeve reads as a deeper bead rather
     /// than as a black one. No tempo drift here, on purpose (see the module
     /// doc). Computed once per analysis frame.
-    fn fold_walk(&mut self) {
+    fn fold_walk(&mut self, dt: f64) {
         if !self.walks() {
             return;
         }
         let light = self.colours.light;
+        let bare = self.cover_grey && self.grey.count_ones() as usize == ZONE_COUNT;
         for i in 0..ZONE_COUNT {
             let stop = self.stops[i];
             let grey = self.grey & (1 << i) != 0;
-            self.walk[i] = Zone {
+            let mut next = Zone {
                 hue: if grey { self.cover_hue } else { stop.hue },
                 sat: stop.sat,
                 light: clamp(light * 0.6 + stop.light * 0.4, 0.5, 0.72),
             };
+            if bare {
+                // A black-and-white sleeve stays one: silver beads, not a
+                // colour nobody sees on it (`palette.js`, `sillon.js#SILVER`).
+                next.sat = 0.0;
+                next.light = 0.8;
+            }
+            if self.walked {
+                let was = self.walk[i];
+                next.hue = approach_angle(was.hue, next.hue, ZONE_TAU, dt).rem_euclid(360.0);
+                next.sat = approach(was.sat, next.sat, ZONE_TAU, dt);
+                next.light = approach(was.light, next.light, ZONE_TAU, dt);
+            }
+            self.walk[i] = next;
         }
     }
 
@@ -383,12 +418,12 @@ impl PaletteState {
         &self.walk
     }
 
-    /// The sleeve's own palette, as the platform decoder answered it: the
-    /// dominant colour AND the three anchors `zone_colours` reports.
+    /// The sleeve's own palette, as the platform decoder answered it: the colour
+    /// the eye remembers (`Visualizer.svelte` hands `vivid` too) AND the three anchors `zone_colours` reports.
     pub fn set_artwork(&mut self, artwork: Option<&Palette>) {
         match artwork {
             Some(palette) => {
-                self.set_cover(Some(palette.dominant));
+                self.set_cover(Some(palette.vivid));
                 self.set_zones(Some(palette.zone_colours()));
             }
             None => {
@@ -397,6 +432,13 @@ impl PaletteState {
             }
         }
     }
+}
+
+/// `palette.js#hueless`: a colour with no hue of its own.
+fn hueless(rgb: [u8; 3], sat: f64) -> bool {
+    let max = rgb[0].max(rgb[1]).max(rgb[2]);
+    let min = rgb[0].min(rgb[1]).min(rgb[2]);
+    sat < GREY_SAT || max - min < HUELESS_CHROMA
 }
 
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
@@ -499,6 +541,32 @@ mod tests {
             "saturation floored: {}",
             washed.cover_sat
         );
+    }
+
+    #[test]
+    fn a_black_and_white_sleeve_gives_silver_and_the_next_one_eases_in() {
+        let mut p = PaletteState::new(PaletteSource::Cover);
+        // [1, 0, 1] and [250, 252, 255] both read a saturation near 1.
+        p.set_cover(Some([250, 252, 255]));
+        p.set_zones(Some([[1, 0, 1], [128, 128, 128], [250, 252, 255]]));
+        p.update(music(0.3));
+        for i in 0..=10 {
+            let z = p.colour_at(i as f64 / 10.0).expect("a zone walk");
+            assert!(z.sat < 1e-9 && (z.light - 0.8).abs() < 1e-9, "{z:?}");
+        }
+        p.set_cover(Some([20, 40, 220]));
+        p.set_zones(Some([[20, 40, 220]; 3]));
+        p.update(music(0.3));
+        let first = p.colour_at(0.5).expect("a zone walk").sat;
+        assert!(
+            first > 0.0 && first < 0.2,
+            "the new sleeve popped in: {first}"
+        );
+        for _ in 0..200 {
+            p.update(music(0.3));
+        }
+        let z = p.colour_at(0.5).expect("a zone walk");
+        assert!(z.sat > 0.8 && (z.hue - 234.0).abs() < 2.0, "{z:?}");
     }
 
     #[test]

@@ -190,3 +190,11 @@ dependencies {
     // manifest declares; without it Robolectric finds no window to render.
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+// The web's gesture table, read by NzSwipeTest.
+val webData = rootProject.layout.projectDirectory.dir("../../webapp/test/data")
+
+tasks.withType<Test>().configureEach {
+    systemProperty("nz.repoRoot", rootProject.layout.projectDirectory.dir("../..").asFile.absolutePath)
+    inputs.dir(webData)
+}

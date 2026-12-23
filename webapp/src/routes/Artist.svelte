@@ -1,8 +1,8 @@
 <script>
   import { entityRef } from "../lib/entity.js";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
-  import { player, isAdmin, openGenreBulk, dislikedArtists, wantedArtists } from "../lib/stores.js";
+  import { player, toasts, isAdmin, openGenreBulk, dislikedArtists, wantedArtists } from "../lib/stores.js";
   import { toggleEntityFavorite, entityHeart, watchEntityHeart, entityMeta, startArtistRadio, toggleArtistDislike } from "../lib/actions.js";
   import { artistDislikeItem } from "../lib/trackmenu.js";
   import FactLine from "../components/FactLine.svelte";
@@ -19,6 +19,8 @@
   import { onDestroy } from "svelte";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
   import { fadeIn } from "../lib/motion.js";
+  import { mainSource } from "../lib/sources.js";
+  import { keyed } from "../lib/keyed.js";
 
   export let params = {};
 
@@ -33,6 +35,7 @@
   // Albums Deezer has and the library does not: null = loading, [] = none (or
   // Deezer unreachable — the library page above is complete on its own).
   let onDeezer = null;
+  $: elsewhere = $mainSource?.name || "Deezer";
   let deezerDown = false;
   let fav = false;
   let loading = true;
@@ -145,8 +148,14 @@
       });
   }
 
-  function playTop() {
-    if (data?.top?.length) player.playQueue(data.top, 0, { kind: "artist", id });
+  async function playTop() {
+    if (data?.top?.length) return player.playQueue(data.top, 0, { kind: "artist", id });
+    // Nothing of them is on the page: the titles the « Titres » tab shows.
+    const start = player.starting();
+    if (allTracks === null) await loadTracks(id);
+    if (!start.current()) return;
+    if (allTracks?.length) start.play(allTracks, 0, { kind: "artist", id });
+    else toasts.push(tracksError ? failureCause(tracksError) || "Impossible de lire ses titres" : "Aucun titre à lire", tracksError ? "error" : "info");
   }
 
   const startRadio = () => startArtistRadio(id);
@@ -283,7 +292,7 @@
     {:else}
       {#if latest.length}
         <h2 class="section-title">Dernières sorties</h2>
-        <div class="latest">{#each latest as a (entityRef(a))}<Card item={a} kind="album" />{/each}</div>
+        <div class="latest">{#each keyed(latest, entityRef) as { item: a, rowKey } (rowKey)}<Card item={a} kind="album" />{/each}</div>
       {/if}
 
       {#if data.top?.length}
@@ -293,32 +302,32 @@
 
       {#if albums.length}
         <h2 class="section-title">Albums</h2>
-        <div class="grid">{#each albums as a (entityRef(a))}<Card item={a} kind="album" />{/each}</div>
+        <div class="grid">{#each keyed(albums, entityRef) as { item: a, rowKey } (rowKey)}<Card item={a} kind="album" />{/each}</div>
       {/if}
 
-      {#if data.library && onDeezer === null}
-        <h2 class="section-title">Disponible sur Deezer</h2>
+      {#if data.library && onDeezer === null && $mainSource}
+        <h2 class="section-title">Disponible sur {elsewhere}</h2>
         <Skeleton kind="shelf" count={5} />
       {:else if onDeezer?.length}
-        <h2 class="section-title">Disponible sur Deezer</h2>
-        <div class="grid">{#each onDeezer as a (entityRef(a))}<Card item={a} kind="album" />{/each}</div>
+        <h2 class="section-title">Disponible sur {elsewhere}</h2>
+        <div class="grid">{#each keyed(onDeezer, entityRef) as { item: a, rowKey } (rowKey)}<Card item={a} kind="album" />{/each}</div>
       {:else if deezerDown}
-        <p class="muted down">Deezer est injoignable : le reste du catalogue n'est pas affiché.</p>
+        <p class="muted down">{elsewhere} est injoignable : le reste du catalogue n'est pas affiché.</p>
       {/if}
 
       {#if singles.length}
         <h2 class="section-title">Singles &amp; EP</h2>
-        <div class="grid">{#each singles as a (entityRef(a))}<Card item={a} kind="album" />{/each}</div>
+        <div class="grid">{#each keyed(singles, entityRef) as { item: a, rowKey } (rowKey)}<Card item={a} kind="album" />{/each}</div>
       {/if}
 
       {#if featured.length}
         <h2 class="section-title">Apparaît dans</h2>
-        <div class="grid">{#each featured as a (entityRef(a))}<Card item={a} kind="album" />{/each}</div>
+        <div class="grid">{#each keyed(featured, entityRef) as { item: a, rowKey } (rowKey)}<Card item={a} kind="album" />{/each}</div>
       {/if}
 
       {#if related.length}
         <h2 class="section-title">Artistes similaires</h2>
-        <div class="shelf">{#each related as a (entityRef(a))}<Card item={a} kind="artist" />{/each}</div>
+        <div class="shelf">{#each keyed(related, entityRef) as { item: a, rowKey } (rowKey)}<Card item={a} kind="artist" />{/each}</div>
       {/if}
 
       {#if data.bio}

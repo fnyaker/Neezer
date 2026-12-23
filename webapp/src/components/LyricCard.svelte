@@ -24,6 +24,7 @@
   // and a missing sleeve is drawn as Sillon's deterministic groove. Opening the
   // card on a dead mobile link produces the same image as on Wi-Fi.
   import { onMount, onDestroy, tick } from "svelte";
+  import { toBody } from "../lib/portal.js";
   import { offlineCovers, toasts } from "../lib/stores.js";
   import { artistLine, bytes, coverKey, duration as fmtDuration } from "../lib/format.js";
   import { trackKey, trackRef } from "../lib/trackkey.js";
@@ -775,7 +776,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 <!-- |global: LazyPart puts one more block between this and the {#if} that opens it. -->
-<div class="lc-backdrop" transition:veil|global={{ for: "sheet" }} on:click={onBackdropClick} on:wheel|nonpassive={onWheel}>
+<div class="lc-backdrop" use:toBody transition:veil|global={{ for: "sheet" }} on:click={onBackdropClick} on:wheel|nonpassive={onWheel}>
   <div
     class="lc-sheet"
     transition:sheet|global

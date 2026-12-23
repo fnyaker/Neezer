@@ -100,7 +100,7 @@ def authorize():
         user = UserManager.try_auth_token(username, token, salt)
     else:
         password = decode_password(request.values["p"])
-        user = UserManager.try_auth(username, password)
+        user = UserManager.try_auth(username, password, repeated=True)
 
     if user is None:
         _record_auth_failure(username)

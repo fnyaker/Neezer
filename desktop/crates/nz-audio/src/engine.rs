@@ -34,7 +34,7 @@ use crate::source::{Lane, Quality, SourceError, Spoolers, StreamOpener, spool_pa
 use crate::tap::{TAP_FRAMES, Tap, TapReader, TapSlot, TapSubscription};
 use crate::trim::{self, Edges, Trim};
 use crate::voice::{VoiceConsumer, VoiceMeta, VoiceStatus};
-use nscore::dsp::{ChainMeter, METER_FLOOR_DB};
+use nscore::dsp::ChainMeter;
 
 /// Everything the engine needs to start. `sample_rate` is a preference: the
 /// device's own rate wins when it cannot do this one, and the decode threads
@@ -1101,6 +1101,11 @@ impl Engine {
         self.inner.read_ahead.load(Ordering::SeqCst)
     }
 
+    /// The volume in force.
+    pub fn volume(&self) -> f32 {
+        self.inner.shared.volume()
+    }
+
     /// The person's volume, 0..=1 in amplitude: a gain BEFORE the EQ (the
     /// limiter stays after it), ramped over 20 ms by the mixer. Never the
     /// system volume: that is the platform's (the hardware keys drive it).
@@ -1173,6 +1178,29 @@ impl Engine {
 
     pub fn balance(&self) -> f64 {
         self.inner.settings.balance()
+    }
+
+    /// The « Gain » bar in dB, ±20, or « Gain automatique »: what the forecast
+    /// asks for each title. Called after the settings it is worked out from.
+    pub fn set_preamp(&self, db: f32, auto: bool) {
+        self.inner.settings.set_preamp(db, auto);
+    }
+
+    /// What the bar adds to a title of this loudness, in dB.
+    pub fn preamp_db(&self, loudness: Option<f32>) -> f64 {
+        self.inner.settings.preamp_db(loudness)
+    }
+
+    /// The loudness of the title playing, when somebody measured it.
+    pub fn current_loudness(&self) -> Option<f32> {
+        let (id, _) = self.inner.now_playing()?;
+        self.inner.meta_of(&id).loudness
+    }
+
+    /// The saturation forecast (`forecast.rs`) for a title of this loudness, with
+    /// the settings, the gain and the volume in force.
+    pub fn forecast(&self, loudness: Option<f32>) -> crate::Forecast {
+        crate::forecast::of_settings(&self.inner.settings, loudness, self.inner.shared.volume())
     }
 
     /// The podcast speed, 0.5–3×, pitch kept. It applies to an episode only
@@ -1272,7 +1300,7 @@ impl Engine {
         if !on {
             // A card that left must not find a stale number when it comes back:
             // forget the reading in the same call that stops measuring it.
-            self.inner.shared.note_meter(METER_FLOOR_DB, 0.0);
+            self.inner.shared.clear_meter();
         }
     }
 

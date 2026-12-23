@@ -26,6 +26,10 @@ pub struct SearchResults {
     pub playlists: Vec<SearchPlaylist>,
     #[serde(default)]
     pub podcasts: Vec<PodcastCard>,
+    /// The library alone: the source that leads had not answered within the
+    /// `wait` the request named. The same request without it has all of it.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 impl SearchResults {

@@ -26,24 +26,31 @@ mod clock;
 mod crossfade;
 mod decode;
 mod dsp;
+pub mod dynamics;
 mod engine;
 mod events;
+mod forecast;
+mod gapless;
 mod mixer;
 mod output;
 mod party;
 mod source;
 mod stretch;
 mod tap;
+pub mod tone;
 mod trim;
 mod voice;
 
 pub use clock::Clock;
 pub use crossfade::{FadeSettings, equal_power};
-pub use dsp::{Normalization, Settings, gain_db};
+#[doc(hidden)]
+pub use dsp::SoundChain;
+pub use dsp::{Normalization, PREAMP_MAX_DB, PREAMP_MIN_DB, Settings, gain_db};
 pub use engine::{
     Engine, EngineConfig, EngineError, EngineHandle, OutputClock, PartyChannel, TrackMeta,
 };
 pub use events::EngineEvent;
+pub use forecast::{Ask, Forecast, Forecaster, Risk, pan_peak_db};
 pub use mixer::MixerShared;
 pub use nscore::dsp::{ChainMeter, METER_FLOOR_DB};
 pub use output::{

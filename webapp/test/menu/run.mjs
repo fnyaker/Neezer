@@ -17,7 +17,7 @@
 // so the catalogue search has nothing to say; the shows are stubbed like
 // test/explore/run.mjs does with Deezer's own answers).
 import { join } from "node:path";
-import { loadPlaywright, startServer, login, silence, checker, pressAction } from "../harness.mjs";
+import { loadPlaywright, startServer, login, silence, checker, pressAction, still } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const { base, ids, stop } = await startServer(["--podcasts", "--recap", "--report-times"]);
@@ -114,6 +114,8 @@ async function runView(width, height, phone) {
     // The player prefetches the next title (rule 1b, Player.svelte): it can
     // land in any window and is not the menu. A bulk download stays counted.
     if (/\/api\/download$/.test(u) && (r.postData() || "").includes("prefetch")) return;
+    // The page saying it is open (lib/remote/here.js), on its own clock.
+    if (/\/api\/remote\/here$/.test(u)) return;
     api.push(u.slice(base.length));
   });
   const quiet = async () => {
@@ -127,7 +129,7 @@ async function runView(width, height, phone) {
 
   await login(page, base);
   await page.reload();
-  await page.waitForTimeout(1400);
+  await still(page);
 
   // The app warms its playlist cache ten seconds after boot, then one request
   // every 1.5 s for twenty-five playlists (lib/actions.js#warmPlaylists). That
@@ -165,7 +167,6 @@ async function runView(width, height, phone) {
       tx.onerror = () => reject(tx.error);
     });
   });
-  await page.waitForTimeout(300);
 
   // Once the UPCOMING title changes, the player prepares it on timers of its
   // own (Player.svelte, rule 1b): 3 s later the head and the stream of the next
@@ -193,8 +194,7 @@ async function runView(width, height, phone) {
   const goto = async (path, wait) => {
     await page.goto(base + "/app/" + path);
     if (wait) await page.waitForSelector(wait, { timeout: 40000 });
-    await page.waitForTimeout(650);
-    await quiet();
+    await still(page); // each surface then waits for its own silence
   };
 
   // The durations of the animations the menu and its scrim start from now on.
@@ -230,7 +230,7 @@ async function runView(width, height, phone) {
     // Centre it: a sticky top bar would otherwise swallow the click on a row
     // that scrollIntoViewIfNeeded parked under it.
     await loc.evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" })).catch(() => {});
-    await page.waitForTimeout(80);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     if (phone) {
       await page.evaluate(
         ({ selector, index }) => {
@@ -256,7 +256,7 @@ async function runView(width, height, phone) {
       });
     }
     await page.waitForSelector(MENU, { timeout: 30000 });
-    await page.waitForTimeout(180);
+    await still(page);
   }
 
   // Open, judge the items, check the API stayed silent, close with Escape and
@@ -282,7 +282,7 @@ async function runView(width, height, phone) {
       }, aria);
       check(has, `${tag} ${name}: says it opens a menu (aria-haspopup)`);
     }
-    await page.waitForTimeout(300);
+    await still(page, { quiet: 300 });
     const extra = api.slice(before);
     check(extra.length === 0, `${tag} ${name}: opening it costs no request`, extra.join(" "));
     if (SHOTS) await page.screenshot({ path: join(SHOTS, `menu-${tag}-${name.replace(/\W+/g, "-")}.png`) });
@@ -374,7 +374,7 @@ async function runView(width, height, phone) {
     check(ok, `${tag} titre (rangée): the Menu key opens it`);
     if (ok) {
       await page.keyboard.press("Escape");
-      await page.waitForTimeout(150);
+      await gone();
     }
   }
 
@@ -396,7 +396,7 @@ async function runView(width, height, phone) {
   await goto("#/podcasts", ".search input");
   await page.locator(".search input").first().fill("histoires");
   await page.waitForSelector(".grid:not(.hidden) .card[role=button]", { timeout: 30000 });
-  await page.waitForTimeout(400);
+  await still(page);
   await surface({
     name: "carte podcast",
     selector: ".grid:not(.hidden) .card[role=button]",
@@ -421,9 +421,12 @@ async function runView(width, height, phone) {
   });
   await keyboard({ name: "épisode", selector: ".episodes li", first: "Lire ensuite" });
 
-  // 5. A release card's preview rows (a title each) and the full list behind.
-  await goto("#/releases", ".rc-row");
-  await surface({ name: "carte de sortie", selector: ".rc-row", want: TRACK, not: ["Retirer de la file"] });
+  // 5. A release card, and the titles it lays open.
+  await goto("#/releases", ".release");
+  await surface({ name: "carte de sortie", selector: ".release", want: ENTITY_ALBUM });
+  await page.locator(".release button.titles").first().click();
+  await page.waitForSelector(".opened .row.track", { timeout: 8000 });
+  await surface({ name: "titre d'une sortie", selector: ".opened .row.track", want: TRACK, not: ["Retirer de la file"] });
 
   // 6. History: one event row and the summary's top titles. On a phone the
   //    windowed list starts below the summary, so it mounts its rows once the
@@ -449,7 +452,7 @@ async function runView(width, height, phone) {
   if (phone) {
     await page.locator(".vlist").scrollIntoViewIfNeeded();
     await page.waitForSelector(".ev", { timeout: 30000 });
-    await page.waitForTimeout(400);
+    await still(page);
   }
   await surface({ name: "historique (événement)", selector: ".ev", want: TRACK, aria: ".ev" });
   // A right-click inside a text the person had selected is a Copy request, not
@@ -479,7 +482,7 @@ async function runView(width, height, phone) {
           })
         );
       });
-      await page.waitForTimeout(250);
+      await still(page, { quiet: 250 });
       check(
         (await page.locator(MENU).count()) === 0,
         `${tag} historique: a selected text keeps the browser's own menu`
@@ -512,7 +515,7 @@ async function runView(width, height, phone) {
   await goto("#/playlist/" + ids.small, ".row.track");
   await pressAction(page, "Modifier");
   await page.waitForSelector(".list > .row", { timeout: 30000 });
-  await page.waitForTimeout(400);
+  await still(page);
   await surface({
     name: "playlist éditable",
     selector: ".list > .row",
@@ -527,22 +530,22 @@ async function runView(width, height, phone) {
     const done = page.locator("button:has-text('Terminé')").first();
     if (await done.count()) {
       await done.click();
-      await page.waitForTimeout(350);
+      await still(page);
     }
   }
   await goto("#/playlist/" + ids.small, "button.play[aria-label='Lire']");
   const prepared = upcomingPrepared();
   await page.locator("button.play[aria-label='Lire']").first().click({ force: true });
-  await page.waitForTimeout(900);
+  await page.waitForSelector("footer.player .now .t", { timeout: 30000 });
   if (phone) {
     await page.locator("footer.player .now").first().click();
-    await page.waitForTimeout(500);
+    await still(page);
     await page.locator('.m button[aria-label="File d\'attente"]').first().click();
   } else {
     await page.locator('button[aria-label="File d\'attente"]').first().click();
   }
   await page.waitForSelector(".qitem", { timeout: 30000 });
-  await page.waitForTimeout(500);
+  await still(page);
   await prepared;
   await quiet();
   const queueRow = ".qitem[data-qi='1']";
@@ -585,10 +588,10 @@ async function runView(width, height, phone) {
           })
         );
       });
-      await page.waitForTimeout(250);
+      await still(page, { quiet: 250 });
       check((await page.locator(MENU).count()) === 0, `${tag} file d'attente: a drag does not open a menu`);
       await page.mouse.up();
-      await page.waitForTimeout(250);
+      await still(page);
     }
   }
 
@@ -597,13 +600,13 @@ async function runView(width, height, phone) {
     const titles = await page.$$eval(".qitem .qt", (els) => els.map((e) => e.textContent.trim()));
     const victim = titles[1];
     await open(queueRow);
-    await page.waitForTimeout(250);
+    await still(page);
     const remove = page.locator(`${MENU} [role=menuitem]`, { hasText: "Retirer de la file" }).first();
     if ((await remove.count()) === 0) console.log("menu at action:", await texts());
     // The removed row was the upcoming title: the player prepares the new one.
     const preparedAgain = upcomingPrepared();
     await remove.click({ timeout: 30000 });
-    await page.waitForTimeout(400);
+    await still(page);
     const after = await page.$$eval(".qitem .qt", (els) => els.map((e) => e.textContent.trim()));
     check(!after.includes(victim), `${tag} file d'attente: « Retirer de la file » removes that title`, victim);
     await preparedAgain;
@@ -616,7 +619,7 @@ async function runView(width, height, phone) {
     if (await closeQueue.count()) await closeQueue.first().click();
     const reduce = page.locator('button[aria-label="Réduire"]');
     if (await reduce.count()) await reduce.first().click();
-    await page.waitForTimeout(350);
+    await still(page);
   }
 
   // 10. The home: a followed artist and a recent album (the listen just made).

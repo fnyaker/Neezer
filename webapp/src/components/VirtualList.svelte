@@ -16,6 +16,7 @@
   import { trackKey } from "../lib/trackkey.js";
   import { onMount, tick } from "svelte";
   import { scrollBehavior, shiftRows } from "../lib/motion.js";
+  import { keyed } from "../lib/keyed.js";
 
   export let items = [];
   export let estimateHeight = 52; // row height until measured
@@ -197,7 +198,7 @@
 
 <div class="vlist" bind:this={listEl} style="height:{total * rowH}px">
   <div class="vwin" bind:this={winEl} style="transform:translateY({topPad}px)">
-    {#each visible as item, i (key(item, start + i))}
+    {#each keyed(visible, (it, i) => key(it, start + i)) as { item, rowKey }, i (rowKey)}
       <slot {item} index={start + i} />
     {/each}
   </div>

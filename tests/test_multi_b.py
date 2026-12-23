@@ -355,7 +355,8 @@ class YoutubeAdapterTestCase(unittest.TestCase):
 
     def test_it_is_the_fallback_and_declares_what_it_does(self):
         self.assertEqual(self.adapter.role, base.FALLBACK)
-        self.assertEqual(self.adapter.capabilities, {base.SEARCH, base.AUDIO, base.LINKS, base.LIBRARY})
+        self.assertEqual(self.adapter.capabilities, {base.SEARCH, base.AUDIO, base.LINKS, base.LIBRARY,
+                                                     base.CATALOG, base.RELATED})
         base.check_declared(self.adapter)
 
     def test_search_is_the_one_existing_request_and_the_hit_promises_an_opus_offer(self):
@@ -584,8 +585,8 @@ class RegistrationTestCase(_DbCase):
 
         release_database()
         # A production-shaped boot starts the app's BACKGROUND WORKERS — measured, 17 of them:
-        # analysis-resume, analysis-schedule, credits-resume, deezer-download (x4),
-        # deezer-explorer, deezer-prefetch (x2), disk-migrate-resume, genre-embed-resume,
+        # analysis-resume, nightly-schedule, credits-resume, deezer-download (x4),
+        # deezer-explorer, deezer-prefetch (x2), genre-embed-resume,
         # genre-relabel-resume, library-import, onboarding-boot, releases, transcribe-inline.
         # They are daemon threads that outlive this test and run against whatever database the
         # global `db` points at WHEN THEY WAKE — 45 to 60 s later, inside ANOTHER test — and a

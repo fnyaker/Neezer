@@ -63,7 +63,7 @@
     position: fixed;
     top: calc(var(--topbar-h, 68px) + 12px);
     left: 0;
-    right: 0;
+    right: var(--dock-w);
     z-index: 250;
     width: max-content;
     margin-inline: auto;

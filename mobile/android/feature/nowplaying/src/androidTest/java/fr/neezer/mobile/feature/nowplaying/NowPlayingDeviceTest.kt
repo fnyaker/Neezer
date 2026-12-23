@@ -409,6 +409,7 @@ class NowPlayingDeviceTest {
                     PlayerSheetFrame(
                         opened = NowPlayingState.open,
                         onDismiss = { NowPlayingState.hide() },
+                        onReopen = { NowPlayingState.show() },
                     ) {
                         Box(Modifier.fillMaxSize().testTag(SHEET_TAG)) {
                             PlayerSurface(

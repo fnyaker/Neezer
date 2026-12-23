@@ -35,6 +35,7 @@ from ..deezer.provider import (
     ShowUnavailable,
     TrackUnavailable,
 )
+from ..livefile import LiveFile
 from . import base, http, quality
 from .errors import Gone, ProviderAuth, ProviderError, ProviderUnavailable
 
@@ -155,6 +156,8 @@ def _playlist_from_api(p: dict) -> dict:
 class DeezerAdapter(base.Provider):
     id = ID
     name = "Deezer"
+    image_hosts = frozenset({
+        "e-cdns-images.dzcdn.net", "cdn-images.dzcdn.net", "cdns-images.dzcdn.net", "api.deezer.com"})
     role = base.MAIN
     capabilities = frozenset(
         {base.SEARCH, base.AUDIO, base.CATALOG, base.ACCOUNT, base.LINKS, base.PODCASTS,
@@ -188,6 +191,7 @@ class DeezerAdapter(base.Provider):
         "my_playlists": {"auth": "account"},
     }
     anonymous_use = True
+    server_account = True  # the ARL: config file, environment or Réglages
     auth_modes = (
         {
             "id": "browser",
@@ -213,6 +217,22 @@ class DeezerAdapter(base.Provider):
 
     def setup_hint(self):
         return "Aucun ARL : il se règle dans « Compte Deezer (ARL) », juste en dessous."
+
+    @classmethod
+    def server_running(cls, app):
+        return getattr(app, "deezer", None) is not None
+
+    @classmethod
+    def server_configured(cls, app):
+        if cls.server_running(app):
+            return True
+        from ..deezer import stored_arl
+
+        return bool(stored_arl() or (app.config.get("DEEZER") or {}).get("arl"))
+
+    @classmethod
+    def server_holder(cls, app):
+        return (app.config.get("DEEZER") or {}).get("sync_user")
 
     def __init__(self, get_provider):
         """``get_provider()`` returns the live ``DeezerProvider`` or None (the
@@ -285,6 +305,8 @@ class DeezerAdapter(base.Provider):
         ]
 
     # -- SEARCH -----------------------------------------------------------------
+
+    whole_page = True
 
     def search(self, query, kinds=("track",), limit=20):
         out = {"tracks": [], "albums": [], "artists": [], "playlists": []}
@@ -373,7 +395,34 @@ class DeezerAdapter(base.Provider):
             raise ProviderError(f"no cover for {ref}", provider=ID)
         return data
 
-    # -- the archive: the FLAC pipeline and its download pool -------------------
+    archive_seats = None  # its CDN serves several at once
+
+    # -- the archive: the FLAC pipeline -----------------------------------------
+
+    def first_play(self, app, track, ref):
+        """The live FLAC, with what no other source needs: the download stops when
+        nobody listens any more, and the background queue takes the rest."""
+        from ..deezer import archive
+        from ..deezer.workload import Priority
+
+        def rest():
+            self.queue_archive(app, [_ref(ref)], Priority.BULK)
+
+        with self._translated(ref):
+            live = archive.live_archive(self._p(), track, rest)
+        if live is None:  # on disk meanwhile
+            live = LiveFile()
+            live.finish()
+        return live
+
+    def as_error(self, exc, ref=None):
+        try:
+            with self._translated(ref):
+                raise exc
+        except ProviderError as said:
+            return said
+        except Exception:
+            return super().as_error(exc, ref)
 
     def archive(self, app, track, ref):
         from ..deezer import archive
@@ -386,10 +435,6 @@ class DeezerAdapter(base.Provider):
         if pool is None:
             raise ProviderUnavailable("the Deezer downloader is off", provider=ID)
         return pool.download_ids(list(refs), priority=priority)
-
-    def archive_pending(self, app):
-        pool = getattr(app, "deezer_prefetch", None)
-        return pool.download_pending if pool else 0
 
     # -- CATALOG ----------------------------------------------------------------
 

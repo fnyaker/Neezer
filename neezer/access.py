@@ -24,10 +24,11 @@ Everything is read in one go and kept until a version in ``Meta`` moves
 (checked once a second at most), so a check is a few dictionary lookups: it
 runs on every request that might reach a provider.
 
-The upgrade must change nothing: the first time this runs on a server, the
-server's Deezer account (its ARL where it always lived, the config or the
-secret of its provider row) and YouTube's anonymous use are granted to
-``all`` — exactly what everybody had.
+No source is named here: each one declares whether it has an anonymous use and
+whether the server may hold an account of its own there (``Provider.anonymous_use``,
+``server_account``). Both are lent to ``all`` once per server — what everybody
+had before the grants existed, and what a source just installed is for — then
+never again: an admin who closes one keeps it closed.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ import threading
 import time
 
 from .providers import features as F
+from .providers.base import AUDIO, INFO_ROLE
 
 logger = logging.getLogger(__name__)
 
@@ -54,17 +56,9 @@ ANONYMOUS = ""  # the account column of a provider's anonymous use
 # `parse_subject` refuses it from a client (not a uuid).
 NOBODY = "none"
 
-#: Providers whose anonymous use everybody had before §15, granted to ``all``
-#: on the first run.
-ANONYMOUS_DEFAULTS = ("youtube",)
-
-#: Anonymous uses opened later, each once (lot P3: Deezer's public API, for the
-#: features it answers without an account), granted to ``all`` like the first.
-LATER_ANONYMOUS = (("deezer", "acc.anon.deezer"),)
-
 _lock = threading.Lock()
 _state = None  # (checked monotonic, database, version, Snapshot)
-_booted = set()  # the databases whose first run is known done (weakly: tokens)
+_booted = {}  # database -> the source ids whose first run is known done there
 
 
 class Snapshot:
@@ -82,8 +76,10 @@ class Snapshot:
         # users whose account is disabled: they serve nobody
         self.disabled = frozenset()
 
-    def has_server_account(self):
-        return any(m == SERVER for _a, _o, m in self.accounts.get("deezer", ()))
+    def has_server_account(self, provider=None):
+        """Is a row there for the server's own account (of ``provider``)?"""
+        held = [self.accounts.get(provider, ())] if provider else self.accounts.values()
+        return any(m == SERVER for rows in held for _a, _o, m in rows)
 
     def subjects_for(self, user_id):
         out = {ALL}
@@ -152,18 +148,57 @@ def anonymous_answers(provider_id, feature) -> bool:
     return entry is not None and entry["auth"] == F.AUTH_NONE
 
 
-_DECLARED = {}
+def _app():
+    from flask import current_app, has_app_context
+
+    return current_app if has_app_context() else None
+
+
+def _sources() -> dict:
+    """``{id: provider}``: the sources of sound this server knows, and the ones
+    it ships with whatever its registry holds (a tool has none)."""
+    from .providers.builtin import SOURCES
+
+    registry = getattr(_app(), "providers", None)
+    found = registry.all() if registry is not None else ()
+    out = {
+        p.id: p for p in found
+        if AUDIO in p.capabilities and p.role != INFO_ROLE and p.id != "local"
+    }
+    for cls in SOURCES:
+        out.setdefault(cls.id, cls)
+    return out
+
+
+def _of_the_server() -> list:
+    """The sources where the server may hold an account of its own."""
+    from .providers.builtin import SOURCES
+
+    registry = getattr(_app(), "providers", None)
+    known = registry.all() if registry is not None else []
+    ids = {p.id for p in known}
+    return [p for p in [*known, *(c for c in SOURCES if c.id not in ids)] if p.server_account]
+
+
+_DECLARED = {}  # a provider (object or class) -> what it declares
 
 
 def _declared(provider_id):
-    if provider_id not in _DECLARED:
-        cls = None
-        if provider_id == "deezer":
-            from .providers.deezer import DeezerAdapter as cls
-        elif provider_id == "youtube":
-            from .providers.youtube import YoutubeAdapter as cls
-        _DECLARED[provider_id] = F.declared(cls) if cls is not None else None
-    return _DECLARED[provider_id]
+    from .providers.builtin import SOURCES
+
+    registry = getattr(_app(), "providers", None)
+    provider = registry.get(provider_id) if registry is not None else None
+    if provider is None:
+        provider = next((c for c in SOURCES if c.id == provider_id), None)
+    if provider is None:
+        return None
+    # A built-in's declaration is its class's: one entry, whoever asks.
+    key = type(provider) if not isinstance(provider, type) else provider
+    if key not in SOURCES:
+        return F.declared(provider)
+    if key not in _DECLARED:
+        _DECLARED[key] = F.declared(key)
+    return _DECLARED[key]
 
 
 def _uid(user):
@@ -267,31 +302,33 @@ def snapshot() -> Snapshot:
     now = time.monotonic()
     state = _state
     where = _database()
-    running = _deezer_running()
+    running = _running()
     if (
         state is not None
         and state[1] == where
         and now - state[0] < CACHE_SECONDS
-        and not (running and not state[3].has_server_account())
+        and all(state[3].has_server_account(pid) for pid in running)
     ):
         return state[3]
     try:
-        if where not in _booted:
-            if _meta_get(BOOT_KEY) is None:
+        done = _booted.get(where, frozenset())
+        if not done.issuperset(_sources()):
+            if not done and _meta_get(BOOT_KEY) is None:
                 bootstrap()
-            open_later_anonymous()
-            _booted.add(where)
+            _booted[where] = done | open_anonymous(done)
         version = _meta_get(VERSION_KEY)
         if state is not None and state[1] == where and state[2] == version:
             snap = state[3]
         else:
             snap = _load()
-        if running and not snap.has_server_account():
-            # Deezer runs and no row says whose account it is: the first run
-            # happened before the ARL arrived (saved later, or a proxy built
-            # after the app), or the row went with its holder (a deleted
+        for pid in running:
+            if snap.has_server_account(pid):
+                continue
+            # It runs and no row says whose account it is: the first run
+            # happened before its credential arrived (saved later, or a proxy
+            # built after the app), or the row went with its holder (a deleted
             # user). It is the server's account, open as it always was.
-            ensure_server_account()
+            ensure_server_account(provider=pid)
             version = _meta_get(VERSION_KEY)
             snap = _load()
         if ensure_default_server_grant():
@@ -327,16 +364,13 @@ def features_for(user, provider) -> list:
 # -- the first run, and the server's account ----------------------------------
 
 
-def _server_owner():
-    """Who holds the server's Deezer account: the configured sync user, else
+def _server_owner(source):
+    """Who holds the server's account: the user its configuration names, else
     the first admin by name (deterministic), else nobody."""
-    from flask import current_app, has_app_context
-
     from .db import User
 
-    name = None
-    if has_app_context():
-        name = (current_app.config.get("DEEZER") or {}).get("sync_user")
+    app = _app()
+    name = source.server_holder(app) if app is not None else None
     if name:
         # str(): IniConfig turns a name that looks numeric into a number, and
         # PostgreSQL does not compare a text column with one.
@@ -346,44 +380,34 @@ def _server_owner():
     return User.select().where(User.admin == True).order_by(User.name).first()  # noqa: E712
 
 
-def _deezer_running() -> bool:
-    from flask import current_app, has_app_context
-
-    return has_app_context() and getattr(current_app, "deezer", None) is not None
-
-
-def server_configured() -> bool:
-    from flask import current_app, has_app_context
-
-    if not has_app_context():
-        return False
-    if getattr(current_app, "deezer", None) is not None:
-        return True
-    from .deezer import stored_arl
-
-    return bool(stored_arl() or (current_app.config.get("DEEZER") or {}).get("arl"))
+def _running() -> list:
+    """The sources whose server account is in use right now."""
+    app = _app()
+    return [p.id for p in _of_the_server() if p.server_running(app)] if app is not None else []
 
 
-def ensure_server_account(owner=None, grant_all=True):
-    """The row of the server's Deezer account, created if missing.
-    Returns it."""
+def ensure_server_account(owner=None, grant_all=True, provider=None):
+    """The row of the server's own account at ``provider`` (by default the one
+    source where it may hold one), created if missing. Returns it."""
     from .db import ProviderAccount, ProviderGrant, db, now
 
+    source = next(p for p in _of_the_server() if provider in (None, p.id))
+    pid = source.id
     row = (
         ProviderAccount.select()
-        .where(ProviderAccount.provider == "deezer", ProviderAccount.mode == SERVER)
+        .where(ProviderAccount.provider == pid, ProviderAccount.mode == SERVER)
         .first()
     )
-    owner = owner if owner is not None else _server_owner()
+    owner = owner if owner is not None else _server_owner(source)
     if row is not None and row.user_id is not None:
         return row
     with db.atomic():
         existing = None
         if owner is not None:
-            # The holder may already have linked a personal Deezer: that row
+            # The holder may already have linked a personal account: that row
             # becomes the server's (one account per person and provider).
             existing = ProviderAccount.get_or_none(
-                ProviderAccount.provider == "deezer", ProviderAccount.user == owner
+                ProviderAccount.provider == pid, ProviderAccount.user == owner
             )
         if row is not None:
             if existing is not None and existing.id != row.id:
@@ -392,7 +416,7 @@ def ensure_server_account(owner=None, grant_all=True):
                 existing.mode = SERVER
                 existing.save()
                 ProviderGrant.delete().where(
-                    ProviderGrant.provider == "deezer",
+                    ProviderGrant.provider == pid,
                     ProviderGrant.account == str(row.id),
                 ).execute()
                 row.delete_instance()
@@ -406,19 +430,19 @@ def ensure_server_account(owner=None, grant_all=True):
             row = existing
         else:
             row = ProviderAccount.create(
-                provider="deezer", user=owner, label="Compte du serveur", mode=SERVER,
+                provider=pid, user=owner, label="Compte du serveur", mode=SERVER,
                 status="ok", created=now(),
             )
         if grant_all:
             ProviderGrant.insert(
-                provider="deezer", account=str(row.id), feature=F.ANY, subject=ALL
+                provider=pid, account=str(row.id), feature=F.ANY, subject=ALL
             ).on_conflict_ignore().execute()
     bump()
     return row
 
 
 def ensure_default_server_grant() -> bool:
-    """Lend the server's Deezer account to everybody, once per database.
+    """Lend the server's own accounts to everybody, once per database.
 
     The account existed before the grant system on some servers (and
     ``ensure_server_account`` returned early when it already had a holder), so
@@ -430,68 +454,75 @@ def ensure_default_server_grant() -> bool:
 
     if _meta_get(SERVER_GRANT_KEY) is not None:
         return False
-    row = (
-        ProviderAccount.select()
-        .where(
-            (ProviderAccount.provider == "deezer")
-            & (ProviderAccount.mode == SERVER)
-        )
-        .first()
-    )
-    changed = False
+    rows = list(ProviderAccount.select().where(ProviderAccount.mode == SERVER))
     with db.atomic():
         if _meta_get(SERVER_GRANT_KEY) is not None:
             return False
-        if row is not None:
+        for row in rows:
             ProviderGrant.insert(
-                provider="deezer", account=str(row.id), feature=F.ANY, subject=ALL
+                provider=row.provider, account=str(row.id), feature=F.ANY, subject=ALL
             ).on_conflict_ignore().execute()
-            changed = True
         _meta_set(SERVER_GRANT_KEY, "1")
-    if changed:
+    if rows:
         bump()
-    return changed
+    return bool(rows)
+
+
+def _open(source):
+    """The source's anonymous use, lent to everybody, unless somebody already
+    said who may have it."""
+    from .db import ProviderGrant
+
+    mine = (ProviderGrant.provider == source.id) & (ProviderGrant.account == ANONYMOUS)
+    if ProviderGrant.get_or_none(mine) is None:
+        ProviderGrant.insert(
+            provider=source.id, account=ANONYMOUS, feature=F.ANY, subject=ALL
+        ).on_conflict_ignore().execute()
 
 
 def bootstrap():
     """The first run on a server: what everybody had before §15, written down
     as grants. Runs once (``acc.boot``), and never takes anything away."""
-    from .db import ProviderGrant, db
+    from .db import db
 
     with db.atomic():
         if _meta_get(BOOT_KEY) is not None:
             return
-        for pid in ANONYMOUS_DEFAULTS:
-            ProviderGrant.insert(
-                provider=pid, account=ANONYMOUS, feature=F.ANY, subject=ALL
-            ).on_conflict_ignore().execute()
+        for source in _sources().values():
+            if source.anonymous_key == BOOT_KEY:
+                _open(source)
         _meta_set(BOOT_KEY, "1")
-    if server_configured():
-        ensure_server_account()
+    app = _app()
+    for source in _of_the_server():
+        if app is not None and source.server_configured(app):
+            ensure_server_account(provider=source.id)
     bump()
 
 
-def open_later_anonymous():
-    """An anonymous use a release added (``LATER_ANONYMOUS``), granted to
-    ``all`` once per server: what a server with no account can now answer
-    (Deezer's public catalogue). Never again once written, so an admin who
-    closes it keeps it closed."""
-    from .db import ProviderGrant, db
+def open_anonymous(done=frozenset()) -> frozenset:
+    """Each source's anonymous use, opened once per server: what it answers
+    without an account (Deezer's public catalogue, a source just installed).
+    Never again once written, so an admin who closes it keeps it closed.
+    Returns the ids seen to."""
+    from .db import db
 
     changed = False
-    for pid, key in LATER_ANONYMOUS:
+    sources = _sources()
+    for pid, source in sources.items():
+        key = source.anonymous_key or f"acc.anon.{pid}"
+        if pid in done or key == BOOT_KEY or not source.anonymous_use:
+            continue
         if _meta_get(key) is not None:
             continue
         with db.atomic():
             if _meta_get(key) is not None:
                 continue
-            ProviderGrant.insert(
-                provider=pid, account=ANONYMOUS, feature=F.ANY, subject=ALL
-            ).on_conflict_ignore().execute()
+            _open(source)
             _meta_set(key, "1")
             changed = True
     if changed:
         bump()
+    return frozenset(sources)
 
 
 # -- editing -----------------------------------------------------------------

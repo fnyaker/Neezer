@@ -255,6 +255,48 @@ as 1.7 s on a page that sampled every 80 ms. And every one of these still fails 
 **`Throttle.wait` reads the machine's load, and the suite IS the load**: at 12 on four cores the
 transcription tests had used 9 s of CPU in 506 s. `tests/__init__.py` answers 0 for the load average.
 
+**The page says when it is at rest: `harness.mjs#still`** (2026-12-23). No API answer or screen code
+under way, no finite animation, no element added or re-classed for 120 ms and 4 painted frames. It
+replaces a fixed wait AFTER the wait for the thing itself; a cover is left out (refused by the bench,
+it is retried for minutes). What must NOT happen keeps a window (`{ quiet }`, or the gesture's own
+time). `shell` went from 245 to 163 s on the same loaded machine; the 30 s a theme `glass` spent
+waiting for a button a phone does not have were found by reading its notes.
+
+**A duration's control runs at the same moment.** `flowfade` compares each overlap to the same
+crossfade made by the bench with two bare `<audio>` as the title changes (at least half of it): on a
+loaded machine a 3 s fade read 1.9 s, and the control 2.0. « At once » is the SOURCE (the head on the
+device, or one request), never seconds. `glass` counts what a blur costs (`OPENINGS`: one blurring
+surface, its share of the screen, 1 layout an opening, nothing kept after the close) where a ratio of
+times read ×2.16 for 2 on a runner that paints with its CPU.
+
+**A wire test starts the server's seed alone** (`perf_api.py --runs 0`, no timing of 27 routes: 2.2 s
+to 1.1 s a start) and asks for its warm at once (`Bench::warm_at_once`, that ONE warm; the app's 10 s
+stay for the next, or it lands inside what is measured). `wire_playlists` 185 to 54-64 s,
+`wire_trackactions` 87 to 29-33 s. A seeded folder copied per test was measured and dropped: the
+seed is 0.05 s and the account's password 0.2 s, the rest is Python and the application starting,
+which a copy starts too.
+
+## Measure what the app costs, not when a screen appears (2026-12-22)
+
+A duration on a shared runner says how busy the runner is. The load the app creates is the same everywhere,
+and it is what drains a phone. Three meters, one rule: **counts decide, CPU is printed beside a control of
+the same run**.
+
+- **Web**: `webapp/test/load/run.mjs` (in `benches.mjs`), nine gestures on a phone viewport over 8 000
+  tracks. Requests, covers, KB, SQL statements, layouts, style passes, nodes and heap against
+  `test/load/budget.json`: red over 1.5 × AND over a floor. Requests and SQL were the same number in five
+  runs once three things were set apart: covers (as many as had time to come into view), the server's own
+  jobs (they start 45 to 180 s after the boot: `background_sql`), and the warm that follows the opening
+  (measured whole, as a gesture of its own). Real covers: one nobody has is asked again 15 s and 60 s
+  later, in the middle of another gesture. A gesture that costs more on purpose: `--record`, and say why.
+  A file the service worker reads from its own cache is not a request (the idle warm of the lazy sheets
+  is 29 of them). Record on a quiet machine: a busy one draws fewer frames, so fewer layouts (447 for 700).
+- **Server**: `tools/perf_api.py --serve --load` answers `GET /__load` (`tools/loadmeter.py`): requests,
+  bytes, statements, CPU seconds, memory, disk. Read twice, subtracted.
+- **Native**: `mobile/tools/load.py` prints CPU seconds, PSS, bytes read and written, frames drawn and
+  late ones, for the home at rest and for the walk through the tabs, inside `release-journey.sh`. No
+  verdict: the budget is written once ten runs have shown the spread.
+
 ## CI tests what ships
 
 Owner, 2026-11-25 (« revérifie entièrement les workflows, je ne veux plus voir ce genre de
@@ -272,7 +314,7 @@ artifact in a form CI never ran.
 | Workflow | What ships | What the workflow does on the shipped form |
 |---|---|---|
 | `tests` | the Python server (inside the image and the packages) | `tools/partest.py` on two Python versions (image + minimal), and the migrations replayed on a real PostgreSQL 16 and MySQL 8 (`NS_REQUIRE_DATABASE=1`, so an absent engine fails instead of skipping). Providers' real endpoints are the weekly `network` run. |
-| `webapp` | the SPA build (`neezer/webui/dist`, bundled into the server and the image) | `npm test` (node, the shipped WebAssembly analyser) then `npm run build` — the dist the server serves. The `build` job uploads that dist once, and `wire contracts k/2` (`test/wire/run.mjs --shard k/2 --jobs 3`) and `benches screens/audio` (`test/benches.mjs`, the list and its groups are in it) all start from it, through `.github/actions/spa-bench` (Playwright, the image's static ffmpeg). Before: seven builds a run and 91 machine minutes. `test/{clicks,ui,requests}/run.mjs` stay by hand. |
+| `webapp` | the SPA build (`neezer/webui/dist`, bundled into the server and the image) | `npm test` (node, the shipped WebAssembly analyser) then `npm run build` — the dist the server serves. The `build` job uploads that dist once, and `wire contracts k/2` (`test/wire/run.mjs --shard k/2 --jobs 3`) and `benches screens/audio` (`test/benches.mjs`, the list and its groups are in it) all start from it, through `.github/actions/spa-bench` (Playwright, the image's static ffmpeg). Before: seven builds a run and 91 machine minutes. |
 | `docker` | `ghcr.io/fnyaker/neezer` (amd64 + arm64) | builds amd64 and runs `docker/smoke.sh` (boot, admin bootstrap, `/app/` serves the SPA, a real `/rest/ping` login, a wrong password refused); then **pulls the published tag back (linux/amd64) and re-runs the same smoke**, so the manifest a person pulls is proven, not a lookalike. |
 | `android` | `neezer.apk` (the WebView app) | release-variant unit tests, lint, the structural verify (signature v1/v2/v3, 4-byte alignment, package id), and now **the release APK installed and driven on a headless emulator**: setup screen → point it at `tools/perf_api.py` over the emulator's `10.0.2.2` bridge → « Se connecter » → MainActivity → the WebView fetches the SPA (a `/app/*.js` request in the server's log), empty crash buffer. The bench server is plain HTTP: this app carries no verifier of its own, so the TLS path is `mobile`'s. |
 | `desktop` | the four release binaries (packaged by `release`) | fmt, clippy, `cargo test --workspace`, the **debug window** under Xvfb + lavapipe, the **release binary's window** (`--self-test-quit-after-first-frame`), and the CPU floors on the engine children those binaries run. |
@@ -282,17 +324,71 @@ artifact in a form CI never ran.
 | `network` | nothing | `tests/net` against the real third-party services — Last.fm, ListenBrainz, LRCLIB, and Deezer/YouTube link imports — on a weekly cron, once, as a red run instead of a `continue-on-error` nobody read. |
 | `security` | nothing | CodeQL, Semgrep, Bandit, Trivy, Gitleaks — every job `continue-on-error`, so its check can be green with findings: the finding is read and fixed, the check is never trusted as the answer. `cargo-audit` is the exception (never `continue-on-error`). |
 
-Two gaps are stated rather than hidden. The SPA's browser benches are not in a workflow: they need a
-server and Chromium and are run on the area a change touches (the `webapp` section of
-[commands.md](commands.md)). The one exception is the bughunt walker, which has its own nightly
-`bughunt` workflow — it is a report to read, not a gate: it never runs on a pull request. And `tests`/`network`/`security` ship no artifact of their own, so they
-are the supply side of the rule, not a place to look for a released file.
+The browser benches of `benches.mjs`'s `weekly` group run on Mondays (`webapp.yaml`'s schedule); those of its
+`ELSEWHERE` are run by hand on the area a change touches ([commands.md](commands.md)). The bughunt walker has its nightly workflow: a report to read, not a gate.
 
+- **A stubbed cover is a real picture (`harness.mjs#COVER_JPG`), never one pixel**: 1 × 1 is the server saying
+  « being fetched », so `Cover.svelte` asks again, and `recap` counted those as 4 covers too many during the share.
+- **Loopback is measured like any link**: a public page is sent the archived FLAC there. A bench about the Opus path
+  installs `harness.mjs#dataSaver`.
 - **A bench that reads "the playing element" during a crossfade follows the one furthest along.** Two elements play
   through a fade; `test/repeat/run.mjs` took the first in creation order and read every other repeat-all pass of a
   one-title queue as a jump back from 2 s. It now takes the max `currentTime` and expects a pass every `end − fade`
   seconds when repeat-all fades a title into itself (36/37 → 37/37, the product was right).
 
+## A red step looks red (2026-12-23)
+
+The old Android app's unit tests had not compiled from 8 to 23 December and no check said so
+(`gradle … | tee log`). `tests/test_workflows.py` now holds each way a failure was found to hide:
+
+- **`shell: bash`, by its name, in every workflow's `defaults`**: GitHub's own default has no `pipefail`.
+  A job's `defaults.run` REPLACES the workflow's, so a job that sets `working-directory` repeats it.
+- **Never `dump | grep -q x`** under `pipefail`: grep leaves at the first match, the writer dies of the
+  closed pipe, « found » reads « absent » (200 times of 200 on a 4 000-line screen), and a check that a
+  text is NOT there is green when it is. `grep -q x <<<"$(dump)"`; `ui.sh#shows` for a forbidden text.
+- **A test that skips itself is green.** `partest.py` prints every reason, and its `--allow-skip` list on
+  the image's job is exact; `mobile/tools/skipped-tests.py` reads Gradle's reports after each Kotlin
+  suite (a class with no report, a skip outside `KNOWN`, a `KNOWN` one that ran). Seven instrumented
+  tests skip on every CI run: they are named there.
+- **What nobody runs is red unseen.** Every `webapp/test/*/run.mjs` is in a group of `benches.mjs` or in
+  its `ELSEWHERE` with a reason (35 were in no list); every crate with a `#[test]` is tested (36 tests
+  behind the .wasm files never ran, nor `test_measure.py`'s three parities with the server).
+- **What a suite reads starts it**: the test looks for the paths in each suite's sources and in the
+  crates' manifests, and compares them with the workflow's `paths`.
+- `continue-on-error` is `security.yaml`'s, and two steps' that judge nothing.
+
+## A pull request runs what it can break, `master` and tags run everything (2026-12-22)
+
+`tools/ci_scope.py mobile|desktop|webapp` reads the pull request's diff and the build files' own module graph
+and prints which costly jobs run (job `scope` of the three workflows).
+
+- **Everything is the default**: a push, a tag, a dispatch, a diff that cannot be read, a file the
+  script does not know. Only a file it can place narrows a run (`tests/test_ci_scope.py`).
+- `mobile`: the Rust suite when Rust can change; the instrumented tests of the modules that depend on
+  what moved, on one or two emulators balanced by measured seconds (`DEVICE_SECONDS`: a wrong number
+  costs balance, never a test). The JVM suite, the lint, the APK and `release-journey.sh` run for any file of the app; a file of
+  the Python server alone runs the Rust suite (its `real_*` tests start that server), a token or a vector
+  shared with the web app the JVM suite. Before, neither started the workflow at all.
+- `webapp`: the server alone runs the build and the benches marked `server`, which hold its answers.
+- `desktop`: fmt and clippy when Rust moved; the CPU floor when `nz-transcribe` or what it links did.
+- Replayed on the last 120 pull requests: the floor is skipped in 56 of 66 (23 min each), mobile's Rust
+  suite in 21 of 98 (16 min each).
+
+**A module's test inputs are its own goldens.** `mobile/android/screenshots` as one input folder made one
+redrawn image re-run 18 modules. Each module names its prefixes (`val goldens` in its build file) and
+`ScreenGoldenRule` refuses an image outside them, which Gradle would otherwise not see change.
+
+**A long wait is proven on a virtual clock, once.** The 60 s of LAN grace are `LanActivityTest`'s (JVM);
+on the emulator `LanCaptureTest` proves the wiring with 5 s, twice, instead of 2 min of a held device.
+
+**The Python suite's temporary files are in memory** (`partest.memory_tmp`, a `/dev/shm` with 3 GB free, a
+caller's `TMPDIR` wins): each test commits to a SQLite file it then deletes. 34 → 29 s on 230 tests. A
+fixture of hundreds of rows is written in one transaction (`test_genre_prototypes`: 68 → 10 s).
+
+**A list is tested with 0, 1, 85 and 4 000 rows, duplicates and nulls** (`ListKeysTest`): `LazyColumn`
+throws on a repeated key and the app dies. Keys come from `nzItems` or `ListWindow.itemKey(index)`; the
+Gradle task `checkListKeys` refuses any other that is not a place. **An animation is compared with its own silent frame**
+(`VizSurfaceTest`, `viz.test.mjs`): « it did not crash » passed on an oscilloscope that drew nothing.
 
 ## The runner image is not ours to fail on (2026-12-20)
 
@@ -310,6 +406,12 @@ encoded file reads it with **mutagen** (the server's tag library: codec, bitrate
 APIC cover, Ogg Opus) — four share tests called `ffprobe` and failed there on 2026-12-21 while every
 dev machine had it. A browser bench may use `ffprobe`: `.github/actions/image-ffmpeg` copies it from
 the same static image.
+
+**A download that fails is asked again, a test never is.** `tools/ci-retry.sh CMD…` (3 attempts) takes only
+commands that fetch (npm ci, rustup, docker pull, curl, apt-get…) and refuses any other;
+`mobile/tools/ci-gradle.sh` retries a Maven 404/408/429/5xx or a dropped connection, and nothing once a
+test, the lint or a compiler spoke; `CARGO_NET_RETRY` does it for crates. `release.yaml`'s jobs that check
+out an older tag keep their own `curl --retry`: that tag has no such script.
 
 ## A « 0 request » window opens after the player's own timers (2026-12-21)
 
@@ -381,7 +483,9 @@ browser's did. So a parity claim is a CONTRACT:
   The recorder waits on `quiet()` instead (no request of the page in flight for 1.5 s, from
   Playwright's request events) and, before each action, on the end of the SPA's offline warm
   (`warmPlaylists`, 10 s after the list): contracts describe a warmed app, which is why `open`'s
-  page GET revalidates. A full check costs ~13 s an action.
+  page GET revalidates. The recorder cuts those 10 s to nothing, during the boot only (36 → 27 s and
+  55 → 45 s for two actions on the same loaded machine). A cover the seed cannot give is asked again
+  15 s and 60 s later by its tile (`?r=`): not part of any action, so never compared.
 - Two requests a screen sends in the same tick reach the server in either order (1 run in 4 for
   the Library's `/me/favorites` and `/upload/usage`). A contract is a sequence, so the recorder
   holds one in the browser over CDP `Fetch` (`holdUntil`); `page.route` would switch the page's
@@ -432,3 +536,10 @@ missed (109 ms for 100 on a loaded machine): a bench that only wants the seed ad
 the escaped form `\(s\)`), `tests/` and the Kotlin tests for the old wording, then run the actions concerned:
 `node test/wire/run.mjs --only area/action`. The real plurals of 2026-12-22 left three library actions waiting for
 « téléchargé(s) », seen only by CI.
+
+## No test leaves the machine
+
+`tests/__init__.py` stops every `requests` call to another host. 27 tests asked MusicBrainz, LRCLIB or Deezer for
+real, unseen while the refusal came at once; on 2026-12-23 MusicBrainz answered « wait », each slept its 30 s and a
+worker stood still for 15 minutes. Give the code a fake; a test that walks through everything calls
+`no_network(self)` and meets a dead network at once. `.test` hosts pass: a test resolves them to its own server.

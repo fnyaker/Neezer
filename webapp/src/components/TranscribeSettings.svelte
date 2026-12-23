@@ -1,4 +1,5 @@
 <script>
+  import ValueSlider from "./ValueSlider.svelte";
   import { onMount } from "svelte";
   import { api, failureCause } from "../lib/api.js";
   import { bytes as fmtBytes } from "../lib/format.js";
@@ -15,7 +16,9 @@
   import Hold from "./Hold.svelte";
 
   const MAX_MINUTES_MAX = 1440;
-  const SHORTCUTS = [30, 60, 120, 180, 240, 360];
+  const SHORTCUTS = [30, 60, 90, 120, 180, 240, 360, 480, 720, 1440];
+  const DAILY = [0, 30, 60, 120, 240, 480, 720, 1440];
+  const minutesLabel = (m) => (m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60}` : `${m / 60} h`);
 
   // The values sent and not yet answered, by key. Saves run one after the
   // other: a second setting changed while the first was on its way used to be
@@ -198,9 +201,27 @@
           {/each}
         </select>
       </label>
+    </div>
 
+    <ValueSlider
+      title="Durée maximale d'un épisode"
+      values={SHORTCUTS}
+      value={data.max_minutes}
+      text={minutesLabel}
+      on:pick={(e) => save("max_minutes", e.detail)}
+    />
+
+    <ValueSlider
+      title="Budget automatique par jour"
+      values={DAILY}
+      value={data.daily_minutes}
+      text={(m) => (m ? minutesLabel(m) : "Illimité")}
+      on:pick={(e) => save("daily_minutes", e.detail)}
+    />
+
+    <div class="ts-fields">
       <label class="ts-field">
-        <span class="ts-field-label">Durée maximale d'un épisode</span>
+        <span class="ts-field-label">Durée maximale exacte</span>
         <span class="ts-inline">
           <input
             type="number"
@@ -213,40 +234,6 @@
           />
           <span class="unit">min</span>
         </span>
-      </label>
-    </div>
-
-    <div class="shortcuts" aria-label="Durées courantes">
-      {#each SHORTCUTS as minutes (minutes)}
-        <button
-          type="button"
-          class="chip"
-          class:on={data.max_minutes === minutes}
-          aria-pressed={data.max_minutes === minutes}
-          disabled={"max_minutes" in pending}
-          on:click={() => save("max_minutes", minutes)}
-        >
-          {minutes} min
-        </button>
-      {/each}
-    </div>
-
-    <div class="ts-fields">
-      <label class="ts-field">
-        <span class="ts-field-label">Budget automatique par jour</span>
-        <span class="ts-inline">
-          <input
-            type="number"
-            min="0"
-            max="1440"
-            step="1"
-            value={data.daily_minutes}
-            disabled={"daily_minutes" in pending}
-            on:change={(event) => numberField("daily_minutes", event.currentTarget.value, 0, 1440)}
-          />
-          <span class="unit">min</span>
-        </span>
-        <span class="ts-field-hint">0 = illimité.</span>
       </label>
 
       <label class="ts-field">
@@ -312,7 +299,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: 14px 20px;
-    margin: 16px 0 6px;
+    margin: 16px 0;
   }
   .ts-field {
     display: flex;
@@ -358,36 +345,9 @@
     font-size: 0.74rem;
     line-height: 1.4;
   }
-  .shortcuts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin: 8px 0 0;
-  }
-  .chip {
-    height: auto;
-    min-height: 36px;
-    padding: 0 11px;
-    border-radius: 999px;
-    border: 1px solid var(--ln);
-    color: var(--dim);
-    font-size: 0.78rem;
-    font-weight: 600;
-  }
-  .chip.on {
-    background: var(--ac);
-    border-color: var(--ac);
-    color: var(--onac);
-  }
-  .chip:focus-visible,
   .ghost:focus-visible {
     outline: 2px solid var(--ac-text);
     outline-offset: 2px;
-  }
-  @media (pointer: coarse) {
-    .chip {
-      min-height: 44px;
-    }
   }
   .facts {
     display: grid;

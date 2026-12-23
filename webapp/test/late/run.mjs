@@ -5,7 +5,7 @@
 // has moved on, which is what a phone on a slow link does by itself.
 //   DIST=/path/to/dist node test/late/run.mjs [--only name] ; SHOTS=<dir>
 import { join } from "node:path";
-import { loadPlaywright, startServer, login, checker, silence, pathOn, deezerHost } from "../harness.mjs";
+import { loadPlaywright, startServer, login, checker, silence, pathOn, deezerHost, COVER_JPG } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const { base, ids, stop } = await startServer(
@@ -54,15 +54,12 @@ async function open(vp = DESKTOP) {
 
 const song = (id) => ({ id, title: "Titre " + id, artist: "A", album: "B", duration: 200, scores: [] });
 
-const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=", "base64");
-
 const cases = {
   // Titles whose album names no picture (one just announced): the server is asked
   // for theirs, and what it could not give is asked again, twice, then left alone.
   async covers() {
-    const { ctx, page, go, shot } = await open();
+    const { ctx, page, shot } = await open();
     const asked = new Map();
-    const plain = new Map(); // without the ones asked AGAIN, whose 15 s a slow machine reaches
     const titles = new Set();
     let up = false;
     await page.route(
@@ -82,19 +79,23 @@ const cases = {
       (r) => {
         const path = new URL(r.request().url()).pathname;
         asked.set(path, (asked.get(path) || 0) + 1);
-        if (!new URL(r.request().url()).searchParams.has("r")) plain.set(path, (plain.get(path) || 0) + 1);
-        return up ? r.fulfill({ contentType: "image/png", body: PNG }) : r.fulfill({ status: 404 });
+        return up ? r.fulfill({ contentType: "image/jpeg", body: COVER_JPG }) : r.fulfill({ status: 404 });
       }
     );
     await page.clock.install();
-    await page.reload();
-    await go("/library/favorites");
+    // Straight to the list: the home shows some of the same titles.
+    await page.goto("about:blank");
+    asked.clear();
+    await page.goto(base + "/app/#/library/favorites");
     await page.locator("main .row .thumb").first().waitFor();
     const first = page.locator("main .row .thumb").first();
     await first.locator(".ph").waitFor({ timeout: 15000 }).catch(() => {});
     const once = asked.size;
     check(once > 0, "covers: a title without an address asks the server for its picture", `${once} asked`);
-    check([...plain.values()].every((n) => n === 1), "covers: once each", `at most ${Math.max(0, ...plain.values())}`);
+    // The sidebar shows a playlist by its first title's picture: two places, two requests.
+    const lists = await page.evaluate(() => fetch("/api/me/playlists").then((r) => r.text()));
+    const again = [...asked].filter(([path, n]) => n > (lists.includes(path) ? 2 : 1));
+    check(!again.length, "covers: once for each place", JSON.stringify(again));
     await shot("covers-none");
     up = true;
     await page.clock.runFor(16000);
@@ -104,12 +105,43 @@ const cases = {
     asked.clear();
     await page.reload();
     await page.locator("main .row .thumb").first().waitFor();
-    for (let i = 0; i < 12; i++) {
-      await page.clock.runFor(20000);
-      await page.waitForTimeout(100);
+    // A second at a time, once every answer is in: a jump of twenty would time
+    // out what is under way, and a link that « comes back » asks for all again.
+    let flying = 0;
+    const live = (r) => r.resourceType() !== "eventsource";
+    page.on("request", (r) => void (flying += live(r)));
+    for (const end of ["requestfinished", "requestfailed"]) page.on(end, (r) => void (flying -= live(r)));
+    for (let i = 0; i < 240; i++) {
+      await page.clock.runFor(1000);
+      for (let k = 0; k < 200 && flying > 0; k++) await page.waitForTimeout(10);
     }
     const most = Math.max(0, ...[...asked].filter(([path]) => titles.has(path)).map(([, n]) => n));
     check(most === 3, "covers: four minutes without a picture cost three requests, no more", `${most}`);
+    await ctx.close();
+  },
+
+  // An artist the library does not hold is the provider's own answer, passed on:
+  // a record named twice, artists without an id. One key for two rows killed the page.
+  async twice() {
+    const { ctx, page, go, shot } = await open();
+    const record = (id) => ({ deezer_id: id, title: "Disque " + id, cover: null, year: "2024", record_type: "album" });
+    await page.route(pathOn("/api/artist/4242"), (r) =>
+      r.fulfill(
+        J({
+          artist: { deezer_id: "4242", name: "Artiste double" },
+          top: [],
+          albums: [record("1"), record("2"), record("1")],
+          related: [{ name: "Sans identité" }, { name: "Sans identité non plus" }],
+        })
+      )
+    );
+    await page.route((u) => u.pathname.startsWith("/api/artist/4242/"), (r) => r.fulfill(J({}, 503)));
+    await go("/artist/4242");
+    await page.getByText("Disque 2").first().waitFor({ timeout: 15000 }).catch(() => {});
+    const shown = await page.locator("main .grid .card, main .grid a").allTextContents();
+    check(shown.filter((x) => x.includes("Disque")).length >= 3, "twice: the page shows every record", shown.join(" | ").slice(0, 200));
+    check(await page.getByText("Sans identité non plus").count(), "twice: and the artists without an id");
+    await shot("twice");
     await ctx.close();
   },
 

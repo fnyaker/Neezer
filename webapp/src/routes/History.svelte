@@ -24,6 +24,7 @@
   import LoadFailed from "../components/LoadFailed.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import { fadeIn } from "../lib/motion.js";
+  import { keyed } from "../lib/keyed.js";
 
   const PAGE = 50;
   const DAY_H = 44;
@@ -366,7 +367,7 @@
             <div class="top">
               <h3 class="label-mono">Titres les plus écoutés</h3>
               <ol class="tracks">
-                {#each summary.top_tracks as item (item.track.id)}
+                {#each keyed(summary.top_tracks, (item) => item.track.id) as { item, rowKey } (rowKey)}
                   <li>
                     <button
                       class="top-track"
@@ -847,6 +848,10 @@
     }
     .top-track-play {
       display: none;
+    }
+    /* What became of a listen stays beside its title, not a page away. */
+    .ev {
+      grid-template-columns: 48px minmax(0, 480px) auto;
     }
   }
   @container (max-width: 720px) {

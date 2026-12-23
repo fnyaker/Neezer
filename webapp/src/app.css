@@ -151,6 +151,9 @@
 :root {
   --track-play-col: 40px;
   --track-acts-col: 82px;
+  /* A big window (lib/dock.js's own threshold): the title's column stops here
+     and the row's actions stand right after it, instead of at the far end. */
+  --track-title-col: 480px;
 }
 @media (pointer: coarse) {
   :root {
@@ -191,6 +194,11 @@
   --player-h: 88px;
   --sidebar-w: 232px;
   --np-w: 340px;
+  /* The player docked beside the page on a wide window: its width, written by
+     lib/dock.js (0 when it is folded or there is no room). */
+  --dock-w: 0px;
+  /* The page's column never grows past this: beyond it, it is centred. */
+  --page-max: 1680px;
   --font-display:
     "Bricolage Grotesque", "Instrument Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-body:
@@ -539,13 +547,18 @@ textarea {
 
 /* layout ------------------------------------------------------------------ */
 
+/* The docked player carries the transport: the bar and its room are gone. */
+:root[data-dock] {
+  --player-h: 0px;
+}
+
 main {
   /* The page's side margin, as a variable: what scrolls sideways (a shelf, a
      row of tabs) bleeds to the screen's edges by exactly this much and keeps
      its first and last item on the page's margin (.bleed-x below). The top
      margin is its own token because a page header bleeds UP by it
      (components/GradientHeader.svelte). */
-  --page-x: 32px;
+  --page-x: max(32px, calc((100vw - var(--sidebar-w) - var(--dock-w) - var(--page-max)) / 2));
   --page-y: 32px;
   overflow-y: auto;
   padding: var(--page-y) var(--page-x) 48px;
@@ -648,7 +661,12 @@ h2 {
   font-size: 0.8rem;
   font-weight: 600;
 }
-/* A one-line link, 44 px under the finger, drawn where it was. */
+/* A one-line link, 35 px under the mouse and 44 px under the finger, drawn where
+   it was. */
+.section-head :is(.see-all, .seeall) {
+  padding-block: 8px;
+  margin-block: -8px;
+}
 @media (pointer: coarse) {
   .section-head :is(.see-all, .seeall) {
     padding-block: 13px;
@@ -1069,6 +1087,10 @@ input.switch:checked::before {
   font-weight: 600;
   letter-spacing: 0;
   line-height: 1.3;
+}
+/* A switch's 48 px box already holds the air under its last line. */
+.settings .card > .toggle:last-child {
+  margin-bottom: -10px;
 }
 .settings .card h3 {
   margin: 22px 0 6px;

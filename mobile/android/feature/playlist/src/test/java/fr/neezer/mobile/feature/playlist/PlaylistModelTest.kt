@@ -54,6 +54,7 @@ class PlaylistModelTest {
         val sharer = FakeSharer()
         val toasts = mutableListOf<String>()
         var retryValue: (() -> Unit)? = null
+        var undoValue: (() -> Unit)? = null
         val orders = object : PlaylistOrders {
             val kept = mutableMapOf<String, Pair<PlaylistSort, Boolean>>()
             override fun read(id: String) = kept[id] ?: super.read(id)
@@ -71,6 +72,10 @@ class PlaylistModelTest {
             toast = { text, retry ->
                 toasts += text
                 retryValue = retry
+            },
+            undoable = { text, undo ->
+                toasts += text
+                undoValue = undo
             },
             writeScope = writes,
             orders = orders,
@@ -250,6 +255,128 @@ class PlaylistModelTest {
         assertEquals(3_999, model.state.value.trackCount)
         assertEquals("Titre 4", model.state.value.rows!!.source.window(3, 1).first().title)
         assertTrue(harness.service.calls.indexOf("cut") < harness.service.calls.indexOf("saveCut"))
+    }
+
+    /**
+     * « Retirer de la playlist » in a title's own menu, from a sorted list with
+     * the title there twice: the row pressed leaves, and « Annuler » puts it
+     * back before the title it stood before.
+     */
+    @Test
+    fun a_title_removed_from_its_menu_comes_back_where_it_was() = runTest {
+        val harness = harness()
+        val service = harness.service
+        fun placed(vararg numbers: Int) = rows(*numbers).mapIndexed { at, row -> row.copy(position = at.toUInt()) }
+        val natural = placed(1, 2, 3, 1, 4)
+        service.page = PlaylistFixtures.page().copy(rows = FakeRows(natural))
+        service.naturalRows = natural
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.chooseSort(PlaylistSort.Title)
+        advanceUntilIdle()
+
+        // Sorted: 1 1 2 3 4. The second « 1 » is the fourth of the list.
+        val pressed = model.state.value.rows!!.source.window(1, 1).first()
+        model.removeRow(pressed)
+        advanceUntilIdle()
+        assertEquals(listOf(3), service.lastCut)
+        assertEquals("« Titre 1 » retiré de la playlist", harness.toasts.last())
+
+        // Somebody added a title at the top meanwhile.
+        service.naturalRows = placed(9, 1, 2, 3, 4)
+        harness.undoValue!!.invoke()
+        advanceUntilIdle()
+        assertEquals("deezer:t1" to 4, service.lastPutBack)
+        assertEquals("saveAppend", service.calls.last())
+    }
+
+    /** The removal was refused, so the title never left: « Annuler » adds no second copy. */
+    @Test
+    fun undoing_a_refused_removal_adds_nothing() = runTest {
+        val harness = harness()
+        val service = harness.service
+        service.page = PlaylistFixtures.page().copy(rows = FakeRows(rows(1, 2, 3)))
+        service.naturalRows = rows(1, 2, 3)
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        service.writeFailure = RuntimeException("hors ligne")
+        model.removeRow(rows(2).first())
+        advanceUntilIdle()
+        service.writeFailure = null
+        harness.undoValue!!.invoke()
+        advanceUntilIdle()
+        assertNull(service.lastPutBack)
+    }
+
+    /** « Reprendre » starts at the title and the second kept; « Depuis le début » does not. */
+    @Test
+    fun a_playlist_left_on_the_way_goes_on_from_there() = runTest {
+        val harness = harness()
+        val model = harness.model
+        harness.service.left = uniffi.nz_ffi.PlaylistLeft(index = 12u, atS = 95u, title = "Titre 12")
+        model.start("pl-1")
+        advanceUntilIdle()
+        assertTrue(model.state.value.resuming)
+
+        model.playAll()
+        advanceUntilIdle()
+        assertEquals(listOf(12 to 95), harness.player.resumed)
+
+        // It plays: the line keeps « Depuis le début », the button is the player's.
+        model.playerHolds(true)
+        assertTrue(model.state.value.offered)
+        model.playFromTop()
+        advanceUntilIdle()
+        assertEquals(listOf(12 to 95, 0 to 0), harness.player.resumed)
+
+        // Another queue took the player: where it stopped, read again.
+        harness.service.left = uniffi.nz_ffi.PlaylistLeft(index = 1u, atS = 40u, title = "Titre 1")
+        model.playerHolds(false)
+        advanceUntilIdle()
+        assertEquals("Titre 1", model.state.value.left?.title)
+    }
+
+    /** Never left on the way: nothing is offered, and « Lire » is what it was. */
+    @Test
+    fun a_playlist_never_begun_offers_nothing() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        assertFalse(model.state.value.offered)
+        assertFalse(model.state.value.resuming)
+        model.playAll()
+        advanceUntilIdle()
+        assertEquals(emptyList<Pair<Int, Int>>(), harness.player.resumed)
+        assertEquals(listOf(4_000 to "pl-1"), harness.player.played)
+    }
+
+    /** One request for 4 000 titles, shown in the new order, and « Annuler » sends the draw back. */
+    @Test
+    fun a_shuffled_order_is_one_request_and_can_be_undone() = runTest {
+        val harness = harness()
+        val service = harness.service
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.chooseSort(PlaylistSort.Title)
+        advanceUntilIdle()
+
+        model.shuffleOrder()
+        assertTrue(model.state.value.shuffling)
+        model.shuffleOrder() // a second tap while the first is on its way
+        advanceUntilIdle()
+        assertEquals(listOf<ULong?>(null), service.shuffles)
+        assertFalse(model.state.value.shuffling)
+        assertTrue("a sorted view would hide it", model.state.value.manualView)
+        assertEquals("Titre 3999", model.state.value.rows!!.source.window(0, 1).first().title)
+
+        harness.undoValue!!.invoke()
+        advanceUntilIdle()
+        assertEquals(listOf<ULong?>(null, 7uL), service.shuffles)
+        assertEquals("Titre 0", model.state.value.rows!!.source.window(0, 1).first().title)
     }
 
     /** The drag mode only exists in the natural order: reversed, « Retirer » would cut another row. */
@@ -783,6 +910,9 @@ class PlaylistModelTest {
             harness.toasts.takeLast(2),
         )
         assertEquals("no request but the fresh rows", 0, harness.service.calls.drop(requests).count { it == "playlist" })
+
+        model.startFlow()
+        assertEquals("« Lancer en Flow » names the list, once", listOf("pl-1"), harness.player.flows)
     }
 
     /** « Ajouter des titres » asks MB6's search once per settled term. */

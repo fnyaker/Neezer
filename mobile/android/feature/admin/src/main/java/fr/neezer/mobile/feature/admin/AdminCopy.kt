@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.admin
 
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.bridge.NzErrors
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -143,7 +144,19 @@ object AdminCopy {
         "no candidate could be heard" to "aucun candidat n'a pu être écouté",
     )
 
-    /** `EnrichBackfill.svelte#METHODS` — comment un fait a été trouvé. */
+    /** Where MusicBrainz stands, in one line (`NightJobs.svelte#factsLine`). */
+    fun enrichLine(enrich: uniffi.nz_ffi.AdminEnrich): String {
+        if (!enrich.enabled) return "Désactivé dans la configuration ([enrich] enabled)"
+        if (enrich.running) return "En cours · ${nzCount(enrich.tried, "titre essayé", "titres essayés")}"
+        val found = enrich.found.fold(0u) { sum, it -> sum + it.count }
+        val how = enrich.found.joinToString(", ") { "${it.count} par ${ENRICH_METHODS[it.name] ?: it.name}" }
+        return listOfNotNull(
+            if (found > 0u) "${nzCount(found, "titre complété", "titres complétés")} ($how)" else null,
+            if (enrich.untried > 0u) "${enrich.untried} à demander" else null,
+        ).joinToString(" · ").ifEmpty { "À jour" }
+    }
+
+    /** `NightJobs.svelte#METHODS` — comment un fait a été trouvé. */
     val ENRICH_METHODS: Map<String, String> = mapOf(
         "isrc" to "ISRC",
         "acoustid" to "empreinte",
@@ -158,10 +171,38 @@ object AdminCopy {
 
     /** The typed « durée maximale » as the server accepts it (5..1440), or null. */
     fun maxMinutes(text: String): Int? = text.trim().toIntOrNull()?.coerceIn(5, MAX_MINUTES_MAX)
-    val MINUTE_SHORTCUTS: List<Int> = listOf(30, 60, 120, 180, 240, 360)
+    val MINUTE_SHORTCUTS: List<Double> = listOf(30.0, 60.0, 90.0, 120.0, 180.0, 240.0, 360.0, 480.0, 720.0, 1440.0)
+    val DAILY_MINUTES: List<Double> = listOf(0.0, 30.0, 60.0, 120.0, 240.0, 480.0, 720.0, 1440.0)
+    val ARTIST_LIMITS: List<Double> = listOf(10.0, 25.0, 50.0, 100.0, 250.0)
+    val FREE_GB: List<Double> = listOf(5.0, 10.0, 20.0, 50.0, 100.0)
+    val STALE_DAYS: List<Double> = listOf(30.0, 90.0, 180.0, 365.0)
 
-    /** Les heures proposées pour la fenêtre nocturne (`GenreLibrary.svelte`). */
-    val SCHEDULE_HOURS: List<Int> = listOf(1, 2, 3, 4, 6, 8, 10, 12)
+    /** La fenêtre nocturne : ce que le serveur accepte, 1 h à 23 h (`GenreLibrary.svelte`). */
+    val SCHEDULE_HOURS: List<Double> = List(23) { it + 1.0 }
+
+    /** « 45 min », « 2 h », « 1 h 30 ». */
+    fun minutes(value: Double): String {
+        val total = value.toInt()
+        val rest = total % 60
+        return when {
+            total < 60 -> "$total min"
+            rest == 0 -> "${total / 60} h"
+            else -> "${total / 60} h ${rest.toString().padStart(2, '0')}"
+        }
+    }
+
+    /** « 3:15 », « 0315 », « 315 » ou « 3 » : une heure du jour, `HH:MM`, sinon null. */
+    fun clock(text: String): String? {
+        val t = text.trim()
+        val (h, m) = when {
+            ':' in t -> t.substringBefore(':') to t.substringAfter(':')
+            t.length <= 2 -> t to "00"
+            else -> t.dropLast(2) to t.takeLast(2)
+        }
+        val hour = h.toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+        val minute = m.toIntOrNull()?.takeIf { it in 0..59 && m.length <= 2 } ?: return null
+        return "%02d:%02d".format(java.util.Locale.ROOT, hour, minute)
+    }
 
     // --- les refus du serveur ---------------------------------------------
 

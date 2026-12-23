@@ -24,12 +24,11 @@ here logs a key, a credential, a roster or a cookie.
 
 from __future__ import annotations
 
-import json
 import logging
 
 from flask import Blueprint, jsonify, request, session
 
-from .. import audit, lan
+from .. import audit, jsonbody, lan
 from ..ratelimit import WindowLimiter
 from . import _is_admin, login_required, same_origin_guard
 from .remote import NEVER, POLICY
@@ -174,7 +173,7 @@ def _json_body():
                 lan.Refused("invalid_body", "Requête invalide.", 400)
             )
         try:
-            data = json.loads(raw)
+            data = jsonbody.loads(raw)
         except (ValueError, UnicodeDecodeError):
             return None, _refused(
                 lan.Refused("invalid_body", "Requête invalide.", 400)
@@ -277,6 +276,7 @@ def lan_roster():
     is the point — it asks on every launch.
     """
     user = request.webuser
+    lan.seen_device(_current_device_id())
     state = lan.roster_state(user)
     etag = lan.roster_etag(state)
     if _etag_matches(request.headers.get("If-None-Match"), etag):

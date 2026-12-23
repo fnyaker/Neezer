@@ -44,6 +44,7 @@
 
 pub mod controller;
 pub mod host;
+mod own;
 pub mod settings;
 pub mod view;
 mod wire;
@@ -75,6 +76,7 @@ pub fn repeat_wire(repeat: crate::player::Repeat) -> &'static str {
 pub use host::{HostNow, HostPlayer};
 /// `state.fault` and the host's 15 s count of it (`nz-remote`'s, one wording).
 pub use nz_remote::host::{Fault, FaultNews};
+pub use own::{DeviceView, DevicesView, ScreenView};
 pub use view::{ControllerView, GrantView, LinkView, NowView, StatusView};
 pub use wire::Totals;
 
@@ -121,6 +123,8 @@ struct Inner {
     links: Mutex<Vec<LinkView>>,
     /// The account the server handed back when a loan ended.
     restored: Mutex<Option<String>>,
+    /// « Appareils »: this account's own players (`own.rs`).
+    own: own::Own,
     stop: AtomicBool,
     /// The thread's parking spot: an event, never a poll.
     gate: Mutex<()>,
@@ -176,6 +180,7 @@ impl Remote {
             last: Mutex::new(None),
             links: Mutex::new(Vec::new()),
             restored: Mutex::new(None),
+            own: own::Own::default(),
             stop: AtomicBool::new(false),
             gate: Mutex::new(()),
             wake: Condvar::new(),
@@ -305,6 +310,8 @@ impl Remote {
                 ..StatusView::default()
             },
         };
+        status.driving = self.driving();
+        status.elsewhere = self.elsewhere();
         if let Some(host) = host {
             status.host_active = host.active;
             status.who = host.who();
@@ -525,6 +532,10 @@ impl Remote {
     /// `POST /api/remote/leave` — hand the loan back. Returns the account the
     /// server restored, when it names one.
     pub async fn leave(&self) -> Result<Option<String>, CoreError> {
+        if self.driving().is_some() {
+            self.come_back().await?;
+            return Ok(None);
+        }
         let loan = self.loan().ok_or_else(|| CoreError::Unsupported {
             feature: "remote:loan".to_owned(),
         })?;
@@ -643,6 +654,16 @@ impl Remote {
     /// The thread's body: step while a role runs, park when neither does.
     fn run_tick(&self) {
         let mut dirty = false;
+        if let Some(said) = self.ended_by_the_other() {
+            // A sentence to toast, like a fault of the player driven.
+            let mut status = self.status();
+            status.fault = Some(said);
+            status.faults += 1;
+            *lock(&self.inner.last) = Some(status.clone());
+            for sink in self.inner.listeners.snapshot() {
+                sink.status(&status);
+            }
+        }
         if let Some(host) = self.inner.host.get() {
             host.tick();
         }

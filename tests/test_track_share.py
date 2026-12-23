@@ -16,11 +16,13 @@ and the stream limiter answers 429 after its window.
 import gzip
 import html
 import io
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import timedelta
 from html.parser import HTMLParser
@@ -209,6 +211,23 @@ class _TrackShareBase(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the Opus stream")
 class TrackShareTestCase(_TrackShareBase):
+    def test_a_visitor_s_encode_is_reniced_and_waits_for_nobody(self):
+        from neezer.deezer import workload
+        from neezer.webui import formats
+
+        track = self._deezer_track("150")
+        token = self._make_link(self.owner, track)["token"]
+        with mock.patch.object(formats, "_pool") as pool, mock.patch.object(
+            formats.subprocess, "Popen"
+        ) as popen, mock.patch.object(workload, "renice_child") as reniced, mock.patch.object(
+            workload, "quiet_wait"
+        ) as waited:
+            pool.submit.side_effect = lambda fn, *a: fn(*a)
+            for query in ("q=AAC_128&ready=1", "q=MP3_192"):
+                self._public().get(f"/api/shared/track/{token}/stream?{query}")
+            self.addCleanup(formats._failed.clear)
+            self.assertEqual((popen.call_count, reniced.call_count, waited.call_count), (2, 2, 0))
+
     # -- the owner's lifecycle ----------------------------------------------
 
     def test_owner_creates_reads_and_revokes_a_link(self):
@@ -360,8 +379,9 @@ class TrackShareTestCase(_TrackShareBase):
         # play-only page).
         raw = len(r.data)
         packed = len(gzip.compress(r.data))
-        self.assertLessEqual(raw, 26_500, f"{raw} B raw")
-        self.assertLessEqual(packed, 8_600, f"{packed} B gzip")
+        # 26.5 kB until the page chose its format (formats.js, 26.9 kB measured).
+        self.assertLessEqual(raw, 28_000, f"{raw} B raw")
+        self.assertLessEqual(packed, 9_000, f"{packed} B gzip")  # 8 709 measured
         # 7: the switch « Téléchargement depuis les liens publics » is one
         # more SELECT (Meta), read so a page never shows a refused button.
         self.assertLessEqual(sum(stmts.values()), 7, stmts)
@@ -411,7 +431,7 @@ class TrackShareTestCase(_TrackShareBase):
                 parsed = _Markup()
                 parsed.feed(page)
                 names = [tag for tag, _ in parsed.tags]
-                self.assertEqual(names.count("script"), 1, names)  # ours, nonce'd
+                self.assertEqual(names.count("script"), 2, names)  # ours, nonce'd
                 self.assertEqual(parsed.texts["h1"], clean)
                 # The page's own cover is the only image it may carry, and no
                 # element may carry an inline handler.
@@ -449,8 +469,9 @@ class TrackShareTestCase(_TrackShareBase):
             # the row's text, and the wire form escapes the controls.
             listed = self.owner.get("/api/track-shares")
             self.assertEqual(listed.mimetype, "application/json")
+            # A NUL never enters (``jsonbody``).
             self.assertIn(
-                name, [row["track"]["title"] for row in listed.get_json()["links"]]
+                name.replace("\0", ""), [row["track"]["title"] for row in listed.get_json()["links"]]
             )
             self.assertNotIn("\x00", listed.get_data(as_text=True))
 
@@ -561,6 +582,25 @@ class TrackShareTestCase(_TrackShareBase):
         r.close()
         again.close()
         rng.close()
+
+    def test_a_browser_with_no_opus_is_sent_what_it_plays(self):
+        """``?q=``, decided by the page that measured itself (formats.js)."""
+        t = self._deezer_track("171")
+        url = f"/api/shared/track/{self._make_link(self.owner, t)['token']}/stream"
+        public = self._public()
+        for q, mime in (("AAC_128", "audio/mp4"), ("MP3_192", "audio/mpeg")):
+            deadline = time.monotonic() + 120
+            while public.get(f"{url}?q={q}&ready=1").get_json()["ready"] != "ready":
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
+            r = public.get(f"{url}?q={q}", headers={"Range": "bytes=0-7"})
+            self.assertEqual((r.status_code, r.mimetype, len(r.data)), (206, mime, 8))
+            self.assertEqual(r.headers["Cache-Control"], "no-store")
+        self.assertEqual(public.get(f"{url}?q=FLAC").data[:4], b"fLaC")
+        # Anything else is the Opus it always was.
+        self.assertEqual(public.get(f"{url}?q=MP3_999999").data[:4], b"OggS")
+        r = public.get("/api/shared/probe")
+        self.assertEqual((r.status_code, len(r.data)), (200, 192 * 1024))
 
     def test_the_stream_limiter_stops_a_burst(self):
         from neezer.webui import trackshare
@@ -734,8 +774,15 @@ class TrackSharePlayerTestCase(_TrackShareBase):
         self.assertIn(f"RG_REFERENCE = {trackshare.RG_REFERENCE};", src)
         self.assertIn(f"GAIN_MIN_DB = {trackshare.GAIN_MIN_DB};", src)
         self.assertIn(f"GAIN_MAX_DB = {trackshare.GAIN_MAX_DB};", src)
-        offsets = ", ".join(f"{k}: {v}" for k, v in trackshare.NORM_OFFSET.items())
-        self.assertIn(f"NORM_OFFSET = {{ {offsets} }};", src)
+        table = re.search(r"NORM_OFFSET = \{ (.*?) \};", src).group(1)
+        for level, offset in trackshare.NORM_OFFSET.items():
+            self.assertIn(f"{level}: {offset}", table.split(", "))
+        limiter = json.loads(
+            re.sub(r"(\w+):", r'"\1":', re.search(r"LIMITER = (\{.*?\});", src).group(1))
+        )
+        for key, value in limiter.items():
+            text = f"{value:g}".replace("0.", ".", 1) if 0 < value < 1 else f"{value:g}"
+            self.assertIn(f"l.{key}.value={text};", trackshare._SCRIPT)
         self.assertIn('"ref":18.4', trackshare._SCRIPT)
         self.assertIn('"def":"high"', trackshare._SCRIPT)
 

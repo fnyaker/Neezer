@@ -21,8 +21,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use nz_api::{Api, ApiError, Lane};
-use nz_model::{PlaylistPage, PlaylistShare, SharedPlaylist, Track};
+use nz_api::{Api, ApiError, Lane, Method};
+use nz_model::{Playlist, PlaylistShare, SharedPlaylist, Track};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -146,19 +146,50 @@ pub(super) async fn archive(core: &Core, ids: &[String]) -> Result<super::Archiv
     })
 }
 
+/// `/api/playlist/<id>`: the playlist, its tracks in order, and where THIS
+/// person left it.
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct Page {
+    pub playlist: Playlist,
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub resume: Option<Resume>,
+}
+
+/// `resume` (`neezer/webui/playlist_marks.py#payload`): the title to go on
+/// with (absent: only its place is known), and when that was true.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub(super) struct Resume {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub place: u32,
+    #[serde(default)]
+    pub position: u32,
+    /// Epoch milliseconds.
+    #[serde(default)]
+    pub at: u64,
+}
+
 /// `GET /api/playlist/<id>` — ONE request, the whole 4 000-row tracklist.
-pub(super) async fn read_page(core: &Core, id: &str) -> Result<PlaylistPage, Failure> {
+pub(super) async fn read_page(core: &Core, id: &str) -> Result<Page, Failure> {
     let page = counted(core, |api| async move {
-        api.playlist(id).await.map_err(Failure::from)
+        ask_page(&api, id).await.map_err(Failure::from)
     })
     .await?;
     Ok(named(page, id))
 }
 
+pub(super) async fn ask_page(api: &Api, id: &str) -> Result<Page, nz_api::ApiError> {
+    let path = page_path(&segment(id));
+    Ok(api.get::<Page>(Lane::User, &path).await?.value)
+}
+
 /// A Deezer playlist the library does not hold comes with `deezer_id` alone
 /// (`_playlist`/`_playlist_api` on the server): the page is keyed, cached and
 /// re-read by the id it was opened with, so that id fills the gap.
-fn named(mut page: PlaylistPage, id: &str) -> PlaylistPage {
+fn named(mut page: Page, id: &str) -> Page {
     if page.playlist.id.is_empty() {
         page.playlist.id = id.into();
     }
@@ -167,11 +198,11 @@ fn named(mut page: PlaylistPage, id: &str) -> PlaylistPage {
 
 /// The page this device kept for `id` (`lib/apicache.js`'s `/playlist/` entry),
 /// read from disk: no client, no socket, no request.
-pub(super) fn cached_page(core: &Core, id: &str) -> Option<PlaylistPage> {
+pub(super) fn cached_page(core: &Core, id: &str) -> Option<Page> {
     let owner = core.me()?.user.id.as_str().to_owned();
     let cache: &dyn nz_api::ResponseCache = core.cache();
     let body = cache.get(&owner, &page_path(id))?;
-    nz_model::decode::from_str::<PlaylistPage>(&body)
+    nz_model::decode::from_str::<Page>(&body)
         .ok()
         .map(|page| named(page, id))
 }
@@ -181,7 +212,7 @@ fn page_path(id: &str) -> String {
 }
 
 /// The server's page, read the way the screen draws it.
-pub(super) fn data(page: PlaylistPage) -> Data {
+pub(super) fn data(page: Page) -> Data {
     let playlist = page.playlist;
     let role = Role::parse(playlist.role.as_deref().unwrap_or("owner"));
     let admin = playlist.admin;
@@ -253,7 +284,7 @@ pub(super) fn row_of(track: &Track, position: u32) -> Row {
         disliked: false,
         unavailable: track.unavailable,
         downloaded: false,
-        source: source_of(track).to_owned(),
+        source: crate::lists::source_of(track, "local").to_owned(),
         position,
         played_at: 0,
         added_at: 0,
@@ -262,7 +293,7 @@ pub(super) fn row_of(track: &Track, position: u32) -> Row {
 
 /// `<source>:<id>` — the key every list of this app uses.
 fn row_key(track: &Track) -> String {
-    format!("{}:{}", source_of(track), reference_of(track))
+    format!("{}:{}", key_source(track), reference_of(track))
 }
 
 /// What a request names the track by (`trackkey.js#trackRef`): the row's UUID
@@ -276,8 +307,8 @@ pub(super) fn reference_of(track: &Track) -> String {
         .unwrap_or_else(|| track.deezer_id.to_string())
 }
 
-/// `deezer`, `youtube`, `upload`, `local` — what the row's source chip says.
-fn source_of(track: &Track) -> &'static str {
+/// The prefix of the row's key, one of `actions::ROW_SOURCES`.
+fn key_source(track: &Track) -> &'static str {
     if let Some(source) = track.source.as_deref().filter(|source| !source.is_empty()) {
         return match source {
             "youtube" => "youtube",
@@ -374,17 +405,27 @@ pub(super) async fn put_order(
     Ok(counters_of(&answer))
 }
 
-/// `POST /api/playlist/<id>/tracks` — append, version-guarded.
+/// `POST /api/playlist/<id>/tracks` — at the end, or at the visible place `at`
+/// (a removal undone); version-guarded.
 pub(super) async fn post_tracks(
     core: &Core,
     id: &str,
     refs: &[String],
     version: u32,
+    at: Option<usize>,
 ) -> Result<Counters, Failure> {
     let answer = counted(core, |api| async move {
-        api.add_to_playlist(id, refs, Some(version))
-            .await
-            .map_err(Failure::from)
+        match at {
+            None => api.add_to_playlist(id, refs, Some(version)).await,
+            Some(at) => {
+                let body = serde_json::json!({ "tracks": refs, "version": version, "at": at });
+                let path = format!("{}/tracks", page_path(&segment(id)));
+                api.send(Lane::User, Method::POST, &path, Some(&body))
+                    .await
+                    .map(Option::unwrap_or_default)
+            }
+        }
+        .map_err(Failure::from)
     })
     .await?;
     invalidate(core, id);
@@ -407,6 +448,65 @@ pub(super) async fn delete_indexes(
     .await?;
     invalidate(core, id);
     Ok(counters_of(&answer))
+}
+
+/// What `POST /api/playlist/<id>/shuffle` answers: `order[i]` is the old place
+/// of the title now at `i`; `undo`, sent back, puts the former order back.
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct Shuffled {
+    #[serde(default)]
+    pub version: Option<u32>,
+    #[serde(default)]
+    pub order: Vec<u32>,
+    #[serde(default)]
+    pub undo: Option<u64>,
+}
+
+/// `POST /api/playlist/<id>/shuffle` — a new stored order, drawn by the server
+/// (or, with `undo`, the one a draw replaced); version-guarded.
+pub(super) async fn shuffle(
+    core: &Core,
+    id: &str,
+    version: u32,
+    undo: Option<u64>,
+) -> Result<Shuffled, Failure> {
+    let mut body = serde_json::json!({ "version": version });
+    if let Some(undo) = undo {
+        body["undo"] = undo.into();
+    }
+    let path = format!("{}/shuffle", page_path(&segment(id)));
+    let answer = counted(core, |api| async move {
+        api.send(Lane::User, Method::POST, &path, Some(&body))
+            .await
+            .map(Option::unwrap_or_default)
+            .map_err(Failure::from)
+    })
+    .await?;
+    invalidate(core, id);
+    Ok(answer)
+}
+
+/// `PUT /api/playlist/<id>/resume` — where the person stopped. The answer is the
+/// bookmark that holds. On the background lane: nobody waits for it.
+pub(super) async fn put_resume(
+    core: &Core,
+    id: &str,
+    body: &serde_json::Value,
+) -> Result<Option<Resume>, CoreError> {
+    #[derive(Debug, Default, Deserialize)]
+    struct Answer {
+        #[serde(default)]
+        resume: Option<Resume>,
+    }
+    let path = format!("{}/resume", page_path(&segment(id)));
+    counted(core, |api| async move {
+        api.send::<_, Answer>(Lane::Bulk, Method::PUT, &path, Some(body))
+            .await
+            .map(|answer| answer.unwrap_or_default().resume)
+            .map_err(Failure::from)
+    })
+    .await
+    .map_err(|failure| failure.cause)
 }
 
 /// `PATCH /api/playlist/<id>` — title and/or description, version-guarded.
@@ -1396,11 +1496,11 @@ mod tests {
              "artist": {"deezer_id": "1", "name": "Artist"}, "artists": [], "deezer_id": "2",
              "display_artist": "Artist", "duration": 200, "explicit": false, "gain": null, "title": "T2"}]}"#;
         assert!(
-            serde_json::from_str::<PlaylistPage>(body).is_ok(),
+            serde_json::from_str::<Page>(body).is_ok(),
             "the model reads a page with no `id`"
         );
         let page = named(
-            nz_model::decode::from_str::<PlaylistPage>(body).expect("the page"),
+            nz_model::decode::from_str::<Page>(body).expect("the page"),
             "7371445944",
         );
         let data = data(page);
@@ -1415,12 +1515,12 @@ mod tests {
         assert_eq!(data.rows[0].key, "deezer:1");
 
         // A library playlist keeps its own UUID: the gap alone is filled.
-        let page = PlaylistPage {
+        let page = Page {
             playlist: nz_model::Playlist {
                 id: "b8a1e106-0000-4000-8000-00000000000a".into(),
                 ..Default::default()
             },
-            tracks: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             named(page, "something-else").playlist.id.as_str(),

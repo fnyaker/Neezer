@@ -34,10 +34,26 @@ globalThis.Image = class {
 
 const { createBackdrop } = await import("../src/lib/backdrop.js");
 const { get } = await import("svelte/store");
+/** The player: mounts each layer (`use:entering`) and ends its fade when told to. */
+function player(bg, { fades = true } = {}) {
+  const mounted = new Map(); // id -> node
+  const off = bg.subscribe((layers) => {
+    for (const { id } of layers) {
+      if (mounted.has(id)) continue;
+      const node = new EventTarget();
+      node.isConnected = true;
+      node.getAnimations = () => (fades ? [{}] : []);
+      mounted.set(id, node);
+      bg.entering(node, id);
+    }
+  });
+  return { off, end: (id = get(bg).at(-1).id) => mounted.get(id).dispatchEvent(new Event("animationend")) };
+}
+const names = (bg) => get(bg).map((l) => l.url.match(/(\w+)\.jpg/)[1]);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test("a refused blob: goes straight to the same-origin copy", async () => {
-  const bg = createBackdrop({ fadeMs: 5 });
+  const bg = createBackdrop();
   requested.length = 0;
   bg.set("blob:http://x/1f11969a", "/api/cover/689582032");
   for (let i = 0; i < 500 && !get(bg).length; i++) await wait(10); // painted, however busy the machine
@@ -49,7 +65,7 @@ test("a refused blob: goes straight to the same-origin copy", async () => {
 });
 
 test("a failing CDN image is still retried before falling back", async () => {
-  const bg = createBackdrop({ fadeMs: 5 });
+  const bg = createBackdrop();
   requested.length = 0;
   bg.set("https://cdn/dead/500x500.jpg", "/api/cover/1");
   await wait(50);
@@ -57,56 +73,77 @@ test("a failing CDN image is still retried before falling back", async () => {
   bg.destroy();
 });
 
-test("a skip during a fade queues the cover instead of stacking a third layer", async () => {
-  const bg = createBackdrop({ fadeMs: 300 });
+test("the base stays until the incoming cover SAYS it is opaque, however late", async () => {
+  const bg = createBackdrop();
+  const { end } = player(bg);
   bg.set("https://cdn/cover/a.jpg");
   await wait(15);
+  end();
   bg.set("https://cdn/cover/b.jpg");
-  await wait(15);
-  bg.set("https://cdn/cover/c.jpg");
-  await wait(15);
-  assert.deepEqual(
-    get(bg).map((l) => l.url),
-    ["https://cdn/cover/a.jpg", "https://cdn/cover/b.jpg"],
-    "the outgoing and the incoming cover, and nothing else"
-  );
-  await wait(340);
-  assert.deepEqual(
-    get(bg).map((l) => l.url),
-    ["https://cdn/cover/b.jpg", "https://cdn/cover/c.jpg"],
-    "once B is opaque, A goes and the cover that waited is painted"
-  );
-  await wait(340);
-  assert.deepEqual(get(bg).map((l) => l.url), ["https://cdn/cover/c.jpg"]);
+  await wait(900); // a fade that started late: past the 720 ms the old timer gave it
+  assert.deepEqual(names(bg), ["a", "b"]);
+  end(get(bg)[0].id); // the base's own late event is not the incoming one's
+  assert.deepEqual(names(bg), ["a", "b"]);
+  end();
+  assert.deepEqual(names(bg), ["b"]);
+  bg.destroy();
+});
+
+test("a skip during a fade queues the cover instead of stacking a third layer", async () => {
+  const bg = createBackdrop();
+  const { end } = player(bg);
+  for (const c of ["a", "b", "c"]) {
+    bg.set(`https://cdn/cover/${c}.jpg`);
+    await wait(15);
+  }
+  assert.deepEqual(names(bg), ["a", "b"], "the outgoing and the incoming cover, and nothing else");
+  end();
+  assert.deepEqual(names(bg), ["b", "c"], "once B is opaque, A goes and the cover that waited is painted");
+  end();
+  assert.deepEqual(names(bg), ["c"]);
   bg.destroy();
 });
 
 test("a burst never mounts more than two layers and settles on the newest", async () => {
-  const bg = createBackdrop({ fadeMs: 120 });
-  const most = [];
+  const bg = createBackdrop();
+  const { end } = player(bg);
   for (const c of ["a", "b", "c", "d", "e"]) {
     bg.set(`https://cdn/cover/${c}.jpg`);
     await wait(10);
-    most.push(get(bg).length);
+    assert.ok(get(bg).length <= 2, `two blurred images at most (${names(bg)})`);
   }
-  assert.ok(Math.max(...most) <= 2, `at most two blurred images (saw ${most.join(", ")})`);
-  await wait(400);
-  assert.deepEqual(get(bg).map((l) => l.url), ["https://cdn/cover/e.jpg"]);
+  end();
+  end();
+  assert.deepEqual(names(bg), ["e"]);
   bg.destroy();
 });
 
-test("the stack settles on the newest cover once it is opaque", async () => {
-  const bg = createBackdrop({ fadeMs: 30 });
+test("a cover that waited is forgotten when the person goes back", async () => {
+  const bg = createBackdrop();
+  const { end } = player(bg);
+  for (const c of ["a", "b", "c"]) {
+    bg.set(`https://cdn/cover/${c}.jpg`);
+    await wait(15);
+  }
+  bg.set("https://cdn/cover/b.jpg"); // « précédent » while B still fades in
+  end();
+  assert.deepEqual(names(bg), ["b"], "C belongs to a title that is gone");
+  bg.destroy();
+});
+
+test("with no fade (reduced motion) the new cover replaces the old one at once", async () => {
+  const bg = createBackdrop();
+  player(bg, { fades: false });
   bg.set("https://cdn/cover/a.jpg");
   await wait(5);
   bg.set("https://cdn/cover/b.jpg");
-  await wait(80);
-  assert.deepEqual(get(bg).map((l) => l.url), ["https://cdn/cover/b.jpg"]);
+  await wait(15);
+  assert.deepEqual(names(bg), ["b"]);
   bg.destroy();
 });
 
 test("the same art through the offline cache is one fade, not two", async () => {
-  const bg = createBackdrop({ fadeMs: 20 });
+  const bg = createBackdrop();
   requested.length = 0;
   bg.set("https://cdn/cover/a.jpg", "/api/cover/track-a");
   await wait(20);
@@ -119,14 +156,15 @@ test("the same art through the offline cache is one fade, not two", async () => 
   bg.destroy();
 });
 
-test("destroy leaves no timer behind", async () => {
-  const bg = createBackdrop({ fadeMs: 10 });
+test("nothing moves once its owner is gone", async () => {
+  const bg = createBackdrop();
+  const { end } = player(bg);
   bg.set("https://cdn/cover/a.jpg");
   await wait(5);
   bg.set("https://cdn/cover/b.jpg");
   await wait(5);
   bg.destroy();
   const after = get(bg);
-  await wait(40);
-  assert.equal(get(bg), after, "the hold timer was cleared with the owner");
+  end();
+  assert.equal(get(bg), after);
 });

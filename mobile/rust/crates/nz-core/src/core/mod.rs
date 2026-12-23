@@ -40,7 +40,7 @@ mod session;
 mod url;
 
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 pub use error::CoreError;
 pub use meter::{Meter, TAG_COVER, TAG_SESSION, TagStats};
@@ -199,6 +199,8 @@ pub struct Core {
     /// The person's actions on the kept bodies, for the reads beside them.
     edits: Arc<edits::Edits>,
     pending_hearts: Arc<crate::entity::PendingHearts>,
+    /// Where each playlist was left (`playlist/resume.rs`).
+    pub(crate) marks: crate::playlist::resume::Marks,
     /// The account whose podcast positions were pulled since it signed in
     /// (`podcastProgress.js#synced`, which `onOwnerChange` resets).
     pub(crate) positions_pulled: Mutex<Option<String>>,
@@ -298,6 +300,7 @@ impl Core {
             playlist_list: Arc::default(),
             edits: Arc::default(),
             pending_hearts: Arc::default(),
+            marks: Default::default(),
             positions_pulled: Mutex::new(None),
             accounts: Mutex::new(Vec::new()),
             cover_turns: tokio::sync::Semaphore::new(covers::COVERS_IN_FLIGHT),
@@ -461,6 +464,7 @@ impl Core {
         }
         if changed {
             self.follow_pending_hearts();
+            self.marks.wake();
             tracing::info!(online, metered = state.metered(), "network changed");
         }
     }
@@ -478,6 +482,9 @@ impl Core {
     pub fn set_foreground(&self, visible: bool) {
         if self.foreground.swap(visible, Ordering::SeqCst) != visible {
             self.follow_pending_hearts();
+            if let Some(remote) = crate::remote::get() {
+                remote.stirred();
+            }
         }
     }
 

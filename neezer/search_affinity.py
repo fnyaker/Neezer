@@ -130,7 +130,8 @@ def build(user, today=None) -> Profile:
             except ValueError:
                 at = today
         days = max(0.0, (today - (at or today)).total_seconds() / 86400.0)
-        x = (halves or 0) / 2.0 * (1.0 + days / 30.0) ** -0.5
+        # MySQL and MariaDB add up in Decimal, which takes no float.
+        x = int(halves or 0) / 2.0 * (1.0 + days / 30.0) ** -0.5
         if tid:
             track_raw[str(tid)] = track_raw.get(str(tid), 0.0) + x
         if alid:

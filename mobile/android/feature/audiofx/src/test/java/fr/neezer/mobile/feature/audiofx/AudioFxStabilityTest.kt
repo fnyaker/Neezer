@@ -28,21 +28,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import uniffi.nz_ffi.FxWarning
 
 /**
  * « L'avertissement de saturation ne doit surtout pas faire bouger les sliders »
- * (reported 2026-12-17): the warning was inserted ABOVE the ten bands, so every
- * time it came, went or changed, the band under the finger jumped by the
- * banner's height (and the Transitions card's sliders with it).
- *
- * The test reads the tops of the first and last band, of the silence threshold
- * (the card below) and of the Transitions title, with no warning, with the
- * card's clip warning, with the LONGEST warning (« Risque de saturation », « de
- * plus depuis votre réglage », a two-digit cut) and back to no reading: every
- * top must be the same pixel in the four. Counted, not timed: eco motion, so the
- * fade has no frames to wait for. On the code before this change the first
- * band's top moved by the banner's full height (the banner sat above it).
+ * (reported 2026-12-17). The forecast's words sit on the « Gain » line: the tops of
+ * the first and last band, of the gain, of the silence threshold (the card below)
+ * and of the Transitions title are the same pixel whatever it says. Counted, not
+ * timed: eco motion, so the fade has no frames to wait for.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -52,15 +44,11 @@ class AudioFxStabilityTest {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
-    private val probes = listOf("31 Hz", "16k Hz", FxCopy.TRIM_THRESHOLD)
+    private val probes = listOf("31 Hz", "16k Hz", FxCopy.GAIN_AUTO, FxCopy.TRIM_THRESHOLD)
 
     private fun tops(): List<Float> =
         probes.map { rule.onNodeWithContentDescription(it).fetchSemanticsNode().boundsInRoot.top } +
             rule.onNodeWithText(FxCopy.TRANSITIONS_TITLE).fetchSemanticsNode().boundsInRoot.top
-
-    private fun longest() = FxFixtures.measured().copy(
-        warning = FxWarning(tone = "warn", reductionDb = 12.3, cutDb = 12.5, fromChange = true),
-    )
 
     private fun walk(fontScale: Float) {
         val backend = FakeAudioFx()
@@ -83,39 +71,21 @@ class AudioFxStabilityTest {
                 }
             }
         }
-        backend.pushFrame(FxFixtures.measured(warning = false))
-        rule.waitForIdle()
-        val calm = tops()
-
-        backend.pushFrame(FxFixtures.measured(warning = true))
-        rule.waitForIdle()
-        rule.onNodeWithText(FxCopy.clip()).assertExists()
-        val clip = tops()
-
-        backend.pushFrame(longest())
-        rule.waitForIdle()
-        rule.onNodeWithText(FxCopy.warn()).assertExists()
-        rule.onNodeWithText(FxCopy.moreSinceChange(), substring = true).assertExists()
-        val long = tops()
-
-        backend.pushFrame(FxFixtures.idle())
-        rule.waitForIdle()
-        rule.onNodeWithText(FxCopy.warn()).assertDoesNotExist()
-        val gone = tops()
-
-        println(
-            "MEASURE audiofx tops @${fontScale}x (31 Hz, 16k Hz, seuil, Transitions) " +
-                "calm=${calm.map { it.toInt() }} clip=${clip.map { it.toInt() }} " +
-                "long=${long.map { it.toInt() }} gone=${gone.map { it.toInt() }} px",
-        )
-        for ((name, after) in listOf("clip" to clip, "le plus long" to long, "disparu" to gone)) {
+        fun at(risk: String): List<Float> {
+            backend.pushFrame(FxFixtures.measured(risk = risk))
+            rule.waitForIdle()
+            for (level in listOf("possible", "sure")) {
+                val words = rule.onNodeWithText(FxCopy.risk(level)!!)
+                if (level == risk) words.assertExists() else words.assertDoesNotExist()
+            }
+            return tops()
+        }
+        val calm = at("none")
+        val walked = listOf("possible", "sure", "none").associateWith(::at)
+        println("MEASURE audiofx tops @${fontScale}x ${probes + "Transitions"} calm=$calm $walked px")
+        for ((risk, after) in walked) {
             probes.plus(FxCopy.TRANSITIONS_TITLE).forEachIndexed { i, probe ->
-                assertEquals(
-                    "« $probe » a bougé quand l'avertissement est passé à « $name » @${fontScale}x",
-                    calm[i],
-                    after[i],
-                    0.5f,
-                )
+                assertEquals("« $probe » a bougé à « $risk » @${fontScale}x", calm[i], after[i], 0.5f)
             }
         }
     }
@@ -163,5 +133,9 @@ class AudioFxStabilityTest {
         rule.waitForIdle()
         // 0.74 of −16…+16 is +7,68 dB: the band writes +8, a whole decibel.
         assertEquals("band:0=8.0", backend.writes.first { it.startsWith("band:0=") })
+        // The gain bar beside them: half decibels, 0.6 of −20…+20 being +4 dB.
+        rule.onNodeWithContentDescription(FxCopy.GAIN).performSemanticsAction(SemanticsActions.SetProgress) { it(0.606f) }
+        rule.waitForIdle()
+        assertEquals("gain=4.0", backend.writes.first { it.startsWith("gain=") })
     }
 }

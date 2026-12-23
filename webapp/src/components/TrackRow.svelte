@@ -20,7 +20,7 @@
   import { swap, motionLevel } from "../lib/motion.js";
   import { tracker, settle, eventTime } from "../lib/gesture.js";
   import Icon from "./Icon.svelte";
-  import { iconOf, offMain, sourceTitle } from "../lib/sources.js";
+  import { iconOf, offMain, sourceTitle, localFile, leads } from "../lib/sources.js";
   import Cover from "./Cover.svelte";
   import ArtistLine from "./ArtistLine.svelte";
 
@@ -29,6 +29,10 @@
   export let onplay = null; // optional override: () => void
   export let showAlbum = true;
   export let showCover = true; // album thumbnail per row (off on album pages)
+  export let menuOptions = null; // what this list adds to the row's menu: () => options
+  // The row's « + » when the list has ONE place to add to (a playlist's
+  // suggestions): `{ label, action, disabled? }` instead of the picker.
+  export let adds = null;
 
   $: isCurrent = $currentId === trackKey(track);
   $: isPlaying = isCurrent && $playing;
@@ -83,7 +87,7 @@
     // swipe must not open a menu on top of it.
     if (dragging || dx > 0) return;
     if (keepNativeMenu(e)) return;
-    openMenuAt(e, buildTrackMenu(track, push), e.currentTarget);
+    openMenuAt(e, buildTrackMenu(track, push, menuOptions?.() || {}), e.currentTarget);
   }
 
   // -- swipe right: "lire ensuite" -------------------------------------------
@@ -321,9 +325,9 @@
               aria-label="Titre indisponible, remplacer"
               on:click|stopPropagation={() => openReplace(track)}><Icon name="alert" size={13} /></button>
           {/if}
-          {#if track.source === "youtube"}
+          {#if track.source === "youtube" && !leads("youtube")}
             <span class="ytbadge" title={YT_TITLE}>YT</span>
-          {:else if offMain(track.source)}<span class="local" title={sourceTitle(track.source)}><Icon name={iconOf(track.source)} size={13} /></span>{:else if track.local}<span class="local" title={sourceTitle("local")}><Icon name="cloudOff" size={13} /></span>{/if}
+          {:else if offMain(track.source)}<span class="local" title={sourceTitle(track.source)}><Icon name={iconOf(track.source)} size={13} /></span>{:else if localFile(track)}<span class="local" title={sourceTitle("local")}><Icon name="cloudOff" size={13} /></span>{/if}
           {#if downloaded}<span class="dlbadge" title="Disponible hors ligne" in:swap><Icon name="downloaded" size={13} /></span>{/if}
           {track.title}
           {#if track.explicit}<span class="explicit">E</span>{/if}
@@ -354,7 +358,14 @@
 
     <span class="acts">
       {#if CAN_KEEP}
-        <button class="add" on:click|stopPropagation={() => openPlaylistPicker(track)} aria-label="Ajouter à une playlist" title="Ajouter à une playlist">
+        <button
+          class="add"
+          class:own={!!adds}
+          on:click|stopPropagation={() => (adds ? adds.action() : openPlaylistPicker(track))}
+          disabled={!!adds?.disabled}
+          aria-label={adds?.label || "Ajouter à une playlist"}
+          title={adds?.label || "Ajouter à une playlist"}
+        >
           <Icon name="plus" size={17} />
         </button>
       {/if}
@@ -362,7 +373,7 @@
         <Icon name={fav ? "heartFilled" : "heart"} size={17} />
       </button>
     </span>
-    <span class="dur muted">{fmtDuration(track.duration)}</span>
+    <span class="dur muted">{track.duration ? fmtDuration(track.duration) : ""}</span>
     <!-- The row menu takes the duration's place on hover (Spotify's move): the
          row keeps ONE action column and the prototype's 56 px time column. -->
     <button class="more" on:click|stopPropagation={menu} aria-label="Plus d'options" aria-haspopup="menu"><Icon name="more" size={18} /></button>
@@ -695,10 +706,14 @@
     color: var(--tx);
     background: var(--s2);
   }
+  .add.own,
   .track:hover .add,
   .track:hover .fav,
   .fav.on {
     opacity: 1;
+  }
+  .add:disabled {
+    opacity: 0.45;
   }
   .fav.on {
     color: var(--hrt);
@@ -865,6 +880,53 @@
     .add,
     .fav {
       opacity: 1;
+    }
+  }
+  /* A big window, a list with the room: heart, + and « … » stand beside the
+     title they act on, whatever the list's width; the album takes the rest and
+     the measures close the row. Without an album nothing is stretched between
+     them (TrackList bounds the list). Below, the row is unchanged. */
+  @media (min-width: 1800px) {
+    @container trackrow (min-width: 780px) {
+      .track,
+      .track.noalb {
+        grid-template-columns:
+          [play] var(--track-play-col) [titles] minmax(0, var(--track-title-col)) [acts] var(--track-acts-col)
+          [more] 40px [alb] minmax(0, 1fr) [q] 64px [dur] 56px;
+      }
+      .track.over,
+      .track.over.noalb {
+        grid-template-columns:
+          [titles] minmax(0, var(--track-title-col)) [acts] var(--track-acts-col) [more] 40px
+          [alb] minmax(0, 1fr) [q] 64px [dur] 56px;
+      }
+      .titles {
+        grid-column: titles;
+      }
+      .acts {
+        grid-column: acts;
+        grid-row: 1;
+      }
+      .alb {
+        grid-column: alb;
+      }
+      .qcell {
+        grid-column: q;
+      }
+      .dur {
+        grid-column: dur;
+      }
+      .more {
+        grid-column: more;
+        grid-row: 1;
+        position: static;
+        margin-left: -10px; /* the actions' own 2 px gap, not the columns' 12 */
+        transform: none;
+      }
+      .track:hover .dur,
+      .track:focus-within .dur {
+        opacity: 1;
+      }
     }
   }
   /* §10: 44 px under a finger. The glyphs keep their size, the hit areas grow

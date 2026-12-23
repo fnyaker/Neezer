@@ -18,31 +18,30 @@
 //   travels along the bands so a breakdown is a groove breathing, not fifty
 //   dead dashes. It is a clock in BEATS (uClock.x), and prefers-reduced-motion
 //   holds it still.
-//   THE COLOUR. In the PLAYER'S STRIP it is ONE colour: the app's readable
-//   accent (`uSolid`, from Visualizer.svelte's reading of --ac-text), printed
-//   flat by the engine's final pass — no palette walk, no pale core, no warm
-//   tips, no level brightness. A caption under the transport, not a light show,
-//   and it follows the theme (and a custom accent) live. Full screen the row is
-//   the sleeve's OWN colours, walked left to right: `uZone` is the artwork's
-//   vertical zones (lib/coverpalette.js through palette.js#zones), so the bass
-//   end takes the colour of the cover under it and the treble takes the cover's
-//   other end. No artwork, or a palette source that is not the cover, falls back
-//   to the palette's low -> high walk (`pal`). Along each capsule: a pale, hot
-//   core on the axis and the band's own colour warmed at the tips. The bloom
-//   does the halo; nothing is painted on to fake one.
-//   THE LEVEL. The three zone gains keep every register alive (one gain across
-//   the spectrum parks the bass: the mids and highs drive it down), but the
-//   heights are also scaled by the track's own DYNAMICS, so a breakdown is a
-//   row of small beads instead of the drop renormalised to the same height.
+//   THE COLOUR. The palette's, everywhere. Full screen the row is the sleeve's
+//   OWN colours, walked left to right: `uZone` is the artwork's vertical zones
+//   (lib/coverpalette.js through palette.js#zones), so the bass end takes the
+//   colour of the cover under it and the treble takes the cover's other end. No
+//   artwork, or a palette source that is not the cover, falls back to the
+//   palette's low -> high walk (`pal`). Along each capsule: a pale, hot core on
+//   the axis and the band's own colour warmed at the tips. The bloom does the
+//   halo; nothing is painted on to fake one. In the PLAYER'S STRIP the same
+//   colours are PRINTED FLAT, one per bead (the driver computes them: row.js),
+//   with no core, no warm tip and no brightness that follows the level. Until
+//   2026-12-22 the strip was the theme's accent whatever the palette said: white
+//   bars under a red sleeve on the Pochette theme. The accent is now what a
+//   title with no sleeve gets.
+//   THE LEVEL. The heights are the core's own (rhythm/src/viz_bars.rs, through
+//   BarsCore), the very numbers the canvas twin and the native players draw: how
+//   far a band stands from its own recent past, so a quiet or a crushed title
+//   moves as much as an open one. They used to be levelled a second time here,
+//   in the shader, by other constants.
 //   THE WEIGHT. The low register is the subject: the sub's own envelope
 //   (uPump.x) adds light behind the bass end and fattens those bands, so the
 //   drop lands in the body before it is seen in the tips.
-//   THE TRAIL. No peak caps. The highest each band has been in the last two
-//   beats, falling linearly in sixteenths, is drawn as a faint extension of the
-//   capsule — an afterglow that hangs and drops at the tempo of the track,
-//   computed from the spectrum history with no per-bar state anywhere. The
-//   strip does not draw it: over a player's artwork that ghost read as a smudge,
-//   and dropping it saves the 8 history taps a pixel per picture.
+//   THE TRAIL. No peak caps. The core's slow-falling peak of each band is drawn
+//   as a faint extension of the capsule, an afterglow. The strip does not draw
+//   it: over a player's artwork that ghost read as a smudge.
 //
 // NO FIELD, NO FRAME. Full screen used to lay a deep palette-tinted room behind
 // the row, with the light the row cast along its own axis. That field WAS the
@@ -56,12 +55,10 @@
 // the strip — the band that used to sit behind the row), and eco is off.
 //
 // ON PAPER. Papier's player scrim is cream, not near-black, so a lemon row
-// there is 1.02:1 and disappears. With an accent in hand the strip is already
-// ink there (--ac-text is #14130f), and the GL light flag is only the fallback
-// for a host that could not measure one: then the strip draws the band's own
-// colour at an INK value with a pale axis core instead. A full-screen row stays
-// the light one, because the screen it is on (the projector, the settings
-// preview) is a dark field on every theme. The flag arrives in uCtl.w.
+// there is 1.02:1 and disappears: the strip's colours are taken down to an ink
+// there (row.js#legible). A full-screen row stays the light one, because the
+// screen it is on (the projector, the settings preview) is a dark field on every
+// theme.
 //
 // Full screen the row runs along the middle of the frame; with the artwork in
 // front, one row fills the band under it and one the band above, so they frame
@@ -70,13 +67,20 @@
 //
 // Parameters:
 //   width    capsule width as a share of its pitch   trail  the afterglow
-//   curve    loudness gamma (higher = more contrast)
 //   pitch    CSS px per band in the strip (fewer, rounder capsules = larger)
+
+import { BarsCore } from "../core.js";
+import { accentShare, beadColour, parseHex, rowGain } from "../row.js";
+
+// A row of texels for the heights (level, peak), a row for the strip's colours
+// (red-green, then blue: the texture has two channels, so two texels a bead).
+const MAX_BEADS = 128;
 
 export default {
   id: "spectrum",
   uses: ["sdf"],
-  params: { width: 0.64, curve: 1.8, trail: 1, pitch: 16 },
+  params: { width: 0.64, trail: 1, pitch: 16 },
+  data: { width: MAX_BEADS * 2, height: 2 },
   // No lens fringe: on thin light lines it reads as a colour-fringed LCD, and
   // on a 40 px strip it split every capsule into three. `transparent` says this
   // world writes its own coverage instead of an opaque field: the engine grades
@@ -85,29 +89,6 @@ export default {
   look: { exposure: 1, bloom: 1.0, threshold: 0.68, saturation: 1.08, ca: 0, transparent: true },
 
   fragment: `
-// The zone gains (uS0.xyz: bass, mid, high), interpolated between the zone
-// centres so the three never show a seam.
-float gainAt(float f) {
-  if (f <= 1.0 / 6.0) return uS0.x;
-  if (f >= 5.0 / 6.0) return uS0.z;
-  if (f < 0.5) return mix(uS0.x, uS0.y, (f - 1.0 / 6.0) * 3.0);
-  return mix(uS0.y, uS0.z, (f - 0.5) * 3.0);
-}
-
-float level(float f, float row) {
-  return texture(uSpec, vec2(f, row)).r;
-}
-
-float shape(float v, float f) {
-  return pow(clamp(v * gainAt(f), 0.0, 1.0), P_CURVE);
-}
-
-// A history row \`k\` sixteenths ago.
-float histAt(float f, float k) {
-  float y = uHistHead - k / 64.0;
-  return texture(uHist, vec2(f, fract(y) + 0.5 / 64.0)).r;
-}
-
 // A capsule of half width w and half height h (h >= w), centred on the origin.
 float capsule(vec2 q, float w, float h) {
   return sdRound2(q, vec2(w, max(h, w)), w);
@@ -149,16 +130,9 @@ void main() {
   float pitchPx = uRes.x / N;
   float bi = clamp(floor(frag.x / pitchPx), 0.0, N - 1.0);
   float f = (bi + 0.5) / N;
-  // The band's value: the peak of three taps across its span, so a narrow
-  // partial inside a wide band is still seen (averaging it away is what makes
-  // a spectrum look limp).
-  float span = 0.5 / N;
-  float vS = max(level(f, 0.25), max(level(f - span * 0.6, 0.25), level(f + span * 0.6, 0.25)));
-  // Level is information: a breakdown is a row of small beads, not the drop's
-  // wall renormalised to the same height.
-  float dyn = clamp(uMood.z, 0.0, 1.0);
-  float loud = mix(0.3, 1.0, smoothstep(0.05, 0.9, dyn));
-  float v = shape(vS, f) * loud;
+  // The bead's height and its slow-falling peak, levelled by the core.
+  vec2 lp = texelFetch(uData, ivec2(int(bi), 0), 0).xy;
+  float v = min(1.0, lp.x * uS0.x);
   // Where the row runs: its axis and how far a capsule may reach from it, in
   // pixels, so the edges are anti-aliased at any size.
   float axis = 0.5 * uRes.y;
@@ -204,113 +178,71 @@ void main() {
   vec2 q = vec2(frag.x - cx, frag.y - axis);
   float sd = capsule(q, halfW, hh);
   float cover = clamp(0.5 - sd, 0.0, 1.0);
-  // ONE FLAT COLOUR IN THE PLAYER'S STRIP, AND IT IS THE APP'S. The host hands
-  // its readable accent (uSolid: the lemon on Encre, the ink on Papier, --tx on
-  // Pochette, or the custom accent's ink variant) and the engine prints this
-  // layout flat (look.flat). So the strip has no palette walk left to right, no
-  // pale core on the axis, no warm tips and no level-to-level brightness: the
-  // music moves the SHAPE, the row is one colour — a caption, not a light show.
-  // The sleeve's colours stay on the full-screen row, which is a picture.
-  bool solidRow = strip && uSolidOK > 0.5;
-  // Papier is the one theme whose player scrim is paper, not a dark room, so a
-  // strip WITHOUT an accent still becomes ink there. A full-screen row stays
-  // the light one: the screen behind it is the projector's own dark page.
-  bool pale = strip && uCtl.w > 0.5 && !solidRow;
-
   float along = clamp(abs(q.y) / max(hh, 1.0), 0.0, 1.0);
-  vec3 base = solidRow ? uSolid.rgb : zoneAt(f);
-  // The warm end of the capsule, also read by the full-screen afterglow.
-  vec3 tip = solidRow ? base : warmTip(base);
-  vec3 body;
-  float aBody;
-  if (solidRow) {
-    body = base;
-    aBody = cover;
-  } else {
-    // The band's own colour at this position across the row, and along each
-    // capsule: hot core at the axis, the band's colour warmed at the tips.
-    vec3 core = mix(base, vec3(1.0), 0.45);
-    vec3 c = mix(core, tip, smoothstep(0.0, 1.0, along));
-    c *= (0.62 + 0.68 * vv + 0.6 * weight + 0.18 * uHit2.w);
-    // The tips melt into the bloom instead of ending on a hard edge.
-    c *= 1.0 - 0.14 * smoothstep(0.72, 1.0, along);
-
-    body = c;
-    if (pale) {
-      // A deep, SATURATED version of the band's colour — not a grey — with a
-      // pale core on the axis. On cream it reads as ink that still belongs to
-      // the sleeve. This is a change of VALUE, not of palette: the source the
-      // user picked still decides the hue.
-      vec3 ink = base * 0.38;
-      vec3 inkCore = mix(ink, vec3(1.0), 0.32);
-      body = mix(inkCore, warmTip(ink) * 1.05, smoothstep(0.0, 1.0, along));
-      body *= 0.9 + 0.25 * vv;
-    }
-    // A quiet band is a little translucent, a loud one solid: the row reads as
-    // light over the artwork rather than stickers on it. On paper the ink goes
-    // out nearly opaque, because contrast is the whole point there.
-    aBody = cover * (pale ? 0.96 : (0.82 + 0.18 * smoothstep(0.0, 0.5, vv)));
+  if (strip) {
+    // PRINTED: the driver's colour for this bead, in display sRGB, which the
+    // engine's final pass writes out ungraded (look.flat).
+    int k = int(bi) * 2;
+    vec2 rg = texelFetch(uData, ivec2(k, 1), 0).xy;
+    emitA(vec3(rg, texelFetch(uData, ivec2(k + 1, 1), 0).x), cover);
+    return;
   }
 
-  // The afterglow, full screen: the highest this band has been in the last two
-  // beats, falling 0.045 per sixteenth. Stateless, and it falls in musical
-  // time. Not computed for the strip, which draws no ghost — and not in eco,
-  // where P_TRAIL is zeroed.
-  vec3 outC = body;
-  float outA = aBody;
-  if (!strip) {
-    float cap = v;
-    for (int k = 1; k < 8; k++) {
-      float fk = float(k);
-      cap = max(cap, shape(histAt(f, fk), f) * loud - fk * 0.045);
-    }
-    float hg = max(minHalf, cap * reach);
-    float ghost = clamp(0.5 - capsule(q, halfW, hg), 0.0, 1.0) * (1.0 - cover);
-    vec3 g = mix(tip, base, 0.5) * (0.45 + 0.55 * cap);
-    float ga = ghost * 0.2 * P_TRAIL;
-    // The ghost hangs BEHIND the bead and never inside it, so the two layers
-    // resolve as one straight colour and one coverage — what the engine's final
-    // pass expects of a transparent world.
-    float k2 = ga * (1.0 - aBody);
-    outA = aBody + k2;
-    outC = (body * aBody + g * k2) / max(outA, 1e-4);
-  }
+  vec3 base = zoneAt(f);
+  // The warm end of the capsule, also read by the afterglow.
+  vec3 tip = warmTip(base);
+  // The band's own colour at this position across the row, and along each
+  // capsule: hot core at the axis, the band's colour warmed at the tips.
+  vec3 core = mix(base, vec3(1.0), 0.45);
+  vec3 body = mix(core, tip, smoothstep(0.0, 1.0, along));
+  body *= (0.62 + 0.68 * vv + 0.6 * weight + 0.18 * uHit2.w);
+  // The tips melt into the bloom instead of ending on a hard edge.
+  body *= 1.0 - 0.14 * smoothstep(0.72, 1.0, along);
+  // A quiet band is a little translucent, a loud one solid: the row reads as
+  // light over the artwork rather than stickers on it.
+  float aBody = cover * (0.82 + 0.18 * smoothstep(0.0, 0.5, vv));
+
+  // The afterglow: the core's peak, which hangs and falls. Zeroed in eco
+  // (P_TRAIL).
+  float cap = min(1.0, lp.y * uS0.x);
+  float hg = max(minHalf, cap * reach);
+  float ghost = clamp(0.5 - capsule(q, halfW, hg), 0.0, 1.0) * (1.0 - cover);
+  vec3 g = mix(tip, base, 0.5) * (0.45 + 0.55 * cap);
+  float ga = ghost * 0.2 * P_TRAIL;
+  // The ghost hangs BEHIND the bead and never inside it, so the two layers
+  // resolve as one straight colour and one coverage — what the engine's final
+  // pass expects of a transparent world.
+  float k2 = ga * (1.0 - aBody);
+  float outA = aBody + k2;
+  vec3 outC = (body * aBody + g * k2) / max(outA, 1e-4);
 
   // No field, no spill, no halo behind the row: the page's backdrop is the
   // picture this light is drawn on. Alpha is the row's own coverage.
-  emitA(outC * (solidRow ? 1.0 : uEnergy), outA);
+  emitA(outC * uEnergy, outA);
 }
 `,
 
-  create({ preset, state, flash, params, opts }) {
-    // Three slow zone gains: each zone brought to the same working level, so
-    // the bass keeps its own life instead of sitting under the mids.
-    const zone = [0.2, 0.2, 0.2];
-    const sums = [0, 0, 0];
-    const cnt = [0, 0, 0];
+  create({ preset, state, flash, params, opts, data, core }) {
+    const rb = core ? new BarsCore(core) : null;
+    const src = new Float32Array(MAX_BEADS * 2 * 2 * 2);
+    const COLOURS = MAX_BEADS * 2 * 2;
+    const bead = [0, 0, 0];
+    let accent = null;
+    let accentOf = null;
+    let share = null;
+    let beads = 0;
     // Read from the second frame on (see pulse.js): a world created after a
     // drop must not flash for it.
     let drop = null;
-    const ceiling = Math.max(24, preset.bars || 64);
+    const ceiling = Math.min(MAX_BEADS, Math.max(24, preset.bars || 64));
     const pitch = Math.max(6, params?.pitch ?? 16);
     return {
+      // Every analysis frame: the bands through the core, at its own rate.
+      hear(frame, dt) {
+        if (!rb || !beads || !frame.bands) return;
+        rb.update(frame.bands, frame.features?.level || 0, dt);
+      },
       step(dt, m, c) {
-        const s = c.spec;
-        if (s) {
-          const n = s.length;
-          sums[0] = sums[1] = sums[2] = 0;
-          cnt[0] = cnt[1] = cnt[2] = 0;
-          for (let i = 0; i < n; i++) {
-            const z = i < n / 3 ? 0 : i < (2 * n) / 3 ? 1 : 2;
-            sums[z] += s[i];
-            cnt[z]++;
-          }
-          for (let z = 0; z < 3; z++) {
-            const mean = cnt[z] ? sums[z] / cnt[z] : 0;
-            zone[z] = m.ease(zone[z], mean, 2, dt);
-            state[z] = 0.7 / Math.max(0.1, zone[z]);
-          }
-        }
         // As many bands as the frame has room for, at a CONSTANT pitch in CSS
         // pixels: one per `pitch` in the strip, one per 20.5 full screen. A
         // row of beads is a physical width on any display, and the count is
@@ -318,13 +250,49 @@ void main() {
         // ceiling, so a smaller device draws fewer beads, not thinner ones.
         const aspect = c.aspect || 16 / 9;
         const width = c.width || aspect * 100;
-        const want = opts?.layout === "strip" ? width / pitch : width / 20.5;
-        state[3] = Math.round(Math.min(ceiling, Math.max(18, want)));
+        const strip = opts?.layout === "strip";
+        const want = strip ? width / pitch : width / 20.5;
+        const n = Math.round(Math.min(ceiling, Math.max(18, want)));
+        state[3] = n;
+        state[0] = rowGain(opts?.intensity);
+        if (rb && data) {
+          if (n !== beads) {
+            beads = n;
+            rb.count(n);
+          }
+          const smooth = rb.smooth;
+          const peaks = rb.peaks;
+          for (let i = 0; i < n; i++) {
+            src[i * 2] = smooth[i];
+            src[i * 2 + 1] = peaks[i];
+          }
+          const pal = c.pal;
+          if (strip && pal) {
+            if (opts.solid !== accentOf) {
+              accentOf = opts.solid;
+              accent = parseHex(accentOf);
+            }
+            share = accentShare(share, pal, !!accent, dt);
+            for (let i = 0; i < n; i++) {
+              beadColour(pal, i / (n - 1), !!opts.light, bead);
+              if (share > 0 && accent) for (let k = 0; k < 3; k++) bead[k] += (accent[k] - bead[k]) * share;
+              const at = COLOURS + i * 4;
+              src[at] = bead[0];
+              src[at + 1] = bead[1];
+              src[at + 2] = bead[2];
+            }
+          }
+          data.src = src;
+          data.dirty = true;
+        }
         if (drop === null) drop = m.stamp.drop;
         else if (m.stamp.drop !== drop) {
           drop = m.stamp.drop;
           flash(0.5);
         }
+      },
+      dispose() {
+        rb?.free();
       },
     };
   },

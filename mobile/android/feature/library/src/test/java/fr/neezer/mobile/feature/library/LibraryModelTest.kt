@@ -411,6 +411,12 @@ class LibraryModelTest {
         override fun playNext(row: TrackRow) {
             queued += row.key
         }
+
+        var flows = 0
+
+        override fun flowFromFavorites() {
+            flows++
+        }
     }
 
     /** Les deux clés d'interface, en mémoire : ce que l'appareil retiendrait. */
@@ -869,7 +875,7 @@ class LibraryModelTest {
         val toasts = deletionToasts(0, listOf(uniffi.nz_ffi.KeptTitle("k", "no provider")), listOf("introuvable sur le serveur"))
         assertEquals(
             listOf(
-                "1 titre non supprimé : le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu",
+                "1 titre non supprimé : la source est désactivée, impossible de vérifier qu'ils ont disparu",
                 "1 titre non supprimé : introuvable sur le serveur",
             ),
             toasts,
@@ -1293,6 +1299,9 @@ class LibraryModelTest {
         assertEquals("favorites", player.shuffled.single().contextKind)
         assertEquals(40, player.shuffled.single().keys.size)
         assertTrue(player.plays.isEmpty())
+
+        harness.model.startFlow()
+        assertEquals("« Lancer en Flow » of the favourites", 1, player.flows)
     }
 
     /** A row's tap plays ITS list, from that row. */

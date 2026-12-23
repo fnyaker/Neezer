@@ -52,6 +52,7 @@
 //! [`Core::playlist_save_order`] the network half (one `PUT`), exactly the SPA's
 //! two beats.
 
+pub(crate) mod resume;
 #[cfg(test)]
 mod testing;
 mod wire;
@@ -65,6 +66,7 @@ use crate::core::{Core, CoreError};
 use crate::entity::PLAYLIST_STAR;
 use crate::lists::Row;
 
+pub use resume::{Left, ResumedSink, watch};
 pub use wire::TAG_PLAYLIST;
 
 /// How many recommendations the screen asks for (`Playlist.svelte`: 12), and the
@@ -381,6 +383,14 @@ pub struct Order {
     pub conflict: Option<ConflictScope>,
 }
 
+/// What [`Core::playlist_shuffle`] answers.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Shuffled {
+    pub order: Order,
+    /// Puts the former order back; `None` after an undo or a conflict.
+    pub undo: Option<u64>,
+}
+
 /// The collaborators and what the caller may do — the shape every membership
 /// answer has (`playlist_members.py#_members_answer`, plus the capabilities).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -655,6 +665,9 @@ pub struct Playlist {
     /// (`Playlist.svelte`'s `pendingOrder`): a cut takes it with it, a save
     /// sends it, and a save with nothing moved sends nothing.
     unsaved_order: AtomicBool,
+    /// Where the person had left the list when they shuffled its order: the
+    /// draw forgets it, its undo gives it back.
+    left_before: Mutex<Option<resume::Mark>>,
 }
 
 /// The list as it was before a write in flight, so a failure is an exact undo
@@ -662,8 +675,8 @@ pub struct Playlist {
 #[derive(Debug)]
 enum Undo {
     Appended {
-        /// The length before the append.
-        len: usize,
+        /// Where they went: a place in the list (a removal undone), or its end.
+        at: Option<usize>,
         /// The rows it added, in order: their ids are what its `POST` sends.
         rows: Vec<Arc<Row>>,
     },
@@ -790,6 +803,7 @@ impl Playlist {
             reads: tokio::sync::watch::Sender::new(0),
             epoch: AtomicU64::new(1),
             unsaved_order: AtomicBool::new(false),
+            left_before: Mutex::new(None),
         }
     }
 
@@ -930,10 +944,7 @@ impl Playlist {
                 continue;
             }
             match &mut entry.undo {
-                Undo::Appended { len, rows: added } => {
-                    *len = rows.len();
-                    rows.extend(added.iter().cloned());
-                }
+                Undo::Appended { at, rows: added } => put_in(&mut rows, *at, added),
                 Undo::Cut { removed, order } => {
                     // The order queued before the cut is replayed first: the
                     // indexes were read on it. A fresh list that does not hold
@@ -1044,14 +1055,14 @@ impl Playlist {
         Some(dead)
     }
 
-    /// The rows the oldest pending write added, if it is an append.
-    fn appended_rows(&self) -> Vec<Arc<Row>> {
+    /// The rows the oldest pending write added and their place, if it is an add.
+    fn appended_rows(&self) -> (Option<usize>, Vec<Arc<Row>>) {
         match self.pending().writes.front() {
             Some(Entry {
-                undo: Undo::Appended { rows, .. },
+                undo: Undo::Appended { at, rows },
                 dead: None,
-            }) => rows.clone(),
-            _ => Vec::new(),
+            }) => (*at, rows.clone()),
+            _ => (None, Vec::new()),
         }
     }
 
@@ -1065,7 +1076,7 @@ impl Playlist {
         }
         let mut confirmed = self.confirmed().edited();
         match entry.undo {
-            Undo::Appended { rows, .. } => confirmed.extend(rows),
+            Undo::Appended { at, rows } => put_in(&mut confirmed, at, &rows),
             Undo::Cut { removed, .. } => {
                 for (index, _) in removed.iter().rev() {
                     if *index < confirmed.len() {
@@ -1235,6 +1246,12 @@ fn permuted(base: &[Arc<Row>], order: &Rows) -> Option<Vec<Arc<Row>>> {
         out.push(by_key.get_mut(row.key.as_str())?.pop_front()?.clone());
     }
     Some(out)
+}
+
+/// `added` at the place `at` of `rows`, or at their end.
+fn put_in(rows: &mut Vec<Arc<Row>>, at: Option<usize>, added: &[Arc<Row>]) {
+    let at = at.unwrap_or(rows.len()).min(rows.len());
+    rows.splice(at..at, added.iter().cloned());
 }
 
 /// The playlist a write is about, or the cause the screen prints.
@@ -1528,6 +1545,7 @@ fn saved_import(core: &Core, status: &ImportStatus) {
 async fn read_data(core: &Core, id: &str) -> Result<Data, CoreError> {
     let star = core.edits().mark(PLAYLIST_STAR, id);
     let page = wire::read_page(core, id).await.map_err(cause_of)?;
+    core.playlist_heard_of(id, page.resume.as_ref());
     let mut data = wire::data(page);
     let served = data.meta.is_favorite;
     data.meta.is_favorite = core
@@ -1791,21 +1809,29 @@ impl Core {
     /// (`Playlist.svelte#onAdded`'s instant half). Answers the new order; nothing
     /// is sent.
     pub fn playlist_append(&self, id: &str, added: &[Row]) -> Result<Order, CoreError> {
+        self.playlist_put(id, added, None)
+    }
+
+    /// The same at the place `at`: a removal undone, the title back exactly
+    /// where it was. [`Core::playlist_save_append`] sends it like any add.
+    pub fn playlist_put(
+        &self,
+        id: &str,
+        added: &[Row],
+        at: Option<u32>,
+    ) -> Result<Order, CoreError> {
         let state = open_state(self, id)?;
         if added.is_empty() {
             return Err(CoreError::Invalid {
                 detail: "aucun titre à ajouter".to_owned(),
             });
         }
-        let before = state.rows();
-        let mut rows = before.edited();
+        let mut rows = state.rows().edited();
+        let at = at.map(|at| (at as usize).min(rows.len()));
         let added: Vec<Arc<Row>> = added.iter().cloned().map(Arc::new).collect();
-        rows.extend(added.iter().cloned());
+        put_in(&mut rows, at, &added);
         state.set_rows(rows.into());
-        state.remember_undo(Undo::Appended {
-            len: before.len(),
-            rows: added,
-        });
+        state.remember_undo(Undo::Appended { at, rows: added });
         // `addRecommendation` / `addAllRecommendations`: the suggestions were
         // computed without these titles.
         forget_recommendations(self, id);
@@ -1824,17 +1850,14 @@ impl Core {
         if let Some(dead) = state.take_dropped() {
             return dead_write(&state, dead);
         }
-        let appended: Vec<String> = state
-            .appended_rows()
-            .iter()
-            .map(|row| row.id.clone())
-            .collect();
+        let (at, appended) = state.appended_rows();
+        let appended: Vec<String> = appended.iter().map(|row| row.id.clone()).collect();
         if appended.is_empty() {
             return Err(CoreError::Invalid {
                 detail: "aucun titre à ajouter".to_owned(),
             });
         }
-        match wire::post_tracks(self, id, &appended, state.version()).await {
+        match wire::post_tracks(self, id, &appended, state.version(), at).await {
             Ok(counters) => {
                 state.adopt_counters(counters.version, counters.nb_tracks);
                 state.landed();
@@ -1968,6 +1991,75 @@ impl Core {
             }
             None => Err(refused(self, state, failure.cause, Queue::Front).await),
         }
+    }
+
+    /// « Mélanger l'ordre des titres »: `POST /api/playlist/<id>/shuffle`, ONE
+    /// request whatever the length, the order drawn by the server. `undo` is
+    /// what the draw answered ([`Shuffled::undo`]): sent back, it puts the exact
+    /// former order back. A move left unsaved leaves first, like before a
+    /// removal; the writes queued behind are replayed on the new order.
+    pub async fn playlist_shuffle(
+        &self,
+        id: &str,
+        undo: Option<u64>,
+    ) -> Result<Shuffled, CoreError> {
+        let state = open_state(self, id)?;
+        let saved = self.playlist_save_order(id).await?;
+        if saved.conflict.is_some() {
+            return Ok(Shuffled {
+                order: saved,
+                undo: None,
+            });
+        }
+        let conflict = match wire::shuffle(self, id, state.version(), undo).await {
+            Ok(answer) => {
+                let base = state.confirmed();
+                let rows: Option<Vec<Arc<Row>>> = (answer.order.len() == base.len())
+                    .then(|| {
+                        let place = |old: &u32| base.0.get(*old as usize).map(Arc::clone);
+                        answer.order.iter().map(place).collect()
+                    })
+                    .flatten();
+                match rows {
+                    Some(rows) => {
+                        let rows = Rows::from(rows);
+                        state.adopt_counters(answer.version, None);
+                        let shown = state.rebase(&rows);
+                        state.set_confirmed(rows);
+                        state.set_rows(shown);
+                    }
+                    // Not the list this device holds: the server's, in one read.
+                    None => resync(self, &state, ConflictScope::Content).await?,
+                }
+                self.playlist_order_drawn(id, &state.left_before, undo.is_some());
+                self.invalidate_playlists(); // a list's cover follows its first titles
+                return Ok(Shuffled {
+                    order: Order {
+                        rows: state.rows(),
+                        version: state.version(),
+                        conflict: None,
+                    },
+                    undo: answer.undo,
+                });
+            }
+            Err(failure) => match failure.conflict {
+                Some(scope) => scope,
+                None => return Err(refused(self, &state, failure.cause, Queue::All).await),
+            },
+        };
+        state.abandon_all();
+        if let Err(cause) = resync(self, &state, conflict).await {
+            state.restore();
+            return Err(cause);
+        }
+        Ok(Shuffled {
+            order: Order {
+                rows: state.rows(),
+                version: state.version(),
+                conflict: Some(conflict),
+            },
+            undo: None,
+        })
     }
 
     /// The rows of an open playlist, as they stand in memory: **0 requests**.

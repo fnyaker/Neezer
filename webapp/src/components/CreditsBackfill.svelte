@@ -136,6 +136,11 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    min-height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--bg-hover);
+    border-radius: 999px;
+    font-weight: 600;
   }
   .stats {
     display: flex;
@@ -156,6 +161,9 @@
     accent-color: var(--accent, #22d3ee);
   }
   @media (pointer: coarse) {
+    .bar button {
+      min-height: 44px;
+    }
     .check {
       min-height: 44px;
       margin-block: -10px;

@@ -37,6 +37,9 @@ pub struct StyleTile {
     pub leaf: bool,
     /// The leaf names that merged into this parent, in the server's order.
     pub children: Vec<String>,
+    /// The sleeve the server chose for this genre.
+    #[serde(default)]
+    pub picture: Option<String>,
 }
 
 /// `ExplorerStyles.svelte#parentStyles`: the parents of the taste, merged, most
@@ -79,6 +82,9 @@ pub fn parent_styles(rows: &[super::wire::ExplorerStyleRow]) -> Vec<StyleTile> {
         tile.weight += row.weight;
         if row.leaf {
             tile.leaf = true;
+        }
+        if tile.picture.is_none() {
+            tile.picture.clone_from(&row.picture);
         }
         if row.name.trim() != name && !tile.children.iter().any(|child| child == row.name.trim()) {
             tile.children.push(row.name.trim().to_owned());
@@ -325,6 +331,7 @@ mod tests {
             confidence: 0.9,
             leaf,
             children: 0,
+            picture: Some(format!("/api/cover/{}", parent.unwrap_or(name))),
         }
     }
 
@@ -344,6 +351,7 @@ mod tests {
         assert_eq!(tiles[0].tracks, 15, "its own plus both leaves");
         assert!(tiles[0].leaf);
         assert_eq!(tiles[0].children, vec!["Detroit", "Minimal"]);
+        assert_eq!(tiles[0].picture.as_deref(), Some("/api/cover/Techno"));
         assert_eq!(max_tracks(&tiles), 15);
     }
 

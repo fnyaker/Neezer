@@ -257,7 +257,7 @@ private fun ImportIntro(
             modifier = Modifier.padding(top = 10.dp),
         ) {
             val detected = state.detected
-            listOf("Deezer", "Spotify", "YouTube et YouTube Music", "Apple Music").forEach { source ->
+            listOfNotNull("Deezer".takeIf { state.deezer }, "Spotify", "YouTube et YouTube Music", "Apple Music").forEach { source ->
                 val lit = detected != null && source.startsWith(detected)
                 Text(
                     text = source,
@@ -612,12 +612,14 @@ class ImportModel(
         val archiving: Boolean = false,
         /** Why the polls stopped answering, from the second failure in a row (`pollCause`). */
         val pollCause: String? = null,
+        /** The server uses Deezer (`Import.svelte`'s `isOn`). */
+        val deezer: Boolean = true,
     ) {
         /** The source a recognised link names, when it is one (`linkimport.js`). */
         val detected: String? get() = detectSource(link)
     }
 
-    private val _state = MutableStateFlow(State())
+    private val _state = MutableStateFlow(State(deezer = service.sourceIsOn("deezer")))
     val state: StateFlow<State> = _state.asStateFlow()
 
     private var startJob: kotlinx.coroutines.Job? = null
@@ -654,7 +656,7 @@ class ImportModel(
         startJob?.cancel()
         pollJob?.cancel()
         pollFailures = 0
-        _state.value = State()
+        _state.value = State(deezer = _state.value.deezer)
     }
 
     /**

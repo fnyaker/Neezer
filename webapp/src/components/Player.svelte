@@ -1,7 +1,7 @@
 <script>
   import { onMount, onDestroy } from "svelte";
   import { get } from "svelte/store";
-  import { providerRefusal, youtubeRefusal } from "../lib/refusal.js";
+  import { providerRefusal, sourceRefusal } from "../lib/refusal.js";
   import {
     player,
     current,
@@ -1281,6 +1281,8 @@
       const p = getEpisodeProgress(trackKey(track));
       // A finished episode restarts from the top instead of the credits.
       if (p && !p.done && p.t > 1) resumeAt = p.t;
+    } else if (startedAt()) {
+      resumeAt = startedAt();
     } else if (firstLoad && $player.currentTime > 1) {
       resumeAt = $player.currentTime;
     }
@@ -1332,7 +1334,7 @@
     // (short, user-set) skip duration. Where that cannot be done — no Web Audio
     // to blend through, a podcast, nothing audible yet, a duration of 0 — it
     // falls through to the softened cut below.
-    if (!adopt && !opts.hard && skipOverlapWanted(track, firstLoad)) {
+    if (!adopt && !opts.hard && skipOverlapWanted(track, firstLoad || !!startedAt())) {
       const fade = skipFadeSeconds();
       const done = await startSkipCrossfade(track, fade, token);
       if (done) return;
@@ -1516,6 +1518,12 @@
     player.setProgress(0, $current?.duration || get(player).duration || 0);
     recoverAttempts = 0;
     if (get(player).playing) startPlayback("restart");
+    if (startedAt()) performSeek(startedAt());
+  }
+  // The second a playlist resumed asked this very start to begin at.
+  function startedAt() {
+    const { startAt, seq } = get(player);
+    return startAt && startAt.seq === seq ? startAt.at : 0;
   }
 
   // Back online after a network drop: clear the wait, reset the retry budget and
@@ -1593,7 +1601,7 @@
     // YouTube held off, switched off or refused to this account: the server
     // answers every reload of this title the same way. Pass it now, with the
     // cause (it used to cost four reloads and end on « Titre indisponible »).
-    const ytRefusal = youtubeRefusal(verdict);
+    const ytRefusal = sourceRefusal(verdict);
     if (ytRefusal) {
       logInfo("audio", `probe: ${trackKey(track)} refused by YouTube (${verdict.cause})`, null, {
         important: true,

@@ -331,7 +331,7 @@ class DownloadsModelTest {
         assertEquals(12L * 1024 * 1024, model.state.value.playCacheBytes)
     }
 
-    /** The French words the SPA prints: `1,5 Go`, `812 ko`, `Opus 320`. */
+    /** The French words the SPA prints: `1,5 Go`, `812 Ko`, `Opus 320`. */
     @Test
     fun the_bytes_and_the_rungs_are_read_the_french_way() {
         assertEquals("0 o", DownloadsModel.bytesLabel(0))

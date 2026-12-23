@@ -39,7 +39,7 @@ class LibraryJob:
     """
 
     def __init__(self, name, select_query, work_fn, *, cursor_key, force=False,
-                 page_size=PAGE_SIZE, page_done=None):
+                 page_size=PAGE_SIZE, page_start=None, page_done=None, throttle=None):
         if len(cursor_key) > 32:
             raise ValueError("cursor_key must fit Meta.key (32 characters)")
         self.name = name
@@ -48,10 +48,16 @@ class LibraryJob:
         self.cursor_key = cursor_key
         self.force = bool(force)
         self.page_size = page_size
+        # Called with the page's rows before the first is worked: the place to ask
+        # the database once for what each of them needs, instead of once a row.
+        self.page_start = page_start
         # Called with the page's rows once they are all worked and BEFORE its
         # checkpoint: the place for work batched across rows (one network call
         # for a page), so a restart never skips what was only queued.
         self.page_done = page_done
+        # A ``workload.Throttle`` asked before EACH row: a job that runs by
+        # itself gives way within one title, and leaves when its window closes.
+        self.throttle = throttle
         self._lock = threading.Lock()
         self._stats = {
             "name": name, "running": False, "done": 0, "failed": 0,
@@ -163,7 +169,14 @@ class LibraryJob:
                     with self._lock:
                         self._stats["finished"] = True
                     return self.snapshot()
+                if self.page_start is not None and not self._stop:
+                    self.page_start(rows)
+                worked = []
                 for row in rows:
+                    if self._stop or (self.throttle is not None and not self.throttle.wait()):
+                        self._stop = True
+                        break
+                    began = time.monotonic()
                     try:
                         reason = self.work(row)
                     except Exception as exc:  # one bad row never ends the job
@@ -174,10 +187,14 @@ class LibraryJob:
                     else:
                         with self._lock:
                             self._stats["done"] += 1
-                if self.page_done is not None:
-                    self.page_done(rows)
-                after = getattr(rows[-1], pk.name)
-                self._checkpoint_write(after)
+                    worked.append(row)
+                    if self.throttle is not None:
+                        self.throttle.spent(time.monotonic() - began)
+                if worked:
+                    if self.page_done is not None:
+                        self.page_done(worked)
+                    after = getattr(worked[-1], pk.name)
+                    self._checkpoint_write(after)
                 if self._stop or (limit is not None and self._stats["done"] >= limit):
                     return self.snapshot()
                 quiet_wait(1.0)  # yield to a foreground archive between pages

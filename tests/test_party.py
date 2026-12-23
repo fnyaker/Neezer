@@ -297,6 +297,23 @@ class PartyTestCase(unittest.TestCase):
         self._publish(pid, t, playing=False)
         self.assertFalse(self.guest.get(f"/api/party/{pid}").get_json()["buf"])
 
+    def test_an_in_between_level_reaches_an_older_guest_as_its_neighbour(self):
+        """An older guest reads ``norm`` alone: it must find a level it knows,
+        1.5 dB away, never "off". A step without its own neighbour is dropped."""
+        pid = self._start()
+        t = self._track(write=False)
+        for norm, step, kept in (
+            ("low", "low-medium", "low-medium"),
+            ("medium", "medium-high", "medium-high"),
+            ("high", "low-medium", ""),
+            ("off", "medium-high", ""),
+            ("low", ["low-medium"], ""),
+            ("medium", None, ""),
+        ):
+            self.assertEqual(self._publish(pid, t, norm=norm, normStep=step).status_code, 200)
+            s = self.guest.get(f"/api/party/{pid}").get_json()
+            self.assertEqual((s["norm"], s["normStep"]), (norm, kept))
+
     def test_the_host_payload_is_sanitised(self):
         pid = self._start()
         t = self._track(write=False)

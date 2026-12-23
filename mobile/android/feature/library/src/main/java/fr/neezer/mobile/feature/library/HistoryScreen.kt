@@ -64,6 +64,7 @@ import fr.neezer.mobile.designsystem.nzNumber
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.nzSideScroll
 import fr.neezer.mobile.designsystem.rememberPaneEnter
+import fr.neezer.mobile.designsystem.nzItems
 import uniffi.nz_ffi.HistoryEventData
 import uniffi.nz_ffi.HistorySummaryData
 import uniffi.nz_ffi.TrackRow
@@ -282,9 +283,9 @@ fun rememberHistoryItems(
                 )
             }
         } else {
-            items(rows.size, key = { index -> rows[index].key }) { index ->
+            nzItems(rows, key = { it.key }) { row ->
                 val enter = Modifier.nzPaneEnter(pane)
-                when (val row = rows[index]) {
+                when (row) {
                     is HistoryRowView.Day -> DayHeading(row.day, modifier = enter)
                     is HistoryRowView.Event -> EventRow(
                         event = row.event,
@@ -312,6 +313,7 @@ private fun SummaryCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Sillon.colors
+    val heard = summary.listens + summary.skips > 0u
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -330,7 +332,7 @@ private fun SummaryCard(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "${summary.days} derniers jours",
+                text = if (heard) "${summary.days} derniers jours" else "Rien depuis ${summary.days} jours",
                 style = Sillon.type.title,
                 color = colors.tx,
                 modifier = Modifier.semantics { heading() },
@@ -342,13 +344,13 @@ private fun SummaryCard(
             )
         }
         val largeText = LocalDensity.current.fontScale >= LARGE_TEXT_SCALE
-        if (largeText) {
+        if (heard && largeText) {
             Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
                 Stat(nzNumber(summary.listens.toLong()), if (summary.listens > 1u) "écoutes" else "écoute", Modifier.fillMaxWidth())
                 Stat(nzNumber(summary.skips.toLong()), if (summary.skips > 1u) "sauts" else "saut", Modifier.fillMaxWidth())
                 Stat(nzNumber(summary.minutes.toLong()), if (summary.minutes > 1u) "minutes" else "minute", Modifier.fillMaxWidth())
             }
-        } else {
+        } else if (heard) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Stat(nzNumber(summary.listens.toLong()), if (summary.listens > 1u) "écoutes" else "écoute", Modifier.weight(1f))
                 Stat(nzNumber(summary.skips.toLong()), if (summary.skips > 1u) "sauts" else "saut", Modifier.weight(1f))
@@ -592,11 +594,11 @@ private fun EventRow(
             if (LocalDensity.current.fontScale >= LARGE_TEXT_SCALE) {
                 // At 200 % a pill on the right leaves the title « Ouv… »: the
                 // verdict sits under the time, and the words stay whole.
-                Verdict(verdictOf(event))
+                verdictOf(event)?.let { Verdict(it) }
             }
         }
         if (LocalDensity.current.fontScale < LARGE_TEXT_SCALE) {
-            Verdict(verdictOf(event))
+            verdictOf(event)?.let { Verdict(it) }
         }
     }
 }
@@ -606,11 +608,10 @@ private fun EventRow(
 private fun Verdict(verdict: HistoryVerdict) {
     val colors = Sillon.colors
     val glyph = when (verdict) {
-        HistoryVerdict.Listen -> NzGlyph.Check
         HistoryVerdict.Skip -> NzGlyph.Next
         HistoryVerdict.Partial -> NzGlyph.Minus
     }
-    // `.verdict`: a 24 px pill, 11/700; « Écouté » and « Passé » in ink, « Partiel » dim.
+    // `.verdict`: a 24 px pill, 11/700; « Passé » in ink, « Partiel » dim.
     val ink = if (verdict == HistoryVerdict.Partial) colors.dim else colors.tx
     Row(
         modifier = Modifier

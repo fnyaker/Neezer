@@ -685,6 +685,7 @@ class PoolBuildTestCase(OnboardingTestCase):
 
     def test_youtube_is_only_considered_when_the_library_is_short(self):
         self.app.config["WEBAPP"]["onboarding_inline"] = True
+        self.app.providers.set_enabled("fake", False)  # Deezer and YouTube, nobody else
         calls = []
 
         def record(app, kind="deezer", force=False):

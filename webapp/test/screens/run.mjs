@@ -22,10 +22,9 @@
 //
 // Two facts about this tree that the capture has to respect, both measured
 // here (the lot's PR says so):
-//   - « Mode voiture » is drawn in Réglages › APPARENCE, not › Lecture & son
-//     (`Settings.svelte`: the card sits in `tab === "appearance"`; the plan's
-//     table named `playback`, which draws only the audio effects);
-//   - that card exists only where the native bridge answers `carAvailable()`
+//   - « Mode voiture » is a row of the Réglages menu (Écoute)
+//     (`Settings.svelte#SECTIONS`, a door: `go`);
+//   - that row exists only where the native bridge answers `carAvailable()`
 //     (`lib/car.js`), so the 07 capture runs in its OWN context with a minimal
 //     `window.NSNative` stand-in — the same "stand-in app" pattern as
 //     `test/offline/run.mjs`. No other capture sees it.
@@ -33,29 +32,11 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startServer, login, deezerHost } from "../harness.mjs";
+import { loadPlaywright, startServer, login, deezerHost } from "../harness.mjs";
 
 // The same loader `test/mobile/run.mjs` uses: PLAYWRIGHT=… for a copy the
 // repo does not carry (a shared bench machine), then the module, then the
 // global install. Chromium comes from CHROMIUM when /usr/bin/chromium is absent.
-async function loadPlaywright() {
-  const specs = [
-    process.env.PLAYWRIGHT,
-    "playwright",
-    "playwright-core",
-    "/tmp/opencode/r1/node_modules/playwright-core/index.mjs",
-  ].filter(Boolean);
-  let last;
-  for (const spec of specs) {
-    try {
-      return await import(spec);
-    } catch (e) {
-      last = e;
-    }
-  }
-  throw last;
-}
-
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../..");
 const REFERENCE = join(repo, "mobile/tools/judge/reference");
@@ -300,21 +281,21 @@ await touch("touchEnd");
 
 await shell.close();
 
-// --- 07: the car card, in its own context ----------------------------------
+// --- 07: the car row, in its own context ----------------------------------
 // Own page on purpose: `window.NSNative` is injected only here, so no other
 // reference is captured under a bridge the browser does not have.
 const carContext = await newPhoneContext({ native: true });
 const carPage = await openShell(carContext);
-await carPage.evaluate(() => (location.hash = "#/settings/appearance"));
-await carPage.waitForSelector("h2", { timeout: 30000 });
+await carPage.evaluate(() => (location.hash = "#/settings"));
+await carPage.waitForSelector(".cat", { timeout: 30000 });
 await carPage
-  .locator("h2", { hasText: "Mode voiture" })
+  .locator(".cat", { hasText: "Mode voiture" })
   .scrollIntoViewIfNeeded({ timeout: 30000 });
 await shoot(
   carPage,
   "07-mode-voiture",
-  "#/settings/appearance (scrolled to Mode voiture)",
-  "h2"
+  "#/settings",
+  ".cat"
 );
 await carContext.close();
 

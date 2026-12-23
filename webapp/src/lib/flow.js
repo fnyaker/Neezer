@@ -29,7 +29,7 @@
 // One request per title, a few hundred bytes.
 
 import { derived, get, writable } from "svelte/store";
-import { api } from "./api.js";
+import { api, failureCause } from "./api.js";
 import { player, setQueueEndHook, toasts, dislikedArtists, isArtistDisliked } from "./stores.js";
 import { trackKey, trackRef } from "./trackkey.js";
 import { discoveryLevel } from "./discovery.js";
@@ -194,7 +194,7 @@ function load() {
   return null;
 }
 
-// { sid, energy, heard: [{id, s}], more: [id], less: [id] } | null
+// { sid, energy, from, heard: [{id, s}], more: [id], less: [id] } | null
 export const flowSession = writable(load());
 flowSession.subscribe((s) => {
   try {
@@ -246,6 +246,7 @@ function body(sess, n) {
     d: Number(get(discoveryLevel).toFixed(2)),
     energy: sess.energy,
     styles: sess.styles || [],
+    from: sess.from || undefined,
     heard: sess.heard,
     more: sess.more,
     less: sess.less,
@@ -263,8 +264,10 @@ async function ask(n) {
 
 // Start a Flow: one request — the first title plays, the second is queued
 // (so it preloads and a "suivant" finds it), the third is the reserve.
-export async function startFlow(energy = get(startEnergy)) {
-  const sess = { sid: newSid(), energy: energy ?? null, styles: get(startStyles), heard: [], more: [], less: [] };
+// `from`: the playlist (its id) or "favorites" it is launched from, whose titles
+// come first (neezer/flowseed.py).
+export async function startFlow(energy = get(startEnergy), from = null) {
+  const sess = { sid: newSid(), energy: energy ?? null, styles: get(startStyles), from, heard: [], more: [], less: [] };
   const start = player.starting();
   let r = null;
   try {
@@ -285,6 +288,16 @@ export async function startFlow(energy = get(startEnergy)) {
   start.play(tracks.slice(0, 2), 0, { kind: "flow", id: sess.sid });
   reserve = tracks[2] || null;
   return true;
+}
+
+// « Lancer en Flow » in a playlist's or the favourites' menu.
+export async function flowFrom(from) {
+  try {
+    if (await startFlow(undefined, from)) toasts.push("Flow lancé");
+  } catch (err) {
+    const cause = failureCause(err);
+    toasts.push(`Impossible de lancer le Flow${cause ? ` : ${cause}` : ""}`, "error");
+  }
 }
 
 // What the player reports at each track change (Player.svelte#flushListen).

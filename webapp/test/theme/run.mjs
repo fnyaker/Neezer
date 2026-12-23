@@ -288,7 +288,9 @@ for (const [label, size, phone] of [
   const settled = rows.find(
     (r) => near(rgb(r.ac), end, 2) && rows.slice(rows.indexOf(r)).every((x) => near(rgb(x.ac), end, 3))
   );
-  const mid = rows.find((r) => r.t >= FADE / 2);
+  // Halfway on the walk's own clock: it starts when the sleeve is decoded, not at the click.
+  const half = firstChanged && settled ? (firstChanged.t + settled.t) / 2 : Infinity;
+  const mid = rows.find((r) => r.t >= half);
   const midColour = mid ? rgb(mid.ac) : null;
   check(
     settled && settled.t >= 450 && settled.t <= 900,

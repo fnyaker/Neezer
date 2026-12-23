@@ -26,7 +26,7 @@ use std::time::Duration;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use symphonia::core::codecs::audio::AudioDecoder;
-use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_OPUS};
 use symphonia::core::codecs::audio::{AudioDecoderOptions, CODEC_ID_NULL_AUDIO};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymphoniaError;
@@ -38,6 +38,7 @@ use symphonia::core::units::Time;
 
 use crate::dsp::Settings;
 use crate::events::{EngineEvent, EventBus};
+use crate::gapless::Heard;
 use crate::stretch::StretchStage;
 use crate::voice::{VoiceConsumer, VoiceProducer, VoiceStatus, voice_ring};
 
@@ -81,7 +82,14 @@ pub(crate) struct Prepared {
     /// How many source frames the decoder may still emit before `start_s`: the
     /// accurate seek lands on a packet boundary, and the difference is dropped.
     skip_frames: u64,
+    /// How many are heard after them; `None`: all the others.
+    left: Option<u64>,
 }
+
+/// Decoded and dropped before the target of a seek. A lossy block needs the one
+/// before it: without it AAC faded in over 21 ms and Vorbis said nothing for its
+/// first block, and RFC 7845 asks 80 ms of an Opus decoder.
+const LEAD_IN_S: f64 = 0.1;
 
 /// The codec registry with the one decoder symphonia lacks: Opus, from the
 /// bundled libopus adapter.
@@ -94,8 +102,8 @@ fn registry() -> CodecRegistry {
     registry
 }
 
-/// A probe that knows every container this app must play: Ogg (Opus), FLAC and
-/// WAV, plus MP3/MP4 for podcast fallbacks. Built once per voice; the probe is
+/// A probe that knows every container this app must play: Ogg (Opus, Vorbis),
+/// FLAC, WAV, AIFF, MP3 and MP4 (AAC, ALAC). Built once per voice; the probe is
 /// cheap (a few hundred bytes scanned), the decoder probe is not repeated.
 fn probe() -> Probe {
     let mut probe = Probe::new();
@@ -115,7 +123,8 @@ pub(crate) fn prepare(
     // cannot, a seek is done by decoding the head away instead.
     seekable: bool,
 ) -> Result<Prepared, DecodeError> {
-    let stream = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
+    let (source, memory) = Heard::new(source);
+    let stream = MediaSourceStream::new(Box::new(source), MediaSourceStreamOptions::default());
     let probed = probe().probe(
         &Hint::new(),
         stream,
@@ -157,6 +166,17 @@ pub(crate) fn prepare(
         .and_then(|duration| track.time_base?.calc_duration(duration))
         .map(|time| time.as_secs_f64())
         .filter(|seconds| *seconds > 0.0);
+    // Where the music is in an AAC of an MP4, in frames of what is decoded. The
+    // other codecs trim themselves.
+    let music = memory.music().filter(|_| params.codec == CODEC_ID_AAC);
+    let frames_of = |count: u64, scale: u32| {
+        (u128::from(count) * u128::from(source_rate) / u128::from(scale)) as u64
+    };
+    let delay = music.map_or(0, |music| frames_of(music.delay, music.scale));
+    let length = music.and_then(|music| Some(frames_of(music.length?, music.scale)));
+    let duration_s = length
+        .map(|frames| frames as f64 / f64::from(source_rate))
+        .or(duration_s);
 
     let mut reader: Box<dyn FormatReader> = format;
     let mut decoder = registry()
@@ -168,9 +188,13 @@ pub(crate) fn prepare(
         )
         .map_err(|e| DecodeError::Unsupported(classify(e)))?;
 
-    let mut skip_frames = 0u64;
+    let mut skip_frames = delay;
+    let first_frame = (start_s.max(0.0) * f64::from(source_rate)).round() as u64;
+    let left = length.map(|length| length.saturating_sub(first_frame));
+    // Where the target is in the file's own time.
+    let target_s = start_s + delay as f64 / f64::from(source_rate);
     if start_s > 0.001 {
-        let time = Time::try_from_secs_f64(start_s)
+        let time = Time::try_from_secs_f64((target_s - LEAD_IN_S).max(0.0))
             .ok_or_else(|| DecodeError::Decode("position de lecture invalide".into()))?;
         match reader.seek(
             SeekMode::Accurate,
@@ -193,14 +217,14 @@ pub(crate) fn prepare(
                     .map(|time| time.as_secs_f64())
                     .unwrap_or(0.0);
                 skip_frames =
-                    ((start_s - actual_s).max(0.0) * f64::from(source_rate)).round() as u64;
+                    ((target_s - actual_s).max(0.0) * f64::from(source_rate)).round() as u64;
             }
             // A body that cannot be rewound (a GENERATED stream: no length, no
             // byte range — a cold title the server is producing as it sends):
             // the container cannot seek, so the frames up to the target are
             // decoded and dropped. The reader is still at the first packet.
             Err(_) if !seekable => {
-                skip_frames = (start_s * f64::from(source_rate)).round() as u64;
+                skip_frames = (target_s * f64::from(source_rate)).round() as u64;
             }
             Err(e) => {
                 return Err(DecodeError::Decode(format!(
@@ -220,6 +244,7 @@ pub(crate) fn prepare(
         channels,
         duration_s,
         skip_frames,
+        left,
     })
 }
 
@@ -363,6 +388,7 @@ fn run(
         track_id,
         channels,
         mut skip_frames,
+        mut left,
         ..
     } = prepared;
     let mut raw: Vec<f32> = Vec::new();
@@ -412,6 +438,9 @@ fn run(
         };
         let frames = decoded.frames();
         if frames == 0 {
+            // Vorbis overlaps two blocks: the first one after a seek gives no
+            // sound, but its time is past.
+            skip_frames = skip_frames.saturating_sub(packet.dur.get());
             continue;
         }
         let samples = frames * channels;
@@ -424,7 +453,15 @@ fn run(
         if skipped == frames {
             continue;
         }
-        to_stereo(&raw, skipped, frames, channels, &mut stereo);
+        // What follows the music is the encoder's padding.
+        let heard = left.map_or(frames, |left| {
+            frames.min(skipped.saturating_add(usize::try_from(left).unwrap_or(usize::MAX)))
+        });
+        if heard == skipped {
+            break;
+        }
+        left = left.map(|left| left - (heard - skipped) as u64);
+        to_stereo(&raw, skipped, heard, channels, &mut stereo);
         if let Some(stage) = stage.as_mut() {
             if let Err(message) = stage.push(&stereo, &mut sink) {
                 fail(bus, id, &message, status);

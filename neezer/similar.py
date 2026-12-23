@@ -54,6 +54,12 @@ GENRE_BONUS = 1.1
 RECENT_PLAY = 20 * 60
 #: How long the in-memory vectors are worth keeping once nobody asked.
 INDEX_TTL = 120
+#: A full rebuild scores this many tracks in one matrix product...
+BLOCK = 200
+#: ...or fewer, so that a block never holds more scores than this (32 MB).
+BLOCK_SCORES = 8_000_000
+# Candidates past the ones kept that a block's ranking scores again.
+RESCORED = 16
 #: The pure-Python comparison reads this many numbers of a vector.
 PREFIX = 1280
 
@@ -101,6 +107,10 @@ class _Index:
         self.style = []
         self._rows = []  # normalised vectors, not yet in ``mat``
         self.mat = None  # numpy (N, D) float32 once built
+        #: Moves with every row added or replaced: what was derived from the
+        #: whole index (a block of scores, the arrays below) is stale then.
+        self.version = 0
+        self._arrays = None
         self.built_at = time.monotonic()
         self.used_at = self.built_at
 
@@ -125,6 +135,7 @@ class _Index:
         v = self._norm(vec)
         if v is None:
             return False
+        self.version += 1
         if track_id in self.pos:
             i = self.pos[track_id]
             self.bpm[i], self.style[i] = bpm, style
@@ -151,6 +162,20 @@ class _Index:
         block = np.vstack(self._rows)
         self.mat = block if self.mat is None else np.vstack([self.mat, block])
         self._rows = []
+
+    def measures(self):
+        """``(tempos, genre codes, {genre: code})`` as arrays (numpy only), built
+        once per state of the index: every ranking reads them."""
+        if self._arrays is None or self._arrays[0] != self.version:
+            codes = {}
+            style = np.asarray(
+                [codes.setdefault(s, len(codes)) for s in self.style], dtype=np.int64
+            )
+            bpm = np.asarray(
+                [b if b and b > 0 else 0.0 for b in self.bpm], dtype=np.float32
+            )
+            self._arrays = (self.version, bpm, style, codes)
+        return self._arrays[1:]
 
     def scores(self, vec):
         """The cosine of every stored vector against ``vec`` (as the extractor
@@ -217,19 +242,18 @@ def drop_index():
         _index = None
 
 
-def _top(index, row, vec_scores, keep=KEEP):
+def _top(index, row, vec_scores, keep=KEEP, *, block=False):
     """The ``keep`` best ``(row, score)`` for the vector stored at ``row``,
-    weighted, the vector itself left out."""
+    weighted, the vector itself left out. ``block``: the scores come from a
+    block, whose last bits are not those of one track's own product."""
     me_bpm, me_style = index.bpm[row], index.style[row]
     if np is not None:
         sims = np.asarray(vec_scores, dtype=np.float32).copy()
         sims[row] = -2.0
         # Weight first (tempo and genre are per-pair), then take the best.
         w = np.ones(len(sims), dtype=np.float32)
+        bpms, styles, codes = index.measures()
         if me_bpm and me_bpm > 0:
-            bpms = np.asarray(
-                [b if b and b > 0 else 0.0 for b in index.bpm], dtype=np.float32
-            )
             known = bpms > 0
             ratio = np.where(known, bpms / me_bpm, 1.0)
             ok = ~known
@@ -237,12 +261,19 @@ def _top(index, row, vec_scores, keep=KEEP):
                 ok |= np.abs(ratio / octave - 1.0) <= TEMPO_TOLERANCE
             w = np.where(ok, w, np.float32(TEMPO_MISMATCH))
         if me_style:
-            same = np.asarray([s == me_style for s in index.style])
+            same = styles == codes[me_style]
             w = np.where(same, w * np.float32(GENRE_BONUS), w)
         sims = np.where(sims > 0, sims * w, sims)
         n = min(keep, len(sims) - 1)
         if n <= 0:
             return []
+        if block:
+            # The candidates are scored again the way one track alone is: two
+            # neighbours 1e-7 apart swapped in 90 lists of 8 000 without this.
+            near = min(n + RESCORED, len(sims) - 1)
+            idx = np.argpartition(-sims, near - 1)[:near]
+            exact = index.mat[idx] @ index.mat[row]
+            sims[idx] = np.where(exact > 0, exact * w[idx], exact)
         idx = np.argpartition(-sims, n - 1)[:n]
         idx = idx[np.argsort(-sims[idx])]
         return [(int(i), float(sims[i])) for i in idx if sims[i] > 0]
@@ -291,7 +322,50 @@ def _offer(neighbor_id, track_id, score):
     _put(neighbor_id, merged[:KEEP])
 
 
-def rebuild_for(track, *, symmetric=True, index=None):
+class _Blocks:
+    """The scores of many tracks from ONE matrix product, for the full rebuild.
+
+    It walks the tracks in the index's own order, so a track that has no scores
+    yet is scored with the ones that follow it: 4.1 ms of CPU a track for the whole
+    rebuild, writes included, against 11.5 one by one (8 000 vectors of 2 560, one
+    BLAS thread). One block is held
+    at a time (``BLOCK_SCORES``) and it answers only for the index it was made
+    from: a track archived meanwhile moves the version and the block is redone.
+    """
+
+    def __init__(self, index):
+        self.index = index
+        self.first = 0
+        self.version = None
+        self.block = None
+        # Rows appended after this are out of the walk's order: one by one.
+        self.walked = None
+
+    def scores(self, row, vec):
+        """``index.scores(vec)`` for the track at ``row``, None when it has to be
+        scored alone. Under the lock."""
+        index = self.index
+        if self.walked is None:
+            self.walked = len(index)
+        if np is None or row >= self.walked:
+            return None
+        index._flush()
+        # Its vector was extracted again since the index was built: score the
+        # new one, as ever.
+        if not np.array_equal(index._norm(vec), index.mat[row]):
+            return None
+        index.used_at = time.monotonic()
+        if self.version != index.version or not (
+            self.first <= row < self.first + len(self.block)
+        ):
+            size = max(1, min(BLOCK, BLOCK_SCORES // len(index)))
+            self.block = None  # the old one goes before the new one comes
+            self.block = index.mat[row : min(row + size, self.walked)] @ index.mat.T
+            self.first, self.version = row, index.version
+        return self.block[row - self.first]
+
+
+def rebuild_for(track, *, symmetric=True, index=None, blocks=None):
     """Compute and store ``track``'s neighbours. With ``symmetric`` the tracks
     it landed next to are offered a place in their own lists too, which is what
     makes a track that arrives late appear in its neighbours' radios. Returns
@@ -315,8 +389,11 @@ def rebuild_for(track, *, symmetric=True, index=None):
             if not index.add(track.id, vec, *served):
                 return 0
             row = index.pos[track.id]
-        scores = index.scores(vec)
-        top = _top(index, row, scores)
+        scores = blocks.scores(row, vec) if blocks else None
+        if scores is not None:
+            top = _top(index, row, scores, block=True)
+        else:
+            top = _top(index, row, index.scores(vec))
         pairs = [(index.ids[i], s) for i, s in top]
     _put(track.id, pairs)
     if symmetric:
@@ -416,13 +493,16 @@ def rebuild_job(force=False):
     from one index built when it starts. Resumable like the other library jobs."""
     from .libjob import LibraryJob
 
-    state = {"index": None}
+    state = {"index": None, "blocks": None}
 
     def work(track):
         if state["index"] is None:
             state["index"] = get_index()
+            state["blocks"] = _Blocks(state["index"])
         # A track with no vector simply has no neighbours: not a failure.
-        rebuild_for(track, symmetric=False, index=state["index"])
+        rebuild_for(
+            track, symmetric=False, index=state["index"], blocks=state["blocks"]
+        )
         return None
 
     job = LibraryJob(

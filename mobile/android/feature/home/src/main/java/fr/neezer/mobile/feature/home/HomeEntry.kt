@@ -37,7 +37,7 @@ import uniffi.nz_ffi.Screens
  * - the Récap card and a new release open their routes through [NzNavigator]'s
  *   `AppLink`s (the one way a tap and a deep link land on the same screen);
  * - a row's ⋯ opens **MB10's** one context menu;
- * - « Reprendre » opens the player, « Explorer » opens the search.
+ * - « Explorer » opens the search.
  */
 @Composable
 fun HomeEntry(
@@ -128,9 +128,8 @@ fun HomeEntry(
     Column(modifier.fillMaxSize().verticalScroll(scroll)) {
         HomeScreen(
             state = state,
-            place = ResumePlace(live = visible, turn = heard, read = port::position),
             actions = HomeActions(
-                launchFlow = model::launchFlow,
+                launchFlow = { model.launchFlow() },
                 tune = model::tune,
                 notch = model::chooseNotch,
                 discovery = model::chooseDiscovery,
@@ -168,7 +167,6 @@ fun HomeEntry(
                     )
                 },
                 openRecap = { year -> nav.go(AppLink.Recap(year.toUInt())) },
-                openPlayer = { nav.openPlayer() },
                 openSearch = { nav.go(AppLink.Search(q = null)) },
                 retry = model::retry,
                 flowPanel = model::flowPanel,

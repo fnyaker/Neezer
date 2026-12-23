@@ -255,12 +255,15 @@ fun HostChip(
     modifier: Modifier = Modifier,
 ) {
     val colors = Sillon.colors
+    // One of the account's own devices: nothing was lent, so nothing is cut.
+    val own = status.controllers.isNotEmpty() && status.controllers.all { it.own }
+    val act = if (own) "Reprendre" else "Couper"
     Row(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.s2, RoundedCornerShape(NzRadius.pill))
             .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s)
-            .semantics { contentDescription = "Contrôlé par ${status.who}, Couper" },
+            .semantics { contentDescription = "Contrôlé par ${status.who}, $act" },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
@@ -279,9 +282,9 @@ fun HostChip(
             }
         }
         NzButton(
-            text = "Couper",
+            text = act,
             kind = NzButtonKind.Ghost,
-            glyph = NzGlyph.Close,
+            glyph = if (own) NzGlyph.Check else NzGlyph.Close,
             onClick = onCut,
         )
     }
@@ -625,11 +628,12 @@ private fun MiniSquare(glyph: NzGlyph, label: String, onClick: () -> Unit) {
 
 /** `input[type=text]`: the page's ground, a hairline, 12 dp corners. */
 @Composable
-private fun NzLabelField(
+internal fun NzLabelField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
     onDone: () -> Unit,
+    description: String = "Pour, le nom du lien (facultatif)",
 ) {
     val colors = Sillon.colors
     val shape = RoundedCornerShape(12.dp)
@@ -651,7 +655,7 @@ private fun NzLabelField(
             .onFocusChanged { focused = it.isFocused }
             // A field whose only label is a placeholder is a field TalkBack reads
             // as "modifiable" and nothing more.
-            .semantics { contentDescription = "Pour, le nom du lien (facultatif)" },
+            .semantics { contentDescription = description },
         decorationBox = { inner ->
             Box(
                 modifier = Modifier.padding(horizontal = 12.dp).heightIn(min = NzMinTouchTarget),

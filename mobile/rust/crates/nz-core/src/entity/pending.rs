@@ -166,6 +166,16 @@ impl Core {
             state.stop();
             return;
         };
+        // The presets changed offline leave on the same occasions.
+        let person = self.me().filter(|me| me.remote.is_none());
+        if let (Some(runtime), Some(me)) = (&state.runtime, person) {
+            crate::audiofx::account::send_waiting(
+                runtime,
+                ctx.cache.clone(),
+                Arc::clone(&ctx.api),
+                me.user.id.to_string(),
+            );
+        }
         if state.asking {
             return; // the next question follows this one
         }
@@ -211,6 +221,12 @@ impl State {
 impl PendingHearts {
     pub(super) fn visit(&self) -> u64 {
         lock(&self.state).visit
+    }
+
+    /// The runtime the app's calls run on, for a task started from a thread that
+    /// has none. `None` before the first call of the process.
+    pub(crate) fn runtime(&self) -> Option<Handle> {
+        lock(&self.state).runtime.clone()
     }
 
     async fn run(self: Arc<Self>, ctx: Ctx, token: u64) {

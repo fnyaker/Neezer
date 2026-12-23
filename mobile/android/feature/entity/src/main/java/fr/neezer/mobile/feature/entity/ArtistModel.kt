@@ -80,6 +80,8 @@ class ArtistModel(
         val onDeezerBusy: Boolean = false,
         val onDeezerFetched: Boolean = false,
         val deezerDown: Boolean = false,
+        /** The source that has the rest (`Album.svelte#elsewhere`). */
+        val elsewhere: String = FIRST_SOURCE,
         /** The « Titres » tab: lazy, and its own failure with « Réessayer ». */
         val tracks: ScreenState<NzRowSource> = ScreenState.Loading,
         /** The « Crédits » tab: the person's page, and the role shown. */
@@ -199,15 +201,16 @@ class ArtistModel(
     }
 
     /**
-     * « Disponible sur Deezer »: asked once, after the page is on screen, and
+     * « Disponible sur … »: asked once, after the page is on screen, and
      * only for a library artist. A refusal is a sentence on the page, never a
      * failed page (the provider is optional, CLAUDE.md).
      */
     private fun loadOnDeezer(id: String) {
         if (_state.value.onDeezerFetched || deezerJob?.isActive == true) return
-        _state.update { it.copy(onDeezerBusy = true) }
         deezerJob = scope.launch {
             try {
+                val elsewhere = withContext(io) { service.mainSource() } ?: FIRST_SOURCE
+                _state.update { it.copy(onDeezerBusy = true, elsewhere = elsewhere) }
                 val groups = withContext(io) { service.discography(id, KIND_ON_DEEZER) }
                 _state.update {
                     it.copy(

@@ -7,10 +7,15 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -79,5 +84,25 @@ class LyricLineSeekTest {
         follow.moved(7_000)
         follow.release()
         assertTrue("a tapped line is followed at once", follow.follows(7_001))
+    }
+
+    /** No words, no « Créer une carte », and the wait is said once. */
+    @Test
+    fun theCardButtonComesWithTheWords() {
+        val model = LyricsModel(
+            service = FakeService(cachedLyrics = null),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+        )
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                LyricsSheet(model, NowPlayingModel.State(), onClose = {}, onCard = {})
+            }
+        }
+        rule.onAllNodesWithText("Chargement des paroles…").assertCountEquals(1)
+        rule.onNodeWithText("Créer une carte").assertDoesNotExist()
+        model.open("9001", "Fauve", "Le chant des sirènes")
+        rule.waitForIdle()
+        rule.onNodeWithText("Créer une carte").assertExists()
     }
 }

@@ -130,7 +130,7 @@ class ScreenGoldenRule(
         // "relativePathFromCurrentDirectory", which would write beside the module
         // (and leave the committed root untouched). The rule already knows the one
         // golden root, so it names the file itself.
-        composeRule.onRoot().captureRoboImage(java.io.File(outputDirectoryPath, name))
+        composeRule.onRoot().captureRoboImage(golden(name))
     }
 
     /**
@@ -141,7 +141,20 @@ class ScreenGoldenRule(
      */
     fun captureScreen(name: String) {
         composeRule.waitForIdle()
-        com.github.takahirom.roborazzi.captureScreenRoboImage(java.io.File(outputDirectoryPath, name).path)
+        com.github.takahirom.roborazzi.captureScreenRoboImage(golden(name).path)
+    }
+
+    /**
+     * The file of [name]. The build watches the goldens that start with this
+     * module's own words (`nz.goldens.mine`), and those only: a name outside them
+     * could change without its test running again, so it is refused here.
+     */
+    private fun golden(name: String): java.io.File {
+        val mine = System.getProperty("nz.goldens.mine")?.split(",").orEmpty()
+        check(mine.isEmpty() || mine.any { name.startsWith("$it-") }) {
+            "« $name » is not one of this module's goldens ($mine): add its first word to `goldens` in build.gradle.kts"
+        }
+        return java.io.File(outputDirectoryPath, name)
     }
 
     private companion object {

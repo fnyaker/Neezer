@@ -1139,6 +1139,7 @@ impl Screen {
                     tracks: entries,
                     start,
                     context,
+                    at: None,
                 },
             }
         };

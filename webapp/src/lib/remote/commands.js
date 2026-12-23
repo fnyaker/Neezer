@@ -167,7 +167,9 @@ export function commandFor(method, args, state) {
     case "playQueue": {
       const p = packTracks(a, b || 0);
       if (!p.tracks.length) return null;
-      return { op: "play_queue", args: { tracks: p.tracks, start: p.start, context: slimContext(c) } };
+      const at = args[4];
+      const sent = { tracks: p.tracks, start: p.start, context: slimContext(c) };
+      return { op: "play_queue", args: at == null ? sent : { ...sent, at } };
     }
     case "shufflePlay": {
       const p = packTracks(a, 0);
@@ -286,7 +288,7 @@ export function runCommand(cmd, env) {
     case "play_queue": {
       const tracks = (a.tracks || []).filter(playableId);
       if (!tracks.length) return null;
-      player.playQueue(tracks, a.start | 0, a.context || null);
+      player.playQueue(tracks, a.start | 0, a.context || null, false, typeof a.at === "number" && a.at >= 0 ? a.at : null);
       return `play_queue ${tracks.length}@${a.start | 0}`;
     }
     case "shuffle_play": {

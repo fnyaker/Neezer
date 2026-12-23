@@ -86,6 +86,52 @@ subprojects {
                 }
             }
         }
-        tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(check) }
+        // A list keyed by what its rows say of themselves dies on the first one it holds
+        // twice (« Key … was already used »), which no picture of a demo list shows.
+        // Accepted: a numbered key (ListKeys.kt), or a place.
+        val keysMarker = layout.buildDirectory.file("list-keys-check/ok")
+        val keys = tasks.register("checkListKeys") {
+            group = "verification"
+            description = "Fails when a lazy list is keyed by a row's own key instead of nzItems or ListWindow.itemKey"
+            inputs.files(sources).withPropertyName("sources")
+            outputs.file(keysMarker)
+            doLast {
+                val call = Regex("""(?<![\w.])items(?:Indexed)?\(""")
+                val numbered = listOf(
+                    "itemKey(", "keys[index]", "\$index\"", ".index}\"",
+                    // Their own numbering: ShowModel's rows, a title with its place, a place.
+                    "state.rowKey(index)", "sharedRowKey(", "blockKey(index)",
+                )
+                // What stands between the parenthesis at `open` and its own closing one.
+                val arguments = { text: String, open: Int ->
+                    var depth = 0
+                    var at = open
+                    do {
+                        if (text[at] == '(') depth++ else if (text[at] == ')') depth--
+                        at++
+                    } while (depth > 0 && at < text.length)
+                    text.substring(open + 1, at)
+                }
+                val offenders = sources.files.filter { "/src/main/" in it.invariantSeparatorsPath }.filter { file ->
+                    val text = file.readText()
+                    call.findAll(text).any { found ->
+                        val given = arguments(text, found.range.last)
+                        ('{' in given || "::" in given) && numbered.none { it in given }
+                    }
+                }
+                if (offenders.isNotEmpty()) {
+                    throw GradleException(
+                        "$modulePath keys a lazy list by its rows' own key: a title listed twice crashes " +
+                            "the screen. Use `nzItems` or `window.itemKey(index)`. Files: " +
+                            offenders.joinToString { it.relativeTo(rootDir).path },
+                    )
+                }
+                keysMarker.get().asFile.apply {
+                    parentFile.mkdirs()
+                    writeText("ok\n")
+                }
+            }
+        }
+        tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(check, keys) }
     }
 }

@@ -17,7 +17,7 @@
 //
 //   npm run build && node test/align/run.mjs      (SHOTS=<dir> keeps pictures)
 import { join } from "node:path";
-import { loadPlaywright, startServer, silence, login, checker } from "../harness.mjs";
+import { loadPlaywright, startServer, silence, login, checker, raiseNotice } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const { base, ids, stop } = await startServer(["--podcasts"]);
@@ -30,6 +30,7 @@ const DESKTOP = { viewport: { width: 1440, height: 900 } };
 async function open(view, theme = "encre") {
   const ctx = await browser.newContext(view);
   await ctx.addInitScript((t) => localStorage.setItem("ui.theme", JSON.stringify(t)), theme);
+  await raiseNotice(ctx);
   await ctx.route((u) => ["dzcdn.net", "api.deezer.com"].some((h) => u.hostname === h || u.hostname.endsWith("." + h)), (r) => r.abort());
   await ctx.route(/\/api\/stream\//, (r) => r.fulfill({ status: 200, body: WAV, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } }));
   const page = await ctx.newPage();
@@ -145,6 +146,8 @@ const spread = (xs) => (xs.includes(null) ? Infinity : Math.max(...xs) - Math.mi
 }
 { // phone: the full player, and a notice that leaves
   const { ctx, page } = await open(PHONE);
+  // Deezer switched off says nothing: an account that stopped working does.
+  await ctx.route(/\/api\/deezer\/status/, (r) => r.fulfill({ json: { ok: false, reason: "expired", admin: true } }));
   await go(page, `/playlist/${ids.small}`, ".row.track");
   await page.waitForSelector(".notices .notice");
   await page.waitForTimeout(600); // its own entrance
@@ -247,9 +250,34 @@ for (const [name, view] of [["phone", PHONE], ["desktop", DESKTOP]]) { // the ho
   }
   await ctx.close();
 }
+for (const [name, device] of [["desktop", DESKTOP], ["phone", PHONE]]) {
+  // the Flow's level: its thumb on the notch of its name (a level of 0.35, the
+  // default, was drawn 13 px beside it), and each name centred under its notch
+  const { ctx, page } = await open(device);
+  await go(page, "/", ".hero .tune");
+  await page.click(".hero .tune");
+  await page.waitForSelector(".hero .ticks");
+  const flow = await page.evaluate(() => {
+    const mid = (e) => { const r = e.getBoundingClientRect(); return r.left + r.width / 2; };
+    const disc = document.querySelector(".hero .disc");
+    const dots = [...disc.querySelectorAll(".dot")].map(mid);
+    const words = [...disc.querySelectorAll(".ticks button")].map((b) => { const r = document.createRange(); r.selectNodeContents(b); return mid(r); });
+    const thumb = mid(disc.querySelector(".thumb"));
+    return { thumb: Math.min(...dots.map((d) => Math.abs(d - thumb))), names: words.slice(1).map((w, i) => Math.round(Math.abs(w - dots[i + 1]))) };
+  });
+  check(flow.thumb <= 1 && Math.max(...flow.names) <= 1, `${name} Flow: the thumb on its notch, the names under theirs`, JSON.stringify(flow));
+  // every rail of the sound settings starts on its card's left edge
+  await go(page, "/settings/playback", ".preamp .rail");
+  const gain = await page.evaluate(() => Math.round(document.querySelector(".preamp .rail").getBoundingClientRect().left - document.querySelector(".preamp .block-title").getBoundingClientRect().left));
+  check(gain === 0, `${name} settings: the gain's rail starts under its title`, `${gain} px`);
+  await ctx.close();
+}
 { // the light theme: text of the job cards against what is painted under it
   const { ctx, page } = await open(DESKTOP, "papier");
   await go(page, "/settings/server", ".bar button");
+  // A new server completes its credits by itself: until that run ends the card has
+  // a progress and no button, whatever `go` saw before the job's first answer.
+  await page.waitForFunction(() => document.querySelectorAll(".bar button, .bar .check").length >= 2);
   const contrast = await page.evaluate(() => {
     const px = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     const lum = (color) => {

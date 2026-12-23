@@ -50,6 +50,8 @@
   import { fadeIn, sheet, veil } from "../lib/motion.js";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import Slider from "./Slider.svelte";
+  import { keyed } from "../lib/keyed.js";
 
   // The discovery's breadth, in five notches: the number the server takes, the
   // words the person reads. "Prudent" stays inside the style; "Large" takes
@@ -86,10 +88,11 @@
       const family = typeof s.family === "string" && s.family.trim() ? s.family : null;
       if (s.leaf && !parent && !family) continue;
       const name = s.leaf ? parent || family : s.name;
-      const row = byName.get(name) || { name, tracks: 0, weight: 0, leaf: false, children: [] };
+      const row = byName.get(name) || { name, tracks: 0, weight: 0, leaf: false, children: [], picture: null };
       row.tracks += Number(s.tracks) || 0;
       row.weight += Number(s.weight) || 0;
       if (s.leaf) row.leaf = true;
+      row.picture = row.picture || s.picture || null;
       if (s.name !== name) row.children.push(s.name);
       byName.set(name, row);
     }
@@ -101,7 +104,8 @@
   const countLabel = (n) => `${Number(n || 0).toLocaleString("fr-FR")} titre${Number(n) === 1 ? "" : "s"}`;
 
   function verifiedLabel(p) {
-    const matched = Number.isFinite(Number(p.matched)) ? Number(p.matched) : null;
+    // A source with no excerpt says no count: nobody listened to those titles.
+    const matched = p.matched != null && Number.isFinite(Number(p.matched)) ? Number(p.matched) : null;
     if (matched == null) return p.nb_tracks ? countLabel(p.nb_tracks) : "Titres vérifiés";
     if (p.nb_tracks && p.nb_tracks > matched) return `${countLabel(matched)} vérifiés sur ${Number(p.nb_tracks).toLocaleString("fr-FR")}`;
     return `${countLabel(matched)} vérifiés`;
@@ -113,7 +117,7 @@
       title: typeof p?.title === "string" && p.title.trim() ? p.title : "Playlist sans titre",
       cover: p?.cover || null,
       nb_tracks: Number(p?.nb_tracks) || 0,
-      matched: Number.isFinite(Number(p?.matched)) ? Number(p.matched) : null,
+      matched: p?.matched != null && Number.isFinite(Number(p.matched)) ? Number(p.matched) : null,
       tracks: Array.isArray(p?.tracks) ? p.tracks.filter(Boolean) : [],
     };
   }
@@ -288,6 +292,7 @@
   let playlists = [];
   let progress = { done: 0, total: 0 }; // previews listened to, out of how many
   let errText = "";
+  let final = false; // the source cannot do it: « Réessayer » would be a dead button
   let busyCause = "";
   let retryAfter = 0; // seconds the server asked for (0: it did not say)
   let retryLeft = 0; // the same, counting down
@@ -327,7 +332,8 @@
   $: shownLists = playlists
     .map((p) => {
       const kept = wanted($dislikedArtists, p.tracks);
-      return kept.length === p.tracks.length ? p : { ...p, tracks: kept, matched: kept.length };
+      if (kept.length === p.tracks.length) return p;
+      return { ...p, tracks: kept, ...(p.matched == null ? { nb_tracks: kept.length } : { matched: kept.length }) };
     })
     .filter((p) => p.tracks.length || !pending);
   $: busyWait = retryLeft > 0 ? `Réessaie dans ${retryLeft} s.` : retryAfter ? "Tu peux réessayer." : "Réessaie dans un moment.";
@@ -514,6 +520,7 @@
       remember();
       return;
     }
+    final = !!r?.unsupported;
     if (r?.state === "error" || r?.error) {
       // A sweep that reported an error is over: retrying means launching it
       // again (a POST), not polling a job that no longer exists.
@@ -782,12 +789,14 @@
 
   {#if styles.length}
     <div class="tiles" in:fadeIn>
-      {#each styles as s (s.name)}
+      {#each keyed(styles, (s) => s.name) as { item: s, rowKey } (rowKey)}
         <!-- One card, two actions: the card opens the discovery sheet, the
              disc starts the station. The disc is a real button ABOVE the
              card-wide one, never a button inside a button. -->
         <div class="tile" style={`--art:${grooveBackground(s.name)}`}>
-          <span class="art" aria-hidden="true"></span>
+          <span class="art" aria-hidden="true">
+            {#if s.picture}<Cover src={s.picture} alt="" />{/if}
+          </span>
           <button
             type="button"
             class="open"
@@ -875,18 +884,19 @@
           <label for="discover-level">Niveau de découverte</label>
           <span class="aname">{aim.name}</span>
         </div>
-        <input
-          id="discover-level"
-          type="range"
-          min="1"
-          max="5"
-          step="1"
-          value={level}
-          style={`--p:${((level - 1) / 4) * 100}%`}
-          aria-label="Niveau de découverte"
-          aria-valuetext={`${aim.name}, ${level} sur 5`}
-          on:input={(e) => setLevel(+e.target.value)}
-        />
+        <div class="dial">
+          <Slider
+            id="discover-level"
+            min={1}
+            max={5}
+            step={1}
+            dots
+            value={level}
+            label="Niveau de découverte"
+            text={() => `${aim.name}, ${level} sur 5`}
+            on:input={(e) => setLevel(e.detail)}
+          />
+        </div>
         <div class="ends"><span>Prudent</span><span>Large</span></div>
       </div>
 
@@ -926,7 +936,7 @@
         {:else if phase === "error"}
           <div class="state fail" role="alert">
             <p>{errText}</p>
-            <button type="button" class="btn btn-ghost" on:click={retry}>Réessayer</button>
+            {#if !final}<button type="button" class="btn btn-ghost" on:click={retry}>Réessayer</button>{/if}
           </div>
         {:else if phase === "empty"}
           <div class="state">
@@ -1028,7 +1038,7 @@
           </p>
         {:else}
           <ul class="stations" in:fadeIn>
-            {#each shownStations as row (row.name)}
+            {#each keyed(shownStations, (row) => row.name) as { item: row, rowKey } (rowKey)}
               <li class="srow">
                 <span class="smeta">
                   <span class="sname">{row.name}</span>
@@ -1122,7 +1132,7 @@
     display: flex;
     align-items: flex-end;
     min-width: 0;
-    height: 112px;
+    height: 148px;
     padding: 0;
     border-radius: 18px;
     border: 1px solid var(--ln);
@@ -1131,7 +1141,7 @@
     color: var(--tx);
     text-align: left;
     content-visibility: auto;
-    contain-intrinsic-size: auto 112px;
+    contain-intrinsic-size: auto 148px;
     transition: border-color var(--dur-instant) var(--ease-standard);
   }
   .open {
@@ -1151,7 +1161,17 @@
   .art {
     position: absolute;
     inset: 0 0 54px 0;
+    overflow: hidden;
     background-image: var(--art);
+  }
+  /* The album that stands for the genre: a square sleeve, its middle shown. */
+  .art :global(.cover) {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: 100%;
+    border-radius: 0;
+    transform: translateY(-50%);
   }
   .cap {
     position: relative;
@@ -1398,57 +1418,6 @@
     font-weight: 700;
     font-size: 0.95rem;
   }
-  input[type="range"] {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 100%;
-    height: 40px; /* the touch target; the track itself is drawn thin */
-    margin: 2px 0 0;
-    background: transparent;
-    cursor: pointer;
-  }
-  input[type="range"]::-webkit-slider-runnable-track {
-    height: 6px;
-    border-radius: 999px;
-    background: linear-gradient(90deg, var(--btn) 0, var(--btn) var(--p), var(--s2) var(--p));
-  }
-  input[type="range"]::-moz-range-track {
-    height: 6px;
-    border-radius: 999px;
-    background: var(--s2);
-  }
-  input[type="range"]::-moz-range-progress {
-    height: 6px;
-    border-radius: 999px;
-    background: var(--btn);
-  }
-  input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 20px;
-    height: 20px;
-    margin-top: -9px;
-    border-radius: 50%;
-    background: var(--tx);
-    border: 2px solid var(--onbtn);
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--onac) 45%, transparent);
-  }
-  input[type="range"]::-moz-range-thumb {
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--tx);
-    border: 2px solid var(--onbtn);
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--onac) 45%, transparent);
-  }
-  input[type="range"]:focus-visible {
-    outline: none;
-  }
-  input[type="range"]:focus-visible::-webkit-slider-thumb {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--ac-text) 45%, transparent);
-  }
-  input[type="range"]:focus-visible::-moz-range-thumb {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--ac-text) 45%, transparent);
-  }
   .ends {
     display: flex;
     justify-content: space-between;
@@ -1681,9 +1650,6 @@
     .play {
       min-height: 44px;
     }
-    input[type="range"] {
-      height: 44px;
-    }
   }
   /* A phone: the sheet rises from the bottom (thumb reach), and nothing may
      scroll sideways inside it — a long playlist title wraps instead. */
@@ -1692,7 +1658,7 @@
       gap: 10px;
     }
     .tile {
-      height: 104px;
+      height: 132px;
     }
     .name {
       font-size: 17px;

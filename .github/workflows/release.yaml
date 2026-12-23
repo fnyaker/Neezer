@@ -70,6 +70,16 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # A registry that answers badly is asked again; a build never is.
+  CARGO_NET_RETRY: "10"
+
+# `bash` by its name adds `pipefail`: without it a step is green whatever the left
+# side of a `|` did (tests/test_workflows.py). A job's own `defaults` REPLACES this.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   files:
     name: Attach docker-compose.yml
@@ -200,6 +210,9 @@ jobs:
           workspaces: |
             desktop -> packaging/arch/src/target
           prefix-key: ${{ steps.cachekey.outputs.prefix }}
+          # Only master writes: 1.4 GB a pull request alone could read again
+          # evicted what every other one needed.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # The shader that broke v1.6.28 to v1.6.30 (`set_rows_f32_i32_rte`),
       # compiled by THIS image's glslc, straight and through the wrapper the build
       # uses (`desktop/tools/glslc/glslc`). Seconds, before the 30-minute build:
@@ -281,9 +294,9 @@ jobs:
           pacman -S --noconfirm --needed qemu-user
           mkdir -p "$RUNNER_TEMP/whisper" "$RUNNER_TEMP/arch-pkg"
           cd "$RUNNER_TEMP/whisper"
-          test -f ggml-tiny.bin || curl -sSLo ggml-tiny.bin \
+          test -f ggml-tiny.bin || curl -sSL --fail --retry 5 --retry-all-errors -o ggml-tiny.bin \
             https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
-          test -f jfk.wav || curl -sSLo jfk.wav \
+          test -f jfk.wav || curl -sSL --fail --retry 5 --retry-all-errors -o jfk.wav \
             https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.3/samples/jfk.wav
           echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  ggml-tiny.bin" \
             | sha256sum -c -
@@ -343,6 +356,7 @@ jobs:
     timeout-minutes: 120
     defaults:
       run:
+        shell: bash
         working-directory: desktop
     steps:
       - name: Checkout
@@ -372,7 +386,7 @@ jobs:
       # FindVulkan reads VULKAN_SDK, and it must be set before the FIRST build.
       - name: Vulkan headers for whisper.cpp
         run: |
-          curl -sSL -o "$RUNNER_TEMP/vk.tar.gz" \
+          curl -sSL --fail --retry 5 --retry-all-errors -o "$RUNNER_TEMP/vk.tar.gz" \
             https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.333.tar.gz
           mkdir -p "$RUNNER_TEMP/vk"
           tar xzf "$RUNNER_TEMP/vk.tar.gz" -C "$RUNNER_TEMP/vk" --strip-components=1
@@ -423,9 +437,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-user
           mkdir -p "$RUNNER_TEMP/whisper"
           cd "$RUNNER_TEMP/whisper"
-          test -f ggml-tiny.bin || curl -sSLo ggml-tiny.bin \
+          test -f ggml-tiny.bin || curl -sSL --fail --retry 5 --retry-all-errors -o ggml-tiny.bin \
             https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
-          test -f jfk.wav || curl -sSLo jfk.wav \
+          test -f jfk.wav || curl -sSL --fail --retry 5 --retry-all-errors -o jfk.wav \
             https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.3/samples/jfk.wav
           echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  ggml-tiny.bin" \
             | sha256sum -c -
@@ -688,7 +702,7 @@ jobs:
           # app's GPU surface and whisper's backend need on a runner with no
           # driver of its own. Installed explicitly, never left to whatever
           # `flatpak install` decides to bring along.
-          flatpak --user install -y --noninteractive flathub \
+          tools/ci-retry.sh flatpak --user install -y --noninteractive flathub \
             org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08 \
             org.freedesktop.Platform.GL.default//25.08
       - name: Build the bundle

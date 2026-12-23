@@ -19,7 +19,7 @@ import time
 from importlib import metadata
 
 from . import quality
-from .base import AUDIO, INFO_ROLE, MAIN, Provider, check_declared
+from .base import AUDIO, INFO_ROLE, MAIN, RELATED, Provider, check_declared
 from .errors import CapabilityMissing
 
 logger = logging.getLogger(__name__)
@@ -238,6 +238,14 @@ class Registry:
         lead, or leading alone right now."""
         p = self._providers.get(provider_id)
         return p is not None and (p.role == MAIN or p is self.main())
+
+    def catalogues(self):
+        """The sources whose releases, neighbours and pages the screens show: the
+        ones that stand first. A fallback only finds what the main one lacks."""
+        return [
+            p for p in self._providers.values()
+            if RELATED in p.capabilities and self.is_enabled(p.id) and self.stands_first(p.id)
+        ]
 
     def fallbacks(self):
         """The other sources switched on, in the order they are asked when the

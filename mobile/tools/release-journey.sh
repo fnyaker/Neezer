@@ -9,7 +9,7 @@
 # then the home with real covers) and then walks the screens a person uses:
 #
 #   Accueil → Explorer → Bibliothèque → Podcasts → Accueil
-#   → Réglages → Lecture & son, then Apparence → Mode voiture
+#   → Réglages → Lecture & son, then Apparence, then Mode voiture
 #
 # Nine doors. Each one is a tap plus the literal ONLY that screen draws, so a
 # tab that opens the previous screen, a screen that silently fails to load, or a
@@ -411,7 +411,7 @@ if [[ -n "$evidence" ]]; then
     player_evidence
     # Back on the home whatever the player did: the drag closes the sheet, a
     # failure leaves it open, and the next door is behind it.
-    if ui_text | grep -qF "Réduire le lecteur"; then
+    if grep -qF "Réduire le lecteur" <<<"$(ui_text)"; then
         tap_desc_prefix "Réduire le lecteur" 5 || true
     fi
     # Evidence-only steps never fail the journey (T1's rule): if the sheet will
@@ -424,21 +424,29 @@ if [[ -n "$evidence" ]]; then
     fi
 fi
 
+# WHAT IT COSTS, not how long it takes (load.py): the home left alone for 10 s,
+# then the walk through the tabs. Printed, never a verdict of this journey.
+load() { python3 "$here/load.py" --adb "$(nz_adb)" --serial "$serial" "$@" || true; }
+load start
+adb_ui shell sleep 10 || true
+load stop "accueil, au repos 10 s"
+
 open_door "Explorer" "Explorer" "Recherche Neezer"
 shot 02-rechercher
 open_door "Bibliothèque" "Biblio" "Bibliothèque Neezer"
 shot 03-bibliotheque
 # Un échec nomme sa cause (règle 2) : « Hors ligne » alors que le banc tourne est
 # un défaut du parcours, pas une réponse de la personne.
-if ui_text | grep -qF "Hors ligne"; then
+if shows "Hors ligne"; then
     verdict 0
     fail_screen "la bibliothèque est hors ligne alors que le banc tourne"
 fi
 open_door "Podcasts" "Podcasts" "Podcasts Neezer"
 shot 04-podcasts
 open_door "Accueil (retour)" "Accueil" "Accueil Neezer"
+load stop "quatre onglets"
 
-# --- 2. Réglages → Lecture & son, then Apparence → Mode voiture -------------
+# --- 2. Réglages → Lecture & son, then Apparence, then Mode voiture -------------
 # Réglages is the bottom bar's FIFTH item (L1 removed the top bar; it used to be
 # the top-bar action); its menu is proved by its filter's own label. The
 # Bibliothèque tab's WORD is « Biblio » (the SPA's label: 72 dp on a 360 dp bar),
@@ -452,44 +460,31 @@ shot 05-reglages
 open_door "Lecture & son" "Lecture & son" "Qualité demandée au serveur"
 shot 06-lecture-et-son
 
-# The car-settings card lives under « Apparence », as the SPA places it: BACK
-# to the menu (proved by its filter's label), then « Apparence », proved by
-# « Couleur personnalisée », a title only `AppearanceSection` draws (the menu row
-# just tapped says « Apparence » too). The card is the last of the pane, under
-# the three theme cards. Its button is the one gate M13 left; the Activity draws
-# « Déclenchement », which no other screen has.
-adb_ui shell input keyevent KEYCODE_BACK >/dev/null
-if ! await_text "Chercher un réglage" 10; then
-    verdict 0
-    fail_screen "BACK from Lecture & son did not return to the Réglages menu"
-fi
+# « Couleur personnalisée » is a title only `AppearanceSection` draws (the menu row
+# just tapped says « Apparence » too). BACK to the menu is proved by its filter.
+back_to_settings_menu() {
+    adb_ui shell input keyevent KEYCODE_BACK >/dev/null
+    if ! await_text "Chercher un réglage" 10; then
+        verdict 0
+        fail_screen "BACK from $1 did not return to the Réglages menu"
+    fi
+}
+back_to_settings_menu "Lecture & son"
 open_door "Apparence" "Apparence" "Couleur personnalisée"
+back_to_settings_menu "Apparence"
+# « Mode voiture » is a row of the menu that opens the Activity; « Déclenchement »
+# is a word no other screen has.
 expected_needle="Déclenchement"
-if ! scroll_to_text "Mode voiture" 8; then
-    printf 'door=Mode voiture opened=0 expected="%s"\n' "$expected_needle"
-    verdict 0
-    fail_screen "no « Mode voiture » card in Apparence"
-fi
-# `scroll_to_text` stops as soon as the card's TITLE enters the window, which
-# can leave its button under the mini player and the tab bar: both are drawn
-# over the pane and neither hides a node from the dump, so `tap_text` taps them
-# instead (CI 59cb88e6: the pane stayed on Apparence with the mini player's
-# title on screen, « Déclenchement » never came). The card is the pane's last:
-# one more swipe settles it at its end, where its bottom padding clears them.
-ui_swipe_up
-# The button asks for POST_NOTIFICATIONS (API 33+) and opens the Activity in the
-# same click: the permission dialog would cover the Activity and the dump would
+# The row asks for POST_NOTIFICATIONS (API 33+) and opens the Activity in the
+# same tap: the permission dialog would cover the Activity and the dump would
 # describe the dialog. `ci-emulator.sh` installs with `-g`, but `pm clear` in the
 # sign-in can drop a runtime grant; granting it here restores the installer's
 # state and changes nothing the journey is meant to prove.
 adb_dev shell pm grant "$ui_package" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-# The card's title says « Mode voiture », so its button says only « Ouvrir les
-# réglages » (it was cut at 130 % with the longer label); `tap_text` matches the
-# WHOLE text, and no other node of this pane carries those words.
-if ! tap_text "Ouvrir les réglages"; then
+if ! tap_text "Mode voiture"; then
     printf 'door=Mode voiture opened=0 expected="%s"\n' "$expected_needle"
     verdict 0
-    fail_screen "no « Ouvrir les réglages » button in the Mode voiture card"
+    fail_screen "no « Mode voiture » row in the Réglages menu"
 fi
 if await_text "$expected_needle" 15; then
     printf 'door=Mode voiture opened=1\n'
@@ -503,16 +498,8 @@ fi
 check_app "the Mode voiture door"
 shot 07-mode-voiture
 
-# BACK finishes the Activity (it is started NEW_TASK from the settings screen).
-# The pane returns at whatever offset it was left at, so either of its own card
-# titles names it — the car card just tapped, or « Couleur personnalisée » if
-# the scroll state was rebuilt; neither exists on the car Activity.
-adb_ui shell input keyevent KEYCODE_BACK >/dev/null
-if ! await_text "Ouvrir les réglages" 6 &&
-    ! await_text "Couleur personnalisée" 10; then
-    verdict 0
-    fail_screen "BACK from the car settings did not return to Apparence"
-fi
+# BACK finishes the Activity, on the menu its row was tapped in.
+back_to_settings_menu "the car settings"
 if ! tap_text "Accueil" || ! await_text "Accueil Neezer" 15; then
     verdict 0
     fail_screen "the home did not come back after the car settings"

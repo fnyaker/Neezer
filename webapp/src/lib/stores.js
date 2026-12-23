@@ -1,8 +1,10 @@
+import { tellShell } from "./swipe.js";
 import { writable, derived, get } from "svelte/store";
 import { logInfo, flushLog } from "./log.js";
 import { REMOTE } from "./remote/mode.js";
 import { scopedKey, activeOwner, onOwnerChange, onAccountSuspend } from "./account.js";
 import { trackKey, migrateKey } from "./trackkey.js";
+import { clampPreamp, joinNorm, splitNorm } from "./audio/loudness.js";
 
 // -- auth -------------------------------------------------------------------
 
@@ -20,6 +22,21 @@ export const isAdmin = derived(user, ($u) => !!($u && $u.admin));
 // Every persisted store, by key — what a remote control mirrors (the player's
 // device settings, see lib/remote/settings.js) is looked up here.
 export const persistedStores = new Map();
+
+// While this page drives another of the account's players (lib/remote/driving.js)
+// the settings on screen are THAT player's: nothing of them is written here, and
+// this device's own come back when it stops.
+let lentSettings = null; // Map key -> this device's own value
+export function lendSettings(keys) {
+  lentSettings = new Map();
+  for (const k of keys) if (persistedStores.has(k)) lentSettings.set(k, get(persistedStores.get(k)));
+}
+export function takeBackSettings() {
+  const own = lentSettings;
+  if (!own) return;
+  for (const [k, v] of own) persistedStores.get(k).set(v);
+  lentSettings = null;
+}
 
 function persisted(key, initial, personal = false) {
   // A remote control keeps its own copy of every setting, apart from this
@@ -39,6 +56,7 @@ function persisted(key, initial, personal = false) {
   }
   const store = writable(start);
   store.subscribe((v) => {
+    if (lentSettings && lentSettings.has(key)) return;
     const storageKey = keyNow();
     if (!storageKey) return;
     try {
@@ -54,6 +72,10 @@ function persisted(key, initial, personal = false) {
 // -- UI panels --------------------------------------------------------------
 
 export const nowPlayingOpen = persisted("ui.nowPlaying", false);
+// The player docked beside the page on a wide window (lib/dock.js): folded or
+// not, and its width (« one », « half », « wide »; « auto » until one is chosen).
+export const dockOpen = persisted("ui.dock", true);
+export const dockStep = persisted("ui.dockStep", "auto");
 // The end of every progress bar: the title's length, or what is left of it.
 export const timeLeft = persisted("ui.timeLeft", false);
 export const sidebarOpen = writable(false); // mobile drawer
@@ -100,6 +122,12 @@ export function notePlaybackFault(text) {
   playbackFault.update((f) => ({ n: f.n + 1, text: String(text || ""), at: Date.now() }));
 }
 
+// « Inverser le glissement des titres »: off, the finger drags the titles (left
+// is the next one). One option for every surface of this device (lib/swipe.js);
+// the car mode of the Android shell is told of it.
+export const swipeInverted = persisted("player.swipeInverted", false);
+swipeInverted.subscribe(tellShell);
+
 // Web-player streaming quality (FLAC | MP3_320 | MP3_128).
 export const quality = persisted("player.quality", "FLAC");
 
@@ -115,9 +143,36 @@ export const eqBands = persisted("fx.eq.bands", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 // Bass enhancement, 0..1 (a low-shelf lift). A brick-wall limiter always sits
 // at the end of the chain so a heavy lift can't clip/saturate the output.
 export const bassBoost = persisted("fx.bass", 0);
-// Volume normalization strength: "off" | "low" | "medium" | "high". A
-// dynamics compressor + make-up gain that evens out loud/quiet tracks.
-export const normalization = persisted("fx.normalize", "off");
+// The « Gain » bar under the equalizer, in dB (0: nothing), and « Gain
+// automatique »: the forecast (lib/audio/forecast.js) then holds the gain and the
+// bar's own value waits.
+export const fxGain = persisted("fx.gain", 0);
+export const fxGainAuto = persisted("fx.gainAuto", false);
+// Volume normalization level (lib/audio/loudness.js): "off" or one of the five
+// notches of the slider. One effective value over two stored ones: the level
+// every version knows, and the in-between's step beside it (`splitNorm`).
+const normLevel = persisted("fx.normalize", "off");
+const normStep = persisted("fx.normalizeStep", "");
+const normEffective = derived([normLevel, normStep], ([$l, $s]) => joinNorm($l, $s));
+export const normalization = {
+  subscribe: normEffective.subscribe,
+  set(v) {
+    const { level, step } = splitNorm(v);
+    // A step only counts beside its own neighbour, so with the step written
+    // first an in-between never passes through another audible level.
+    if (step) normStep.set(step);
+    normLevel.set(level);
+    if (!step) normStep.set("");
+  },
+  update(fn) {
+    normalization.set(fn(get(normEffective)));
+  },
+};
+// The notch the switch comes back to.
+export const lastNormalization = persisted("fx.normalizeLast", "medium");
+normalization.subscribe((v) => {
+  if (v !== "off") lastNormalization.set(v);
+});
 
 // -- where the sound goes (lib/audio/output.js) ------------------------------
 // "auto" | "direct" | "graph". DIRECT keeps the <audio> element on the
@@ -167,6 +222,9 @@ export const crossfadeOnSkip = persisted("fade.onSkip", true);
 // end-of-track fade on purpose: the listener asked for the change, so it should
 // land quickly. 0 keeps the old behaviour (a 60 ms ramp, no overlap).
 export const crossfadeSkipSeconds = persisted("fade.skipSeconds", 1.5);
+// « Lire » of a playlist goes on where it was left (lib/resume.js). Off, the
+// place is still kept: switched back on, it is there.
+export const resumePlaylists = persisted("play.resumePlaylists", true);
 // Trim the silence at both ends of a file so the fade meets real audio. The
 // threshold is what counts as silence, in dBFS.
 export const trimSilence = persisted("fade.trim", true);
@@ -279,23 +337,39 @@ export const flashLevel = derived([vizFlash, vizFlashAck], ([$f, $ack]) =>
 // EQ on/off + the ten band gains, the bass lift and the normalization level —
 // not just the curve, because that's what "my setup for headphones" or "my
 // setup for the car" actually means.
-//   [{ id, name, eq: bool, bands: number[10], bass: number, norm: string }]
+// The account keeps them too (lib/presetaccount.js); this list is what plays.
+//   [{ id, name, fav?: bool, eq: bool, bands: number[10], bass: number, gain?: number, gainAuto?: bool,
+//      norm: string, normStep?: string }]
 // How fast each podcast is played, by show (channel id -> rate). A show you
 // listen to at 1.5x is at 1.5x the next time too; music is never touched.
 export const podcastSpeeds = persisted("podcast.speeds", {}, true);
 
 export const fxPresets = persisted("fx.presets", []);
+// When each preset was last chosen on THIS device (id -> ms), and the sheet's order.
+export const fxPresetsUsed = persisted("fx.presetsUsed", {});
+export const fxPresetsSort = persisted("fx.presetsSort", "recent");
+
+// `norm` stays one of the four levels an older build restores; the in-between
+// rides beside it.
+function presetNorm(v) {
+  const { level, step } = splitNorm(v);
+  return step ? { norm: level, normStep: step } : { norm: level };
+}
+
+export const newPresetId = () => "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 export function saveFxPreset(name) {
   const clean = String(name || "").trim().slice(0, 40);
   if (!clean) return null;
   const snapshot = {
-    id: "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    id: newPresetId(),
     name: clean,
     eq: get(eqEnabled),
     bands: get(eqBands).slice(),
     bass: get(bassBoost),
-    norm: get(normalization),
+    gain: clampPreamp(get(fxGain)),
+    gainAuto: !!get(fxGainAuto),
+    ...presetNorm(get(normalization)),
   };
   fxPresets.update((list) => {
     // Saving under an existing name overwrites it rather than piling up
@@ -303,7 +377,7 @@ export function saveFxPreset(name) {
     const i = list.findIndex((p) => p.name.toLowerCase() === clean.toLowerCase());
     if (i < 0) return [...list, snapshot];
     const next = list.slice();
-    next[i] = { ...snapshot, id: list[i].id };
+    next[i] = { ...snapshot, id: list[i].id, ...(list[i].fav ? { fav: true } : {}) };
     return next;
   });
   return snapshot;
@@ -315,9 +389,25 @@ export function applyFxPreset(preset) {
     eqBands.set(preset.bands.slice());
   eqEnabled.set(!!preset.eq);
   bassBoost.set(Math.max(0, Math.min(1, +preset.bass || 0)));
-  normalization.set(
-    ["off", "low", "medium", "high"].includes(preset.norm) ? preset.norm : "off"
-  );
+  // A preset from before the « Gain » bar was shaped without it: 0 dB is the
+  // sound it had. « Gain automatique » then stays as the person left it.
+  fxGain.set(clampPreamp(preset.gain));
+  if (typeof preset.gainAuto === "boolean") fxGainAuto.set(preset.gainAuto);
+  normalization.set(joinNorm(preset.norm, preset.normStep));
+}
+
+/** The preset was chosen: it comes first in the sheet. Forgets the deleted ones. */
+export function usedFxPreset(id) {
+  const mine = new Set(get(fxPresets).map((p) => p.id));
+  fxPresetsUsed.update((used) => {
+    const kept = Object.fromEntries(Object.entries(used || {}).filter(([k]) => mine.has(k)));
+    return mine.has(id) ? { ...kept, [id]: Date.now() } : kept;
+  });
+}
+
+/** One field or two of a stored preset (its name, its heart). */
+export function editFxPreset(id, change) {
+  fxPresets.update((list) => list.map((p) => (p.id === id ? { ...p, ...change } : p)));
 }
 
 export function deleteFxPreset(id) {
@@ -583,6 +673,11 @@ export function openRemoteSheet() {
 export function closeRemoteSheet() {
   remoteSheet.set(false);
 }
+
+// « Appareils » (components/DevicesSheet.svelte): the players of this account.
+export const devicesSheet = writable(false);
+// « Diffuser » (components/ScreenSheet.svelte): { id } | { code } | {} | null.
+export const screenSheet = writable(null);
 
 export const partySheet = writable(false);
 export function openPartySheet() {
@@ -1028,8 +1123,10 @@ function createPlayer() {
       at: Date.now(),
     };
   }
+  // This device's own state while the store shows another player (lend()).
+  let lent = null;
   function save(s) {
-    if (DISPLAY_ONLY) return;
+    if (DISPLAY_ONLY || lent) return;
     const key = sessionKey();
     if (!key) return;
     // Quota blown by a huge queue: retry with a tight window around the
@@ -1045,7 +1142,7 @@ function createPlayer() {
             null, { important: true });
   }
   function savePos(s) {
-    if (DISPLAY_ONLY) return;
+    if (DISPLAY_ONLY || lent) return;
     lastPosAt = Date.now();
     logInfo("pos", `i=${s.index - savedOffset} id=${trackKey(s.queue[s.index]) ?? "-"} t=${(s.currentTime || 0).toFixed(1)}`);
     writeJSON(posKey(), {
@@ -1192,6 +1289,28 @@ function createPlayer() {
 
     queueId: () => queueRun,
 
+    // The store is about to show another device's player: this one's session is
+    // written now, kept whole aside, and nothing is saved until takeBack().
+    lend() {
+      if (lent) return;
+      chose();
+      flushSession();
+      lent = latest;
+    },
+
+    /** The store shows ANOTHER player: nothing it says is about this device. */
+    isLent: () => lent !== null,
+
+    // This device's own queue again, where it was, paused.
+    takeBack() {
+      const own = lent;
+      if (!own) return;
+      chose();
+      queueRun++;
+      lent = null;
+      set({ ...own, playing: false, seq: latest.seq + 1 });
+    },
+
     // Asked BEFORE the first `await` of a start. `signal` drops its request
     // once something else is chosen; `current()` says whether its answer (or
     // its failure) still concerns anybody; `play()` is playQueue for that
@@ -1205,11 +1324,11 @@ function createPlayer() {
       return {
         signal: ctl.signal,
         current: () => mine === choice,
-        play(tracks, start = 0, context = null) {
+        play(tracks, start = 0, context = null, at = null) {
           if (mine !== choice) return false;
           asked = null; // answered: its cached copy may still be being written
           const paused = held && !get({ subscribe }).playing;
-          player.playQueue(tracks, start, context, paused);
+          player.playQueue(tracks, start, context, paused, at);
           // Remote control: the wire's play_queue always plays.
           if (paused) player.pause();
           return true;
@@ -1218,6 +1337,7 @@ function createPlayer() {
     },
 
     resetForAccount() {
+      lent = null; // another account's: never given back
       chose();
       queueRun++;
       const sess = !REMOTE && activeOwner() ? readSession() : null;
@@ -1247,7 +1367,10 @@ function createPlayer() {
       });
     },
 
-    playQueue(tracks, start = 0, context = null, paused = false) {
+    // `at` (seconds, null for a plain start) goes on in the list where it was
+    // left: from that second of the title, in the list's own order whatever the
+    // shuffle was. `startAt` is for the load of this very start (Player.svelte).
+    playQueue(tracks, start = 0, context = null, paused = false, at = null) {
       // Logged with a stack hint: if the player ever resets itself on returning
       // to the foreground, this is what will name the culprit.
       logInfo(
@@ -1271,7 +1394,13 @@ function createPlayer() {
       let _orig = null;
       chose();
       queueRun++;
+      if (at !== null) savedShuffle.set(false);
       update((s) => {
+        if (at !== null)
+          return {
+            ...s, queue, index, playing: !paused, context, _orig, autoplay: true, seq: s.seq + 1,
+            shuffle: false, startAt: at > 0 ? { seq: s.seq + 1, at } : null,
+          };
         if (s.shuffle) {
           const cur = queue[index];
           _orig = queue;

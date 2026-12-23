@@ -101,8 +101,13 @@ nz_gradle_android() {
             ANDROID_HOME="$(nz_sdk_root)" \
             ANDROID_SDK_ROOT="$(nz_sdk_root)" \
             PATH="$java_home/bin:$PATH" \
-            exec "$(nz_gradle)" --console=plain "$@"
+            exec "$(nz_gradle)" "$@" --console=plain
     )
+}
+
+# The same for a step that only builds: a download Maven refused is asked again.
+nz_gradle_android_build() {
+    GRADLE_BIN="$(nz_gradle)" GRADLE="$(nz_android_project)/../tools/ci-gradle.sh" nz_gradle_android --as-is "$@"
 }
 
 # The app's launcher component in the `pkg/.Activity` form `am start -n` takes,

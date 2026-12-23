@@ -47,8 +47,8 @@ import time
 import uuid
 
 from .. import archiveroot
-from ..db import Album, Artist, Meta, Playlist, PodcastChannel, PodcastEpisode, Track
-from ..libjob import LibraryJob
+from ..db import Album, Artist, Folder, Meta, Playlist, PodcastChannel, PodcastEpisode, Track
+from ..libjob import PAGE_SIZE, LibraryJob
 from . import ids, library
 
 logger = logging.getLogger(__name__)
@@ -417,6 +417,47 @@ def _embedded_art(path) -> bytes | None:
     return None
 
 
+def _settled(albums) -> set:
+    """The ids, among a page of albums, that ``_migrate_album`` would leave
+    alone: no archived track at all, or a ``cover.jpg`` of their own on the disk.
+    Three queries a page instead of two an album. Whatever is not plain (a folder
+    two albums share, a file that is gone) is left to ``_migrate_album``."""
+    ids = [a.id for a in albums]
+    archived = {
+        t.album_id
+        for t in Track.select(Track.album)
+        .where(Track.album.in_(ids) & (Track.last_modification > 0))
+        .distinct()
+    }
+    marked: dict = {}
+    if archived:
+        for t in (
+            Track.select(Track.album, Track.folder, Folder.id, Folder.path, Folder.cover_art)
+            .join(Folder, on=Track.folder)
+            .where(Track.album.in_(list(archived)) & Folder.cover_art.is_null(False))
+            .distinct()
+        ):
+            marked.setdefault(t.album_id, []).append(t.folder)
+    holders: dict = {}
+    folders = {f.id for found in marked.values() for f in found}
+    if folders:
+        for t in (
+            Track.select(Track.folder, Track.album)
+            .where(Track.folder.in_(list(folders)) & Track.deezer_id.is_null(False))
+            .distinct()
+        ):
+            holders.setdefault(t.folder_id, set()).add(t.album_id)
+    settled = set(ids) - archived
+    for album_id, found in marked.items():
+        if all(
+            not holders.get(f.id, set()) - {album_id}
+            and os.path.isfile(os.path.join(f.path, f.cover_art))
+            for f in found
+        ):
+            settled.add(album_id)
+    return settled
+
+
 def _migrate_album(album):
     """Write an archived album's cover.jpg from its audio. Reason or None."""
     from .workload import quiet_wait
@@ -451,13 +492,21 @@ def _migrate_album(album):
     return None
 
 
-def make_job(force=False):
+def make_job(force=False, page_size=PAGE_SIZE):
+    settled: set = set()
+
+    def page(albums):
+        settled.clear()
+        settled.update(_settled(albums))
+
     return LibraryJob(
         "covers-store",
         Album.select(),
-        _migrate_album,
+        lambda album: None if album.id in settled else _migrate_album(album),
         cursor_key=CURSOR_KEY,
         force=force,
+        page_size=page_size,
+        page_start=page,
     )
 
 

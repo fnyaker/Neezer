@@ -26,11 +26,9 @@ import os.path
 import uuid
 from datetime import datetime
 
-import mediafile
-
 from .. import archiver, trackcredits
 from ..db import Album, Artist, PodcastEpisode, Track, User
-from ..filetags import read_file_facts
+from ..filetags import load_tags, read_file_facts
 from . import ids, library
 
 logger = logging.getLogger(__name__)
@@ -44,9 +42,7 @@ AUDIO_EXTS = {
 
 def _load_tag(path):
     try:
-        return mediafile.MediaFile(path)
-    except mediafile.UnreadableFileError:
-        return None
+        return load_tags(path)
     except Exception:  # pragma: no cover - corrupt/odd files
         logger.debug("Could not read tags for %s", path, exc_info=True)
         return None

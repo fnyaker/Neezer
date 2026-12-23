@@ -257,7 +257,7 @@ object GenreFilesCopy {
             n /= 1024
             i++
         }
-        val number = if (n < 10 && i > 0) String.format(Locale.ROOT, "%.1f", n) else Math.round(n).toString()
+        val number = if (n < 10 && i > 0) String.format(Locale.FRENCH, "%.1f", n) else Math.round(n).toString()
         return "$number ${units[i]}"
     }
 

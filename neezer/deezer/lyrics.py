@@ -36,6 +36,7 @@ import time
 import requests
 
 from ..db import Track
+from ..loggable import loggable
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +201,7 @@ def _fetch(title, artist, album, duration, session=None, timeout=None):
         else:
             return None, False
     except requests.RequestException as exc:
-        logger.debug("LRCLIB lookup failed for %s - %s: %s", artist, title, exc)
+        logger.debug("LRCLIB lookup failed for %s - %s: %s", loggable(artist), loggable(title), exc)
         return None, False
     except (ValueError, TypeError, AttributeError, KeyError):
         # Malformed JSON, or JSON of the wrong SHAPE (a dict where a list was

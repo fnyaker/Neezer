@@ -30,6 +30,8 @@ import math
 import os
 import threading
 
+from ..numparse import read_float
+
 logger = logging.getLogger(__name__)
 
 #: The descriptors, in the order the head reads them (construction.js).
@@ -93,11 +95,9 @@ def clean(payload) -> tuple[int, dict]:
         if k not in feats:
             continue
         try:
-            v = float(feats[k])
-        except (TypeError, ValueError):
-            raise ValueError(f"{k} is not a number")
-        if not math.isfinite(v):
-            raise ValueError(f"{k} is not finite")
+            v = read_float(feats[k])
+        except ValueError:
+            raise ValueError(f"{k} is not a finite number")
         lo, hi = _RANGE.get(k, _DEFAULT_RANGE)
         out[k] = min(hi, max(lo, v))
     if not out:

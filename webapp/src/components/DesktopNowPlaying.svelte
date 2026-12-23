@@ -4,7 +4,7 @@
   // left, one raised card on the right holding the queue, the lyrics and what
   // the track is. The blurred backdrop and the animation stay as they were.
   import { trackKey, trackRef } from "../lib/trackkey.js";
-  import { onMount, onDestroy, tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { REMOTE, CAN_KEEP, CAN_BROWSE } from "../lib/remote/mode.js";
   import { push } from "svelte-spa-router";
   import { animate, DUR, EASE_CSS, fade, fadeIn, swap } from "../lib/motion.js";
@@ -15,9 +15,7 @@
     favorites,
     disliked,
     immersiveOpen,
-    immersiveShown,
-    seekTo,
-    buffered,
+    dockOpen,
     openMenu,
     openPlaylistPicker,
     offlineCovers,
@@ -39,6 +37,7 @@
   // with the mobile view). Resolved through the offline cache so it also works
   // in airplane mode.
   const bg = createBackdrop();
+  const { entering } = bg;
   // The second argument is the same-origin, server-cached copy of the same art,
   // used only if the (Deezer CDN) URL turns out to be unreachable — the backdrop
   // used to just keep the previous track's blur forever in that case.
@@ -63,11 +62,12 @@
     vizShowStyle,
     ecoMode,
   } from "../lib/stores.js";
-  import { effectiveMode, MODE_BY_ID } from "../lib/viz/modes.js";
+  import { effectiveMode, inStrip, MODE_BY_ID } from "../lib/viz/modes.js";
   import { readout } from "../lib/audio/engine.js";
   import { servedStyleLabel } from "../lib/trackverdict.js";
   import Visualizer from "./Visualizer.svelte";
   import EcoToggle from "./EcoToggle.svelte";
+  import { TWO_COLUMNS } from "../lib/dock.js";
   import { currentLyricLine, lyricsState } from "../lib/lyrics.js";
   import Cover from "./Cover.svelte";
   import Lyrics from "./Lyrics.svelte";
@@ -86,7 +86,8 @@
   import NowPlayingMore from "./NowPlayingMore.svelte";
   import SleepButton from "./SleepButton.svelte";
   import SpeedButton from "./SpeedButton.svelte";
-  import ChapterTicks from "./ChapterTicks.svelte";
+  import SeekBar from "./SeekBar.svelte";
+  import Slider from "./Slider.svelte";
 
   let tab = "queue";
   let panelSeg = null;
@@ -100,28 +101,16 @@
   // window classes, and both are measured in test/fullscreen/run.mjs.
   // Below ROOMY, the lyrics return to the queue card's tabs; below WIDE, so do
   // the facts. That order is the whole point: the queue never gives way first.
-  const ROOMY_MQ = "(min-width: 1200px)";
-  const WIDE_MQ = "(min-width: 1600px)";
-  let roomy = false;
-  let wide = false;
-  if (typeof window !== "undefined") {
-    roomy = window.matchMedia(ROOMY_MQ).matches;
-    wide = window.matchMedia(WIDE_MQ).matches;
-  }
-  onMount(() => {
-    const r = window.matchMedia(ROOMY_MQ);
-    const w = window.matchMedia(WIDE_MQ);
-    const on = () => {
-      roomy = r.matches;
-      wide = w.matches;
-    };
-    r.addEventListener("change", on);
-    w.addEventListener("change", on);
-    return () => {
-      r.removeEventListener("change", on);
-      w.removeEventListener("change", on);
-    };
-  });
+  // The BOX counts, not the window: docked beside the page it is narrower.
+  const ROOMY = 1200;
+  const WIDE = 1600;
+  /** Docked beside the page (ImmersivePlayer owns the box and says its width). */
+  export let docked = false;
+  export let width = 0;
+  /** The box is in place: the animation may start, and runs until it leaves. */
+  export let shown = false;
+  $: roomy = width >= ROOMY;
+  $: wide = width >= WIDE;
   // A tab that gained a column of its own must not leave a duplicate view
   // behind in the queue card.
   $: if (roomy && tab === "lyrics") tab = "queue";
@@ -176,27 +165,25 @@
   $: q = $player.queue;
   $: idx = $player.index;
 
+  $: standing = docked || $immersiveOpen;
   // Keep the playing track in view in the queue list (first quarter): jump
   // instantly when the queue tab (re)opens, then follow smoothly as it plays.
   let queueVL;
   let firstQueueFollow = true;
-  $: followQueue(tab, idx, $immersiveOpen);
+  $: followQueue(tab, idx, standing);
   async function followQueue() {
-    if (tab !== "queue" || !$immersiveOpen || idx < 0) return;
+    if (tab !== "queue" || !standing || idx < 0) return;
     await tick();
     // The queue is windowed, so the playing row may not be in the DOM — scroll
     // by index instead of querying for it.
     queueVL?.scrollToIndex(idx, { ratio: 0.25, smooth: !firstQueueFollow });
     firstQueueFollow = false;
   }
-  $: if (tab !== "queue" || !$immersiveOpen) firstQueueFollow = true;
+  $: if (tab !== "queue" || !standing) firstQueueFollow = true;
 
   $: fav = $current && $favorites.has(trackKey($current));
   $: no = !!($current && $disliked.has(trackKey($current)));
-  $: progress = $player.duration ? ($player.currentTime / $player.duration) * 100 : 0;
-  $: bufferedPct = $player.duration
-    ? Math.min(100, Math.max(progress, ($buffered / $player.duration) * 100))
-    : 0;
+  let at = 0; // the second the times show
   $: repeatIcon = $player.repeat === "one" ? "repeat1" : "repeat";
 
   function close() {
@@ -208,12 +195,6 @@
     close();
     push(p);
   }
-  function seek(e) {
-    const t = +e.target.value;
-    player.setProgress(t, $player.duration);
-    seekTo.set(t);
-  }
-
   // -- what the track is (the À propos tab) ---------------------------------
   // Only what the app already holds: no request of its own (the credits and the
   // similar tracks below ask theirs, keyed on the id).
@@ -228,14 +209,15 @@
   // when the analysis is switched off, so nothing ever renders as a dead canvas.
   $: vmode = effectiveMode($vizMode, $vizBeatDetect, $ecoMode);
   $: fullBleed = $vizFullBleed && (MODE_BY_ID.get(vmode)?.fullBleed ?? false);
-  $: stripViz = vmode === "bars";
+  // One column beside the page has no band for the strip: no loop for it either.
+  $: stripViz = inStrip(vmode, $vizFullBleed) && !(docked && width < TWO_COLUMNS);
   // The player opens first; the animation (its modules, its GL context, its
   // shaders) starts once the opening has been drawn, and stays for the exit. One
   // frame later, not in the flush that says so: building it held back the
   // hand-over of the app's ground by 90 to 350 ms.
   let staged = false;
   let staging = 0;
-  $: if ($immersiveShown && !staging) staging = requestAnimationFrame(() => (staging = setTimeout(() => (staged = true))));
+  $: if (shown && !staging) staging = requestAnimationFrame(() => (staging = setTimeout(() => (staged = true))));
   // The genre is the SERVER's answer and nothing else (the analyser pins it,
   // audio/engine.js adoptVerdict, and runs no classifier of its own): a track
   // the server has no genre for shows none.
@@ -334,12 +316,13 @@
 
 <!-- INSIDE ImmersivePlayer's `.player-host`, which owns the `screen` transition
      (a component root cannot play a local transition): this box fills it. -->
-<div class="d">
+<div class="d" class:docked role={docked ? "region" : undefined} aria-label={docked ? "Lecteur" : undefined}>
   {#if !$ecoMode}
     {#each $bg as layer (layer.id)}
       <div
         class="bg"
-        style={`background-image:${cssUrl(layer.src)}; --bg-bright:${layer.bright ?? 1}`}
+        use:entering={layer.id}
+        style={`background-image:${cssUrl(layer.src)}; --bg-bright:${layer.bright ?? 1}; --bg-boost:${layer.boost ?? 1}`}
       ></div>
     {/each}
   {/if}
@@ -354,7 +337,7 @@
         intensity={$vizIntensity}
         fps={$vizFps}
         layout="full"
-        active={$immersiveShown}
+        active={shown}
         paused={!$playing}
         scopeOrientation={$vizScopeOrientation}
         scopeColour={$vizScopeColour}
@@ -367,7 +350,9 @@
   {/if}
 
   <header>
-    {#if CAN_BROWSE}
+    {#if docked}
+      <button class="ic" on:click={() => dockOpen.set(false)} title="Replier le lecteur" aria-label="Replier le lecteur"><Icon name="panelRightClose" size={20} /></button>
+    {:else if CAN_BROWSE}
       <button class="ic" on:click={close} aria-label="Réduire"><Icon name="chevronDown" size={24} /></button>
     {:else}
       <!-- A queue-only remote control has nothing behind this view. -->
@@ -385,11 +370,16 @@
         <span class="genre">{styleLabel}{#if $readout.bpm} · {$readout.bpm} BPM{/if}</span>
       {/if}
     </span>
-    {#if CAN_KEEP}
-      <QualityMenu placement="down" />
-    {:else}
-      <span class="ic" aria-hidden="true"></span>
-    {/if}
+    <span class="end">
+      {#if CAN_KEEP}
+        <QualityMenu placement="down" />
+      {:else if !docked}
+        <span class="ic" aria-hidden="true"></span>
+      {/if}
+      {#if docked}
+        <button class="ic" on:click={() => immersiveOpen.set(true)} title="Plein écran" aria-label="Plein écran"><Icon name="maximize" size={18} /></button>
+      {/if}
+    </span>
   </header>
 
   <div class="stage">
@@ -417,7 +407,7 @@
             <!-- 1000px: 1500 is 2-3× the bytes for a marginal gain, and the CDN
                  generates big sizes on demand (slow). Cover.svelte shows the
                  cached 500px instantly and upgrades when this one is decoded. -->
-            <Cover src={hiResCover($current.album?.cover, 1000)} alt={$current.title} kind={$current.podcast ? "podcast" : "album"} fallbackId={trackRef($current)} eager />
+            <Cover src={hiResCover($current.album?.cover, 1000)} alt={$current.title} kind={$current.podcast ? "podcast" : "track"} fallbackId={trackRef($current)} eager />
           </div>
         {/key}
       </div>
@@ -455,14 +445,9 @@
       </div>
 
       <div class="seek">
-        <span class="time">{fmtDuration($player.currentTime)}</span>
-        <div class="rail">
-          <input type="range" min="0" max={$player.duration || 0} value={$player.currentTime} on:input={seek} style={`--p:${progress}%; --b:${bufferedPct}%`} aria-label="Position dans le titre" />
-          {#if podcast}
-            <ChapterTicks chapters={chapterList} duration={$player.duration} thumb={13} />
-          {/if}
-        </div>
-        <span class="time"><TimeEnd /></span>
+        <span class="time">{fmtDuration(at)}</span>
+        <SeekBar bind:at chapters={podcast ? chapterList : []} />
+        <span class="time"><TimeEnd {at} /></span>
       </div>
 
       <div class="controls">
@@ -478,13 +463,13 @@
       {#if stripViz}
         <div class="viz">
           {#if staged}<Visualizer
-            mode="bars"
+            mode={vmode}
             quality={$vizQuality}
             palette={$vizPalette}
             intensity={$vizIntensity}
             fps={$vizFps}
             layout="strip"
-            active={$immersiveShown}
+            active={shown}
             paused={!$playing}
           />{/if}
         </div>
@@ -495,7 +480,9 @@
           <button class="sm" on:click={() => player.toggleMute()} aria-label={$player.muted || $player.volume === 0 ? "Rétablir le son" : "Couper le son"}>
             <Icon name={$player.muted || $player.volume === 0 ? "mute" : "volume"} size={19} />
           </button>
-          <input class="vol-range" type="range" min="0" max="1" step="0.01" value={$player.muted ? 0 : $player.volume} on:input={(e) => player.setVolume(+e.target.value)} style={`--p:${($player.muted ? 0 : $player.volume) * 100}%`} aria-label="Volume" />
+          <div class="vol-range">
+            <Slider label="Volume" value={$player.muted ? 0 : $player.volume} text={(v) => `${Math.round(v * 100)} %`} on:input={(e) => player.setVolume(e.detail)} />
+          </div>
         </div>
         <div class="tools">
           {#if !REMOTE || CAN_KEEP}<SpeedButton />{/if}
@@ -577,6 +564,9 @@
     /* The full-screen box inside ImmersivePlayer's fixed `.player-host`. */
     position: absolute;
     inset: 0;
+    /* Every breakpoint below asks THIS box, not the window: docked beside the
+       page the player is a third or a half of it (ImmersivePlayer). */
+    container: deck / size;
     color: var(--tx);
     overflow: hidden;
     background: var(--bg);
@@ -588,8 +578,9 @@
     background-position: center;
     /* The sleeve's own LEVEL, normalised (`lib/color.js#levelFactor`): a white
        cover is pulled down, a black one lifted, so the backdrop behind the
-       glass sits in a band instead of washing out or going black. */
-    filter: blur(64px) saturate(1.35) brightness(var(--bg-bright, 1));
+       glass sits in a band instead of washing out or going black. A dull one
+       gets its colour back (`lib/vibrance.js`). */
+    filter: blur(64px) saturate(calc(1.35 * var(--bg-boost, 1))) brightness(var(--bg-bright, 1));
     transform: scale(1.25);
     animation: bg-in 600ms cubic-bezier(0.4, 0, 0.2, 1) both;
   }
@@ -622,12 +613,19 @@
   header {
     z-index: 3;
   }
+  /* Two equal sides: what plays is said on the middle, whatever they hold. */
   header {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
     align-items: center;
-    justify-content: space-between;
     gap: 16px;
     padding: 16px 24px;
+  }
+  .end {
+    justify-self: end;
+    display: flex;
+    align-items: center;
+    gap: 10px;
   }
   .ctx {
     display: flex;
@@ -645,7 +643,7 @@
     font-size: 14px;
     font-weight: 600;
     color: var(--tx);
-    max-width: 40vw;
+    max-width: 40cqw;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -730,10 +728,10 @@
     border-radius: 24px;
   }
   .lyrics-col {
-    width: clamp(250px, 21vw, 300px);
+    width: clamp(250px, 21cqw, 300px);
   }
   .about {
-    width: clamp(300px, 19vw, 360px);
+    width: clamp(300px, 19cqw, 360px);
   }
   .col-h {
     flex: none;
@@ -768,12 +766,12 @@
     padding: 6px 16px 18px;
   }
   .about-body .facts {
-    margin: 6px 0 10px;
+    margin: 6px 0 18px;
   }
 
   .cover {
     position: relative;
-    width: min(330px, 46vh, 100%);
+    width: min(330px, 46cqh, 100%);
     aspect-ratio: 1 / 1;
     margin: 0 auto;
     flex: none;
@@ -842,8 +840,9 @@
   }
   .t {
     /* A button's default inline padding set the title 6 px right of the
-       artist line under it. */
-    padding: 0;
+       artist line under it. The box is one line of 1: its « g » needs 4 px more. */
+    padding: 0 0 4px;
+    margin-bottom: -4px;
     font-family: var(--font-display);
     font-size: clamp(24px, 12.6cqi, 44px);
     line-height: 1;
@@ -945,13 +944,6 @@
     align-items: center;
     gap: 12px;
   }
-  .rail {
-    position: relative;
-    display: flex;
-    align-items: center;
-    flex: 1;
-    min-width: 0;
-  }
   .time {
     font-family: var(--font-mono);
     font-size: 12px;
@@ -961,48 +953,10 @@
     font-variant-numeric: tabular-nums;
     flex: none;
   }
-  input[type="range"] {
-    -webkit-appearance: none;
-    appearance: none;
-    height: 6px;
-    border-radius: 3px;
-    flex: 1;
-    cursor: pointer;
-    background: var(--ln);
-  }
-  /* Seek bar only (not volume): show the buffered region as a lighter fill. */
-  .seek input[type="range"] {
-    background: linear-gradient(
-      90deg,
-      var(--ac) var(--p, 0%),
-      color-mix(in srgb, var(--tx) 42%, transparent) var(--p, 0%),
-      color-mix(in srgb, var(--tx) 42%, transparent) var(--b, 0%),
-      var(--ln) var(--b, 0%)
-    );
-  }
   .vol-range {
+    --slider-h: 34px;
     width: 96px;
   }
-  .vol input[type="range"] {
-    flex: none;
-    height: 4px;
-    background: linear-gradient(90deg, var(--ac) var(--p, 0%), var(--ln) var(--p, 0%));
-  }
-  input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 13px;
-    height: 13px;
-    border-radius: 50%;
-    background: var(--tx);
-  }
-  input[type="range"]::-moz-range-thumb {
-    width: 13px;
-    height: 13px;
-    border: none;
-    border-radius: 50%;
-    background: var(--tx);
-  }
-
   /* The Flow's steering row (one line in a full column, two when narrow):
      the cover gives up that height so nothing below is pushed off screen
      (test/fullscreen/run.mjs, "Flow" sizes). */
@@ -1010,7 +964,7 @@
     margin-top: -4px;
   }
   .main.steer .cover {
-    width: min(calc(46vh - 72px), 100%);
+    width: min(calc(46cqh - 72px), 100%);
   }
   .controls {
     display: flex;
@@ -1074,12 +1028,12 @@
      already takes the band (measured: 900/880 is the fixed rows' budget, and
      with Flow the footer still leaves the bottom padding at 1040). Below those
      the strip keeps 44 px, and under 821 px it is not drawn at all. */
-  @media (min-height: 880px) {
+  @container deck (min-height: 880px) {
     .main:not(.steer) {
       --viz-strip-h: 56px;
     }
   }
-  @media (min-height: 1060px) {
+  @container deck (min-height: 1060px) {
     .main.steer {
       --viz-strip-h: 56px;
     }
@@ -1089,7 +1043,7 @@
      middle of that band, footer on the bottom edge. Only when the strip is
      actually drawn (the ± and the bars are one setting) and only while the
      height query leaves the band room — below that the strip is hidden. */
-  @media (min-height: 821px) {
+  @container deck (min-height: 821px) {
     .main.strip > .cur-lyric,
     .main.strip .viz {
       margin-top: auto;
@@ -1139,7 +1093,7 @@
      its top edge, its dark rim below, and one shadow with thickness. */
   .side {
     --qh-x: 12px;
-    width: clamp(300px, 34vw, 360px);
+    width: clamp(300px, 34cqw, 360px);
     flex: none;
     display: flex;
     flex-direction: column;
@@ -1214,7 +1168,7 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px 14px;
-    margin: 6px 4px 10px;
+    margin: 6px 4px 18px;
   }
   .fact {
     display: flex;
@@ -1247,7 +1201,7 @@
     text-overflow: ellipsis;
   }
 
-  @media (min-width: 1200px) {
+  @container deck (min-width: 1200px) {
     /* Three columns: the sleeve column, the player, the queue. The row is
        centred in a wider stage; the queue card keeps its full width so its
        rows stay readable, and the player takes what is left (still > 470 px
@@ -1258,16 +1212,16 @@
       justify-content: center;
     }
   }
-  @media (min-width: 1600px) {
+  @container deck (min-width: 1600px) {
     /* Four columns: the facts get their own card to the right of the queue. */
     .stage {
       max-width: 1720px;
     }
     .lyrics-col {
-      width: clamp(280px, 18vw, 340px);
+      width: clamp(280px, 18cqw, 340px);
     }
   }
-  @media (max-width: 900px) {
+  @container deck (max-width: 900px) {
     .stage {
       gap: 20px;
       padding: 0 20px 20px;
@@ -1290,7 +1244,7 @@
      window. The strip is decoration, the row and the footer are not: the bars
      yield whenever the Flow is live and the window is under 950 px high.
      1920x1080 keeps them; 1440x900 without Flow keeps them too. */
-  @media (max-height: 949px) {
+  @container deck (max-height: 949px) {
     .main.steer .viz {
       display: none;
     }
@@ -1298,10 +1252,10 @@
   /* A narrow window keeps the full layout (the programs this runs in have both
      dimensions): the sleeve gives up width before the named pills wrap into a
      third line. */
-  @media (max-width: 1100px) {
+  @container deck (max-width: 1100px) {
     .cover,
     .main.steer .cover {
-      width: min(280px, 46vh, 100%);
+      width: min(280px, 46cqh, 100%);
     }
   }
   /* Short viewports: the fixed-height rows below the sleeve (pills, controls,
@@ -1309,7 +1263,7 @@
      Degrade gracefully — the visualizer first, then spacing, then the cover —
      so the transport is never the thing that disappears (swept at nine sizes
      by test/fullscreen/run.mjs). */
-  @media (max-height: 820px) {
+  @container deck (max-height: 820px) {
     .main {
       gap: 14px;
     }
@@ -1317,13 +1271,13 @@
       display: none;
     }
     .cover {
-      width: min(330px, 38vh, 100%);
+      width: min(330px, 38cqh, 100%);
     }
     .main.steer .cover {
-      width: min(calc(38vh - 72px), 100%);
+      width: min(calc(38cqh - 72px), 100%);
     }
   }
-  @media (max-height: 700px) {
+  @container deck (max-height: 700px) {
     .stage {
       padding: 0 24px 16px;
     }
@@ -1332,7 +1286,7 @@
     }
     .cover,
     .main.steer .cover {
-      width: min(30vh, 100%);
+      width: min(30cqh, 100%);
     }
     .t {
       font-size: 32px;
@@ -1355,7 +1309,7 @@
       gap: 8px;
     }
   }
-  @media (max-height: 600px) {
+  @container deck (max-height: 600px) {
     header {
       padding: 10px 20px;
     }
@@ -1368,7 +1322,7 @@
     }
     .cover,
     .main.steer .cover {
-      width: min(24vh, 100%);
+      width: min(24cqh, 100%);
     }
     .t {
       font-size: 26px;
@@ -1385,9 +1339,94 @@
       gap: 12px;
     }
   }
+  /* -- a big screen -----------------------------------------------------------
+     The sleeve and the player's column grow with the box instead of leaving a
+     330 px stamp in the middle of 1 440; a very wide one gives the words, the
+     queue and the facts their share too. */
+  @container deck (min-width: 1200px) and (min-height: 1100px) {
+    .main {
+      max-width: 620px;
+      gap: 22px;
+    }
+    .cover {
+      width: min(560px, 42cqh, 100%);
+    }
+    .main.steer .cover {
+      width: min(560px, calc(42cqh - 72px), 100%);
+    }
+  }
+  @container deck (min-width: 1680px) {
+    .stage {
+      max-width: 1880px;
+    }
+    .about {
+      width: 400px;
+    }
+  }
+  @container deck (min-width: 2100px) {
+    .stage {
+      max-width: 2280px;
+      gap: 40px;
+    }
+    .lyrics-col,
+    .about {
+      width: 440px;
+    }
+    .side {
+      width: 460px;
+    }
+  }
+  /* -- docked, one column -------------------------------------------------------
+     The sleeve and the transport over the queue, which takes the rest of the
+     height: a player beside the page, not a small copy of the full screen. */
+  @container deck (max-width: 759px) {
+    .docked header {
+      padding: 12px 16px 8px;
+    }
+    .docked .stage {
+      height: calc(100% - 64px);
+      flex-direction: column;
+      gap: 18px;
+      padding: 0 16px 16px;
+    }
+    .docked .main {
+      flex: none;
+      width: 100%;
+      max-width: 460px;
+      gap: 14px;
+      padding: 0 8px;
+    }
+    .docked .cur-lyric,
+    .docked .main .viz {
+      display: none;
+    }
+    .docked .cover,
+    .docked .main.steer .cover {
+      width: min(300px, 27cqh, 100%);
+    }
+    .docked .t {
+      font-size: 26px;
+    }
+    .docked .a {
+      font-size: 16px;
+    }
+    .docked .pills .pill {
+      flex: 1;
+      justify-content: center;
+      height: 36px;
+      padding: 0 10px;
+      font-size: 13px;
+    }
+    .docked .side {
+      flex: 1;
+      width: 100%;
+      min-height: 0;
+      border-radius: 20px;
+    }
+  }
   /* The narrowest desktop player (641–700 px, its queue panel beside it): the
      footer wraps to two rows, so the column's own gaps give the height back. */
-  @media (max-width: 700px) {
+  @container deck (max-width: 700px) {
     .main {
       gap: 14px;
     }

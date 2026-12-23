@@ -42,6 +42,7 @@ from ..db import (
     db,
     now,
 )
+from ..loggable import loggable
 from ..numparse import read_int
 from . import _json_object
 from . import _is_admin, _valid_id, admin_required, login_required, webapi
@@ -554,7 +555,7 @@ def _resolve(ident):
         # whole transaction — not a query that returns nothing.
         return None
     except Exception:
-        logger.warning("genre: could not resolve %r", ident, exc_info=True)
+        logger.warning("genre: could not resolve %s", loggable(ident), exc_info=True)
         return None
 
 
@@ -884,15 +885,17 @@ def _tree_changed(drop=None):
 @admin_required
 def genre_tag_create():
     data = _json_object()
-    name = (data.get("name") or "").strip()[:48]
+    name, color, arch = (
+        v if isinstance(v, str) else None for v in map(data.get, ("name", "color", "archetype"))
+    )
+    name = (name or "").strip()[:48]
     if not name:
         return jsonify({"error": "name required"}), 400
-    arch = data.get("archetype")
-    if arch is not None and arch not in ARCHETYPES:
+    if data.get("archetype") is not None and arch not in ARCHETYPES:
         return jsonify({"error": "unknown archetype"}), 400
     tag = GenreTag.get_or_none(GenreTag.name == name)
     if tag is None:
-        tag = GenreTag.create(name=name, color=(data.get("color") or None), archetype=arch)
+        tag = GenreTag.create(name=name, color=(color or "")[:16] or None, archetype=arch)
         _tree_changed()
     return jsonify(_tag_json(tag))
 

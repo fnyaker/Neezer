@@ -273,6 +273,10 @@ pub struct Session {
     pub more: Vec<String>,
     #[serde(default)]
     pub less: Vec<String>,
+    /// The list it was launched from (« Lancer en Flow »): a playlist's id or
+    /// `favorites`, whose titles come first (`flow.js`'s `from`).
+    #[serde(default)]
+    pub from: Option<String>,
     /// What this session heard and for how long, oldest first (`flow.js#noteHeard`):
     /// the player writes it at each change of title, every pick reads it.
     #[serde(default)]

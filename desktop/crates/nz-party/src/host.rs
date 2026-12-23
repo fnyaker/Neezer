@@ -171,15 +171,11 @@ pub fn track_info(entry: &Entry, gain: Option<f64>) -> PartyTrack {
     }
 }
 
-/// `off`/`low`/`medium`/`high` — the level the guests apply, so every device in
-/// the room plays each track at the same relative level.
+/// The level the guests apply, so every device in the room plays each track at
+/// the same relative level. An in-between is split for the wire in
+/// the published line (`norm` + `normStep`).
 pub fn norm_wire(normalization: Normalization) -> &'static str {
-    match normalization {
-        Normalization::Off => "off",
-        Normalization::Low => "low",
-        Normalization::Medium => "medium",
-        Normalization::High => "high",
-    }
+    normalization.as_str()
 }
 
 /// The gap a player leaves between "the next track should start" and "it
@@ -231,7 +227,9 @@ impl Belief {
             playing: publish.playing,
             buf: publish.buf,
             next_key: next_key(publish.next.as_ref()),
-            norm: publish.norm.clone(),
+            norm: Normalization::join(&publish.norm, &publish.norm_step)
+                .as_str()
+                .to_owned(),
             t: publish.t,
             p: publish.p,
         }
@@ -566,6 +564,7 @@ pub fn decide(tick: Tick<'_>) -> Decision {
     } else {
         snapshot.heard
     };
+    let (level, step) = Normalization::parse(snapshot.norm).split();
     let mut publish = PartyPublish {
         track: Some(snapshot.track.clone()),
         playing: running,
@@ -580,7 +579,8 @@ pub fn decide(tick: Tick<'_>) -> Decision {
         // A stopped line announces nothing: the guests would start the next track
         // of a host that is not moving towards it.
         next: snapshot.next.clone().filter(|_| running),
-        norm: snapshot.norm.to_owned(),
+        norm: level.as_str().to_owned(),
+        norm_step: step.to_owned(),
         hb: false,
     };
     if !running && !buffering {
@@ -594,7 +594,7 @@ pub fn decide(tick: Tick<'_>) -> Decision {
         || previous.playing != publish.playing
         || previous.buf != publish.buf
         || previous.next_key != plan_key
-        || previous.norm != publish.norm;
+        || previous.norm != snapshot.norm;
     if !need && running {
         let drift = (position_at(previous.timeline(), publish.t) - position).abs();
         if drift > JUMP_S {

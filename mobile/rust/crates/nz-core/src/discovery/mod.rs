@@ -81,8 +81,6 @@ pub const RECAP_YEARS_TTL_SECS: u64 = 10 * 60;
 pub const RECO_ROWS: usize = 20;
 /// The per-release list's ceiling, the server's own (`RELEASE_TRACKS_MAX`).
 pub const RELEASE_TRACKS_MAX: usize = 400;
-/// `ReleaseCard.svelte#limit`: six rows say what a shelf sounds like.
-pub const SHELF_PREVIEW: usize = 6;
 
 /// `Releases.svelte#SHELF_COPY`: the two shelves' own words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,9 +172,6 @@ pub struct ReleaseShelfRow {
     pub mosaic: Vec<String>,
     /// The favourites the "Découverte" shelf is close to (its own sentence).
     pub close_names: Vec<String>,
-    /// The six rows the card previews (`ReleaseCard.svelte#limit`): a shelf is
-    /// an aperçu, not a tracklist.
-    pub preview: Vec<TrackCard>,
 }
 
 /// One release's own titles, for "Toutes les sorties" (`groupReleases`).
@@ -187,8 +182,6 @@ pub struct ReleaseGroup {
     pub artist: String,
     /// Its titles, in the release's own order.
     pub tracks: Vec<TrackCard>,
-    /// "Album · 3 titres · Nouveau" — the card's label.
-    pub label: String,
 }
 
 /// Everything Nouveautés draws, in one answer.
@@ -246,6 +239,25 @@ impl ReleasesData {
             self.pending,
             if self.pending > 1 { "s" } else { "" },
         )
+    }
+
+    /// The page's cards, one per release: in the server's order (newest first),
+    /// one whose titles are not read yet in its own place
+    /// (`Releases.svelte#listReleases`), then a release only its titles name.
+    pub fn cards(&self) -> Vec<ReleaseRow> {
+        let named: std::collections::HashSet<&str> =
+            self.releases.iter().map(|row| row.key.as_str()).collect();
+        let unnamed = self
+            .groups
+            .iter()
+            .filter(|group| !named.contains(group.release.key.as_str()))
+            .map(|group| ReleaseRow {
+                artist: group.artist.clone(),
+                kind_label: kind_label("").to_owned(),
+                track_count: group.tracks.len() as u32,
+                ..group.release.clone()
+            });
+        self.releases.iter().cloned().chain(unnamed).collect()
     }
 
     /// The sleeve of each title's release, for a group's own cover (`None` when
@@ -1439,9 +1451,6 @@ pub fn build_shelves(data: &ReleasesData) -> Vec<ReleaseShelfRow> {
         let shelf = &mut shelves[if discovery { 1 } else { 0 }];
         shelf.track_count = shelf.track_count.saturating_add(1);
         shelf.duration_s += u64::from(track.duration_s);
-        if shelf.preview.len() < SHELF_PREVIEW {
-            shelf.preview.push(track.clone());
-        }
         if !shelf.releases.iter().any(|row| row.key == release_key) {
             let row = match card {
                 Some(card) => card.clone(),
@@ -1501,25 +1510,10 @@ pub fn group_releases(data: &ReleasesData) -> (Vec<ReleaseGroup>, Vec<ReleaseRow
             Some(group) => group.tracks.push(track.clone()),
             None => groups.push(ReleaseGroup {
                 artist: track.artists.clone(),
-                label: String::new(),
                 release,
                 tracks: vec![track.clone()],
             }),
         }
-    }
-    for group in &mut groups {
-        let count = group.tracks.len();
-        let plural = count > 1;
-        let mut label = format!(
-            "{} · {} titre{}",
-            group.release.kind_label,
-            count,
-            if plural { "s" } else { "" }
-        );
-        if group.release.new {
-            label.push_str(" · Nouveau");
-        }
-        group.label = label;
     }
     let listed: Vec<&str> = groups
         .iter()
@@ -2022,8 +2016,8 @@ impl DiscoverData {
             // A sweep that reported an error is OVER: the panel says why and
             // offers « Réessayer » (a POST again), as
             // `ExplorerStyles.svelte#handle` does. `provider` is Deezer out of
-            // reach (`webui/explorer.py#_error_name`), anything else this
-            // server failing.
+            // reach (`webui/explorer.py#_error_name`), a sentence is a source
+            // that cannot do it, anything else this server failing.
             let error = answer.error.as_deref().unwrap_or_default();
             tracing::debug!(error, "a discovery reported an error");
             return DiscoverData {
@@ -2032,6 +2026,8 @@ impl DiscoverData {
                 level,
                 cause: if error == "provider" {
                     "Le catalogue est injoignable depuis le serveur.".to_owned()
+                } else if error.contains(' ') {
+                    error.to_owned() // the server's own words, not a code
                 } else {
                     "La découverte n'a pas abouti.".to_owned()
                 },
@@ -2092,11 +2088,7 @@ impl DiscoverData {
 pub fn track_card(track: &Track) -> TrackCard {
     let row_id = track.id.as_ref().map(|id| id.to_string());
     let deezer = track.deezer_id.to_string();
-    let source = match track.source.as_deref() {
-        Some("youtube") => "youtube",
-        _ if track.local => "upload",
-        _ => "deezer",
-    };
+    let source = crate::lists::source_of(track, "upload");
     TrackCard {
         key: row_id.clone().unwrap_or_else(|| deezer.clone()),
         id: row_id.unwrap_or(deezer),
@@ -2246,12 +2238,47 @@ mod tests {
         let data = ReleasesData::from_feed(&feed);
         assert_eq!(data.groups.len(), 1);
         assert_eq!(data.groups[0].tracks.len(), 2);
-        assert_eq!(data.groups[0].label, "Album · 2 titres · Nouveau");
+        assert!(data.groups[0].release.new, "a new title badges its release");
         assert_eq!(data.others.len(), 1);
         assert_eq!(data.others[0].key, "503");
         assert_eq!(data.release_total, 2);
         assert_eq!(data.pending_label(), "1 sortie en cours de lecture.");
         assert_eq!(data.groups[0].tracks[0].release.as_deref(), Some("501"));
+    }
+
+    /// The cards follow the server's order: a release whose titles are not read
+    /// yet stays in its place instead of going under the others, and a release
+    /// only its titles name comes last.
+    #[test]
+    fn the_cards_keep_the_servers_order() {
+        let feed: nz_model::Releases = serde_json::from_str(
+            r#"{"releases":[
+                {"deezer_id":"503","title":"Pas encore lue","artist":{"deezer_id":"43","name":"June"},
+                 "kind":"ep","released":"2026-11-14","nb_tracks":3},
+                {"deezer_id":"501","title":"Le matin","artist":{"deezer_id":"42","name":"Ascenseur"},
+                 "kind":"album","released":"2026-11-12","nb_tracks":2}],
+               "tracks":[
+                {"deezer_id":"9003","title":"Seule","duration":200,
+                 "artist":{"deezer_id":"44","name":"Nina"},
+                 "album":{"deezer_id":"504","title":"Seule"},
+                 "release":{"deezer_id":"504","title":"Seule"}},
+                {"deezer_id":"9001","title":"Ouverture","duration":180,
+                 "artist":{"deezer_id":"42","name":"Ascenseur"},
+                 "album":{"deezer_id":"501","title":"Le matin"},
+                 "release":{"deezer_id":"501","title":"Le matin"}}]}"#,
+        )
+        .expect("feed");
+        let data = ReleasesData::from_feed(&feed);
+        let cards = data.cards();
+        let seen: Vec<(&str, u32)> = cards
+            .iter()
+            .map(|card| (card.key.as_str(), card.track_count))
+            .collect();
+        assert_eq!(seen, [("503", 0), ("501", 1), ("504", 1)]);
+        assert_eq!(cards[0].nb_tracks, 3);
+        assert_eq!(cards[2].artist, "Nina");
+        assert_eq!(cards[2].kind_label, "Sortie");
+        assert_eq!(data.release_total as usize, cards.len());
     }
 
     /// A shelf's page is built from the kept feed with the SPA's own banner

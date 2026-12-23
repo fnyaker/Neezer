@@ -162,6 +162,10 @@ pub struct PartyState {
     /// `"off"`, `"low"`, `"medium"`, `"high"` — the host's own level.
     #[serde(default)]
     pub norm: String,
+    /// `"low-medium"` or `"medium-high"` beside the neighbour named in `norm`,
+    /// empty otherwise: a guest that does not read it plays the neighbour.
+    #[serde(default, rename = "normStep")]
+    pub norm_step: String,
     #[serde(default)]
     pub chunk: PartyChunk,
     #[serde(default)]
@@ -202,6 +206,9 @@ pub struct PartyPublish {
     /// `"off"` when absent: the server refuses anything outside its levels.
     #[serde(default)]
     pub norm: String,
+    /// The in-between level's step (see [`PartyState::norm_step`]).
+    #[serde(default, rename = "normStep", skip_serializing_if = "String::is_empty")]
+    pub norm_step: String,
     /// `true` on a heartbeat, which carries no timeline at all.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hb: bool,
@@ -303,6 +310,7 @@ mod tests {
             xfade: 2.0,
             next: None,
             norm: "medium".to_owned(),
+            norm_step: String::new(),
             hb: false,
         };
         let body = serde_json::to_value(&published).expect("json");

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,9 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
@@ -33,6 +34,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.testTag
@@ -61,6 +63,7 @@ import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzAppear
+import fr.neezer.mobile.designsystem.NzArt
 import fr.neezer.mobile.designsystem.NzAppearOnMount
 import fr.neezer.mobile.designsystem.NzDur
 import fr.neezer.mobile.designsystem.NzEase
@@ -70,6 +73,7 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzBleed
 import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzGroove
+import fr.neezer.mobile.designsystem.nzItems
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.StationRowData
 
@@ -309,19 +313,32 @@ private fun TileGrid(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(112.dp)
+                            .height(132.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .background(colors.s1),
                     ) {
-                        // `.art`: the style's groove over the top of the card
-                        // (`grooveBackground(name)`), the caption's band below.
-                        Box(
+                        // `.art`: the sleeve that stands for the style, on its groove
+                        // (`grooveBackground(name)`), the caption's band below. The
+                        // sleeve is square and wider than the band: its middle shows.
+                        BoxWithConstraints(
                             Modifier
                                 .fillMaxSize()
                                 .padding(bottom = 54.dp)
                                 .clipToBounds()
                                 .nzGroove(tile.name),
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            tile.picture?.let { url ->
+                                CoverImage(
+                                    url = url,
+                                    sizeDp = maxWidth,
+                                    modifier = Modifier.wrapContentSize(unbounded = true),
+                                    shape = RectangleShape,
+                                    seed = tile.name,
+                                    art = null,
+                                )
+                            }
+                        }
                         Column(
                             modifier = Modifier.align(Alignment.BottomStart).padding(NzSpacing.s),
                         ) {
@@ -412,7 +429,7 @@ internal fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
                 // Bundle, and a boxed `UInt` crashed the app the moment a
                 // style's panel opened (« Type of the key 1 is not supported »,
                 // the device hunt on « Découvrir Ambient », run 46704195373).
-                items(state.levels, key = { it.level.toInt() }) { notch ->
+                nzItems(state.levels, key = { it.level.toInt() }) { notch ->
                     NzButton(
                         text = notch.name,
                         kind = if (notch.level == state.level.toUInt()) NzButtonKind.Primary else NzButtonKind.Ghost,
@@ -456,7 +473,7 @@ internal fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
                             contentPadding = PaddingValues(vertical = NzSpacing.xs),
                             verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
                         ) {
-                            items(state.playlists, key = { it.id }) { playlist ->
+                            nzItems(state.playlists, key = { it.id }) { playlist ->
                                 NzAppearOnMount {
                                     PlaylistRow(playlist, onPlay = { model.playPlaylist(playlist) })
                                 }
@@ -549,7 +566,7 @@ private fun PlaylistRow(playlist: PlaylistTracks, onPlay: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        CoverImage(url = playlist.cover, sizeDp = 52.dp, seed = playlist.id)
+        CoverImage(url = playlist.cover, sizeDp = 52.dp, seed = playlist.id, art = NzArt.Playlist)
         Column(Modifier.weight(1f)) {
             Text(playlist.title, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(playlist.countLabel, style = type.label, color = colors.dim, maxLines = 1)
@@ -625,7 +642,7 @@ private fun StationsSheet(model: ExplorerModel, state: ExplorerModel.State) {
                                 modifier = Modifier.heightIn(max = 360.dp),
                                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
                             ) {
-                                items(shown, key = { it.name }) { row ->
+                                nzItems(shown, key = { it.name }) { row ->
                                     StationRowView(
                                         row = row,
                                         busy = state.stationBusy == row.name,

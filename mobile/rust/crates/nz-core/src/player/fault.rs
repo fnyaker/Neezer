@@ -260,8 +260,8 @@ impl Faults {
 /// The French sentence of a provider's refusal, from the `X-NS-Error` code
 /// `source_error` keeps at the head of the message (`"<code>: <body>"`), and
 /// whether it holds for the WHOLE queue: Deezer's does (every row of a Deezer
-/// queue would meet it); YouTube's does not — a YouTube title is a fallback
-/// among Deezer ones, so the list moves on past it.
+/// queue would meet it); another source's does not, so the list moves on past
+/// that title.
 fn provider_refusal(message: &str) -> Option<(&'static str, bool)> {
     let code = message.split(':').next().unwrap_or("").trim();
     match code {
@@ -271,8 +271,29 @@ fn provider_refusal(message: &str) -> Option<(&'static str, bool)> {
         "youtube-unreachable" => Some(("YouTube est injoignable depuis le serveur", false)),
         "youtube-disabled" => Some(("YouTube est désactivé sur le serveur", false)),
         "youtube-denied" => Some(("YouTube n'est pas autorisé pour ce compte", false)),
-        _ => None,
+        // Any other source: the server's code is `<id>-<why>` for all of them.
+        _ => match code.rsplit_once('-')? {
+            (id, _) if !is_source_id(id) => None,
+            (_, "unreachable") => Some((
+                "La source de ce titre est injoignable depuis le serveur",
+                false,
+            )),
+            (_, "disabled") => Some(("La source de ce titre est désactivée sur le serveur", false)),
+            (_, "denied") => Some((
+                "La source de ce titre n'est pas autorisée pour ce compte",
+                false,
+            )),
+            _ => None,
+        },
     }
+}
+
+/// What the server takes as a source's id (`providers/base.py`, `ID_RE`).
+fn is_source_id(id: &str) -> bool {
+    (1..=16).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 fn provider_sentence(message: &str) -> Option<&'static str> {
@@ -415,6 +436,12 @@ mod tests {
         assert_eq!(
             Faults::cause_text(Some(&deezer)),
             "Deezer est désactivé sur le serveur"
+        );
+        let other = probe_cause(&probe(true, Some("maison-disabled"))).expect("a refusal");
+        assert!(!Faults::provider_wide(Some(&other)));
+        assert_eq!(
+            Faults::cause_text(Some(&other)),
+            "La source de ce titre est désactivée sur le serveur"
         );
         let youtube = probe_cause(&probe(true, Some("youtube-denied"))).expect("a refusal");
         assert!(!Faults::provider_wide(Some(&youtube)));

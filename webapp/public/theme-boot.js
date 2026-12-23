@@ -181,6 +181,13 @@
     /* no storage: the mark alone */
   }
   d.setAttribute("data-boot", app ? "app" : "mark");
+  // A wide window docks the player beside the page and has no bar at the bottom
+  // (lib/dock.js, the same two numbers: test/dock.test.mjs).
+  try {
+    if (window.innerWidth >= 1800 && window.innerHeight >= 640 && stored("ui.dock") !== false) d.setAttribute("data-boot-dock", "");
+  } catch (e) {
+    /* no storage: the frame with its bar */
+  }
 
   var m = document.querySelector('meta[name="theme-color"]');
   if (m) m.setAttribute("content", BG[t]);

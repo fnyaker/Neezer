@@ -2000,6 +2000,7 @@ mod tests {
                     tracks: queue,
                     start: 0,
                     context: None,
+                    at: None,
                 },
             },
             0,
@@ -2146,6 +2147,7 @@ mod tests {
             tracks: vec![entry("a"), entry("b")],
             start: 0,
             context: None,
+            at: None,
         };
         cx.update(|cx| {
             state.update(cx, |state, cx| {
@@ -2292,6 +2294,7 @@ mod tests {
                             ],
                             start: 0,
                             context: None,
+                            at: None,
                         },
                     },
                     cx,
@@ -2618,6 +2621,7 @@ mod tests {
                             ],
                             start: 0,
                             context: None,
+                            at: None,
                         },
                     },
                     cx,
