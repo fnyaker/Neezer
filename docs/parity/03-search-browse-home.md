@@ -227,6 +227,7 @@ Web: none (the server supports `bias=car`, `neezer/webui/__init__.py:2373`, but 
 ### S16 Come back to the screen (back navigation) / restored query
 Web: `nav.js rememberScreen/recallScreen` keeps query, tab, results **in memory**; on return it asks only if `resultsFor !== q` (`restoredNeedsSearch`, :~140). Native: `cachedSearch` paints the disk copy then `Core::search` **always** goes to the network (SearchModel.load, :546-558). Status: **DIFFERENT** — 1 extra `GET /search` (+ fallback gate) on each return to a completed search. Proven by: fake only.
 - Status (2026-12-21, lot z5): **SAME** — coming back to a search sends nothing. Proven by: contract `search/return` = [], `wire_search.rs::coming_back_to_a_search_sends_what_the_web_sends`.
+- Tab (owner, 2026-12-24): **SAME** — from another tab, Explorer is found as it was left; tapped again, it goes back to its styles. Proven by: `test/late explorerTab`, `SearchModelTest.theTabTappedAgainGoesBackToTheStyles`.
 
 ---------------------------------------------------------------------------------------------------
 ## 3. ALBUM / ARTIST (`routes/Album.svelte`, `routes/Artist.svelte` ↔ `nz-core/src/entity` + `AlbumModel.kt`, `ArtistModel.kt`)

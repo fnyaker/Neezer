@@ -13,10 +13,10 @@
 // plus a small scratch object the screen itself fills in. Coming BACK into an
 // entry — or forward into one — hands that state straight back.
 //
-// A *fresh* navigation to the same route deliberately gets nothing: tapping
-// "Rechercher" in the nav must give you an empty box, not the query from ten
-// minutes ago. That distinction is the whole point of keying on the history
-// entry rather than on the path.
+// A *fresh* navigation to the same route gets nothing: ⌘K opens an empty box.
+// The one exception is a TAB of the bar (`resumeTab`): coming to Explorer from
+// another tab finds it as it was left, as in the native app, where a tab's page
+// stays composed. Tapping it again once there is what empties it (lib/retap.js).
 //
 // One ordering trap, learned by watching it fail: the router's own hashchange
 // listener is registered when its module is imported, before anything we can
@@ -65,6 +65,9 @@ let handledFor = -1;
 
 const scrolls = new Map(); // entry id -> scrollTop
 const scratch = new Map(); // entry id -> whatever the screen remembered
+const tabs = new Map(); // a tab's route -> the last entry its screen was on
+let resuming = -1; // the entry the next push takes over (`resumeTab`)
+let resumed = false; // the current entry took one over
 
 // --- history entry identity -------------------------------------------------
 
@@ -99,10 +102,16 @@ function syncEntry() {
     currentDepth = currentId === -1 ? 0 : currentDepth + 1;
     currentId = stampId(currentDepth);
     traversed = false;
+    resumed = scratch.has(resuming);
+    if (resumed) {
+      scratch.set(currentId, scratch.get(resuming));
+      scrolls.set(currentId, scrolls.get(resuming) || 0);
+    }
   } else {
     // An id we handed out earlier: a back or forward traversal.
     currentId = id;
     traversed = true;
+    resumed = false;
     const depth = window.history.state?.[DEPTH];
     currentDepth = Number.isInteger(depth) && depth > 0 ? depth : 0;
     // A reload starts the counter at 0 again while the entries already in the
@@ -111,6 +120,7 @@ function syncEntry() {
     // landed at the top of the screen it had just left.
     if (id > seq) seq = id;
   }
+  resuming = -1;
   prune(scrolls);
   prune(scratch);
   return true;
@@ -190,7 +200,7 @@ function onNav() {
   // entry point may have resolved the current entry first.
   if (currentId === handledFor) return;
   handledFor = currentId;
-  const top = traversed ? scrolls.get(currentId) || 0 : 0;
+  const top = traversed || resumed ? scrolls.get(currentId) || 0 : 0;
   if (top > 0) restoreScroll(top);
   else resetScroll();
 }
@@ -234,26 +244,38 @@ export function rememberScreen(patch) {
   scratch.set(currentId, { ...(scratch.get(currentId) || {}), ...patch });
 }
 
+/** The screen of tab `route` is on the current entry: what `resumeTab` goes back to. */
+export function rememberTab(route) {
+  syncEntry();
+  tabs.set(route, currentId);
+}
+
+/** The tab `route` was tapped from elsewhere: the push that follows finds it as it was left. */
+export function resumeTab(route) {
+  syncEntry();
+  resuming = tabs.get(route) ?? -1;
+}
+
 /**
  * The state this screen left behind — but only when we got here by going back
- * (or forward) to it. A fresh push onto the same route gets null, and starts
- * clean.
+ * (or forward) to it, or through its tab. Any other push onto the same route
+ * gets null, and starts clean.
  */
 export function recallScreen() {
   syncEntry();
-  return traversed ? scratch.get(currentId) || null : null;
+  return traversed || resumed ? scratch.get(currentId) || null : null;
 }
 
 /**
  * Did the navigation that put us on the current entry come from the browser's
  * history (back / forward) rather than from a push? The page enter asks this
  * (transitions.md S1): a traversal only fades, so a restored scroll offset is
- * not seen to slide. `syncEntry()` is idempotent, so asking here cannot lose
+ * not seen to slide; a resumed tab is the same case. `syncEntry()` is idempotent, so asking here cannot lose
  * the entry for the scroll listener.
  */
 export function lastNavWasTraversal() {
   syncEntry();
-  return traversed;
+  return traversed || resumed;
 }
 
 /**

@@ -7,6 +7,26 @@
 // only way. One listener covers the phone's tab bar, the sidebar and the brand,
 // with no new control on screen and no request.
 import { scrollBehavior } from "./motion.js";
+import { resumeTab } from "./nav.js";
+
+// A tab whose screen keeps something (`data-tab` on its links: Explorer and its
+// search). From another screen it comes back as it was left; tapped again while
+// shown, it goes back to its first screen, which the screen does itself.
+const homes = new Map(); // route -> the screen's own way home
+
+/** The screen of tab `route` is up: `home` runs when the tab is tapped again. */
+export function onTabHome(route, home) {
+  homes.set(route, home);
+  return () => {
+    if (homes.get(route) === home) homes.delete(route);
+  };
+}
+
+// Is the location `hash` on tab `route` or below it ("/search/daft")?
+export function inTab(route, hash) {
+  const at = routeOf(hash || "#/").split("?")[0];
+  return at === route || at.startsWith(route + "/");
+}
 
 // The route a link or a location hash names: "#/library?x" -> "/library?x".
 export function routeOf(hash) {
@@ -40,6 +60,11 @@ export function installRetapTop(getScroller) {
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       const a = e.target?.closest?.("a[href]");
       if (!a || a.target === "_blank") return;
+      const tab = a.dataset?.tab;
+      if (tab) {
+        if (inTab(tab, window.location.hash)) homes.get(tab)?.();
+        else resumeTab(tab);
+      }
       if (!linksHere(a.getAttribute("href"), window.location.hash)) return;
       const el = getScroller();
       if (!el || el.scrollTop <= 0) return;

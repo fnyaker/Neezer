@@ -972,7 +972,7 @@ coming back from an album landed you at the top of a blank search page. Every hi
 id stamped into `history.state`, and against it nav.js keeps the scroll offset plus a scratch object
 the screen fills in (`rememberScreen` / `recallScreen`: the search query + results + tab, the
 Library tab and playlist filter, the Artist tab). Only a *traversal* gets that state back — a fresh
-push onto the same route starts clean, so tapping "Rechercher" in the nav still gives an empty box.
+push onto the same route starts clean, so ⌘K still gives an empty box.
 The box takes the focus on such a visit only with a mouse (`hover` + `pointer: fine`): on a phone the soft
 keyboard opened over the styles and the recents (`late/run.mjs --only explorer`).
 Two traps are already paid for: the router's own hashchange listener is registered at import time
@@ -984,6 +984,10 @@ measuring the page being left. A reload restarts nav.js's id counter while the e
 the stack keep theirs: `syncEntry` adopts the id it finds (`seq = max(seq, id)`) or the first push
 reused id 1 and two entries shared one offset — measured, Back landed at 0 instead of the 120 px
 the person had left.
+**A tab is not a fresh push** (owner, 2026-12-24): a link marked `data-tab` (Explorer) reached from another
+screen finds its page as it was left (`resumeTab`: scratch, scroll, 0 request), and tapped again while shown it
+goes back to the tab's first screen (`lib/retap.js#onTabHome`, `Search.svelte#goHome`). ⌘K still opens an empty
+box. Held by `test/late` `explorerTab`. A style opens in a panel, so what a tab keeps is the SEARCH.
 
 **Offline & versioning** (the SPA is an *install*, not a page — treat it as one):
 - `public/sw.js` serves the shell **cache-first** (an instant launch on any network) and stages a new

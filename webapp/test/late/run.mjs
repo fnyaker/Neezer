@@ -385,6 +385,60 @@ const cases = {
     }
   },
 
+  // Explorer from another tab is found as it was left; tapped again, its styles.
+  async explorerTab() {
+    for (const vp of [DESKTOP, PHONE]) {
+      const { ctx, page, go, shot } = await open(vp);
+      const on = vp === PHONE ? "phone" : "desktop";
+      let asked = 0;
+      await page.route((u) => u.pathname === "/api/search", (r) => {
+        asked++;
+        return r.fulfill(J({ artists: [], albums: [], playlists: [], podcasts: [], tracks: Array.from({ length: 40 }, (_, i) => song("t" + i)) }));
+      });
+      const tab = (label) => page.locator(vp === PHONE ? "nav.mobilenav a" : ".nav a", { hasText: label }).first().click();
+      const box = page.locator("input[type=search]");
+      const top = () => page.evaluate(() => document.querySelector("main").scrollTop);
+      const row = page.getByText("Titre t0", { exact: true }).first();
+      await tab("Explorer");
+      await box.fill("daft");
+      await row.waitFor();
+      await page.waitForTimeout(1000); // the sources' own beat, so what follows is counted alone
+      await page.evaluate(() => document.querySelector("main").scrollTo({ top: 300, behavior: "instant" }));
+      await page.waitForTimeout(200);
+      const [left, spent] = [await top(), asked];
+      await tab("Biblio");
+      await box.waitFor({ state: "detached" });
+      await tab("Explorer");
+      await box.waitFor();
+      await page.waitForTimeout(900);
+      check((await box.inputValue()) === "daft" && (await row.count()) > 0, `explorer tab ${on}: found as it was left`, await box.inputValue());
+      check(left > 0 && Math.abs((await top()) - left) < 3, `explorer tab ${on}: at the same place`, `${left} -> ${await top()}`);
+      check(asked === spent, `explorer tab ${on}: nothing asked again`, `${spent} -> ${asked}`);
+      await shot("explorer-back");
+      await tab("Explorer");
+      await page.waitForTimeout(700);
+      check((await box.inputValue()) === "" && !(await row.count()) && (await top()) === 0, `explorer tab ${on}: tapped again, the styles`, `${await box.inputValue()} ${await top()}`);
+      check(await page.getByText("daft", { exact: true }).count(), `explorer tab ${on}: the term is kept in the recents`);
+      await shot("explorer-home");
+      // A linked search is the same tab: its second tap goes home too.
+      await go("/search/justice");
+      await row.waitFor();
+      await tab("Explorer");
+      await page.waitForTimeout(700);
+      check((await box.inputValue()) === "" && !(await row.count()), `explorer tab ${on}: a linked search too`, await box.inputValue());
+      if (vp === DESKTOP) {
+        await box.fill("daft");
+        await row.waitFor();
+        await tab("Biblio");
+        await box.waitFor({ state: "detached" });
+        await page.keyboard.press("Control+k");
+        await box.waitFor();
+        check((await box.inputValue()) === "", "explorer tab desktop: Ctrl+K still opens an empty box", await box.inputValue());
+      }
+      await ctx.close();
+    }
+  },
+
   // The server is slow to find an artist's neighbours: six requests over 57 s.
   async onboardingNeighbours() {
     const { ctx, page, go, shot } = await open(PHONE);

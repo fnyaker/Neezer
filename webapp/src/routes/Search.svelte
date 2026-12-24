@@ -16,7 +16,8 @@
   import { dislikedArtists, isAdmin, isArtistDisliked, player, toasts, seekTo, immersiveOpen } from "../lib/stores.js";
   import { openMenuAt, menuKey, keepNativeMenu } from "../lib/trackmenu.js";
   import { withoutTerm } from "../lib/recents.js";
-  import { rememberScreen, recallScreen } from "../lib/nav.js";
+  import { rememberScreen, recallScreen, rememberTab } from "../lib/nav.js";
+  import { onTabHome } from "../lib/retap.js";
   import Card from "../components/Card.svelte";
   import PodcastCard from "../components/PodcastCard.svelte";
   import TrackList from "../components/TrackList.svelte";
@@ -105,9 +106,10 @@
 
   // Coming BACK here (from an album you opened out of the results, say) must
   // land you on the screen you left — query, tab, results and all — not on an
-  // empty search page. lib/nav.js keys that on the history entry, so a fresh
-  // tap on "Rechercher" in the nav still starts clean.
+  // empty search page. So must the Explorer tab, from another one; tapped again
+  // here, it goes back to the styles (`goHome`). ⌘K still starts clean.
   const saved = recallScreen();
+  rememberTab("/search");
 
   let q = saved?.q ?? "";
   // The library is on screen; the source its page comes with is still answering.
@@ -448,6 +450,18 @@
       else loading = false;
     }, 280);
   }
+
+  // « Explorer » tapped again: the first screen of the tab, whatever was asked.
+  function goHome() {
+    clearTimeout(timer);
+    if (searchedFor && searchedFor === q.trim()) noteSearch(searchedFor);
+    q = "";
+    tab = "all";
+    scope = "library";
+    resetTranscriptSearch();
+    run("");
+  }
+  onDestroy(onTabHome("/search", goHome));
 
   function resetTranscriptSearch() {
     clearTimeout(trTimer);

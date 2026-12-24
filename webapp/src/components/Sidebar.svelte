@@ -251,7 +251,7 @@
     <a use:link href="/" class:active={isOn("/")} aria-current={isOn("/") ? "page" : undefined}>
       <Icon name="home" size={20} /><span class="lbl">Accueil</span>
     </a>
-    <a use:link href="/search" class:active={isOn("/search")} aria-current={isOn("/search") ? "page" : undefined}>
+    <a use:link href="/search" data-tab="/search" class:active={isOn("/search")} aria-current={isOn("/search") ? "page" : undefined}>
       <Icon name="search" size={20} /><span class="lbl">Explorer</span>
     </a>
     <a

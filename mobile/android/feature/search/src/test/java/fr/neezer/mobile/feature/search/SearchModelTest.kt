@@ -802,6 +802,26 @@ class SearchModelTest {
         assertTrue(bench.service.recents.isEmpty())
     }
 
+    /** « Explorer » tapped again: the styles, the term kept in « Récents », no request. */
+    @Test
+    fun theTabTappedAgainGoesBackToTheStyles() = bench { bench ->
+        bench.model.onQuery("daft punk")
+        advanceUntilIdle()
+        bench.model.chooseTab(SearchTab.Albums)
+        val spent = bench.service.searches
+
+        bench.model.home()
+        advanceUntilIdle()
+        val state = bench.model.state.value
+        assertEquals("", state.query)
+        assertNull(state.answer)
+        assertFalse(state.loading)
+        assertEquals(SearchTab.All, state.tab)
+        assertEquals(SearchScope.LIBRARY, state.scope)
+        assertEquals(listOf("daft punk"), state.recent)
+        assertEquals(spent, bench.service.searches)
+    }
+
     /** A deep link (or the shell's `q`) searches its term at once. */
     @Test
     fun aDeepLinkSearchesItsTerm() = bench { bench ->

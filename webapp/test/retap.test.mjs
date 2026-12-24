@@ -14,7 +14,7 @@ globalThis.localStorage = {
 globalThis.window = { addEventListener() {}, location: { href: "http://x/app/", hash: "" } };
 globalThis.location = globalThis.window.location;
 
-const { routeOf, linksHere } = await import("../src/lib/retap.js");
+const { routeOf, linksHere, inTab } = await import("../src/lib/retap.js");
 
 test("the route a hash names", () => {
   assert.equal(routeOf("#/library"), "/library");
@@ -33,4 +33,13 @@ test("only a link to the very route on screen is a re-tap", () => {
   assert.ok(!linksHere("#/", "#/settings"));
   assert.ok(!linksHere("https://deezer.com/#/", "#/"), "an outside link is never a re-tap");
   assert.ok(!linksHere(null, "#/"));
+});
+
+test("a tab holds its own route and what is below it", () => {
+  assert.ok(inTab("/search", "#/search"));
+  assert.ok(inTab("/search", "#/search/daft%20punk"));
+  assert.ok(inTab("/search", "#/search?q=a"));
+  assert.ok(!inTab("/search", "#/searches"));
+  assert.ok(!inTab("/search", "#/library"));
+  assert.ok(!inTab("/search", ""));
 });
