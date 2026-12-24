@@ -28,6 +28,9 @@ from ..testbase import TestConfig
 # sleep this replaced was both 5x too long and, under load, too short.
 SETTLE_TIMEOUT = 15
 
+# The files _settle() writes to know what watchdog has handed over so far.
+MARK = ".settled-"
+
 
 class WatcherTestConfig(TestConfig):
     # The debounce the queue applies before scanning. Events for one path that
@@ -47,27 +50,45 @@ class WatcherTestBase(unittest.TestCase):
         dburi = "sqlite:///" + self.__db[1]
         init_database(dburi)
 
-        conf = WatcherTestConfig(dburi)
-        self.__watcher = NeezerWatcher(conf)
-
-        # Count the queue's processing passes: each one ends with a prune(), in
-        # the watcher's own thread. That is what _settle() waits on.
-        self.__batches = 0
+        # What _settle() waits on: the marks watchdog has handed over, and the
+        # queue's processing passes (each opens a scanner BEFORE it takes its
+        # first path, and ends with a prune()).
+        self.__marks = 0
+        self.__seen = set()
+        self.__opened = 0
+        self.__closed = 0
         self.__cond = threading.Condition()
         test = self
 
         class CountingScanner(watcher_module.Scanner):
+            def __init__(self, *args, **kwargs):
+                with test._WatcherTestBase__cond:
+                    test._WatcherTestBase__opened += 1
+                super().__init__(*args, **kwargs)
+
             def prune(self):
                 try:
                     return super().prune()
                 finally:
                     with test._WatcherTestBase__cond:
-                        test._WatcherTestBase__batches += 1
+                        test._WatcherTestBase__closed += 1
                         test._WatcherTestBase__cond.notify_all()
 
-        original = watcher_module.Scanner
-        watcher_module.Scanner = CountingScanner
-        self.addCleanup(setattr, watcher_module, "Scanner", original)
+        class MarkingHandler(watcher_module.NeezerWatcherEventHandler):
+            def dispatch(self, event):
+                name = os.path.basename(event.src_path)
+                if not name.startswith(MARK):
+                    super().dispatch(event)
+                    return
+                with test._WatcherTestBase__cond:
+                    test._WatcherTestBase__seen.add(name)
+                    test._WatcherTestBase__cond.notify_all()
+
+        for name, double in (("Scanner", CountingScanner), ("NeezerWatcherEventHandler", MarkingHandler)):
+            self.addCleanup(setattr, watcher_module, name, getattr(watcher_module, name))
+            setattr(watcher_module, name, double)
+
+        self.__watcher = NeezerWatcher(WatcherTestConfig(dburi))
 
     def tearDown(self):
         release_database()
@@ -100,29 +121,36 @@ class WatcherTestBase(unittest.TestCase):
     def _settle(self):
         """Wait until the watcher has processed what the disk just told it.
 
-        Returns once a processing pass has FINISHED after this call and nothing
-        is left pending — so an assertion that something did NOT happen (add
-        then delete: no track) is only made after the watcher actually handled
-        the events, never before it got to them. That is the difference from a
-        poll on the expected state, which would pass such a test vacuously.
+        A mark is written after the step in every watched folder (each has its
+        own thread, and its events come in order): once watchdog hands the
+        marks over, every event of the step is in the queue or already taken.
+        Then nothing pending and no pass open means all of it was processed.
 
-        Every step in these tests produces at least one event; one that
-        produced none would hang here until the timeout and fail, which is the
-        right outcome for a watcher that saw nothing. (watchdog holds an
-        unpaired move_from for 0.5 s before reporting it as a delete: a step
-        that mixed one with other events would need a second _settle.)
+        Waiting for "one more pass" was not that: on a loaded machine a late
+        event of the PREVIOUS step made that pass, and the assertion ran before
+        the watcher had heard of this one.
         """
         deadline = time.monotonic() + SETTLE_TIMEOUT
+        marks = []
+        for folder in Folder.select().where(Folder.root):
+            self.__marks += 1
+            marks.append(os.path.join(folder.path, f"{MARK}{self.__marks}"))
+        names = {os.path.basename(mark) for mark in marks}
+        for mark in marks:
+            with open(mark, "w"):
+                pass
         with self.__cond:
-            start = self.__batches
-            while self.__batches == start or self.__watcher.pending:
+            # In this order: a path leaves ``pending`` after its pass has opened.
+            while names - self.__seen or self.__watcher.pending or self.__opened != self.__closed:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     self.fail(
-                        f"the watcher processed nothing within {SETTLE_TIMEOUT}s "
-                        f"({self.__watcher.pending} path(s) still pending)"
+                        f"the watcher was not done within {SETTLE_TIMEOUT}s (marks not "
+                        f"seen: {sorted(names - self.__seen)}, {self.__watcher.pending} path(s) still pending)"
                     )
                 self.__cond.wait(min(left, 0.05))
+        for mark in marks:
+            os.unlink(mark)
 
 
 class WatcherTestCase(WatcherTestBase):
