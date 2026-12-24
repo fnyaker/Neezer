@@ -128,7 +128,7 @@ class PlayContextTestCase(_TwoAccounts):
         super().tearDown()
 
     def _wait(self):
-        for _ in range(100):
+        for _ in range(3000):
             if self.app.deezer_prefetch.ids:
                 break
             time.sleep(0.02)

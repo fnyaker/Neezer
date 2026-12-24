@@ -14,7 +14,6 @@ import os
 import shutil
 import tempfile
 import threading
-import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -495,10 +494,8 @@ class BackfillRouteTest(Base):
                 mock.patch.object(backfill, "run", lambda app, job: (real(app, job), done.append(1))):
             body = self.client.post("/api/enrich/backfill").get_json()
             self.assertTrue(body["ok"])
-            for _ in range(200):
-                if done:
-                    break
-                time.sleep(0.05)
+            # Its end, not a clock: it runs reniced, so a busy machine starves it.
+            backfill._live[1].join()
         self.assertTrue(done)
         status = self.client.get("/api/enrich/backfill").get_json()
         self.assertFalse(status["running"])

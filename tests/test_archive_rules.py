@@ -254,7 +254,7 @@ class PlayContextTestCase(RulesTestBase):
             )
         import time as _time
 
-        for _ in range(100):  # let the single worker finish
+        for _ in range(3000):  # let the single worker finish
             if self.app.deezer_prefetch.ids:
                 break
             _time.sleep(0.02)

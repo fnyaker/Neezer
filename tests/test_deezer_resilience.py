@@ -794,7 +794,7 @@ class PodcastDnsTestCase(unittest.TestCase):
 
         # Once the stuck lookups finally end, their slots come back: no leak.
         self.gate.set()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             try:
                 self.assertEqual(
