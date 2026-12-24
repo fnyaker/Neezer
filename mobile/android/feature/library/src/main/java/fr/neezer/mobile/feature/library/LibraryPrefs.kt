@@ -29,18 +29,22 @@ interface LibraryPrefs {
 /** L'implémentation réelle : SharedPreferences « library », deux clés par liste. */
 class SharedLibraryPrefs(context: Context) : LibraryPrefs {
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
-    override val favoriteSort: FavoriteSort =
-        runCatching { FavoriteSort.valueOf(prefs.getString("favorites.sort", null) ?: "") }
-            .getOrDefault(FavoriteSort.Position)
-    override val favoriteDescending: Boolean = prefs.getBoolean("favorites.desc", false)
+    private val favorites = kept("favorites")
+    override val favoriteSort: FavoriteSort = favorites.first
+    override val favoriteDescending: Boolean = favorites.second
     override fun saveFavoriteSort(sort: FavoriteSort, descending: Boolean) {
         prefs.edit().putString("favorites.sort", sort.name)
             .putBoolean("favorites.desc", descending).apply()
     }
 
-    override fun leafSort(leaf: LibraryLeaf): Pair<FavoriteSort, Boolean> =
-        runCatching { FavoriteSort.valueOf(prefs.getString("${leaf.id}.sort", null) ?: "") }
-            .getOrDefault(FavoriteSort.Position) to prefs.getBoolean("${leaf.id}.desc", false)
+    override fun leafSort(leaf: LibraryLeaf): Pair<FavoriteSort, Boolean> = kept(leaf.id)
+
+    /** An order this version no longer has is the list's own, its direction with it. */
+    private fun kept(list: String): Pair<FavoriteSort, Boolean> {
+        val name = prefs.getString("$list.sort", null)
+        val sort = FavoriteSort.entries.firstOrNull { it.name == name } ?: return FavoriteSort.Position to false
+        return sort to prefs.getBoolean("$list.desc", false)
+    }
 
     override fun saveLeafSort(leaf: LibraryLeaf, sort: FavoriteSort, descending: Boolean) {
         prefs.edit().putString("${leaf.id}.sort", sort.name)

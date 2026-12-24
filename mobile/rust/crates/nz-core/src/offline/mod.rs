@@ -581,8 +581,8 @@ impl Offline {
                 }
             })
             .collect();
-        // Most recent first, the SPA's own order (`listDownloads` sorts by
-        // `lastPlayedAt`, then `addedAt` for a title never played).
+        // Last arrived first. The SPA sorts by last PLAYED; here a play does not
+        // reshuffle the list the person is reading (docs/parity/02, A13).
         drop(by_track);
         drop(labels);
         rows.sort_by(|a, b| {
@@ -818,7 +818,18 @@ impl Offline {
         let api = self.inner.core.api()?;
         self.configure();
         let api = api.with_tag(TAG_OFFLINE);
-        let resolved = sets::resolve(&api, kind, id, title_hint, artist_hint).await?;
+        let mut resolved = sets::resolve(&api, kind, id, title_hint, artist_hint).await?;
+        if kind == "track"
+            && let Some(row) = self
+                .inner
+                .core
+                .lists()
+                .find(|row| [&row.key, &row.id].iter().any(|name| *name == row_id))
+        {
+            for wanted in &mut resolved.tracks {
+                wanted.adopt(&row);
+            }
+        }
         self.queue_resolved(kind, id, row_id, resolved, quality)
     }
 

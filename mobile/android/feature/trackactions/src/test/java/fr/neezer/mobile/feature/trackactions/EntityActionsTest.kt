@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.trackactions
 
+import fr.neezer.mobile.bridge.NzHearts
 import fr.neezer.mobile.bridge.NzNavigator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +13,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.AppLink
+import uniffi.nz_ffi.HeartOutcome
+import uniffi.nz_ffi.HeartState
 
 /**
  * A card's long-press menu (`trackmenu.js#buildEntityMenu`) and what each entry
@@ -91,6 +94,21 @@ class EntityActionsTest {
             listOf("« Discovery » ajouté aux téléchargements", "Ajouté à tes favoris", "Artiste suivi"),
             toasts,
         )
+    }
+
+    /** `entityHeart`: an artist followed from a search card offered « Suivre » again. */
+    @Test
+    fun aHeartJustGivenOffersItsWayBackOnTheSameCard() {
+        NzHearts.forget()
+        assertTrue(EntityEntry.Follow in entityEntries(artist.asKept()))
+        NzHearts.settled("artist", artist.id, HeartOutcome(HeartState.DONE, true, null))
+        assertTrue(EntityEntry.Unfollow in entityEntries(artist.asKept()))
+        NzHearts.settled("artist", artist.id, HeartOutcome(HeartState.REFUSED, false, "hors ligne"))
+        assertTrue("a refusal changes nothing", EntityEntry.Unfollow in entityEntries(artist.asKept()))
+        // « Je n'aime pas cet artiste » ends the follow.
+        NzHearts.artistDrawn(listOf(artist.id), on = false)
+        assertTrue(EntityEntry.Follow in entityEntries(artist.asKept()))
+        NzHearts.forget()
     }
 
     /** A card of the person's library lets go of what it holds: it offered to add it again. */

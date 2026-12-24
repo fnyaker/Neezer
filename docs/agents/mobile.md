@@ -961,6 +961,16 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
   import it and write `impl PlayerApi`. A `Player` test is a sync `#[test]` with its own
   runtime: dropping the Player's runtime inside `#[tokio::test]` panics.
 
+### A heart moves the title in « Favoris » itself (2026-12-24)
+
+- **`library/stars.rs`**: `mark_liked` puts the title in or out of the open favourites and their kept
+  copy, 0 requests (the web's `updateFavTracksCache`); the phone read the whole list again (8 000 rows).
+  Taps are kept apart and laid over the body, never written into it: a read that left before the write
+  cannot take a heart back, and a tap goes once a fresh answer agrees or after 60 s.
+- Only a title no open list and not the queue can show makes the leaf read again (`favoritesMissed`).
+- **A leaf older than 60 s is read again on the way back** (`FRESH_MS`, the web's `FAVORITES_FRESH_AGE`):
+  the counters of `NzLibrary` only know this process, so another device's change never showed.
+
 ### The hearts of albums, artists and playlists have one owner, the core (2026-12-22)
 
 - **A screen paints its tap, then what `HeartOutcome` says** (`heartWrite`, `said`:
@@ -4073,6 +4083,8 @@ API 35 x86_64 `-no-window -no-audio`, my own port 5640, the device bench inside 
   lignes et l'interrupteur « Décroissant » ; le tri reste local au noyau (**un** `filter` + **un**
   `sort`, **zéro requête** sur 8 000 titres), la liste revient en haut, et `SharedPreferences`
   « library » (deux clés, `apply()`) rend le même ordre au redémarrage.
+  « Date d'ajout » n'existe plus nulle part, web compris : le serveur n'a pas de date par titre de playlist
+  (`added` vaut toujours 0) et l'ordre des favoris est déjà le dernier cœur d'abord. Un choix gardé retombe dessus.
 
 **Deliberate deviations from the plan paragraph.** The leaves are LAZY: the SPA's `onMount` asks
 `/me/favorites`, `/me/playlists`, `/me/local` and `/upload/usage` whatever leaf is open (four
@@ -4336,6 +4348,10 @@ NDK 30.0.16248370; emulator API 35 x86_64 `-no-window -no-audio` on port 5660):
   API 31 cannot, so `NzSheet`'s `backdrop` (the sleeve, blurred on 31+) is what
   the menu passes, and the ghost is gone. `CreditsView` (MB7) has the same ghost
   and no backdrop: the design system's sheet should own it once.
+- **A write from the menu closes it at the tap**, never after the answer (a heart on a slow link held the
+  sheet open for seconds); only the playlist picker stays open, one tick per playlist. What a menu says of a
+  heart or a thumb is the last tap, not the row: `Core::track_liked`, `Core::track_disliked`, and
+  `NzHearts.kept` for a card. A row drawn before the tap offered « Je n'aime pas » or « Suivre » again.
 - **`TrackActionsHost` is inside the shell's padded `Box`**, so the sheet's veil
   stops at the tab bar instead of covering it (`NowPlayingHost` has the same
   shape): a follow-up for the shell, not this lot's files.

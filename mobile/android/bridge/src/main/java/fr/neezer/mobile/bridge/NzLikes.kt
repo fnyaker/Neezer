@@ -73,15 +73,31 @@ object NzLikes {
         if (key.isEmpty()) return
         touched[key] = on
         changed()
-        // « Titres favoris » in Biblio re-reads its list on the next visit.
-        NzLibrary.changed(NzShelf.Favorites)
     }
 
-    /** The core says these titles changed (a write, or its rollback): its word wins. */
+    /**
+     * The core says these titles changed (a write, or its rollback): its word wins.
+     * It moved them in « Titres favoris » itself (`library/stars.rs`), at no
+     * request; only a title it could not show makes that list read again.
+     */
     fun announced(keys: List<String>) {
         for (key in keys) lookup(key)?.let { touched[key] = it }
         changed()
+        val now = missed()
+        if (now != seenMissed) {
+            seenMissed = now
+            NzLibrary.changed(NzShelf.Favorites)
+        }
     }
+
+    /** How many hearts the core could not put in the favourites; the seam a JVM test sets. */
+    @Volatile
+    var missed: () -> ULong = {
+        NzBridge.core?.let { core -> runCatching { screensOf(core).favoritesMissed() }.getOrNull() } ?: 0uL
+    }
+
+    @Volatile
+    private var seenMissed = 0uL
 
     /** The core read the starred ids again (a sync ended): its word wins over every tap. */
     fun reread() = announced(touched.keys.toList())
@@ -89,6 +105,7 @@ object NzLikes {
     /** Signed out: no tap of the last account counts. */
     fun forget() {
         touched.clear()
+        NzHearts.forget()
         changed()
         NzLibrary.reset()
     }

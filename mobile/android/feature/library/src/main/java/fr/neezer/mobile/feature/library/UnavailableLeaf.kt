@@ -73,6 +73,8 @@ class DeadActions(
     val retrySuggestions: (String) -> Unit = {},
     /** An inline stand-in's « Remplacer ». */
     val pick: (TrackRow, ReplaceCandidate) -> Unit = { _, _ -> },
+    /** A title somewhere may have been replaced or deleted: look at the rows again. */
+    val settled: () -> Unit = {},
 )
 
 /**
@@ -119,7 +121,7 @@ internal fun LazyListScope.deadRows(
     val enter = if (pane == null) Modifier else Modifier.nzPaneEnter(pane)
     item(key = "dead-bar", contentType = "dead-bar") {
         DeadBar(
-            total = window.len,
+            total = window.len - state.deadDropped.size,
             selected = state.deadSelected.size,
             confirming = state.deadConfirming,
             progress = state.deadProgress,

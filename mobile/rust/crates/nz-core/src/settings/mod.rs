@@ -907,6 +907,7 @@ impl Core {
         let answer = api.dislike(id, on).await;
         self.note_settings_traffic(&api, before);
         answer?;
+        self.mark_disliked(id, on);
         // The device's copy follows the write: a warm reopening must not show
         // the title the person just took back (audit mobilers07-08).
         if !on {

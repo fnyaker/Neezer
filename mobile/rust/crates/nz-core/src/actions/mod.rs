@@ -301,19 +301,16 @@ fn totals(api: &Api) -> Totals {
 
 impl Core {
     /// The menu of `row`, exactly `lib/trackmenu.js#buildTrackMenu` (or the
-    /// episode builder). **Pure and free**: no request, no lock, no disk.
+    /// episode builder). No request; the first one reads the kept hearts back.
     pub fn track_menu(&self, row: &Row, ctx: &MenuContext) -> Vec<MenuEntry> {
         // « Retirer des favoris » or « Ajouter » follows the hearts' truth, not
         // the flag the row had when its list was read: a title liked from the
-        // player offered « Ajouter aux favoris » in the list behind it.
-        match self.track_liked(&[row.key.as_str()]) {
-            Some(liked) if liked != row.liked => {
-                let mut row = row.clone();
-                row.liked = liked;
-                menu::build(&row, ctx)
-            }
-            _ => menu::build(row, ctx),
-        }
+        // player offered « Ajouter aux favoris » in the list behind it. The same
+        // for « Je n'aime pas », which no list's body says (`stores.js#disliked`).
+        let mut row = row.clone();
+        row.liked = self.track_liked(&[row.key.as_str()]).unwrap_or(row.liked);
+        row.disliked = self.track_disliked(&row.key).unwrap_or(row.disliked);
+        menu::build(&row, ctx)
     }
 
     /// The last playlist a title was added to, for the one-tap shortcut.
@@ -403,14 +400,23 @@ impl Core {
         key: &str,
         on: bool,
     ) -> Result<Option<ArtistHint>, CoreError> {
-        self.patch_and_write(
-            Flag::Dislike,
-            key,
-            |row| row.disliked = on,
-            |row| row.disliked = !on,
-            |api| async move { wire::dislike(&api, reference_of(key), on).await },
-        )
-        .await
+        // The title's thumb is one, whatever list it was tapped in.
+        let session = self.session_mark();
+        let was = self.track_disliked(key);
+        self.mark_disliked(key, on);
+        let result = self
+            .patch_and_write(
+                Flag::Dislike,
+                key,
+                |row| row.disliked = on,
+                |row| row.disliked = !on,
+                |api| async move { wire::dislike(&api, reference_of(key), on).await },
+            )
+            .await;
+        if result.is_err() && self.still(&session).is_ok() && self.track_disliked(key) == Some(on) {
+            self.mark_disliked(key, was.unwrap_or(!on));
+        }
+        result
     }
 
     /// `POST /api/playlist/<id>/tracks` — append `keys` (one request) and remember
@@ -1511,6 +1517,37 @@ mod tests {
             None
         );
         assert_eq!(server.routes(), ["POST /api/dislike"; 3]);
+    }
+
+    /// A dislike made in one list shows in the title's menu everywhere else, and
+    /// a refused one is put back.
+    #[tokio::test]
+    async fn a_dislike_reaches_every_menu_of_the_title() {
+        let (server, _dir, core) = testing::configured().await;
+        // The same title elsewhere: its body never says « Je n'aime pas ».
+        let elsewhere = Row::test_row(1, "Suite");
+        let offers = |core: &Core| {
+            core.track_menu(&elsewhere, &MenuContext::own_list())
+                .into_iter()
+                .find_map(|entry| match entry {
+                    MenuEntry::Item(MenuItem {
+                        action: MenuAction::Dislike { on },
+                        ..
+                    }) => Some(on),
+                    _ => None,
+                })
+                .expect("the menu has a thumb")
+        };
+        assert!(offers(&core), "« Je n'aime pas »");
+        core.set_track_dislike("deezer:1", true)
+            .await
+            .expect("disliked");
+        assert!(!offers(&core), "« Retirer de « Je n'aime pas » »");
+        server.break_route("/api/dislike", 500);
+        core.set_track_dislike("deezer:1", false)
+            .await
+            .expect_err("the server refused");
+        assert!(!offers(&core), "still disliked");
     }
 
     /// The heart and the thumb are two flags: disliking a starred title leaves the

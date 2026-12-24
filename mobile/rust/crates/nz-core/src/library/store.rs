@@ -39,6 +39,8 @@ use crate::core::{Core, CoreError};
 /// path separator into a file name.
 pub(super) const PLAYLISTS: &str = "playlists";
 pub(super) const FAVORITES: &str = "favorites";
+/// The hearts tapped since that body (`stars.rs`).
+pub(super) const FAVORITE_TAPS: &str = "favorite-taps";
 pub(super) const FAVORITE_IDS: &str = "favorite-ids";
 pub(super) const ARTISTS: &str = "artists";
 pub(super) const ALBUMS: &str = "albums";

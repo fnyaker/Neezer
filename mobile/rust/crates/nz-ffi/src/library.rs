@@ -568,14 +568,20 @@ impl Screens {
     /// The favourites this device kept: the device's own copy, no request.
     pub fn cached_favorites(&self) -> Option<Arc<ListHandle>> {
         let rows = self.core().cached_favorites()?;
-        Some(crate::lists::open_rows(self.core(), rows))
+        Some(crate::lists::over(self.core().open_favorites(rows)))
     }
 
     /// `GET /api/me/favorites` — the whole list in ONE request, as a windowed
     /// handle: 8 000 rows never cross the boundary whole (rule 4).
     pub async fn favorites(&self) -> Result<Arc<ListHandle>, NzError> {
         let rows = self.core().favorites().await.map_err(NzError::from)?;
-        Ok(crate::lists::open_rows(self.core(), rows))
+        Ok(crate::lists::over(self.core().open_favorites(rows)))
+    }
+
+    /// Moves when a heart was lit on a title no list of this device could give
+    /// the favourites: they are to be read again then, and only then.
+    pub fn favorites_missed(&self) -> u64 {
+        self.core().favorites_missed()
     }
 
     /// The starred ids from the device's copy, when there is one.

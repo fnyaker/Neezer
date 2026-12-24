@@ -85,14 +85,13 @@ enum class ArtistSort(val label: String) {
     Recent("Ajoutés récemment"),
 }
 
-/** The favourites table's orders (`lib/tracklist.js#SORTS`). */
+/** The favourites table's orders (`lib/tracklist.js#SORTS`): the list's own is already the latest first. */
 enum class FavoriteSort(val label: String, val key: SortKey) {
     Position("Ordre d'origine", SortKey.POSITION),
     Title("Titre", SortKey.TITLE),
     Artist("Artiste", SortKey.ARTIST),
     Album("Album", SortKey.ALBUM),
     Duration("Durée", SortKey.DURATION),
-    Added("Date d'ajout", SortKey.ADDED),
 }
 
 /**
@@ -210,6 +209,8 @@ class LibraryModel(
      * read only when a restore runs (a JVM test has no main dispatcher).
      */
     private val writeScope: CoroutineScope? = null,
+    /** Milliseconds that only go forward, for the age of a list. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val writes: CoroutineScope = writeScope ?: scope
 
@@ -521,18 +522,20 @@ class LibraryModel(
      * renamed on its page, an album hearted, a title « je n'aime pas » from the
      * player. The rows on screen stay until the new list lands.
      */
-    fun selectLeaf(leaf: LibraryLeaf) {
+    fun selectLeaf(leaf: LibraryLeaf) = selectLeaf(leaf, old = false)
+
+    private fun selectLeaf(leaf: LibraryLeaf, old: Boolean) {
         _state.update { it.copy(leaf = leaf) }
-        val stale = leaf.shelf?.let { shelf -> seen[shelf] != null && seen[shelf] != NzLibrary.version(shelf) } == true
+        val stale = old || leaf.shelf?.let { shelf -> seen[shelf] != null && seen[shelf] != NzLibrary.version(shelf) } == true
         when (leaf) {
             LibraryLeaf.Favorites -> loadFavorites(force = stale)
             LibraryLeaf.History -> Unit // `HistoryModel` owns this leaf's flow.
             LibraryLeaf.Artists -> loadArtists(force = stale)
             LibraryLeaf.Albums -> loadAlbums(force = stale)
             LibraryLeaf.Playlists -> loadTree(force = stale)
-            LibraryLeaf.Local -> loadLocal()
+            LibraryLeaf.Local -> loadLocal(force = stale)
             LibraryLeaf.Downloaded -> refreshDownloaded()
-            LibraryLeaf.Unavailable -> loadUnavailable()
+            LibraryLeaf.Unavailable -> loadUnavailable(force = stale)
             LibraryLeaf.Dislikes -> loadDislikes(force = stale)
         }
     }
@@ -544,12 +547,18 @@ class LibraryModel(
      */
     fun refreshStale() {
         if (!opened) return
-        selectLeaf(_state.value.leaf)
+        val leaf = _state.value.leaf
+        // `actions.js#FAVORITES_FRESH_AGE`: what another device changed shows
+        // here too, and a visit a moment later asks nothing.
+        selectLeaf(leaf, old = askedAt[leaf]?.let { clock() - it >= FRESH_MS } == true)
     }
 
     /** What [NzLibrary] said of each shelf when its list was last asked for. */
     private val seen = java.util.concurrent.ConcurrentHashMap<NzShelf, Long>()
     private var opened = false
+
+    /** When each leaf's list was last asked for ([clock]). */
+    private val askedAt = java.util.concurrent.ConcurrentHashMap<LibraryLeaf, Long>()
 
     private fun mark(shelf: NzShelf) {
         seen[shelf] = NzLibrary.version(shelf)
@@ -566,6 +575,7 @@ class LibraryModel(
     private fun loadFavorites(force: Boolean = false) {
         if (!force && (favoritesJob?.isActive == true || _state.value.favoriteRows != null)) return
         mark(NzShelf.Favorites)
+        askedAt[LibraryLeaf.Favorites] = clock()
         favoritesJob?.cancel()
         favoritesJob = scope.launch {
             screenFlow(
@@ -734,6 +744,7 @@ class LibraryModel(
     private fun loadArtists(force: Boolean = false) {
         if (!force && (artistsJob?.isActive == true || _state.value.artistRows.isNotEmpty())) return
         mark(NzShelf.Artists)
+        askedAt[LibraryLeaf.Artists] = clock()
         artistsJob?.cancel()
         artistsJob = scope.launch {
             screenFlow(
@@ -759,6 +770,7 @@ class LibraryModel(
     private fun loadAlbums(force: Boolean = false) {
         if (!force && (albumsJob?.isActive == true || _state.value.albumRows.isNotEmpty())) return
         mark(NzShelf.Albums)
+        askedAt[LibraryLeaf.Albums] = clock()
         albumsJob?.cancel()
         albumsJob = scope.launch {
             screenFlow(
@@ -1191,6 +1203,7 @@ class LibraryModel(
 
     private fun loadLocal(force: Boolean = false) {
         if (!force && (localJob?.isActive == true || _state.value.localRows != null)) return
+        askedAt[LibraryLeaf.Local] = clock()
         localJob?.cancel()
         localJob = scope.launch {
             screenFlow(
@@ -1236,6 +1249,7 @@ class LibraryModel(
 
     private fun loadUnavailable(force: Boolean = false) {
         if (!force && (unavailableJob?.isActive == true || _state.value.unavailableRows != null)) return
+        askedAt[LibraryLeaf.Unavailable] = clock()
         unavailableJob?.cancel()
         unavailableJob = scope.launch {
             screenFlow(
@@ -1258,6 +1272,8 @@ class LibraryModel(
                     state.copy(
                         unavailable = screen,
                         unavailablePlaces = places,
+                        // The server's word: a replacement it refused is back.
+                        deadDropped = if (screen is ScreenState.Ready && !screen.stale) emptySet() else state.deadDropped,
                         // A row gone from the list leaves the selection too.
                         deadSelected = if (keys == null) state.deadSelected else state.deadSelected.filterTo(HashSet()) { it in keys },
                     )
@@ -1277,11 +1293,22 @@ class LibraryModel(
         }
     }
 
+    /**
+     * `stores.js#resolvedUnavailable`: a title replaced or deleted from its sheet
+     * leaves « Indisponibles » at once (the core took its mark off the row).
+     */
+    fun dropSettledDead() {
+        val rows = _state.value.unavailableRows ?: return
+        val gone = rows.allRows().filter { !it.unavailable }.map { it.key }
+        if (gone.isEmpty() || _state.value.deadDropped.containsAll(gone)) return
+        _state.update { it.copy(deadDropped = it.deadDropped + gone, deadSelected = it.deadSelected - gone.toSet()) }
+    }
+
     /** The bar's box: every row, or none. */
     fun toggleAllDead() {
         val rows = _state.value.unavailableRows ?: return
         if (_state.value.deadProgress != null) return
-        val all = rows.window(0, rows.len()).mapTo(HashSet()) { it.key }
+        val all = rows.window(0, rows.len()).mapTo(HashSet()) { it.key } - _state.value.deadDropped
         _state.update { state ->
             state.copy(
                 deadSelected = if (all.isNotEmpty() && state.deadSelected.containsAll(all)) emptySet() else all,
@@ -1583,6 +1610,7 @@ class LibraryModel(
     private fun loadDislikes(force: Boolean = false) {
         if (!force && (dislikesJob?.isActive == true || _state.value.dislikeRows != null)) return
         mark(NzShelf.Dislikes)
+        askedAt[LibraryLeaf.Dislikes] = clock()
         dislikesJob?.cancel()
         dislikesJob = scope.launch {
             screenFlow(
@@ -1617,6 +1645,8 @@ class LibraryModel(
         writes.launch {
             try {
                 withContext(io) { service.setLiked(row.key, next) }
+                // `toggleFavorite`: said for the last tap only; the row just left the list.
+                if (liked(row) == next) toast(if (next) "Ajouté aux favoris" else "Retiré des favoris")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1692,6 +1722,9 @@ class LibraryModel(
 
         /** `actions.js#OFFLINE_FOLDERS`: a folder write refused before it leaves. */
         const val OFFLINE_FOLDERS = "Hors ligne : impossible de modifier les dossiers"
+
+        /** `actions.js#FAVORITES_FRESH_AGE`: a list younger than this is not asked again. */
+        const val FRESH_MS = 60_000L
 
         /** How long the deletion's « Annuler » stays (`toasts.push(…, 8000, …)`). */
         const val UNDO_LINGER_MS = 8_000L

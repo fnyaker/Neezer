@@ -27,7 +27,7 @@ use appcore::fold::{contains, fold_into};
 
 /// One row of any track list, shaped the way the row is DRAWN: title, subtitle,
 /// duration, cover key, flags. Not the server's JSON — the feature lots convert.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Row {
     /// `<source>:<id>` for a track, or a queue position the server has no id
     /// for. `nz-ffi`'s `TrackRow::key` is this value verbatim.
@@ -316,6 +316,17 @@ impl State {
         self.version += 1;
     }
 
+    /// A row came or went: each names its place again, no text is refolded.
+    fn renumber(&mut self) {
+        for (at, row) in self.rows.iter_mut().enumerate() {
+            row.position = at as u32;
+        }
+        for (at, prepared) in self.prepared.iter_mut().enumerate() {
+            prepared.at = at;
+        }
+        self.reorder();
+    }
+
     fn memory_bytes(&self) -> usize {
         self.rows.iter().map(Row::memory_bytes).sum::<usize>()
             + self.rows.capacity() * std::mem::size_of::<Row>()
@@ -507,6 +518,33 @@ impl List {
             }
         }
         targets.len()
+    }
+
+    /// Adds `row` at the top of the list's own order, unless a row `is` it.
+    pub(crate) fn put_first(&self, row: Row, is: impl Fn(&Row) -> bool) {
+        let mut state = self.state.write().unwrap_or_else(|err| err.into_inner());
+        if state.rows.iter().any(is) {
+            return;
+        }
+        state.prepared.insert(0, Prepared::of(0, &row));
+        state.rows.insert(0, row);
+        state.renumber();
+    }
+
+    /// Takes the row that `is` out of the list.
+    pub(crate) fn take(&self, is: impl Fn(&Row) -> bool) -> Option<Row> {
+        let mut state = self.state.write().unwrap_or_else(|err| err.into_inner());
+        let at = state.rows.iter().position(is)?;
+        state.prepared.remove(at);
+        let row = state.rows.remove(at);
+        state.renumber();
+        Some(row)
+    }
+
+    /// The first row that `is`, whatever the filter.
+    fn find(&self, is: &impl Fn(&Row) -> bool) -> Option<Row> {
+        let state = self.state.read().unwrap_or_else(|err| err.into_inner());
+        state.rows.iter().find(|row| is(row)).cloned()
     }
 
     /// Follows the device's kept set: a row whose key or id is in `added`
@@ -740,6 +778,15 @@ impl Registry {
             changed += list.patch(key, &mut f);
         }
         changed
+    }
+
+    /// A title as an open list draws it (the queue is one), the newest first.
+    pub(crate) fn find(&self, is: impl Fn(&Row) -> bool) -> Option<Row> {
+        let live: Vec<std::sync::Arc<List>> = {
+            let lists = self.lists.lock().unwrap_or_else(|err| err.into_inner());
+            lists.iter().rev().filter_map(Weak::upgrade).collect()
+        };
+        live.iter().find_map(|list| list.find(&is))
     }
 
     /// The number of lists a screen still holds.

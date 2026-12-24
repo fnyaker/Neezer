@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -233,6 +234,12 @@ fun LibraryScreen(
         if (state.leaf == LibraryLeaf.Local || state.leaf == LibraryLeaf.Downloaded) listState.scrollToItem(0)
     }
 
+    // A heart tapped anywhere enters or leaves the list in place (the core's
+    // doing): each one looks at the list's length and version again.
+    val hearts by fr.neezer.mobile.bridge.NzLikes.version.collectAsState()
+    LaunchedEffect(hearts, state.leaf) {
+        if (state.leaf == LibraryLeaf.Unavailable) actions.dead.settled()
+    }
     val favoritesRows = state.favoriteRows
     val favoritesWindow = if (favoritesRows != null) windowFor(favoritesRows) else null
     val localRows = state.localRows

@@ -391,7 +391,6 @@ class ReleaseShelfModel(
             "artist" to "Artiste",
             "album" to "Album",
             "duration" to "Durée",
-            "added" to "Ajouté",
         )
 
         fun sortKey(key: String): uniffi.nz_ffi.SortKey = when (key) {
@@ -399,7 +398,6 @@ class ReleaseShelfModel(
             "artist" -> uniffi.nz_ffi.SortKey.ARTIST
             "album" -> uniffi.nz_ffi.SortKey.ALBUM
             "duration" -> uniffi.nz_ffi.SortKey.DURATION
-            "added" -> uniffi.nz_ffi.SortKey.ADDED
             else -> uniffi.nz_ffi.SortKey.POSITION
         }
     }

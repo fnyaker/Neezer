@@ -1,6 +1,7 @@
 # Parity inventory 01 — playlists (web `webapp/src` ↔ native `mobile/rust` + Kotlin orchestration)
 
-READ-ONLY inventory. Nothing fixed. Abbreviations:
+Settled 2026-12-24: every row is SAME or native-only. The N lines describe the code of 2026-12-21; the
+latest `Status` of a row is its verdict. Abbreviations:
 - **W** = web. **N** = native. `api.js` = `webapp/src/lib/api.js`; `actions.js` = `webapp/src/lib/actions.js`; `Pl.svelte` = `webapp/src/routes/Playlist.svelte`.
 - `nz-api/pl` = `desktop/crates/nz-api/src/endpoints/playlists.rs`; `core/pl` = `mobile/rust/crates/nz-core/src/playlist/{mod,wire}.rs`; `PlModel` = `mobile/android/feature/playlist/.../PlaylistModel.kt`; `LibModel` = `mobile/android/feature/library/.../LibraryModel.kt`.
 - Kotlin orchestration is counted as "native backend" because it decides WHEN/HOW MANY requests the core sends (debounce, enqueue, refresh after write, probe loop).
@@ -10,12 +11,12 @@ READ-ONLY inventory. Nothing fixed. Abbreviations:
 | Aspect | Web (`api.js#req`) | Native (`nz-api/client.rs`) | Verdict |
 |---|---|---|---|
 | Wire shape of typed routes (method, path, JSON field names) | `api.js:947-1028` | `nz-api/pl` mirrors them one-to-one (checked route by route) | SAME |
-| GET retry | up to 4 attempts (attempt 0..3) on network error AND on 502/503/504, backoff `min(400·2^n,6000)+rand(250)`; not for background, not when hard-offline, not after a timeout | `MAX_GET_ATTEMPTS = 3` total attempts (User lane, only when started online), same backoff, transient = Offline or 502..504 (`client.rs:1565-1620`, `error.rs:255-262`) | DIFFERENT (3 vs 4 attempts) |
+| GET retry | up to 4 attempts on a network error and on 502/503/504, backoff `min(400·2^n,6000)+rand(250)`; not for background, not after a timeout | `MAX_GET_ATTEMPTS = 4`, same backoff and causes (`nz-api/error.rs`) | SAME (lot 0) |
 | Mutation retry | none | none | SAME |
-| GET deadline | 30 s no-copy / serve the cached copy after 8 s and finish the request in background (`api.js:46-52,152-170`) | single `ANSWER_TIMEOUT = 12 s`, no "serve copy after 8 s" (`client.rs:194`) | DIFFERENT |
-| Offline cache of GETs | IndexedDB, same prefix list (`/me/playlists`, `/playlist/`, …; version probe excluded) (`apicache.js:51-91`); stale-while-revalidate via `api.swr` | same prefix list (`cache_trait.rs:41-76`), used by typed `get_value`. BUT `Api::bytes` (used by `library_playlists`, `menu_playlists`, `read_version`, `read_list_file`) does NOT touch that cache; those screens keep their own on-disk copies (`library::store`, `actions::store`) | DIFFERENT mechanism, same intent |
-| Priority header | `X-NS-Background: 1` only on the warm (`actions.js:536`) | sent for every `Prefetch`/`Bulk` lane request (`client.rs:1641`) | N sends it where W does not (see rows 22, 52) |
-| Body on body-less DELETEs | none (`deleteFolder`, `deletePlaylist` w/o version, `revokePlaylistShare`) | JSON `{}` body + `Content-Type: application/json` (`nz-api/pl:62-70,98-107,257-262`) | DIFFERENT (harmless if server uses `get_json(silent=True)`; UNSURE, not checked server-side) |
+| GET deadline | 30 s; the kept copy after 8 s while the request finishes | the same, 120 s on the web's `SLOW_GET` routes (`nz-api/tests/deadlines.rs`) | SAME |
+| Offline cache of GETs | IndexedDB by path prefix (`apicache.js`), `api.swr` | same prefixes (`cache_trait.rs`); the lists read as bytes keep their own copy on the device, revalidated by `If-None-Match` | SAME for the person and on the wire; two stores on purpose: a 4 000-title page is painted from its raw bytes |
+| Priority header | `X-NS-Background: 1` on the warm and the version probe | on the same two (rows 22 and 52, lot 1b) | SAME |
+| Body on body-less DELETEs | none | none since lot 0 | SAME |
 | Redirects | browser | manual, same-origin cleartext only | n/a |
 
 ## 1. Action inventory
@@ -27,7 +28,7 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 **1. Open Bibliothèque → Playlists (list)**
 - W: `Library.svelte:421-425` `onMount → loadMyFavorites(); userPlaylists(); loadUsage()` ⇒ `GET /api/me/favorites`, `GET /api/me/playlists` (via `userPlaylists`, `actions.js:93-120`, shared in-flight, skipped when the `playlists` store is already filled), `GET /api/upload/usage`, whatever the tab. Cacheable (`/me/playlists` prefix), served from IndexedDB when offline/slow. After success: store `playlists`+`playlistFolders` set, then `warmPlaylists(list)` (row 4).
 - N: `Core::library_playlists` (`library/mod.rs:605`) → `GET /me/playlists` on `Lane::User` through `Api::bytes`, kept in `library::store`. `cached_library_playlists` paints first (0 req). `LibModel.load/selectLeaf` (`LibraryModel.kt:469-495`): **one leaf = one request**, reads only the opened leaf; re-reads only when `NzLibrary.version(Playlists)` moved.
-- Status (2026-12-21): **SAME for the playlist list** — `library_playlists()` is now the web's `userPlaylists(false)` (`library/life.rs`: one memo per account, one shared in-flight request, a pending invalidation served at once by the next read with ONE GET, then the warm of row 4). Still **DIFFERENT** on the mount: W also reads `/me/favorites` and `/upload/usage` whatever the tab (the phone reads only the opened leaf — lot 4).
+- Status (2026-12-21): **SAME for the playlist list** — `library_playlists()` is now the web's `userPlaylists(false)` (`library/life.rs`: one memo per account, one shared in-flight request, a pending invalidation served at once by the next read with ONE GET, then the warm of row 4). The mount: next status.
 - Proven by: ``nz-core/tests/wire_playlists.rs::create_then_the_library_read_is_still_one_get`, `open_sends_what_the_web_sends` (method, route, query, body keys, headers, order against `webapp/test/wire/contracts/playlists/*.json`); `real_playlists.rs` count 1 for the cold shelf.
 - Status (2026-12-21, lot z4): **SAME for the mount** — the web mount keeps `userPlaylists()` only; `/me/favorites` runs only when Titres is open and `/upload/usage` only on « Mes fichiers »; the phone reads only the opened leaf. Proven by: contracts `library/open-*`, `library/revisit` (see 02 A1).
 
@@ -49,7 +50,7 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 **5. Open a playlist page**
 - W: `Pl.svelte:450` `api.swr("/playlist/"+id)` → cached copy first (IndexedDB), then `GET /api/playlist/<id>` (User, cacheable, 4 attempts). Edits wait for the fresh copy (`readyPromise`, `Pl.svelte:104-122,178`). After the fresh paint: recommendations (row 6) if `editable && CAN_KEEP`.
 - N: `Core::cached_playlist` (0 req) then `Core::playlist` → `wire::read_page` → `GET /playlist/<id>` User lane via typed get (`playlist/mod.rs:1019-1044`, `wire.rs:150`). Kotlin `PlModel.load` (`screenFlow`).
-- Status: **SAME** for the requests (page GET with `If-None-Match` once warmed, then `recommendations?limit=12`). **DIFFERENT** behaviour: N edits are NOT gated on the fresh copy (see row 26).
+- Status: **SAME** for the requests (page GET with `If-None-Match` once warmed, then `recommendations?limit=12`). Edits wait for the fresh copy since lot 1b (row 26).
 - Proven by: ``nz-core/tests/wire_playlists.rs::open_sends_what_the_web_sends` (failed on the old core: no warm, so no `If-None-Match`); `real_playlists.rs` count 1.
 
 **6. Recommendations at the bottom of a playlist**
@@ -77,7 +78,7 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 **11. Create from the picker with a track / 12. Save the queue as a playlist**
 - W: `PlaylistPicker.svelte:205-215` → `createPlaylistFrom(title,[trackRef])` / `saveQueueAsPlaylist(title, refs)` → `POST /playlists {title, tracks:[refs…], folder:null}`; `upsertPlaylistLocal`; `lastPlaylist` set; `invalidatePlaylists()` (debounced GET /me/playlists).
 - N: `TrackActionsModel.createPlaylist/saveQueue` (`TrackActionsModel.kt:641-695`) → `Core::create_playlist(title, keys)` → same POST with `references(keys)` (`reference_of`: bare id, same as `trackRef`); `NzLibrary.after(Playlists)`. No GET /me/playlists.
-- Status: **SAME** request; **DIFFERENT** refresh (row 3). Proven by: `real_playlists.rs:140` count 1 (create with 3 titles); queue mode not in a real test.
+- Status: **SAME** request, and the same refresh since row 3; the queue's contract is `trackactions/queue-save`. Proven by: `real_playlists.rs:140` count 1 (create with 3 titles); queue mode not in a real test.
 
 **13. Open the « Ajouter à une playlist » picker (list of targets)**
 - W: `PlaylistPicker.svelte:125` `userPlaylists(false)` → **0 requests** when the `playlists` store is filled (it is, from boot/sidebar + focus refresh), else one `GET /me/playlists`.
@@ -87,7 +88,7 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 **14. Add a track to a playlist (tick in picker / « Ajouter à "X" » shortcut)**
 - W: `actions.js:903-940` `addTrackToPlaylist` → toast + optimistic count at once, `POST /playlist/<id>/tracks {tracks:[String(trackId)]}` **without `version`** (picker never sends one, §8.5), then `invalidatePlaylists()`. On 409: toast with « Réessayer ». On failure: toast with « Réessayer » (retry without version).
 - N: `TrackActionsModel.addToPlaylist` → `Core::add_to_playlist` (`actions/mod.rs:384-418`) → `POST …/tracks {tracks:[ref]}` no version (`actions/wire.rs:84-96`). 403/404 ⇒ forgets `last_playlist`. Toast after answer (not optimistic), sheet closes on success.
-- Status (2026-12-21): **SAME** requests (POST without `version`, then the debounced GET of row 3). DIFFERENT: toast after rather than before the answer (UI only).
+- Status (2026-12-21): **SAME** requests (POST without `version`, then the debounced GET of row 3). The toast is said at the tap since 2026-12-24, like the web (JVM `a_write_from_the_menu_closes_it_before_the_answer`).
 - Proven by: ``nz-core/tests/wire_playlists.rs::add_track_sends_what_the_web_sends` (body keys `[tracks]`).
 
 **15. « Ajouter des titres » sheet (search then add) on an editable playlist**
@@ -104,7 +105,7 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 **17. Rename / edit description (« Renommer »)**
 - W: `Pl.svelte:626-657` optimistic, then `PATCH /playlist/<id> {title, description, version}` through `enqueue` (waits for fresh copy, runs after earlier writes). 400 ⇒ « Nom ou description invalide ». Success: `adoptVersion`, `upsertPlaylistLocal`, `invalidatePlaylists()`.
 - N: `PlModel.saveMeta` (`:472-499`) → `freshen` → `enqueue` → `Core::playlist_edit` → `PATCH /playlist/<id> {title, description, version}` (`wire.rs:413-440`; both fields always sent by Kotlin, trimmed). 409 ⇒ one `GET /playlist/<id>` resync. Failure ⇒ restore previous name + toast « Réessayer ».
-- Status (2026-12-21): **SAME** body fields/route and the debounced refresh. DIFFERENT: not gated on fresh copy (row 26); local length validation 256 (`TEXT_MAX`) before the request (W only `maxlength=256`).
+- Status (2026-12-21): **SAME** body fields/route and the debounced refresh. Gated on the fresh copy since lot 1b (row 26). The 256 characters checked before the request are the server's own limit, the web's `maxlength`.
 - Cover edit: **no cover editing exists on the web** (only `title`, `description` are PATCHed from the UI; `api.editPlaylist` is called only at `Pl.svelte:639`) ⇒ nothing to compare.
 - Proven by: ``nz-core/tests/wire_playlists.rs::rename_sends_what_the_web_sends`; `real_playlists.rs` server state.
 
@@ -116,7 +117,7 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 
 **19. Remove a track (edit mode)**
 - W: `Pl.svelte:709-735` removes row, `queueOrder()` first (pending reorder flushed BEFORE), then `DELETE /playlist/<id>/tracks {indexes:[index], version}` via `enqueue`; ledger tracks confirmed order; success: `invalidatePlaylists()`.
-- N: `PlModel.removeAt` (`:576-602`) → `Core::playlist_cut` (memory) → `enqueue{saveCut}` → `Core::playlist_save_cut` → `DELETE …/tracks {indexes:[i], version}` (`wire.rs:395`). Does NOT call `flushOrder()` first (W calls `queueOrder()` first) — the lane is FIFO but a drag still in its 400 ms window is sent AFTER the delete: UNSURE whether `armOrderSave`'s later `saveOrder` then sends the order of the post-delete rows (it re-reads `state.rows()` at send time, so the order is consistent but the index was resolved by the server against the pre-reorder order ⇒ possible wrong-row delete). **RISK, needs a test.**
+- N: `PlModel.removeAt` (`:576-602`) → `Core::playlist_cut` (memory) → `enqueue{saveCut}` → `Core::playlist_save_cut` → `DELETE …/tracks {indexes:[i], version}` (`wire.rs:395`). Does NOT call `flushOrder()` first (W calls `queueOrder()` first) — the lane is FIFO but a drag still in its 400 ms window is sent AFTER the delete: at the time, unknown whether `armOrderSave`'s later `saveOrder` then sends the order of the post-delete rows (it re-reads `state.rows()` at send time, so the order is consistent but the index was resolved by the server against the pre-reorder order ⇒ possible wrong-row delete). **RISK, needs a test.**
 - Status (2026-12-21, lot 1c): **SAME**. The risk was real: measured on the old core, a remove tapped inside a drag's 400 ms sent `DELETE` FIRST (on the server's old order: the server removed the title the person had NOT tapped), then the `PUT` of the post-cut rows. The rule now lives in the core: `playlist_move` marks the order unsent (`Playlist.unsaved_order`); `playlist_cut` takes it WITH the cut (the rows as the person saw them, captured at the tap, never at send time — the web's `queueOrder()` reasoning); `playlist_save_cut` sends that order's `PUT` before its `DELETE`; a later `playlist_save_order` with nothing moved sends nothing. A fresh read that lands meanwhile replays the order then the cut, or drops both unsent when the titles changed (`Dead::Moved`). Kotlin's `removeAt` cancels the armed order save (the core already took it). Contract `reorder-then-remove` = `PUT …/order {tracks,version}`, `DELETE …/tracks {indexes,version}`, `GET /me/playlists` INM (old native: DELETE, PUT, GET).
 - Proven by: `wire_playlists.rs::a_remove_during_a_reorder_sends_the_order_first_like_the_web` (the wire order AND the server's list: the tapped title is the one gone; fails on the old core with `DELETE` before `PUT`); unit `a_remove_during_a_pending_move_sends_the_order_first` (fails on the old core: 0 PUT); `remove_track_sends_what_the_web_sends` (no pending reorder).
 
@@ -244,7 +245,6 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 **54. « Télécharger » on the device (offline copy)**
 - W page button: `downloadTracks(data.tracks)` — NO extra `GET /playlist/<id>`; per track `downloadTrack` (stream URL, 4 parallel). W menu/entity path: `downloadEntity` = `GET /playlist/<id>` then tracks.
 - N `DownloadButton(context="playlist:<id>")` → `offline/sets.rs:147` `api.playlist(id)` = `GET /playlist/<id>` always, then per-track downloads (offline area).
-- Status: **DIFFERENT** for the page button (+1 GET), SAME for the menu path. UNSURE on lane/concurrency (offline area, not read in depth).
 - Status (2026-12-21, lot z4): **SAME on the wire** — the page button resolves from the page's copy (`Offline::add_shown_set`, no `GET /playlist/<id>`); serial `GET /stream/{id}` with `X-NS-Background` + `X-NS-Download` on both apps. Proven by: contract `library/download-playlist`, `a_playlist_download_sends_what_the_web_sends` (see 02 A21/A24/A30).
 
 ### H. Playback entry points
@@ -265,13 +265,10 @@ Actions inventoried: **51 entries** (rows numbered 1-55; 7/8, 11/12 and 38-40 ar
 
 | Status | Count | Rows |
 |---|---|---|
-| SAME | 46 | 2, 3, 4, 5, 6, 7/8, 9, 10, 11/12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38-40, 41, 42, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 55 |
-| DIFFERENT | 2 | 1, 54 (other areas: lot 4) |
-| MISSING | 0 | — |
-| NATIVE-ONLY | 3 | 27, 36, 43 |
-| UNSURE (flagged inside rows, not a status of their own) | 2 | 3 (does the Library re-read after navigation?), 54 (offline lane) |
+| SAME | 48 | every row but 27, 36 and 43 |
+| NATIVE-ONLY | 3 | 27, 36, 43 (on purpose: see each row) |
 
-Updated 2026-12-21 (rows 1-5, 13, 14, 17-20, 28-34, 42: the playlist-list lifecycle ported into the core, each proven by a `wire_playlists.rs` test; lot 1b: rows 6, 22, 24, 25, 26, 32, 33, 48, 52 — the refusal plan, the fresh-copy gate, the suggestions memo, the folder-order debounce, the import save and the two lanes; lot 1c: rows 15, 19, 47, 55 fixed, rows 37 and 41 proven on a playlist bench is only a member of; lot 1d: rows 10, 21, 31 ported). Primary status only: several SAME rows carry a secondary delta (missing `/me/playlists` refresh, row 3; not gated on fresh copy, row 26; body `{}` on DELETEs).
+Updated 2026-12-21 (rows 1-5, 13, 14, 17-20, 28-34, 42: the playlist-list lifecycle ported into the core, each proven by a `wire_playlists.rs` test; lot 1b: rows 6, 22, 24, 25, 26, 32, 33, 48, 52 — the refusal plan, the fresh-copy gate, the suggestions memo, the folder-order debounce, the import save and the two lanes; lot 1c: rows 15, 19, 47, 55 fixed, rows 37 and 41 proven on a playlist bench is only a member of; lot 1d: rows 10, 21, 31 ported).
 
 ## 3. Proof situation
 
@@ -281,11 +278,8 @@ Updated 2026-12-21 (rows 1-5, 13, 14, 17-20, 28-34, 42: the playlist-list lifecy
 - Since lot 1c it also covers: a remove inside a drag's debounce (order and server state), the « Ajouter des titres » tap, the members sheet (0 requests) and « Quitter la playlist », on `perf_api.py --member-playlist` (a second account owns a playlist, bench is its editor) and `--audio-all` (the search finds only what is on disk).
 - **No real-server test at all** for: shared page, import (start/poll/save — the poll cadence is a JVM test in virtual time), export formats/services/job/list, `freshen`.
 
-## 4. Top divergences by risk (what is most likely to make native fail where the web works)
+## 4. Divergences
 
-1. *(closed 2026-12-21, lot 1b — kept for the record)* **Write failure handling (row 25) + no gate on the fresh copy (row 26)**: after a 5xx/timeout native only undoes locally and never re-reads (the write may have landed ⇒ index-based remove/reorder then hits the wrong row); an edit made on the cached page uses a stale `version` ⇒ forced 409 + lost edit. Web re-reads once and waits for the fresh copy.
-2. *(closed 2026-12-21, lot 1c: measured — the old native DID remove the wrong title)* **Pending reorder vs remove ordering (row 19)**: web flushes the pending reorder before an index-based DELETE; native did not.
-3. *(closed 2026-12-21, lot 1b)* **Folder/container order PUTs not debounced (rows 32-33)**, built from the on-disk tree (`tree_now`) rather than the live store: more PUTs than web and possible stale partial lists after other-device changes (server appends omitted rows, so non-destructive).
-4. *(closed 2026-12-21, lot 1b: the web probe is now background, the native ZIP no longer announces itself)* **Version probe and ZIP export ride the `Bulk` lane ⇒ `X-NS-Background: 1`** (rows 22, 52): the server may answer 503 « busy » to a collaborative-edit probe or to an export the person just tapped; web sends neither with that header.
-5. **No `/me/playlists` refresh after writes / on focus / after import-save, and no warm** (rows 2-4, 48): lists and counts stay stale; invitations received while backgrounded don't appear; import-save never marks the Library stale (row 48 closed in lot 1b).
-- Runners-up: shared-page « Lire/Mélanger » absent (45), « Annuler » folder undo absent (31), « Nouvelle playlist ici » absent (10), heart on a playlist not wired (21), recommendations re-fetched on every open (6, closed in lot 1b), import poll never backs off (47, closed in lot 1c), picker always re-GETs `/me/playlists` (13).
+None left. The five of 2026-12-21 (refusal plan and fresh-copy gate, reorder before a remove, folder
+orders, probe and ZIP lanes, refresh after a write) were closed by lots 1a to 1d: rows 2-4, 19, 22, 25,
+26, 32, 33, 48, 52.

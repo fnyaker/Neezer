@@ -22,13 +22,14 @@
 import { adopt, appCore, release } from "./appcore/core.js";
 import { artistSearch } from "./format.js";
 
+// No « Date d'ajout »: the server has no date for a title of a playlist (it sorted
+// nothing), and the favourites' own order is already the latest heart first.
 export const SORTS = [
   { key: "default", label: "Ordre d'origine" },
   { key: "title", label: "Titre" },
   { key: "artist", label: "Artiste" },
   { key: "album", label: "Album" },
   { key: "duration", label: "Durée" },
-  { key: "added", label: "Date d'ajout" },
 ];
 const SORT_ID = { default: 0, title: 1, artist: 2, album: 3, duration: 4, added: 5 };
 

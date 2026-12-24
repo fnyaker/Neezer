@@ -160,6 +160,18 @@ class TrackActionsModel(
         /** `manyPlaylists`: the filter only appears past six lists. */
         val filterShown: Boolean get() = targets.size > 6
 
+        /** The box and the count of one list (`bumpPlaylistCount`), or both put back. */
+        fun ticked(id: String, on: Boolean): Picker = copy(
+            added = if (on) added + id else added - id,
+            lists = lists?.map {
+                when {
+                    it.id != id -> it
+                    on -> it.copy(nbTracks = it.nbTracks + 1u)
+                    else -> it.copy(nbTracks = it.nbTracks - minOf(it.nbTracks, 1u))
+                }
+            },
+        )
+
         /** `suggestName`: "Ma playlist 8" for eight playlists, never an existing name. */
         val suggestion: String
             get() {
@@ -180,6 +192,8 @@ class TrackActionsModel(
         val query: String = "",
         /** The search box's text. */
         val searched: String = "",
+        /** What the person typed, in effect (`activeQ`); empty is the server's own query. */
+        val asked: String = "",
         /** The fallback source that answered unprompted. */
         val fallbackAuto: String? = null,
         val fallbacksAsked: Boolean = false,
@@ -246,9 +260,9 @@ class TrackActionsModel(
     private var jobWatch: Job? = null
 
     /**
-     * The writes the menu started and that have not answered. The menu stays up
-     * (unchanged) until the answer, so the same tap twice must not be two requests —
-     * « Ajouter à « X » » twice added the title twice (audit MOBILEKT09-02).
+     * The writes the menu started and that have not answered. The same tap twice,
+     * before the menu is gone, must not be two requests — « Ajouter à « X » »
+     * twice added the title twice (audit MOBILEKT09-02).
      */
     private val inFlight = mutableSetOf<String>()
 
@@ -377,6 +391,10 @@ class TrackActionsModel(
             is MenuAction.Share -> share()
             is MenuAction.StartRadio -> {
                 player.startRadio(row)
+                // Said at the tap, as the player's own « Radio » does: the title
+                // being heard goes on, so nothing else moves. A failure or an
+                // empty station is the player's fault line.
+                toast("Radio lancée", null, null)
                 close()
             }
             is MenuAction.Favorite -> setFavorite(action.on)
@@ -488,11 +506,13 @@ class TrackActionsModel(
         _state.update { it.copy(liked = on) }
         // Every heart of this title follows in the same frame (`stores.js#favorites`).
         NzLikes.touch(row.key, on)
+        // The menu goes with the tap (`ContextMenu.svelte`): kept up until the
+        // answer, a slow link showed a menu where nothing happened.
+        close()
         writes.launch {
             try {
                 withContext(io) { if (on) service.like(row.key) else service.unlike(row.key) }
                 toast(if (on) "Ajouté aux favoris" else "Retiré des favoris", null, null)
-                close()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -534,6 +554,7 @@ class TrackActionsModel(
         if (!inFlight.add(tag)) return
         _state.update { it.copy(disliked = on) }
         val skipped = on && runCatching { player.skipIfGenerated(row) }.getOrDefault(false)
+        close()
         writes.launch {
             try {
                 val hint = withContext(io) {
@@ -553,7 +574,6 @@ class TrackActionsModel(
                 } else {
                     toast("Ce titre peut de nouveau être proposé", null, null)
                 }
-                close()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -651,9 +671,10 @@ class TrackActionsModel(
     }
 
     /**
-     * A tick is the action: it adds NOW, and a refusal unticks. Also the menu's
-     * « Ajouter à « X » » (the last playlist used), which has no picker: it used
-     * to return here and the entry did nothing.
+     * `lib/actions.js#addTrackToPlaylist`: shown at the tap, then ONE request; a
+     * refusal unticks and names its cause. The picker's answer is its box and its
+     * count, and it stays open for another playlist (« Terminé » closes it); the
+     * menu's « Ajouter à « X » » (the last playlist used) closes and says it.
      */
     fun addToPlaylist(playlistId: String, title: String) {
         val picker = _state.value.picker
@@ -661,20 +682,18 @@ class TrackActionsModel(
         val key = _state.value.row.key
         val tag = "add:$playlistId:$key"
         if (!inFlight.add(tag)) return
-        _state.update { state ->
-            state.copy(picker = state.picker?.copy(added = state.picker.added + playlistId))
+        _state.update { it.copy(picker = it.picker?.ticked(playlistId, on = true)) }
+        if (picker == null) {
+            toast("Ajouté à « $title »", null, null)
+            close()
         }
         writes.launch {
             try {
                 withContext(io) { service.addToPlaylist(playlistId, title, listOf(key)) }
-                toast("Ajouté à « $title »", null, null)
-                close()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { state ->
-                    state.copy(picker = state.picker?.copy(added = state.picker.added - playlistId))
-                }
+                _state.update { it.copy(picker = it.picker?.ticked(playlistId, on = false)) }
                 toast("Échec de l'ajout à « $title » : ${causeText(e)}", "Réessayer") {
                     addToPlaylist(playlistId, title)
                 }
@@ -752,23 +771,36 @@ class TrackActionsModel(
     /** The search box's "Chercher": a typed query replaces the server's own. */
     fun searchReplace(query: String) {
         val text = query.trim().replace(Regex("\\s+"), " ")
+        val current = _state.value.replace ?: return
         if (text.isEmpty()) return
-        _state.update { it.copy(replace = it.replace?.copy(searched = text)) }
-        loadCandidates(text, false)
+        // `submitSearch`: what is on screen already answers this text.
+        if (text == current.asked.ifEmpty { current.query } && !current.loading && current.error == null) return
+        // The server's own words back: its own search, which also looks for the
+        // title alone among this library's files.
+        val asked = if (text == current.query && current.asked.isEmpty()) "" else text
+        _state.update {
+            it.copy(
+                replace = it.replace?.copy(
+                    searched = text, asked = asked, fallbackAuto = null,
+                    fallbacksAsked = false, fallbacksFailed = false,
+                ),
+            )
+        }
+        loadCandidates(asked, false)
     }
 
     /** "Chercher aussi sur …": the fallback sources, on request. */
     fun searchFallbacks() {
         val current = _state.value.replace ?: return
         if (current.fallbacksLoading || current.fallbacksAsked) return
-        loadCandidates(current.searched, true)
+        loadCandidates(current.asked, true)
     }
 
     /** "Réessayer" of a candidates read that failed. */
     fun retryCandidates() {
         val current = _state.value.replace ?: return
         _state.update { it.copy(replace = current.copy(error = null, loading = true)) }
-        loadCandidates(current.searched, false)
+        loadCandidates(current.asked, false)
     }
 
     private fun loadCandidates(query: String, fallbacks: Boolean) {
@@ -1070,6 +1102,15 @@ class TrackActionsModel(
     fun dismissCredits() {
         _state.update { it.copy(credits = null, closed = true) }
         closeHost()
+    }
+
+    /**
+     * « Terminé », the veil or back on the picker. [whole]: there is no menu
+     * behind it (a row's « + »). Once a list was ticked the menu has done its
+     * job and goes too.
+     */
+    fun leavePicker(whole: Boolean) {
+        if (whole || _state.value.picker?.added.orEmpty().isNotEmpty()) close() else backToMenu()
     }
 
     fun backToMenu() {

@@ -57,6 +57,8 @@
 mod life;
 pub(crate) use life::{book, totals};
 mod order;
+mod stars;
+pub(crate) use stars::Stars;
 mod store;
 #[cfg(test)]
 mod testing;
@@ -1053,7 +1055,9 @@ impl Core {
     /// answer goes through.
     pub fn cached_favorites(&self) -> Option<Vec<Row>> {
         let body = store::read(self, store::FAVORITES, "")?;
-        wire::parse_favorites(&body).ok()
+        let mut rows = wire::parse_favorites(&body).ok()?;
+        self.over_kept_stars(&mut rows);
+        Some(rows)
     }
 
     /// `GET /api/me/favorites` — ONE request for the whole list (the server
@@ -1063,9 +1067,13 @@ impl Core {
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
         let answer = async {
+            let session = self.session_mark();
+            let asked = crate::offline::now_ms();
             let body = wire::fetch_favorites(&api).await?;
-            let rows = wire::parse_favorites(&body)?;
+            let mut rows = wire::parse_favorites(&body)?;
+            self.still(&session)?;
             keep(self, store::FAVORITES, "", &body);
+            self.over_fresh_stars(&mut rows, asked);
             Ok::<_, CoreError>(rows)
         }
         .await;
