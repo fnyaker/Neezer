@@ -1657,6 +1657,10 @@ whisper/ffmpeg child; a work dir that cannot be made fails the row with `work_di
 stranding it in `running`. `/status` costs under 10 statements for 50 active rows (106 before).
 With `GUNICORN_WORKERS > 1` the inline runner does not start: use `runner = external`.
 
+- **The folder watcher filters by extension itself, never with watchdog's `*.mp3` patterns** (`watcher.py`):
+  watchdog 7 matches them against the whole path, so with `scanner_extensions` set every
+  `Artist/Album/x.mp3` was ignored. A rename also scans the new name: `x.part` -> `x.mp3` has no row to
+  move. In its tests, wait on `_settle()`'s marks (5 of 11 failed with events delivered late before them).
 **Threads that serve for the process's life restart their own loop** (`watcher.py`: one exception
 ended the processing thread and no file was scanned again; the daemon listener, above). A rebuild
 resumed at boot is visible to its status route (`similar.current()`, `webui/neighbors.py`) and the

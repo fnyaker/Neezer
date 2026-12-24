@@ -39,12 +39,15 @@ class WatcherTestConfig(TestConfig):
     # milliseconds, so 0.2 s merges it exactly as 0.5 s did.
     DAEMON = {"wait_delay": 0.2, "log_file": "/dev/null", "log_level": "DEBUG"}
 
-    def __init__(self, db_uri):
+    def __init__(self, db_uri, extensions=None):
         super().__init__(False, False)
         self.BASE["database_uri"] = db_uri
+        self.BASE["scanner_extensions"] = extensions
 
 
 class WatcherTestBase(unittest.TestCase):
+    EXTENSIONS = None
+
     def setUp(self):
         self.__db = tempfile.mkstemp()
         dburi = "sqlite:///" + self.__db[1]
@@ -88,7 +91,7 @@ class WatcherTestBase(unittest.TestCase):
             self.addCleanup(setattr, watcher_module, name, getattr(watcher_module, name))
             setattr(watcher_module, name, double)
 
-        self.__watcher = NeezerWatcher(WatcherTestConfig(dburi))
+        self.__watcher = NeezerWatcher(WatcherTestConfig(dburi, self.EXTENSIONS))
 
     def tearDown(self):
         release_database()
@@ -309,6 +312,18 @@ class AudioWatcherTestCase(WatcherTestCase):
         self._settle()
         self.assertTrackCountEqual(1)
 
+    def test_a_rename_the_watcher_hears_of_too_late(self):
+        # The first name is gone when its turn comes: the second must still land.
+        path = self._addfile()
+        hidden = path + ".aside"
+        os.rename(path, hidden)
+        self._settle()
+        Track.delete().execute()
+        newpath = self._temppath(".mp3")
+        os.rename(hidden, newpath)
+        self._settle()
+        self.assertEqual(Track.get().path, newpath)
+
     def test_rename_delete(self):
         path = self._addfile()
         self._settle()
@@ -339,6 +354,32 @@ class AudioWatcherTestCase(WatcherTestCase):
         shutil.move(newpath, finalpath)
         self._settle()
         self.assertTrackCountEqual(1)
+
+
+class ConfiguredExtensionsTestCase(WatcherTestCase):
+    """With ``scanner_extensions`` set, files are followed at any depth."""
+
+    EXTENSIONS = "mp3 flac"
+
+    def test_a_file_in_an_album_folder(self):
+        self._addfile(depth=2)
+        self._settle()
+        self.assertEqual(Track.select().count(), 1)
+
+    def test_a_download_renamed_to_its_final_name(self):
+        path = self._temppath(".MP3", depth=2)
+        part = path + ".part"
+        shutil.copyfile("tests/assets/folder/silence.mp3", part)
+        self._settle()
+        self.assertEqual(Track.select().count(), 0)
+        os.rename(part, path)
+        self._settle()
+        self.assertEqual(Track.get().path, path)
+
+    def test_another_kind_of_file_is_not_a_track(self):
+        shutil.copyfile("tests/assets/folder/silence.mp3", self._temppath(".txt", depth=1))
+        self._settle()
+        self.assertEqual(Track.select().count(), 0)
 
 
 class CoverWatcherTestCase(WatcherTestCase):

@@ -11,7 +11,7 @@ import time
 
 from threading import Thread, Condition
 from watchdog.observers import Observer
-from watchdog.events import PatternMatchingEventHandler
+from watchdog.events import FileSystemEventHandler
 
 from . import covers
 from .db import Folder, open_connection, close_connection
@@ -26,20 +26,26 @@ FLAG_COVER = 16
 logger = logging.getLogger(__name__)
 
 
-class NeezerWatcherEventHandler(PatternMatchingEventHandler):
+class NeezerWatcherEventHandler(FileSystemEventHandler):
     def __init__(self, extensions):
-        patterns = None
-        if extensions:
-            patterns = ["*." + e.lower() for e in extensions.split()] + [
-                "*" + e for e in covers.EXTENSIONS
-            ]
-        super().__init__(patterns=patterns, ignore_directories=True)
+        super().__init__()
+        self.__audio = {"." + e.lower() for e in extensions.split()} if extensions else None
 
     def dispatch(self, event):
+        # Told by extension, here: watchdog's own "*.mp3" patterns changed meaning
+        # between versions, and since they match a whole path nothing below the
+        # folder's first level (every "Artist/Album/x.mp3") was followed any more.
+        if event.is_directory:
+            return
+        if not any(self.__follows(path) for path in (event.src_path, getattr(event, "dest_path", "")) if path):
+            return
         try:
             super().dispatch(event)
         except Exception as e:  # pragma: nocover
             logger.critical(e)
+
+    def __follows(self, path):
+        return self.__is_audio(path) or os.path.splitext(path)[1].lower() in covers.EXTENSIONS
 
     def on_created(self, event):
         logger.debug("File created: '%s'", event.src_path)
@@ -72,7 +78,17 @@ class NeezerWatcherEventHandler(PatternMatchingEventHandler):
         _, ext = os.path.splitext(event.src_path)
         if ext in covers.EXTENSIONS:
             op |= FLAG_COVER
+        elif self.__is_audio(event.dest_path):
+            # The old name may have no row to carry over: a download writes
+            # "x.part" and renames it, and a file renamed before it was scanned
+            # was gone when its turn came. Neither was ever in the library. A row
+            # that did move costs one stat.
+            op |= OP_SCAN
         self.queue.put(event.dest_path, op, src_path=event.src_path)
+
+    def __is_audio(self, path):
+        ext = os.path.splitext(path)[1].lower()
+        return ext in self.__audio if self.__audio is not None else ext not in covers.EXTENSIONS
 
 
 class Event:
