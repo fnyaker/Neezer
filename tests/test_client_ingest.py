@@ -207,17 +207,19 @@ class WhereTestCase(_Archived):
         self.assertEqual(self.client.get("/api/analysis/plan").json["where"], "client")
 
     def test_in_client_mode_the_servers_job_does_not_measure(self):
-        from neezer.webui import analysis as wa
+        from neezer.webui import analysis as wa, genre as wg
 
         Meta.create(key="analysis_where", value="client")
-        with mock.patch.object(ana, "backfill", side_effect=AssertionError("the server measured")):
+        # The re-deciding it ends with runs here too, not over the next test's database.
+        with mock.patch.object(wg, "_spawn", lambda fn, *args: fn(*args)), \
+                mock.patch.object(ana, "backfill", side_effect=AssertionError("the server measured")):
             with wa._analysis_lock:
-                wa._analysis_job.update(running=True, cancel=False, stage="measure", mode="now")
+                # As a real start: an earlier test's cause is not this run's.
+                wa._analysis_job.update(running=True, cancel=False, stage="measure", mode="now", error=None)
             wa._run_analysis(self.app, False, 1, None, "now", None)
         self.assertFalse(wa._analysis_job["running"])
         self.assertIsNone(wa._analysis_job["error"])
-
-
+        self.assertIsNone(wg._relabel_job["error"])
 
 
 class ClientEmbeddingTestCase(_Archived):
