@@ -513,8 +513,8 @@ check_app "the return to Accueil"
 step "release journey: the code of a television"
 bench_port="$(sed -n 's/^release_handoff=.* port=\([0-9]*\)$/\1/p' "$signin_log" | tail -1)"
 bench_post() {
-    curl -fsS --max-time 15 -H 'Content-Type: application/json' -d "$2" \
-        "http://127.0.0.1:$bench_port/api/cast/$1"
+    curl -fsS --max-time 15 --cacert "$walk/cert.pem" -H 'Content-Type: application/json' -d "$2" \
+        "https://127.0.0.1:$bench_port/api/cast/$1"
 }
 json_of() { python3 -c 'import json, sys; print(json.load(sys.stdin).get(sys.argv[1]) or "")' "$1"; }
 pair="$(bench_post pair '{}')" || {
