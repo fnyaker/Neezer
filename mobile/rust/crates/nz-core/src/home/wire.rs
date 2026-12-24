@@ -155,6 +155,7 @@ pub(super) fn track_card(track: &Track) -> TrackCard {
             .as_ref()
             .map(|release| release.deezer_id.to_string()),
         artist_refs: crate::lists::artist_refs(track),
+        gain: track.gain,
     }
 }
 

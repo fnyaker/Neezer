@@ -548,6 +548,7 @@ impl Core {
                         .as_ref()
                         .map(|label| label.added_at.max(0) as u64)
                         .unwrap_or(0),
+                    gain: None,
                 }
             })
             .collect();

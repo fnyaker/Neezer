@@ -479,6 +479,59 @@ fn a_kept_loudness_is_applied_with_no_request() {
     player.shutdown();
 }
 
+/// [A10] The list a queue is built from says the loudness of its rows
+/// (`gaincache.js#primeGains`, `track.gain`): the title plays at its level from
+/// its first sample while `/api/gains` answers nothing, and only the one row
+/// the list did not know is asked for. Before, the three were.
+#[test]
+fn a_loudness_the_list_said_is_applied_and_only_the_others_are_asked() {
+    let dir = TempDir::new("gains-listed");
+    let bench = Bench::start();
+    let tone = Fixture::Tone440.write(dir.path());
+    for id in ["a", "b", "c"] {
+        bench.track(id, &tone);
+    }
+    let unity = rms(&reference_frames(&tone, 0.5));
+    let gate = bench.hold("/api/gains");
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let mut audio = player.audio();
+    audio.normalization = crate::player::Normalization::High;
+    player.set_audio(audio);
+    let listed = |id: &str, gain| crate::player::TrackRef {
+        gain,
+        ..track_ref_of(id, 3)
+    };
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![
+                listed("a", Some(0.0)),
+                listed("b", Some(-3.0)),
+                listed("c", None),
+            ],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let delta_db = 20.0 * (rms(&pump(&mut sink, 0.3)) / unity).log10();
+    assert!(
+        (-11.5..=-9.5).contains(&delta_db),
+        "-10.4 dB for 0 LUFS at High from the start: {delta_db:+.2} dB"
+    );
+    assert!(pump_until_gains(&mut sink, &bench, 1, 20.0));
+    let bodies: Vec<serde_json::Value> = bench
+        .recorded()
+        .iter()
+        .filter(|request| request.target() == "/api/gains")
+        .map(|request| serde_json::from_str(&request.body).expect("a body"))
+        .collect();
+    assert_eq!(bodies, [serde_json::json!({"ids": ["c"]})]);
+    gate.open();
+    player.shutdown();
+}
+
 /// [A9] The loudness learned once is kept on the device: after a restart the
 /// title plays at its level from its first sample, with nobody asked. Before,
 /// the measures died with the process: a tap started un-normalised, then moved

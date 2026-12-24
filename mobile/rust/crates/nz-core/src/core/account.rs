@@ -154,6 +154,7 @@ impl Core {
         if how == Left::Expired {
             return;
         }
+        self.lists().forget_unavailable();
         if let Err(error) = self.cache().queue().clear() {
             tracing::warn!(%error, "the saved queue was not purged");
         }

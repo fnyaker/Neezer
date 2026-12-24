@@ -1275,6 +1275,7 @@ pub(crate) fn row_of(entry: &Entry, position: u32) -> Row {
         position,
         played_at: 0,
         added_at: 0,
+        gain: entry.gain,
     }
 }
 

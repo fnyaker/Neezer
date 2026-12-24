@@ -424,6 +424,7 @@ pub(crate) fn entry_of(row: &Row) -> nz_player::Entry {
         row.title.clone()
     };
     entry.duration = row.duration_s;
+    entry.gain = row.gain;
     entry.cover = row.cover.clone();
     entry.local = (row.source == "local").then_some(true);
     entry.source = nz_player::is_other_source(&row.source).then(|| row.source.clone());
@@ -592,6 +593,7 @@ fn track_of(entry: &nz_player::Entry) -> player::TrackRef {
         // A YouTube hit a friend sent stays one on this player (and in what it
         // publishes back): `slimTrack`'s `source` since #518.
         source: entry.source.clone(),
+        gain: entry.gain,
     }
 }
 

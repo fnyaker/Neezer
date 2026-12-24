@@ -529,6 +529,7 @@ impl OfflineApi {
                 position: position as u32,
                 played_at: 0,
                 added_at: row.added_at.max(0) as u64,
+                gain: None,
             })
             .collect();
         Ok(crate::lists::open_rows(service.core(), rows))

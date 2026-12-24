@@ -319,5 +319,6 @@ class AboutModel(
         // The credits travel with the title: the player and the queue open
         // the artist tapped in « A, B », as this list did.
         artistRefs = row.artistRefs,
+        gain = row.gain,
     )
 }

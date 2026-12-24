@@ -28,12 +28,10 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * La carte « Qualité demandée au serveur », telle qu'une personne la voit.
  *
- * The bug this holds: the card offered SIX rates, none of them `Auto` (the
- * player's own default), and two of them — `Opus 256`, `Opus 192` — that
- * `nz_audio::Quality` has no rung for, so choosing them played something else.
- * The tap also wrote `player.quality`, which the player never reads. The card
- * now offers the five rungs the engine loads, and a tap moves the PLAYER
- * (`player.audio`) through [PlaybackAudio].
+ * `Auto`, then the web's six rungs in its order, each one loaded by the engine
+ * (256 and 192 were once offered and played as something else, then withheld).
+ * A tap moves the PLAYER (`player.audio`) through [PlaybackAudio] and never
+ * writes `player.quality`, which the player does not read.
  *
  * Robolectric with the NATIVE backend, on the real screen (`SettingsEntry` and
  * its route), over [FakeSettingsService] and [FakePlaybackAudio]: no `.so`, no
@@ -75,18 +73,15 @@ class SettingsQualityTest {
         return service
     }
 
-    /** The card offers exactly the five rungs the engine can load, `Auto` included. */
+    /** The card offers `Auto` and the web's six rungs, each a whole word on 360 dp. */
     @Test
-    fun theCardOffersTheFiveRungsTheEngineLoads() {
+    fun theCardOffersAutoAndTheWebsSixRungs() {
         render(FakePlaybackAudio())
         rule.onNodeWithText("Qualité demandée au serveur").performScrollTo().assertIsDisplayed()
 
-        for (label in listOf("Auto", "FLAC", "Opus 320", "Opus 128", "Opus 64")) {
+        for (label in listOf("Auto", "FLAC", "Opus 320", "Opus 256", "Opus 192", "Opus 128", "Opus 64")) {
             rule.onNodeWithText(label).assertIsDisplayed()
         }
-        // The two rungs `nz_audio::Quality` cannot load: offering them is the bug.
-        rule.onNodeWithText("Opus 256").assertDoesNotExist()
-        rule.onNodeWithText("Opus 192").assertDoesNotExist()
     }
 
     /** A tap moves the PLAYER's value, once, and writes no `player.quality`. */

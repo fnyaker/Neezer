@@ -546,6 +546,7 @@ impl Core {
         let job = self
             .spend(|api| async move { wire::delete_track(&api, &reference).await })
             .await?;
+        self.settle_unavailable(key);
         // `ReplaceSheet.svelte#removeTrack`: the title left the playlists that
         // held it, and the favourites.
         self.invalidate_playlists();
@@ -568,11 +569,21 @@ impl Core {
         let job = self
             .spend(|api| async move { wire::replace(&api, &from, &to).await })
             .await?;
+        self.settle_unavailable(key);
         // `replace.js#applyReplacement` refreshes the lists once accepted, and
         // the hearts (the stand-in takes the dead title's place in them).
         self.invalidate_playlists();
         self.reload_hearts().await;
         Ok(MutationReport::started(job))
+    }
+
+    /// `stores.js#clearUnavailable`: the dead title was replaced or deleted.
+    fn settle_unavailable(&self, key: &str) {
+        let cleared =
+            self.lists().clear_unavailable(key) + self.lists().clear_unavailable(reference_of(key));
+        if cleared > 0 {
+            self.announce(vec![key.to_owned()]);
+        }
     }
 
     /// `loadFavorites(true)` after a replacement or a deletion was accepted:
@@ -595,6 +606,10 @@ impl Core {
             })
             .await?;
         let report = report_of(&answer);
+        // `UnavailableList.svelte`: `for (const id of deleted) clearUnavailable(id)`.
+        for key in &report.deleted {
+            self.settle_unavailable(key);
+        }
         // `replace.js#watchJob` / `UnavailableList.svelte`: once the job is
         // over and did something, the playlists hold their new rows.
         if !report.running && report.ok {
@@ -1117,7 +1132,7 @@ impl Core {
 
     /// Tells the subscribed surfaces which rows changed (MB10's listener; a screen
     /// re-windows its handle on the version).
-    fn announce(&self, keys: Vec<String>) {
+    pub(crate) fn announce(&self, keys: Vec<String>) {
         let version = ROWS_VERSION.fetch_add(1, Ordering::SeqCst) + 1;
         let sinks = action_sinks();
         for sink in sinks {
@@ -1781,6 +1796,14 @@ mod tests {
     #[tokio::test]
     async fn a_replacement_rereads_the_hearts_like_the_web() {
         let (server, _dir, core) = testing::configured().await;
+        let dead = Row {
+            key: "deezer:9001".to_owned(),
+            id: "9001".to_owned(),
+            ..Row::test_row(1, "Hier")
+        };
+        let open = core.lists().open(vec![dead]);
+        core.lists().mark_unavailable("deezer:9001", "9001");
+        assert!(open.window(0, 1)[0].unavailable);
         core.replace("deezer:9001", "44444444-4444-4444-8444-444444444444")
             .await
             .expect("accepted");
@@ -1788,6 +1811,8 @@ mod tests {
             server.routes(),
             ["POST /api/replace", "GET /api/me/favorite-ids"]
         );
+        // `clearUnavailable(trackKey(target))`: the badge goes with it.
+        assert!(!open.window(0, 1)[0].unavailable);
         assert!(
             core.is_track_liked(&["44444444-4444-4444-8444-444444444444"]),
             "the stand-in's heart is the server's word"

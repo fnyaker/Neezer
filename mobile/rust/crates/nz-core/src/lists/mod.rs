@@ -27,7 +27,7 @@ use appcore::fold::{contains, fold_into};
 
 /// One row of any track list, shaped the way the row is DRAWN: title, subtitle,
 /// duration, cover key, flags. Not the server's JSON — the feature lots convert.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     /// `<source>:<id>` for a track, or a queue position the server has no id
     /// for. `nz-ffi`'s `TrackRow::key` is this value verbatim.
@@ -60,6 +60,9 @@ pub struct Row {
     /// menu's « Aller à l'artiste » needs (`trackmenu.js` reads `artists[]`).
     /// Empty for a row whose payload names no artist page.
     pub artist_refs: Vec<ArtistRef>,
+    /// The title's loudness, dB, when the server's row says it: the queue takes
+    /// it along, so nobody asks `POST /api/gains` for it (`gaincache.js`).
+    pub gain: Option<f64>,
 }
 
 /// One credited artist: the id the artist route accepts, and the name.
@@ -163,6 +166,7 @@ impl Row {
             position: number as u32,
             played_at: 0,
             added_at: number as u64,
+            gain: None,
         }
     }
 
@@ -528,7 +532,32 @@ impl List {
         }
         changed
     }
+
+    /// Sets the flag of the rows whose key or id is `named`; one pass, no
+    /// re-fold, and the version moves only when a row changed.
+    fn mark_unavailable(&self, gone: bool, named: &dyn Fn(&str) -> bool) -> usize {
+        let mut state = self.state.write().unwrap_or_else(|err| err.into_inner());
+        let mut changed = 0;
+        for row in &mut state.rows {
+            let ours = [&row.key, &row.id]
+                .into_iter()
+                .any(|name| !name.is_empty() && named(name));
+            if ours && row.unavailable != gone {
+                row.unavailable = gone;
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            state.version += 1;
+        }
+        changed
+    }
 }
+
+/// What the server said of a title DURING this session: it exists nowhere any
+/// more (`stores.js#unavailableIds`). Each of its two names (a row's key, the
+/// id it streams by) points at both, so one is enough to forget it.
+type Gone = std::collections::HashMap<String, [String; 2]>;
 
 /// Whether `row` is named by `set`, by its key or by its id (a row's key is
 /// its UUID when the server sent one; the device's set holds the stream id
@@ -563,6 +592,9 @@ pub struct Registry {
     /// already open is patched by [`Registry::set_downloaded`]. Empty until
     /// the service published once.
     downloaded: RwLock<Arc<HashSet<String>>>,
+    /// The titles the player's probe found dead. Always taken inside `lists`,
+    /// so a list being opened never misses a verdict.
+    gone: Mutex<Gone>,
 }
 
 impl Registry {
@@ -601,8 +633,60 @@ impl Registry {
             let removed: HashSet<String> = seen.difference(&now).cloned().collect();
             list.mark_downloaded(&added, &removed);
         }
+        {
+            let gone = self.gone.lock().unwrap_or_else(|err| err.into_inner());
+            if !gone.is_empty() {
+                list.mark_unavailable(true, &|name| gone.contains_key(name));
+            }
+        }
         lists.retain(|weak| weak.strong_count() > 0);
         lists.push(std::sync::Arc::downgrade(list));
+    }
+
+    /// The server's own verdict on a title that just failed
+    /// (`stores.js#markUnavailable`): every open list shows it, and every list
+    /// opened later in this session. Never called for a failure to ask.
+    pub fn mark_unavailable(&self, key: &str, id: &str) -> usize {
+        let live = {
+            let lists = self.lists.lock().unwrap_or_else(|err| err.into_inner());
+            let mut gone = self.gone.lock().unwrap_or_else(|err| err.into_inner());
+            for name in [key, id].into_iter().filter(|name| !name.is_empty()) {
+                gone.insert(name.to_owned(), [key.to_owned(), id.to_owned()]);
+            }
+            lists.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
+        };
+        live.iter()
+            .map(|list| list.mark_unavailable(true, &|name| name == key || name == id))
+            .sum()
+    }
+
+    /// Replaced or deleted (`stores.js#clearUnavailable`): the badge goes. Only
+    /// what this session marked: the server's own flag leaves with its list.
+    pub fn clear_unavailable(&self, name: &str) -> usize {
+        let (names, live) = {
+            let lists = self.lists.lock().unwrap_or_else(|err| err.into_inner());
+            let mut gone = self.gone.lock().unwrap_or_else(|err| err.into_inner());
+            let Some(names) = gone.remove(name) else {
+                return 0;
+            };
+            for other in &names {
+                gone.remove(other);
+            }
+            let live: Vec<_> = lists.iter().filter_map(Weak::upgrade).collect();
+            (names, live)
+        };
+        live.iter()
+            .map(|list| list.mark_unavailable(false, &|name| names.iter().any(|gone| gone == name)))
+            .sum()
+    }
+
+    /// Another account, maybe another server: its verdicts are not ours.
+    pub fn forget_unavailable(&self) {
+        let _lists = self.lists.lock().unwrap_or_else(|err| err.into_inner());
+        self.gone
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clear();
     }
 
     /// The kept set as last published.
@@ -942,6 +1026,40 @@ mod tests {
         registry.set_downloaded(HashSet::new());
         assert!(list.window(0, 1)[0].downloaded, "row 0 was never named");
         assert!(!list.window(1, 1)[0].downloaded, "row 1 came and went");
+    }
+
+    /// `stores.js#markUnavailable` / `clearUnavailable`: the verdict reaches the
+    /// open list, the one opened later and the one a builder hands over, by
+    /// either of the title's names; one name is enough to take it back.
+    #[test]
+    fn a_verdict_reaches_open_and_later_lists_until_it_is_taken_back() {
+        let registry = Registry::new();
+        let mut built = rows(3);
+        built[1].id = "stream-1".to_owned();
+        let key = built[1].key.clone();
+        let flags = |list: &List| -> Vec<bool> {
+            list.window(0, 3)
+                .iter()
+                .map(|row| row.unavailable)
+                .collect()
+        };
+        let open = registry.open(built.clone());
+        let version = open.version();
+        assert_eq!(registry.mark_unavailable(&key, "stream-1"), 1);
+        assert_eq!(flags(&open), [false, true, false]);
+        assert_ne!(open.version(), version, "the screen re-reads its window");
+        let later = registry.open(built.clone());
+        // A list that names it otherwise (a search hit has no row uuid).
+        built[1].key = "autre".to_owned();
+        let handed = Arc::new(List::new(built));
+        registry.adopt(&handed);
+        assert_eq!(flags(&later), [false, true, false]);
+        assert_eq!(flags(&handed), [false, true, false]);
+
+        assert_eq!(registry.clear_unavailable("jamais vu"), 0);
+        assert_eq!(registry.clear_unavailable("stream-1"), 3);
+        assert_eq!(flags(&handed), [false; 3]);
+        assert_eq!(flags(&registry.open(rows(3))), [false; 3]);
     }
 
     /// Memory is counted from the rows themselves, and a dropped list counts 0.

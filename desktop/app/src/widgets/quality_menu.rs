@@ -31,10 +31,12 @@ use crate::toast::ToastKind;
 use crate::wiring::engine::PlaybackQuality;
 
 /// The rungs, in the order the menu lists them (best first, as the SPA does).
-pub const QUALITIES: [PlaybackQuality; 5] = [
+pub const QUALITIES: [PlaybackQuality; 7] = [
     PlaybackQuality::Auto,
     PlaybackQuality::Flac,
     PlaybackQuality::Opus320,
+    PlaybackQuality::Opus256,
+    PlaybackQuality::Opus192,
     PlaybackQuality::Opus128,
     PlaybackQuality::Opus64,
 ];
@@ -45,6 +47,8 @@ pub fn short(quality: PlaybackQuality) -> &'static str {
         PlaybackQuality::Auto => "Auto",
         PlaybackQuality::Flac => "FLAC",
         PlaybackQuality::Opus320 => "320",
+        PlaybackQuality::Opus256 => "256",
+        PlaybackQuality::Opus192 => "192",
         PlaybackQuality::Opus128 => "128",
         PlaybackQuality::Opus64 => "64",
     }
@@ -56,6 +60,8 @@ pub fn hint(quality: PlaybackQuality) -> &'static str {
         PlaybackQuality::Auto => "Selon le débit mesuré",
         PlaybackQuality::Flac => "Sans perte",
         PlaybackQuality::Opus320 => "Haute qualité",
+        PlaybackQuality::Opus256 => "Haute qualité",
+        PlaybackQuality::Opus192 => "Bon compromis",
         PlaybackQuality::Opus128 => "Standard",
         PlaybackQuality::Opus64 => "Données réduites",
     }
@@ -225,7 +231,7 @@ mod tests {
     /// to `PlaybackQuality` without its two words would render a blank row.
     #[test]
     fn every_rung_of_the_ladder_is_named_and_hinted() {
-        assert_eq!(QUALITIES.len(), 5);
+        assert_eq!(QUALITIES.len(), 7);
         let mut seen = std::collections::HashSet::new();
         for quality in QUALITIES {
             assert!(!short(quality).is_empty());

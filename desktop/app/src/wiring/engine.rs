@@ -70,6 +70,8 @@ pub enum PlaybackQuality {
     Auto,
     Flac,
     Opus320,
+    Opus256,
+    Opus192,
     Opus128,
     Opus64,
 }
@@ -80,6 +82,8 @@ impl PlaybackQuality {
             PlaybackQuality::Auto => "auto",
             PlaybackQuality::Flac => "flac",
             PlaybackQuality::Opus320 => "opus_320",
+            PlaybackQuality::Opus256 => "opus_256",
+            PlaybackQuality::Opus192 => "opus_192",
             PlaybackQuality::Opus128 => "opus_128",
             PlaybackQuality::Opus64 => "opus_64",
         }
@@ -89,6 +93,8 @@ impl PlaybackQuality {
         match raw.trim().to_ascii_lowercase().as_str() {
             "flac" => PlaybackQuality::Flac,
             "opus_320" | "320" => PlaybackQuality::Opus320,
+            "opus_256" | "256" => PlaybackQuality::Opus256,
+            "opus_192" | "192" => PlaybackQuality::Opus192,
             "opus_128" | "128" => PlaybackQuality::Opus128,
             "opus_64" | "64" => PlaybackQuality::Opus64,
             _ => PlaybackQuality::Auto,
@@ -100,6 +106,8 @@ impl PlaybackQuality {
         match self {
             PlaybackQuality::Auto | PlaybackQuality::Opus320 => nz_audio::Quality::Opus320,
             PlaybackQuality::Flac => nz_audio::Quality::Flac,
+            PlaybackQuality::Opus256 => nz_audio::Quality::Opus256,
+            PlaybackQuality::Opus192 => nz_audio::Quality::Opus192,
             PlaybackQuality::Opus128 => nz_audio::Quality::Opus128,
             PlaybackQuality::Opus64 => nz_audio::Quality::Opus64,
         }
@@ -110,6 +118,8 @@ fn api_quality(quality: nz_audio::Quality) -> nz_api::Quality {
     match quality {
         nz_audio::Quality::Flac => nz_api::Quality::Flac,
         nz_audio::Quality::Opus320 => nz_api::Quality::Opus320,
+        nz_audio::Quality::Opus256 => nz_api::Quality::Opus256,
+        nz_audio::Quality::Opus192 => nz_api::Quality::Opus192,
         nz_audio::Quality::Opus128 => nz_api::Quality::Opus128,
         nz_audio::Quality::Opus64 => nz_api::Quality::Opus64,
     }
@@ -517,6 +527,16 @@ mod tests {
                 nz_api::Quality::Opus320,
             ),
             (
+                PlaybackQuality::Opus256,
+                nz_audio::Quality::Opus256,
+                nz_api::Quality::Opus256,
+            ),
+            (
+                PlaybackQuality::Opus192,
+                nz_audio::Quality::Opus192,
+                nz_api::Quality::Opus192,
+            ),
+            (
                 PlaybackQuality::Opus128,
                 nz_audio::Quality::Opus128,
                 nz_api::Quality::Opus128,
@@ -535,6 +555,8 @@ mod tests {
             PlaybackQuality::Auto,
             PlaybackQuality::Flac,
             PlaybackQuality::Opus320,
+            PlaybackQuality::Opus256,
+            PlaybackQuality::Opus192,
             PlaybackQuality::Opus128,
             PlaybackQuality::Opus64,
         ] {

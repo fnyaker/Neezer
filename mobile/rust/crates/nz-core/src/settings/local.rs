@@ -58,11 +58,11 @@ pub const DEFAULT_THEME: &str = "encre";
 pub const QUALITIES: &[&str] = &[
     "FLAC", "OPUS_320", "OPUS_256", "OPUS_192", "OPUS_128", "OPUS_64",
 ];
-/// The five rungs the PLAYER can load, `AUTO` first: `nz_audio::Quality` has no
-/// 256 and no 192, and offering a rung the engine cannot play is the bug
-/// (D14a — the player's own menu already dropped them). `player.quality` is
-/// this list; `offline.quality` keeps [`QUALITIES`], which is the download's.
-pub const PLAYER_QUALITIES: &[&str] = &["AUTO", "FLAC", "OPUS_320", "OPUS_128", "OPUS_64"];
+/// What the PLAYER may be asked for: [`QUALITIES`] after `AUTO`, the measured
+/// ladder, which a download has no use for.
+pub const PLAYER_QUALITIES: &[&str] = &[
+    "AUTO", "FLAC", "OPUS_320", "OPUS_256", "OPUS_192", "OPUS_128", "OPUS_64",
+];
 /// `Settings.svelte#CACHE_LIMITS` — the five caps the cache card offers.
 pub const CACHE_LIMITS: &[u64] = &[
     256 * 1024 * 1024,
@@ -326,16 +326,13 @@ fn check(key: &str, value: &Value) -> Result<Value, CoreError> {
             Ok(Value::from(stamp))
         }
         // `player.quality` is the MIRROR of the player's own rung, so it accepts
-        // `AUTO` and refuses 256/192 (no rung in the engine); a download keeps the
-        // SPA's six, which the server's transcoder really has.
+        // `AUTO`, which a download does not have.
         "player.quality" => {
             let rate = value
                 .as_str()
                 .ok_or_else(|| invalid("une qualité était attendue"))?;
             if !PLAYER_QUALITIES.contains(&rate) {
-                return Err(invalid(
-                    "qualité inconnue (AUTO, FLAC, OPUS_320, OPUS_128, OPUS_64)",
-                ));
+                return Err(invalid("qualité inconnue (AUTO, FLAC, OPUS_320, …)"));
             }
             Ok(Value::String(rate.to_owned()))
         }
@@ -604,8 +601,8 @@ mod tests {
         assert_eq!(core.local_settings().quality, "FLAC");
     }
 
-    /// `player.quality` accepts `AUTO` (the player's own default) and refuses the
-    /// two rungs the engine cannot load; a download keeps the six.
+    /// `player.quality` accepts `AUTO` and the web's six, and every one of them has
+    /// a rung in the player; a download has no `AUTO`.
     #[test]
     fn the_players_rungs_are_checked_against_what_the_engine_loads() {
         let dir = TempDir::new("local-quality-check");
@@ -614,11 +611,13 @@ mod tests {
         for rung in PLAYER_QUALITIES {
             core.set_local_setting("player.quality", Value::from(*rung))
                 .unwrap_or_else(|error| panic!("{rung} should be accepted: {error:?}"));
+            let rung = crate::player::Quality::from_setting(rung).expect("a rung the player has");
+            assert!(PLAYER_QUALITIES.contains(&rung.setting()));
         }
-        for refused in ["OPUS_256", "OPUS_192", "MP3", ""] {
+        for refused in ["OPUS_999", "MP3", ""] {
             let error = core
                 .set_local_setting("player.quality", Value::from(refused))
-                .expect_err("a rung the engine cannot load");
+                .expect_err("a rung nobody has");
             match error {
                 CoreError::Invalid { detail } => assert!(
                     detail.contains("qualité inconnue"),
@@ -627,8 +626,13 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        // The download's own list is untouched: the server's transcoder has 256.
-        core.set_local_setting("offline.quality", Value::from("OPUS_256"))
-            .expect("a download may still ask for 256");
+        assert_eq!(PLAYER_QUALITIES[0], "AUTO");
+        assert_eq!(
+            &PLAYER_QUALITIES[1..],
+            QUALITIES,
+            "the web's list, its order"
+        );
+        core.set_local_setting("offline.quality", Value::from("AUTO"))
+            .expect_err("a download has no measured ladder");
     }
 }

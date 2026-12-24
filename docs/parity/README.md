@@ -35,7 +35,7 @@ tant qu'aucun contrat ne la couvre.
 | Playlists | [01-playlists.md](01-playlists.md) | relecture `/me/playlists` après écriture, `version` périmée (409), ordre des dossiers non temporisé |
 | Bibliothèque, hors ligne | [02-library-offline.md](02-library-offline.md) | trois écarts gardés : épisodes d'un podcast lus d'abord en entier, attentes de reprise, file reprise après un redémarrage |
 | Recherche, accueil | [03-search-browse-home.md](03-search-browse-home.md) | écarts gardés : page d'artiste et sorties lues en moins de demandes ; délai de recherche 250 / 280 ms, minimum 2 caractères (web 1) |
-| Lecture, file | [04-playback.md](04-playback.md) | écarts gardés : qualité Auto, attentes sans réseau, paroles lues seulement lecteur ouvert ; restent les qualités Opus 256/192 |
+| Lecture, file | [04-playback.md](04-playback.md) | écarts gardés : qualité Auto, attentes sans réseau, paroles lues seulement lecteur ouvert |
 | Podcasts | [05-podcasts.md](05-podcasts.md) | `GET /podcast/progress` jamais appelé, `/transcribe/settings` lu par les non-admins |
 | Actions sur un titre | [06-track-actions.md](06-track-actions.md) | remplacer : `candidate.id` Deezer au lieu de l'uuid, pas de relecture `/me/favorite-ids` |
 | Réglages, compte | [07-settings-account.md](07-settings-account.md) | relectures après écriture là où le web adopte la réponse, pas de veille de santé Deezer |

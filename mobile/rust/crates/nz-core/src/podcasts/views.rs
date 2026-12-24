@@ -328,6 +328,7 @@ impl EpisodeCard {
             position,
             played_at: 0,
             added_at: 0,
+            gain: None,
         }
     }
 

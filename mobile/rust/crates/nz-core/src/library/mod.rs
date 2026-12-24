@@ -552,7 +552,7 @@ pub struct FavoriteIdSet {
 }
 
 /// One event of the listening history, with the row a tap plays.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HistoryEventRow {
     pub id: i64,
     /// The server's local ISO time, kept as text: the UI groups by the DEVICE's
@@ -582,14 +582,14 @@ pub struct TopArtist {
 }
 
 /// One title of the 30-day summary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TopTrack {
     pub row: Row,
     pub count: u32,
 }
 
 /// The last 30 days, in figures — what the history screen's first card states.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct HistorySummaryRow {
     pub days: u32,
     pub listens: u32,
@@ -612,7 +612,7 @@ impl HistorySummaryRow {
 }
 
 /// One page of the history, with the cursor of the next one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct HistoryPage {
     pub events: Vec<HistoryEventRow>,
     pub next: Option<HistoryCursorRow>,

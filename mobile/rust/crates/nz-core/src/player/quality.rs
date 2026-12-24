@@ -4,14 +4,18 @@
 //! Owned by **MB3b**. Two ideas, and the note pins both
 //! (`docs/agents/desktop.md`, *Streams*; `docs/agents/mobile.md`, *MB3b*):
 //!
-//! - **The setting** is one of five: `Auto`, Opus 320, Opus 128, Opus 64, FLAC.
+//! - **The setting** is `Auto` or one of the web's six: FLAC, Opus 320, 256, 192,
+//!   128, 64.
 //!   `FLAC` is the default, the web player's own (`stores.js#quality`): a fresh
 //!   phone asks `/api/stream/<id>` with no `q`, exactly as the SPA does
 //!   (docs/parity/04-playback.md A1/A2). `Auto` is the ONLY one that moves.
 //! - **The ladder** starts at 320 and steps down per measured stream
 //!   throughput — an EWMA over the last three streams: **≥ 600 kB/s → 320,
 //!   ≥ 200 → 128, below → 64** — and a metered network caps it at
-//!   [`AudioSettings::metered_cap`] (the phone pays for the bytes).
+//!   [`AudioSettings::metered_cap`] (the phone pays for the bytes). 256 and 192
+//!   are the person's choice, never a rung of it: the measure moves by a factor
+//!   of two between streams, a step of 64 kbit/s would only change the title's
+//!   file (one more transcode, one more copy) without saving a stall.
 //!
 //! The measurement is the bytes a stream actually delivered over the time its
 //! reads WAITED for them (not the wall time: a spool that sleeps while it is
@@ -32,21 +36,80 @@ use serde::{Deserialize, Serialize};
 /// The quality the person asked for. `Auto` follows the measured ladder;
 /// `Flac`, the default, is the web's (`stores.js#quality` = `"FLAC"`, which
 /// `api.js#streamUrl` sends as no `q` at all).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 pub enum Quality {
     Auto,
     Opus320,
+    Opus256,
+    Opus192,
     Opus128,
     Opus64,
     #[default]
     Flac,
 }
 
+/// Stored as a name every version knows ([`Quality::known`]): a name an older
+/// build cannot read would cost it the person's whole audio settings. The rung
+/// itself is beside it ([`chosen`]).
+impl Serialize for Quality {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self.known() {
+            Quality::Auto => "Auto",
+            Quality::Opus320 => "Opus320",
+            Quality::Opus64 => "Opus64",
+            Quality::Flac => "Flac",
+            _ => "Opus128",
+        })
+    }
+}
+
+/// `AudioSettings::quality` on disk: `quality`, and `quality_exact` when an older
+/// build does not know the rung. That build drops the second field when it
+/// saves, so a choice made there is never undone here.
+mod chosen {
+    use super::Quality;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        quality: Quality,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quality_exact: Option<String>,
+    }
+
+    pub fn serialize<S: Serializer>(quality: &Quality, serializer: S) -> Result<S::Ok, S::Error> {
+        Stored {
+            quality: *quality,
+            quality_exact: (quality.known() != *quality).then(|| quality.setting().to_owned()),
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Quality, D::Error> {
+        let stored = Stored::deserialize(deserializer)?;
+        Ok(stored
+            .quality_exact
+            .as_deref()
+            .and_then(Quality::from_setting)
+            .unwrap_or(stored.quality))
+    }
+}
+
 impl Quality {
+    /// The nearest rung below that the versions before 256 and 192 can read.
+    fn known(self) -> Quality {
+        match self {
+            Quality::Opus256 | Quality::Opus192 => Quality::Opus128,
+            other => other,
+        }
+    }
+
     /// What the server is asked for, before the ladder: `Auto` starts at 320.
     pub fn start(self) -> nz_audio::Quality {
         match self {
             Quality::Auto | Quality::Opus320 => nz_audio::Quality::Opus320,
+            Quality::Opus256 => nz_audio::Quality::Opus256,
+            Quality::Opus192 => nz_audio::Quality::Opus192,
             Quality::Opus128 => nz_audio::Quality::Opus128,
             Quality::Opus64 => nz_audio::Quality::Opus64,
             Quality::Flac => nz_audio::Quality::Flac,
@@ -59,6 +122,8 @@ impl Quality {
         match self {
             Quality::Auto => "auto",
             Quality::Opus320 => "320",
+            Quality::Opus256 => "256",
+            Quality::Opus192 => "192",
             Quality::Opus128 => "128",
             Quality::Opus64 => "64",
             Quality::Flac => "flac",
@@ -68,6 +133,8 @@ impl Quality {
     pub fn parse(value: &str) -> Quality {
         match value.trim().to_ascii_lowercase().as_str() {
             "320" | "opus_320" => Quality::Opus320,
+            "256" | "opus_256" => Quality::Opus256,
+            "192" | "opus_192" => Quality::Opus192,
             "128" | "opus_128" => Quality::Opus128,
             "64" | "opus_64" => Quality::Opus64,
             "flac" | "lossless" => Quality::Flac,
@@ -83,20 +150,22 @@ impl Quality {
             Quality::Auto => "AUTO",
             Quality::Flac => "FLAC",
             Quality::Opus320 => "OPUS_320",
+            Quality::Opus256 => "OPUS_256",
+            Quality::Opus192 => "OPUS_192",
             Quality::Opus128 => "OPUS_128",
             Quality::Opus64 => "OPUS_64",
         }
     }
 
-    /// Lit un cran du vocabulaire SPA, **strict** : 256 et 192 n'ont pas de cran
-    /// dans `nz_audio::Quality` et sont refusés — un réglage qui offrirait un
-    /// cran que le lecteur ne sait pas charger est le bug (D14a, le menu du
-    /// lecteur les a déjà retirés).
+    /// Lit un cran du vocabulaire SPA, **strict** : un mot inconnu (une version
+    /// plus récente, un autre appareil) est refusé, le réglage reste ce qu'il est.
     pub fn from_setting(raw: &str) -> Option<Quality> {
         match raw.trim().to_ascii_uppercase().as_str() {
             "AUTO" => Some(Quality::Auto),
             "FLAC" => Some(Quality::Flac),
             "OPUS_320" | "320" => Some(Quality::Opus320),
+            "OPUS_256" | "256" => Some(Quality::Opus256),
+            "OPUS_192" | "192" => Some(Quality::Opus192),
             "OPUS_128" | "128" => Some(Quality::Opus128),
             "OPUS_64" | "64" => Some(Quality::Opus64),
             _ => None,
@@ -104,15 +173,17 @@ impl Quality {
     }
 
     /// Where this rung sits, so a ceiling can be applied without a match per
-    /// pair: 0 is the smallest body (64), 3 the largest (FLAC).
+    /// pair: 0 is the smallest body (64), 5 the largest (FLAC).
     fn rung(self) -> u8 {
         match self {
             Quality::Opus64 => 0,
             Quality::Opus128 => 1,
-            Quality::Opus320 => 2,
-            Quality::Flac => 3,
+            Quality::Opus192 => 2,
+            Quality::Opus256 => 3,
+            Quality::Opus320 => 4,
+            Quality::Flac => 5,
             // `Auto` has no rung of its own: it is resolved first.
-            Quality::Auto => 2,
+            Quality::Auto => 4,
         }
     }
 
@@ -120,7 +191,9 @@ impl Quality {
         match rung {
             0 => Quality::Opus64,
             1 => Quality::Opus128,
-            3 => Quality::Flac,
+            2 => Quality::Opus192,
+            3 => Quality::Opus256,
+            5 => Quality::Flac,
             _ => Quality::Opus320,
         }
     }
@@ -200,6 +273,7 @@ impl Normalization {
 /// Persisted whole in the settings store under [`AudioSettings::KEY`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioSettings {
+    #[serde(flatten, with = "chosen")]
     pub quality: Quality,
     /// Seconds of overlap between two tracks. 0 is gapless, not "no handover".
     pub crossfade_s: f32,
@@ -528,6 +602,15 @@ mod tests {
             nz_audio::Quality::Opus128
         );
 
+        settings.quality = Quality::Opus256;
+        settings.metered_cap = Quality::Opus192;
+        assert_eq!(
+            settings.effective(None, false),
+            nz_audio::Quality::Opus256,
+            "a chosen rung is not the ladder's"
+        );
+        assert_eq!(settings.effective(None, true), nz_audio::Quality::Opus192);
+
         settings.quality = Quality::Opus64;
         assert_eq!(
             settings.effective(ladder.bytes_per_s(), true),
@@ -570,6 +653,8 @@ mod tests {
         for quality in [
             Quality::Auto,
             Quality::Opus320,
+            Quality::Opus256,
+            Quality::Opus192,
             Quality::Opus128,
             Quality::Opus64,
             Quality::Flac,
@@ -589,15 +674,65 @@ mod tests {
         assert_eq!(Quality::parse("nonsense"), Quality::Auto);
     }
 
-    /// The SPA's own spelling round-trips too — `AUTO` included — and the two
-    /// rungs the engine cannot load are REFUSED, never silently mapped
-    /// (`nz_audio::Quality` has five, D14a).
+    /// Rule 7, both ways: what the older versions wrote still reads, and what this
+    /// one writes is read by the last version without 256 and 192 (its own enum
+    /// below), which keeps every other setting and plays the rung just under.
+    #[test]
+    fn a_new_rung_is_stored_so_an_older_build_still_reads_the_settings() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        enum OldQuality {
+            Auto,
+            Opus320,
+            Opus128,
+            Opus64,
+            Flac,
+        }
+        #[derive(Deserialize)]
+        struct OldSettings {
+            quality: OldQuality,
+            metered_cap: OldQuality,
+            bass_db: f32,
+        }
+        for (rung, old) in [
+            (Quality::Auto, OldQuality::Auto),
+            (Quality::Flac, OldQuality::Flac),
+            (Quality::Opus320, OldQuality::Opus320),
+            (Quality::Opus256, OldQuality::Opus128),
+            (Quality::Opus192, OldQuality::Opus128),
+            (Quality::Opus128, OldQuality::Opus128),
+            (Quality::Opus64, OldQuality::Opus64),
+        ] {
+            let mine = AudioSettings {
+                quality: rung,
+                metered_cap: Quality::Opus192,
+                bass_db: 6.0,
+                ..AudioSettings::default()
+            };
+            let text = serde_json::to_string(&mine).expect("written");
+            let read: AudioSettings = serde_json::from_str(&text).expect("read back");
+            assert_eq!(read.quality, rung);
+            let older: OldSettings = serde_json::from_str(&text).expect("an older build reads it");
+            assert_eq!(older.quality, old);
+            assert_eq!(older.metered_cap, OldQuality::Opus128);
+            assert_eq!(older.bass_db, 6.0);
+        }
+        // A row an older build wrote has no `quality_exact`.
+        let mut row = serde_json::to_value(AudioSettings::default()).expect("a row");
+        row["quality"] = "Opus128".into();
+        let read: AudioSettings = serde_json::from_value(row).expect("read");
+        assert_eq!(read.quality, Quality::Opus128);
+    }
+
+    /// The SPA's own spelling round-trips too — `AUTO` included — and an
+    /// unknown word is REFUSED, never silently mapped.
     #[test]
     fn every_setting_rung_round_trips() {
         for quality in [
             Quality::Auto,
             Quality::Flac,
             Quality::Opus320,
+            Quality::Opus256,
+            Quality::Opus192,
             Quality::Opus128,
             Quality::Opus64,
         ] {
@@ -612,8 +747,7 @@ mod tests {
         assert_eq!(Quality::from_setting(" opus_320 "), Some(Quality::Opus320));
         assert_eq!(Quality::from_setting("auto"), Some(Quality::Auto));
 
-        assert_eq!(Quality::from_setting("OPUS_256"), None);
-        assert_eq!(Quality::from_setting("OPUS_192"), None);
+        assert_eq!(Quality::from_setting("OPUS_999"), None);
         assert_eq!(Quality::from_setting("MP3"), None);
         assert_eq!(Quality::from_setting(""), None);
     }

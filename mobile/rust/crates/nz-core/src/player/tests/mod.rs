@@ -883,7 +883,11 @@ fn route(
                 .get(id)
                 .cloned()
                 .unwrap_or_else(|| r#"{"available":true,"reason":null}"#.to_owned());
-            json(200, body)
+            // `Bench::probe(id, "503")`: the server could not say.
+            match body.as_str() {
+                "503" => json(503, r#"{"error":"busy"}"#.to_owned()),
+                _ => json(200, body),
+            }
         }
         // `webui#download`: queued at once, the archiving is the server's.
         ("POST", "/api/download") => json(200, r#"{"ok":true,"queued":1}"#.to_owned()),
@@ -1017,6 +1021,10 @@ fn route(
                         "Content-Type: text/html".to_owned(),
                         b"<html><body><h1>502 Bad Gateway</h1></body></html>".to_vec(),
                     );
+                }
+                if code == "404" {
+                    // `webui#_gone`, or a row whose file is missing.
+                    return json(404, r#"{"error":"track unavailable"}"#.to_owned());
                 }
                 if code == "502" {
                     // `webui#stream`'s own answer when Deezer's metadata read
@@ -1439,6 +1447,7 @@ pub fn track_ref(id: &str) -> crate::player::TrackRef {
         liked: false,
         artist_refs: Vec::new(),
         source: None,
+        gain: None,
     }
 }
 

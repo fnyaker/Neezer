@@ -604,6 +604,7 @@ mod tests {
                 id: "27".to_owned(),
                 name: "Ascenseur".to_owned(),
             }],
+            gain: Some(-7.5),
         };
         let data = core::HomeData {
             releases: Some(core::ReleasesCard {
@@ -623,6 +624,7 @@ mod tests {
             ..core::HomeData::default()
         };
         let crossed = HomeData::from(data);
+        assert_eq!(crossed.reco[0].gain, Some(-7.5), "for the queue it starts");
         assert_eq!(crossed.releases.as_ref().map(|card| card.count), Some(3));
         assert_eq!(
             crossed.releases.as_ref().map(|card| card.tracks.len()),

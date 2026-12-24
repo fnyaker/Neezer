@@ -1422,20 +1422,23 @@ pub fn quality_wire(quality: &str) -> &'static str {
     match quality.trim().to_ascii_lowercase().as_str() {
         "flac" => "FLAC",
         "opus_320" | "320" => "OPUS_320",
+        "opus_256" | "256" => "OPUS_256",
+        "opus_192" | "192" => "OPUS_192",
         "opus_128" | "128" => "OPUS_128",
         "opus_64" | "64" => "OPUS_64",
         _ => "AUTO",
     }
 }
 
-/// The rung a controller asked for, or `None` when this player cannot honour it
-/// (`OPUS_256`/`OPUS_192` have no rung in `nz-audio`, so offering them would
-/// save a value the player cannot load — D13's own rule).
+/// The rung a controller asked for, or `None` when this player does
+/// not know it: the setting then stays as it is.
 pub fn parse_quality(value: &Value) -> Option<&'static str> {
     match value.as_str()?.trim().to_ascii_uppercase().as_str() {
         "FLAC" => Some("flac"),
         "AUTO" => Some("auto"),
         "OPUS_320" | "320" => Some("opus_320"),
+        "OPUS_256" | "256" => Some("opus_256"),
+        "OPUS_192" | "192" => Some("opus_192"),
         "OPUS_128" | "128" => Some("opus_128"),
         "OPUS_64" | "64" => Some("opus_64"),
         _ => None,
@@ -2073,13 +2076,10 @@ mod tests {
         assert_eq!(quality_wire("opus_320"), "OPUS_320");
         assert_eq!(quality_wire("auto"), "AUTO");
         assert_eq!(parse_quality(&json!("OPUS_128")), Some("opus_128"));
-        assert_eq!(
-            parse_quality(&json!("OPUS_256")),
-            None,
-            "aucun barreau dans nz-audio : refusé plutôt qu'enregistré"
-        );
-        // The same rate is a fine DOWNLOAD: it used to be refused here too.
+        assert_eq!(parse_quality(&json!("OPUS_999")), None, "unknown: refused");
         for wire in ["OPUS_256", "OPUS_192"] {
+            assert!(apply_setting(Some(&cache), "player.quality", &json!(wire)).is_some());
+            assert_eq!(mirrored_value(&cache, "player.quality"), Some(json!(wire)));
             assert!(apply_setting(Some(&cache), "offline.quality", &json!(wire)).is_some());
             assert_eq!(mirrored_value(&cache, "offline.quality"), Some(json!(wire)));
         }

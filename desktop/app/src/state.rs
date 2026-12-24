@@ -958,7 +958,9 @@ impl AppState {
     pub fn cycle_quality(&mut self, cx: &mut Context<Self>) {
         self.quality = match self.quality {
             PlaybackQuality::Auto => PlaybackQuality::Opus320,
-            PlaybackQuality::Opus320 => PlaybackQuality::Opus128,
+            PlaybackQuality::Opus320 => PlaybackQuality::Opus256,
+            PlaybackQuality::Opus256 => PlaybackQuality::Opus192,
+            PlaybackQuality::Opus192 => PlaybackQuality::Opus128,
             PlaybackQuality::Opus128 => PlaybackQuality::Opus64,
             PlaybackQuality::Opus64 => PlaybackQuality::Flac,
             PlaybackQuality::Flac => PlaybackQuality::Auto,
@@ -1610,6 +1612,8 @@ pub fn quality_label(quality: PlaybackQuality) -> &'static str {
         PlaybackQuality::Auto => "Auto",
         PlaybackQuality::Flac => "FLAC",
         PlaybackQuality::Opus320 => "Opus 320",
+        PlaybackQuality::Opus256 => "Opus 256",
+        PlaybackQuality::Opus192 => "Opus 192",
         PlaybackQuality::Opus128 => "Opus 128",
         PlaybackQuality::Opus64 => "Opus 64",
     }
@@ -1738,6 +1742,8 @@ pub fn model_quality(quality: PlaybackQuality) -> ModelQuality {
     match quality.audio() {
         nz_audio::Quality::Flac => ModelQuality::Flac,
         nz_audio::Quality::Opus320 => ModelQuality::Opus320,
+        nz_audio::Quality::Opus256 => ModelQuality::Opus256,
+        nz_audio::Quality::Opus192 => ModelQuality::Opus192,
         nz_audio::Quality::Opus128 => ModelQuality::Opus128,
         nz_audio::Quality::Opus64 => ModelQuality::Opus64,
     }

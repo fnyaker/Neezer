@@ -522,6 +522,8 @@ internal fun auditionQuality(): String? {
     val quality = runCatching { TrackActionsPlayerHolder.api()?.audio()?.quality }.getOrNull()
     return when (quality) {
         uniffi.nz_ffi.Quality.OPUS320 -> "OPUS_320"
+        uniffi.nz_ffi.Quality.OPUS256 -> "OPUS_256"
+        uniffi.nz_ffi.Quality.OPUS192 -> "OPUS_192"
         uniffi.nz_ffi.Quality.OPUS128 -> "OPUS_128"
         uniffi.nz_ffi.Quality.OPUS64 -> "OPUS_64"
         else -> null

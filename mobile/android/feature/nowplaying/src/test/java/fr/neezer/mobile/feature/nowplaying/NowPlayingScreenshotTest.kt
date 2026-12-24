@@ -4,7 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
@@ -16,6 +20,7 @@ import fr.neezer.mobile.testkit.AtfSuppressions
 import fr.neezer.mobile.testkit.ScreenGoldenRule
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -87,6 +92,44 @@ class NowPlayingGoldenTest {
     @Test
     @Config(sdk = [34], qualifiers = "w360dp-h640dp-xhdpi")
     fun playerOnASmallPhone() = shotPlayer(360, 1.0f, "360x640", doors = true)
+
+    /** The quality menu: `Auto` and the web's six rungs, whole on the narrow phone. */
+    @Test
+    fun qualityMenuAt360() = shotQualityMenu(1.0f, "360dp")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.3f)
+    fun qualityMenuOnASmallPhoneAt130Percent() = shotQualityMenu(1.3f, "360x640dp")
+
+    private fun shotQualityMenu(scale: Float, name: String) {
+        val port = FakePlayerPort(snapshot = FakePlayerPort.snapshot(state = uniffi.nz_ffi.PlayState.PLAYING))
+        val model = NowPlayingModel(
+            player = port,
+            service = FakeService(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+        )
+        model.refresh()
+        val state = model.state.value
+        rule.setContent(scale) {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    PlayerHeader(state = state, model = model, nav = navigator, onClose = {}, wide = true)
+                }
+            }
+        }
+        val badge = qualityShort(state.quality)
+        rule.composeRule.onNodeWithText(badge).performClick()
+        rule.composeRule.waitForIdle()
+        rule.captureScreen("nowplaying-qualite-$name-f$scale.png")
+        // Every rung is reached, the last one included, and 192 is what is set.
+        for (rung in PLAYER_QUALITIES) {
+            rule.composeRule.onNodeWithText(qualityLabel(rung)).performScrollTo().assertIsDisplayed()
+        }
+        rule.composeRule.onNodeWithText("Opus 192").performScrollTo().performClick()
+        rule.composeRule.waitForIdle()
+        assertEquals(uniffi.nz_ffi.Quality.OPUS192, model.state.value.quality)
+    }
 
     private fun shotPlayer(width: Int, scale: Float, name: String = "$width", doors: Boolean = false) {
         val model = model()

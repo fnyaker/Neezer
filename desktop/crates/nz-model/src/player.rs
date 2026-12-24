@@ -23,9 +23,7 @@ pub enum Quality {
     /// The lowest rung: what the Auto ladder picks on a bad link.
     Opus64,
     Opus128,
-    /// Accepted by the server, not offered by the desktop's picker.
     Opus192,
-    /// Accepted by the server, not offered by the desktop's picker.
     Opus256,
     Opus320,
     /// The archived FLAC itself. Its wire form is the ABSENCE of `q`.

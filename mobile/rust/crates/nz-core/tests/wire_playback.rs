@@ -127,6 +127,7 @@ fn track_ref(row: &nz_core::lists::Row) -> TrackRef {
         liked: row.liked,
         artist_refs: row.artist_refs.clone(),
         source: None,
+        gain: row.gain,
     }
 }
 
@@ -339,6 +340,69 @@ fn next_sends_what_the_web_sends() {
             .any(|wire| wire.p == format!("/api/audio/edges/{third}")),
         "the bounds asked are the title after the new current"
     );
+    player.shutdown();
+    cleanup(dir);
+}
+
+/// [A2, A10, A20] The web's 256 and 192: a tap streams the real transcode at the
+/// rung chosen, the same title goes on at the next one chosen, and what the
+/// device keeps is filed under its own rung. With the normalisation on, the
+/// page's own rows say the loudness of the whole window: no `POST /api/gains`
+/// at all (1 before they were read).
+#[test]
+fn the_web_s_middle_rungs_play_and_a_listed_loudness_is_not_asked() {
+    use nz_core::player::{Normalization, Quality};
+    let bench = bench(&[]);
+    let runtime = runtime();
+    let (core, dir, page) = runtime.block_on(on_the_page(&bench));
+    let player = Player::open(Arc::clone(&core)).expect("the player");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let choose = |quality: Quality| {
+        let mut audio = player.audio();
+        audio.quality = quality;
+        audio.normalization = Normalization::High;
+        player.set_audio(audio);
+    };
+    let first = page.rows[0].id.clone();
+    let streamed = |mark: usize, rung: &str| {
+        bench.wire_since(mark, 0).iter().any(|wire| {
+            wire.p == format!("/api/stream/{first}")
+                && wire.q.get("q").is_some_and(|q| q == &vec![rung.to_owned()])
+        })
+    };
+    let mark = bench.wire_mark();
+    choose(Quality::Opus256);
+    play_page(&player, &bench, &page, 0);
+    pump_until(&mut sink, 60.0, "the title sounds at 256", || {
+        sounding(&player, 0, 0.3) && streamed(mark, "OPUS_256")
+    });
+    assert_eq!(player.snapshot().current.expect("a title").quality, "256");
+    choose(Quality::Opus192);
+    pump_until(&mut sink, 60.0, "the same title goes on at 192", || {
+        streamed(mark, "OPUS_192")
+    });
+    let at = player.position().position_s;
+    pump_until(&mut sink, 60.0, "it still plays", || {
+        sounding(&player, 0, at + 0.5)
+    });
+    // The next title comes whole at the rung chosen, and is kept under its name.
+    let next = nz_model::TrackId::new(&page.rows[1].id);
+    let kept = |quality| {
+        let found = core.cache().play_cache().lookup(&next, quality);
+        found.ok().flatten().is_some()
+    };
+    pump_until(&mut sink, 60.0, "the next title on the device", || {
+        kept(nz_model::Quality::Opus192)
+    });
+    assert!(!kept(nz_model::Quality::Opus320) && !kept(nz_model::Quality::Opus128));
+    player.command(Command::Next, 2);
+    pump_until(&mut sink, 60.0, "the second title sounds", || {
+        sounding(&player, 1, 0.3)
+    });
+    let sent = lines(&bench.wire_since(mark, 0));
+    println!("MEASURE middle rungs: {sent:#?}");
+    let gains = |line: &&String| line.starts_with("POST /api/gains");
+    assert_eq!(sent.iter().filter(gains).count(), 0, "every row said it");
     player.shutdown();
     cleanup(dir);
 }

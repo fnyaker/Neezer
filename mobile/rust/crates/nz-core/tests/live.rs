@@ -200,6 +200,7 @@ fn a_burst_of_next_against_a_real_server_ends_playing() {
             liked: false,
             artist_refs: Vec::new(),
             source: None,
+            gain: None,
         })
         .collect();
     player.command(
@@ -303,6 +304,7 @@ fn a_flow_against_a_real_server_keeps_playing() {
             liked: false,
             artist_refs: Vec::new(),
             source: None,
+            gain: None,
         })
         .collect();
     player.command(

@@ -243,18 +243,16 @@ fun importEnded(account: AccountData): String? {
 // -- the local settings --------------------------------------------------------
 
 /**
- * The quality card's five rungs, id and label, in the sheet's order.
- *
- * Five, not six: `AUTO` stays a choice (the ladder by measured rate, a native
- * extra; the default is `FLAC` as on the web, and the card and the player read
- * the same stored value), and `OPUS_256`/`OPUS_192` have no rung
- * in `nz_audio::Quality` — offering a rate the engine cannot load is the bug,
- * not the simplification (D14a already removed them from the player's menu).
+ * The quality card: `AUTO` (the ladder by measured rate, a native extra; the
+ * default is `FLAC` as on the web), then the web's six rungs in its order. The
+ * card and the player read the same stored value.
  */
 val QUALITY_CHOICES: List<Pair<String, String>> = listOf(
     "AUTO" to "Auto",
     "FLAC" to "FLAC",
     "OPUS_320" to "Opus 320",
+    "OPUS_256" to "Opus 256",
+    "OPUS_192" to "Opus 192",
     "OPUS_128" to "Opus 128",
     "OPUS_64" to "Opus 64",
 )
@@ -267,6 +265,8 @@ val QUALITY_RUNGS: Map<String, uniffi.nz_ffi.Quality> = mapOf(
     "AUTO" to uniffi.nz_ffi.Quality.AUTO,
     "FLAC" to uniffi.nz_ffi.Quality.FLAC,
     "OPUS_320" to uniffi.nz_ffi.Quality.OPUS320,
+    "OPUS_256" to uniffi.nz_ffi.Quality.OPUS256,
+    "OPUS_192" to uniffi.nz_ffi.Quality.OPUS192,
     "OPUS_128" to uniffi.nz_ffi.Quality.OPUS128,
     "OPUS_64" to uniffi.nz_ffi.Quality.OPUS64,
 )

@@ -397,12 +397,14 @@ impl Read for PeerBody {
     }
 }
 
-/// The engine's four rungs in this crate's words (LN0's rule: the wrapper converts
+/// The engine's rungs in this crate's words (LN0's rule: the wrapper converts
 /// at its boundary and never swaps one enum for the other).
 pub(crate) fn api_quality(quality: Quality) -> nz_api::Quality {
     match quality {
         Quality::Flac => nz_api::Quality::Flac,
         Quality::Opus320 => nz_api::Quality::Opus320,
+        Quality::Opus256 => nz_api::Quality::Opus256,
+        Quality::Opus192 => nz_api::Quality::Opus192,
         Quality::Opus128 => nz_api::Quality::Opus128,
         Quality::Opus64 => nz_api::Quality::Opus64,
     }
@@ -412,9 +414,9 @@ pub(crate) fn api_quality(quality: Quality) -> nz_api::Quality {
 pub(crate) fn audio_quality(quality: nz_api::Quality) -> Quality {
     match quality {
         nz_api::Quality::Flac => Quality::Flac,
-        nz_api::Quality::Opus320 | nz_api::Quality::Opus256 | nz_api::Quality::Opus192 => {
-            Quality::Opus320
-        }
+        nz_api::Quality::Opus320 => Quality::Opus320,
+        nz_api::Quality::Opus256 => Quality::Opus256,
+        nz_api::Quality::Opus192 => Quality::Opus192,
         nz_api::Quality::Opus128 => Quality::Opus128,
         nz_api::Quality::Opus64 => Quality::Opus64,
     }
@@ -474,14 +476,12 @@ mod tests {
         for quality in [
             Quality::Flac,
             Quality::Opus320,
+            Quality::Opus256,
+            Quality::Opus192,
             Quality::Opus128,
             Quality::Opus64,
         ] {
             assert_eq!(audio_quality(api_quality(quality)), quality);
         }
-        // The server's two extra rungs are never what a peer serves: the nearest
-        // rung below is what the engine can decode and cache.
-        assert_eq!(audio_quality(nz_api::Quality::Opus256), Quality::Opus320);
-        assert_eq!(audio_quality(nz_api::Quality::Opus192), Quality::Opus320);
     }
 }

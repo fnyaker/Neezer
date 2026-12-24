@@ -223,6 +223,7 @@ pub(super) fn track_row(track: &Track, position: u32, liked: bool) -> Row {
         position,
         played_at: 0,
         added_at: 0,
+        gain: track.gain,
     }
 }
 
