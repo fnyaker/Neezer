@@ -181,6 +181,16 @@ class FlowNextTestCase(_Session):
         # pairs for the order: measured 4 (the pool itself is kept per session)
         self.assertLessEqual(n, 6)
 
+    def test_a_group_run_dry_is_completed_by_the_other(self):
+        # Three known titles, two of them queued: when the draw fell on the
+        # known ones the answer held one title, whatever else there was.
+        queued = [t.id for t in self.rows["X"][:2]]
+        for s in range(40):
+            discover.forget_memory()
+            got = discover.flow_next(self.user, 0.1, discover.Session(), sid=f"d{s}", n=3,
+                                     exclude=queued, rng=random.Random(s))
+            self.assertEqual(len({c.key for c in got}), 3, s)
+
 
 class RoutesTestCase(_Session):
     def post(self, **body):
@@ -194,7 +204,7 @@ class RoutesTestCase(_Session):
         self.assertIn("energy", t)
         self.assertEqual(r.json["energy_step"], "Intense")
         self.assertEqual(len(self.post(sid="abc", n=2).json["tracks"]), 2)
-        # the most a start asks (a session already served may run this small library dry)
+        # the most a start asks
         self.assertEqual(len(self.post(sid="new", n=9).json["tracks"]), 3)
 
     def test_bad_input_is_refused_or_ignored(self):
