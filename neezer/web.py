@@ -352,8 +352,9 @@ def create_application(config=None):
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         response.headers.setdefault("Content-Security-Policy", csp)
+        # The camera is the app's own: it scans the QR code a television shows.
         response.headers.setdefault(
-            "Permissions-Policy", "geolocation=(), camera=(), microphone=()"
+            "Permissions-Policy", "geolocation=(), camera=(self), microphone=()"
         )
         # Only over a real TLS connection: sending HSTS on plain HTTP is a no-op
         # per spec, but pinning a LAN host to https:// would lock users out.

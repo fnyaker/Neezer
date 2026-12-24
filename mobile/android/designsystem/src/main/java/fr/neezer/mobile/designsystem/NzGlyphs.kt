@@ -52,6 +52,7 @@ enum class NzGlyph {
     Car,
     Smartphone,
     Cast,
+    Scan,
     Info,
     Alert,
     ChevronDown,
@@ -352,6 +353,16 @@ private val CastVector: ImageVector by lazy {
         addPath(pathData = addPathNodes("M2 12.05A9 9 0 0 1 9.95 20"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
         addPath(pathData = addPathNodes("M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
         addPath(pathData = addPathNodes("M2 20h.01"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+    }
+}
+
+private val ScanVector: ImageVector by lazy {
+    vector("scan") {
+        addPath(pathData = addPathNodes("M3 7V5a2 2 0 0 1 2-2h2"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        addPath(pathData = addPathNodes("M17 3h2a2 2 0 0 1 2 2v2"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        addPath(pathData = addPathNodes("M21 17v2a2 2 0 0 1-2 2h-2"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        addPath(pathData = addPathNodes("M7 21H5a2 2 0 0 1-2-2v-2"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        addPath(pathData = addPathNodes("M7 12h10"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
     }
 }
 
@@ -900,6 +911,7 @@ fun nzVector(glyph: NzGlyph): ImageVector = when (glyph) {
     NzGlyph.Car -> CarVector
     NzGlyph.Smartphone -> SmartphoneVector
     NzGlyph.Cast -> CastVector
+    NzGlyph.Scan -> ScanVector
     NzGlyph.Info -> InfoVector
     NzGlyph.Alert -> AlertVector
     NzGlyph.ChevronDown -> ChevronDownVector

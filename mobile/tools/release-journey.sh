@@ -506,5 +506,64 @@ if ! tap_text "Accueil" || ! await_text "Accueil Neezer" 15; then
 fi
 check_app "the return to Accueil"
 
+# --- 3. a television's QR code, opened by another app ------------------------
+# The link the server's page hands over (`intent://ecran/<code>`), with a code a
+# real /tv would show: the television must receive its token, and the scanner
+# must hold the camera (CameraX finds its implementation by name: R8's business).
+step "release journey: the code of a television"
+bench_port="$(sed -n 's/^release_handoff=.* port=\([0-9]*\)$/\1/p' "$signin_log" | tail -1)"
+bench_post() {
+    curl -fsS --max-time 15 --cacert "$walk/cert.pem" -H 'Content-Type: application/json' -d "$2" \
+        "https://127.0.0.1:$bench_port/api/cast/$1"
+}
+json_of() { python3 -c 'import json, sys; print(json.load(sys.stdin).get(sys.argv[1]) or "")' "$1"; }
+pair="$(bench_post pair '{}')" || {
+    verdict 0
+    note "the bench gave no television code (port $bench_port)"
+    exit 1
+}
+tv_code="$(json_of code <<<"$pair")"
+tv_secret="$(json_of secret <<<"$pair")"
+adb_dev shell pm grant "$ui_package" android.permission.CAMERA >/dev/null 2>&1 || true
+adb_dev shell am start -a android.intent.action.VIEW -c android.intent.category.BROWSABLE \
+    -d "neezer://ecran/$tv_code" >/dev/null
+tv_token=""
+for _ in $(seq 1 20); do
+    tv_token="$(bench_post pair/poll "{\"code\":\"$tv_code\",\"secret\":\"$tv_secret\"}" | json_of token || true)"
+    [[ -n "$tv_token" ]] && break
+    sleep 0.5
+done
+if [[ -z "$tv_token" ]]; then
+    verdict 0
+    fail_screen "the scanned link did not reach the television"
+fi
+if ! await_text "Scanner le code" 15; then
+    verdict 0
+    fail_screen "« Diffuser » did not open on the television's link"
+fi
+shot 12-diffuser
+tap_text "Scanner le code" || { verdict 0; fail_screen "no « Scanner le code » to tap"; }
+if ! await_text "Scanner le code de l'écran" 15; then
+    verdict 0
+    fail_screen "the scanner did not open"
+fi
+camera=0
+for _ in $(seq 1 20); do
+    # The clients of now, not the log of past ones further down.
+    clients="$(adb_dev shell dumpsys media.camera 2>/dev/null | grep -A20 -i "active camera clients" || true)"
+    if grep -qF "$ui_package" <<<"$clients"; then
+        camera=1
+        break
+    fi
+    sleep 0.5
+done
+if (( camera != 1 )); then
+    adb_dev shell dumpsys media.camera 2>/dev/null | head -40 >&2 || true
+    verdict 0
+    fail_screen "the scanner does not hold the camera"
+fi
+shot 13-scanner
+printf 'television=1 camera=1\n'
+check_app "the scanner"
 
 verdict 1

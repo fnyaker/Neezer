@@ -119,6 +119,9 @@ const BENCHES = {
   panel: { group: "screens", s: 30 },
   fullscreen: { group: "screens", s: 32 },
   requests: { group: "screens", s: 24 },
+  // The QR code of a television, read off its own picture: the link opened the
+  // app and nothing happened (2026-12-24), and no bench ever followed it.
+  scan: { group: "screens", server: true, s: 30 },
   soundvectors: { group: "screens", s: 1 },
   // …and the slow ones, or those of an area few changes touch, once a week.
   backdrop: { group: "weekly", s: 133, alone: true },

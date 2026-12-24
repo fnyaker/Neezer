@@ -21,6 +21,7 @@ import html
 import os.path
 import re
 import string
+from urllib.parse import quote
 
 from flask import Blueprint, abort, make_response, request, send_from_directory
 from werkzeug.security import safe_join
@@ -368,6 +369,61 @@ def cast_page(token: str):
 @spa.route("/tv")
 def cast_pair_page():
     return _screen_page("Diffuser sur cet écran", ("qrcode", "formats", "cast"))
+
+
+# What the QR code of /tv says. A server's host is unknown when the Android app is
+# built, so its links cannot be verified ones (App Links): the page hands over
+# instead, through an `intent:` link, which Chrome and Firefox follow from a tap
+# only and answer with `browser_fallback_url` when the app is not there.
+_SCREEN_CODE = re.compile(r"\A[A-Za-z0-9]{6}\Z")
+_HANDOFF_PAGE = string.Template(
+    "<!doctype html><html lang=fr><head><meta charset=utf-8>"
+    "<meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<title>Diffuser sur la télé</title><meta name=robots content='noindex,nofollow'>"
+    "<meta name=theme-color content='#0c0c0b'>"
+    "<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;"
+    "place-items:center;padding:24px;background:#0c0c0b;color:#f4f2ee;font:16px system-ui,sans-serif}"
+    "main{width:100%;max-width:340px;text-align:center}img{display:block;width:72px;height:72px;margin:0 auto 22px}"
+    "h1{margin:0 0 30px;font-size:1.45rem;line-height:1.25;letter-spacing:-.01em}"
+    "a{display:grid;place-items:center;min-height:52px;margin-top:12px;border-radius:26px;"
+    "color:inherit;font-weight:700;text-decoration:none;border:1px solid #3a3936}"
+    "a.on{background:#d4ff3a;border-color:#d4ff3a;color:#0c0c0b}a:active{opacity:.8}</style></head>"
+    "<body><main><img src='$root/app/icon.svg' alt=''><h1>Diffuser sur la télé</h1>"
+    "<a class=on href='$app'>Ouvrir dans l'application</a>"
+    "<a href='$web'>Continuer dans le navigateur</a></main></body></html>"
+)
+
+
+@spa.route("/ecran/<code>")
+def screen_code_link(code: str):
+    if not _SCREEN_CODE.fullmatch(code):
+        abort(404)
+    code = code.upper()
+    route = f"/?ecran={code}"
+    if "Android" not in request.headers.get("User-Agent", ""):
+        resp = _short_link_page(
+            "Diffuser sur la télé", "Lance ta musique sur la télé.", _into_app(route), accent="#d4ff3a"
+        )
+        resp.vary.add("User-Agent")
+        return resp
+    root = request.script_root.rstrip("/")
+    web = f"{root}/app/#{route}"
+    fallback = quote(request.host_url.rstrip("/") + web, safe="")
+    page = _HANDOFF_PAGE.substitute(
+        root=html.escape(root),
+        web=html.escape(web),
+        app=html.escape(
+            f"intent://ecran/{code}#Intent;scheme=neezer;package=fr.neezer.mobile;"
+            f"S.browser_fallback_url={fallback};end"
+        ),
+    )
+    resp = make_response(page)
+    resp.headers["Content-Type"] = "text/html; charset=utf-8"
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.vary.add("User-Agent")
+    return resp
 
 
 @spa.route("/app/screen/<any('title.woff2', 'text.woff2'):name>")

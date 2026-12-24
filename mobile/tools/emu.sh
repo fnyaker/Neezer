@@ -332,6 +332,7 @@ cmd_start() {
         -no-metrics \
         -memory 3072 \
         -cores 4 \
+        -camera-back emulated \
         9>&- \
         >"$log_file" 2>&1 &
     local pid=$!

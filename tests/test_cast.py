@@ -412,6 +412,27 @@ class CastTestCase(unittest.TestCase):
         self.assertEqual(self.tv.get("/cast/nope").status_code, 404)
         self.assertIn("qrcode.js", self.tv.get("/tv").get_data(as_text=True))
 
+    def test_the_link_of_a_television_hands_over(self):
+        phone = {"User-Agent": "Mozilla/5.0 (Linux; Android 16; Pixel 9) Chrome/150.0 Mobile"}
+        r = self.tv.get("/ecran/abc234")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("0;url=../app/#/?ecran=ABC234", r.get_data(as_text=True))
+        self.assertIn("User-Agent", r.headers["Vary"])
+        # On Android a tap opens the app, and the browser follows on its own without it.
+        r = self.tv.get("/ecran/abc234", headers=phone)
+        page = r.get_data(as_text=True)
+        self.assertNotIn("http-equiv=refresh", page)
+        self.assertIn("href='/app/#/?ecran=ABC234'", page)
+        self.assertIn("intent://ecran/ABC234#Intent;scheme=neezer;package=fr.neezer.mobile;", page)
+        self.assertIn("S.browser_fallback_url=http%3A%2F%2Flocalhost%2Fapp%2F%23%2F%3Fecran%3DABC234;end", page)
+        self.assertEqual(r.headers["Cache-Control"], "no-store")
+        # Under a path prefix, it stays under it.
+        page = self.tv.get("/ecran/ABC234", headers=phone, environ_overrides={"SCRIPT_NAME": "/musique"}).get_data(as_text=True)
+        self.assertIn("href='/musique/app/#/?ecran=ABC234'", page)
+        self.assertIn("%2Fmusique%2Fapp%2F", page)
+        for bad in ("ABC23", "ABC2345", "ABC23'", "ABC23%0A", "<script>"):
+            self.assertEqual(self.tv.get(f"/ecran/{bad}", headers=phone).status_code, 404, bad)
+
     # -- the sound -----------------------------------------------------------------------
 
     @unittest.skipUnless(HAS_FFMPEG, "needs ffmpeg")

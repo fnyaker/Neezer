@@ -265,6 +265,21 @@ television nobody wants to type a token on (the OAuth device flow, RFC 8628).
   the driver reads « Active le son sur l'écran ».
 - Plays are written by the server, on the driver's account, bounded by its own clock.
 
+**A television's code is scanned, wherever the person is** (`/ecran/<code>`, `lib/screencode.js`,
+`QrScan.svelte`, `QrScanner.kt`; bench `test/scan`). The QR code of `/tv` is a short link of its own.
+- **In `App.svelte`, `location` is the router's store**: `location.hash` was `undefined`, so the scanned link opened
+  the app and did nothing, from the day it shipped, with no bench to follow it. Write `window.location`
+  (`screencode.test.mjs` holds it). The code is read at the start, after the sign-in, and on `hashchange`.
+- **A self-hosted server has no verified App Links** (the host is unknown at build time, and Android 12+ sends an
+  unverified https link to the browser). On Android the page offers the app through `intent://…;package=…;
+  S.browser_fallback_url=…`: followed from a TAP only, and the browser goes on by itself without the app.
+- **The code is tried on the configured server, whatever host the link names**: the same server is reached by its LAN
+  address and its public one. A code it does not know says « Code inconnu ou expiré ».
+- **The camera**: `Permissions-Policy` was `camera=()` for the whole site (now `(self)`). jsQR, fetched with the first
+  scan, because `BarcodeDetector` is missing from Firefox, Safari and desktop Chromium off macOS; a page in plain http
+  has no camera, so a phone there takes a photo and a computer shows no button. Natively CameraX and ZXing: Google's
+  scanner needs Play services. Permission asked by the tap, never at the start.
+
 **What a guest's browser can play is asked, then tried** (`webapp/public/screen/formats.js`, one
 file for the shared title, the shared playlist and the screen; `neezer/webui/formats.py`). FLAC when
 the chosen quality allows it and the link was measured fast enough, else Opus, AAC, and MP3 last.

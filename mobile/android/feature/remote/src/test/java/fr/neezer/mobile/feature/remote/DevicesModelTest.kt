@@ -112,6 +112,33 @@ class DevicesModelTest {
     }
 
     @Test
+    fun the_code_of_a_link_opens_its_television_and_makes_no_other_link() = runTest(dispatcher) {
+        val service = FakeRemoteService()
+        val model = model(service)
+        model.castCode("ABC234")
+        assertTrue("the page is there at once", model.state.value.casting)
+        runCurrent()
+        assertEquals(listOf("screenCreate:ABC234"), service.calls.filter { it.startsWith("screenCreate") })
+        assertEquals("screen-1", model.state.value.screen?.id)
+        advanceTimeBy(DevicesModel.SCREEN_MS + 1)
+        assertTrue("it is followed", service.calls.count { it == "screens" } >= 2)
+        assertEquals("screen-1", model.state.value.screen?.id)
+        model.close()
+    }
+
+    @Test
+    fun a_link_too_old_says_so_and_leaves_the_page_usable() = runTest(dispatcher) {
+        val service = FakeRemoteService()
+        service.failCode = uniffi.nz_ffi.NzException.Server(404u, "")
+        val model = model(service)
+        model.castCode("ABC234")
+        runCurrent()
+        assertEquals("Code inconnu ou expiré", toasts.single())
+        assertEquals("the next link, as from « Appareils »", "screen-1", model.state.value.screen?.id)
+        model.close()
+    }
+
+    @Test
     fun a_setting_shows_at_once_and_comes_back_when_refused() = runTest(dispatcher) {
         val service = FakeRemoteService()
         val model = model(service)

@@ -169,7 +169,11 @@ def decoded_seconds(body: bytes) -> float:
         marker = line.find("time=")
         if marker < 0:
             continue
-        hours, minutes, seconds = line[marker + 5 :].split(" ")[0].split(":")
+        said = line[marker + 5 :].split(" ")[0]
+        # A loaded machine prints its progress before the first frame.
+        if said == "N/A":
+            continue
+        hours, minutes, seconds = said.split(":")
         total = max(total, int(hours) * 3600 + int(minutes) * 60 + float(seconds))
     return total
 

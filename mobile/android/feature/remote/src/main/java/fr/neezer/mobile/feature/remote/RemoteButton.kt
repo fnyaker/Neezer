@@ -65,7 +65,6 @@ fun RemoteButton(
     /** Control was taken: the full-screen player gives way to the other one's. */
     onDriving: () -> Unit = {},
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val owned = model ?: remember(scope) { RemoteModel(NzRemoteService, scope) }
     // A model this button built leaves Rust with it; one handed in is its owner's.
@@ -73,7 +72,6 @@ fun RemoteButton(
         onDispose { if (model == null) owned.dispose() }
     }
     LaunchedEffect(owned) { if (model == null) owned.attachStatus() }
-    var open by remember { mutableStateOf(false) }
     var listing by remember { mutableStateOf(false) }
     val devices = remember(scope) { DevicesModel(NzRemoteService, scope) }
     DisposableEffect(devices) { onDispose { devices.close() } }
@@ -117,8 +115,23 @@ fun RemoteButton(
         }
     }
 
+    DeviceSheets(owned, devices, listing, { listing = it }, onDriving)
+}
+
+/** « Appareils », and the loan's own sheet behind it. */
+@Composable
+internal fun DeviceSheets(
+    owned: RemoteModel,
+    devices: DevicesModel,
+    listing: Boolean,
+    onListing: (Boolean) -> Unit,
+    onDriving: () -> Unit,
+) {
+    val context = LocalContext.current
+    val state by owned.state.collectAsState()
+    var open by remember { mutableStateOf(false) }
     val closeList = {
-        listing = false
+        onListing(false)
         devices.close()
     }
     DevicesSheet(

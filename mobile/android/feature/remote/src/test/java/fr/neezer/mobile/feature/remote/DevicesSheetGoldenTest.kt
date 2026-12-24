@@ -97,6 +97,44 @@ class DevicesSheetGoldenTest {
     }
 
     @Test
+    fun theScreenAwaitedAndItsScannerAt360() {
+        val service = FakeRemoteService(); val model = model(service)
+        service.screens += FakeRemoteService.screen(online = false)
+        model.open()
+        model.cast("screen-1")
+        show(model)
+        rule.composeRule.onNodeWithText("Scanner le code").assertExists()
+        rule.capture("remote-ecran-attendu-360dp-f1.0.png")
+        model.close()
+    }
+
+    private fun scan(phase: ScanPhase, note: String = "", onAct: () -> Unit = {}) {
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                ScanView("Scanner le code de l'écran", phase, note, onClose = {}, onAct = onAct) {
+                    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.White))
+                }
+            }
+        }
+        rule.composeRule.waitForIdle()
+    }
+
+    @Test
+    fun theScannerNamesAnotherCodeAt360() {
+        scan(ScanPhase.Looking, note = "Ce n'est pas le code d'un écran")
+        rule.capture("remote-scanner-360dp-f1.0.png")
+    }
+
+    @Test
+    fun aRefusedCameraHasItsWayBackAt360() {
+        var acted = 0
+        scan(ScanPhase.Blocked) { acted += 1 }
+        rule.capture("remote-scanner-refuse-360dp-f1.0.png")
+        rule.composeRule.onNodeWithText("Ouvrir les réglages").performClick()
+        assertEquals(1, acted)
+    }
+
+    @Test
     fun theCardOfThePlayerDrivenAt360() {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {

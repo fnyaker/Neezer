@@ -78,6 +78,7 @@ cd webapp && node test/remote/run.mjs [--phone] [--shots <dir>]   # remote contr
 cd webapp && node test/devices/run.mjs [--shots <dir>]   # « Appareils »: PC and phone of one account, both directions, restart, cut
 cd webapp && node test/devices/sync.mjs                  # what a PC changes (heart, playlist) reaches the phone in front, nothing behind
 cd webapp && node test/cast/run.mjs [--shots <dir>]      # « Diffuser »: a phone drives a 1920x1080 page opened by its link, /tv code, no Opus
+cd webapp && node test/scan/run.mjs [--shots <dir>]      # the QR code of /tv read off its own picture: link (signed in, out, tab open, Android page), camera, photo
                                                      # (make a link in the sheet, claim it, drive, drop the network, cut)
 cd webapp && node test/onesource/run.mjs [fake] [--phone]   # a server led by YouTube alone (or fake.py), every screen: no spinner left, no broken
                                                      # picture, no word « Deezer », hearts kept, titles heard, offline, « Diffuser » (SHOTS=<dir>)
