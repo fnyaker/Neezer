@@ -194,7 +194,8 @@ class RoutesTestCase(_Session):
         self.assertIn("energy", t)
         self.assertEqual(r.json["energy_step"], "Intense")
         self.assertEqual(len(self.post(sid="abc", n=2).json["tracks"]), 2)
-        self.assertEqual(len(self.post(sid="abc", n=9).json["tracks"]), 3)  # the most a start asks
+        # the most a start asks (a session already served may run this small library dry)
+        self.assertEqual(len(self.post(sid="new", n=9).json["tracks"]), 3)
 
     def test_bad_input_is_refused_or_ignored(self):
         self.assertEqual(self.client.post("/api/flow/next", data="x").status_code, 400)
