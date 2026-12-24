@@ -659,6 +659,7 @@ fn row_of(track: FfiNowPlaying, index: u32) -> nz_core::lists::Row {
         position: index,
         played_at: 0,
         added_at: 0,
+        gain: None,
     }
 }
 
@@ -761,6 +762,7 @@ fn track_ref(track: core_player::TrackRef) -> TrackRef {
         liked: track.liked,
         artist_refs: crate::player::people(track.artist_refs),
         source: track.source,
+        gain: track.gain,
     }
 }
 

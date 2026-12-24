@@ -184,30 +184,18 @@ impl<'a> Store<'a> {
     /// SPA's rung instead of playing `Auto` and losing the person's choice. The
     /// migration writes nothing — it is replayed at every start until the player
     /// itself saves `player.audio` (a `set_audio`, from Réglages or the badge),
-    /// which is idempotent and asks the network nothing. `OPUS_256`/`OPUS_192`
-    /// step down to 128: `nz_audio::Quality` has no such rung, and playing a rung
-    /// the engine cannot load is the bug (D14a).
+    /// which is idempotent and asks the network nothing. A word
+    /// no rung matches (nothing chosen included) is the web's default.
     pub fn load_audio(&self) -> AudioSettings {
         if let Some(settings) = self.cache.kv().get::<AudioSettings>(AudioSettings::KEY) {
             return settings.clamped();
         }
-        let quality = match self
+        let quality = self
             .cache
             .kv()
             .get::<String>("player.quality")
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_uppercase()
-            .as_str()
-        {
-            "FLAC" => Quality::Flac,
-            "OPUS_320" => Quality::Opus320,
-            "OPUS_256" | "OPUS_192" | "OPUS_128" => Quality::Opus128,
-            "OPUS_64" => Quality::Opus64,
-            "AUTO" => Quality::Auto,
-            // Nothing chosen: the web's own default (`stores.js#quality`).
-            _ => Quality::Flac,
-        };
+            .and_then(|rung| Quality::from_setting(&rung))
+            .unwrap_or_default();
         AudioSettings {
             quality,
             ..AudioSettings::default()
@@ -371,8 +359,7 @@ mod tests {
 
     /// Rule 7: a device migrated from the SPA has `player.quality` and no
     /// `player.audio`, and its choice survives the first native start — today it
-    /// reads as `Auto` and the person's rung is lost. The two rungs the engine
-    /// cannot load step DOWN rather than fail (D14a).
+    /// reads as `Auto` and the person's rung is lost.
     #[test]
     fn an_upgraded_device_keeps_its_spa_quality() {
         let dir = crate::player::tests::TempDir::new("persist-migrate-quality");
@@ -396,15 +383,15 @@ mod tests {
             .expect("stored");
         assert_eq!(
             store.load_audio().quality,
-            Quality::Opus128,
-            "256 has no rung in the engine: it steps down to the closest one it loads"
+            Quality::Opus256,
+            "the web's 256 stays 256"
         );
 
         core.cache()
             .kv()
             .set("player.quality", &serde_json::json!("OPUS_192"))
             .expect("stored");
-        assert_eq!(store.load_audio().quality, Quality::Opus128);
+        assert_eq!(store.load_audio().quality, Quality::Opus192);
 
         // A word no rung matches is the web's default, FLAC (`stores.js#quality`),
         // never a failure to launch; the native `AUTO` the card wrote stays Auto.

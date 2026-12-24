@@ -301,6 +301,7 @@ class NzEntityActionsPort(
         episode = false,
         liked = row.liked,
         artistRefs = row.artistRefs,
+        gain = row.gain,
     )
 
     override suspend fun subscribe(target: EntityTarget): String =

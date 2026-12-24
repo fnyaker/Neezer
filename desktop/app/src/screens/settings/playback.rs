@@ -30,10 +30,12 @@ use crate::wiring::engine::PlaybackQuality;
 /// The qualities the stream offers, in the order the chip row shows them. The
 /// server never sends MP3, so it is absent by construction (`desktop.md`,
 /// *Streams*).
-pub const QUALITIES: [(&str, &str); 5] = [
+pub const QUALITIES: [(&str, &str); 7] = [
     ("auto", "Auto"),
     ("flac", "FLAC"),
     ("opus_320", "Opus 320"),
+    ("opus_256", "Opus 256"),
+    ("opus_192", "Opus 192"),
     ("opus_128", "Opus 128"),
     ("opus_64", "Opus 64"),
 ];
@@ -977,9 +979,9 @@ mod tests {
 
     #[test]
     fn the_quality_row_is_the_plans_ladder_and_never_mp3() {
-        // `desktop.md`, *Streams*: Auto / Opus 320 / Opus 128 / Opus 64 / FLAC,
-        // and the server never sends MP3, so no chip may name one.
-        assert_eq!(QUALITIES.len(), 5);
+        // `Auto` and the web's six; the server never sends MP3, so no chip may
+        // name one.
+        assert_eq!(QUALITIES.len(), 7);
         assert_eq!(QUALITIES[0].0, "auto");
         for (key, label) in QUALITIES {
             assert_eq!(PlaybackQuality::parse(key).key(), key, "{label}");

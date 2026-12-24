@@ -564,6 +564,8 @@ fn api_quality(quality: nz_audio::Quality) -> nz_api::Quality {
     match quality {
         nz_audio::Quality::Flac => nz_api::Quality::Flac,
         nz_audio::Quality::Opus320 => nz_api::Quality::Opus320,
+        nz_audio::Quality::Opus256 => nz_api::Quality::Opus256,
+        nz_audio::Quality::Opus192 => nz_api::Quality::Opus192,
         nz_audio::Quality::Opus128 => nz_api::Quality::Opus128,
         nz_audio::Quality::Opus64 => nz_api::Quality::Opus64,
     }

@@ -15,7 +15,7 @@ use nz_core::lists::{List, Registry, Row};
 
 /// One row of any track list, shaped the way the row is DRAWN: title, subtitle,
 /// duration, cover key, flags. Not the server's JSON — `nz-core` converts.
-#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct TrackRow {
     /// The stable key the screen uses for `LazyColumn`'s `key` and for
     /// `update_rows`: `<source>:<id>` for a track, the queue position for an
@@ -45,6 +45,10 @@ pub struct TrackRow {
     /// « Aller à l'artiste »). Empty when the payload names no artist page.
     #[uniffi(default)]
     pub artist_refs: Vec<MenuPerson>,
+    /// The loudness the server's row says, dB: not drawn, handed to the queue
+    /// ([`crate::player::TrackRef`]) so nobody asks for it.
+    #[uniffi(default = None)]
+    pub gain: Option<f64>,
 }
 
 impl From<Row> for TrackRow {
@@ -73,6 +77,7 @@ impl From<Row> for TrackRow {
                     name: credit.name,
                 })
                 .collect(),
+            gain: row.gain,
         }
     }
 }
@@ -108,6 +113,7 @@ impl From<TrackRow> for Row {
             // core side, where they belong.
             played_at: 0,
             added_at: 0,
+            gain: row.gain,
         }
     }
 }

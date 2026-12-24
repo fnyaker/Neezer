@@ -178,6 +178,9 @@ pub struct TrackCard {
     /// Defaulted: a home cached by an older build reads without them (rule 7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artist_refs: Vec<crate::lists::ArtistRef>,
+    /// The title's loudness, dB, when the server's row says it ([`Row::gain`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<f64>,
 }
 
 /// "Ton année 2025, en cours · 1 204 écoutes · 3 890 minutes".
@@ -401,6 +404,7 @@ impl TrackCard {
             position,
             played_at: 0,
             added_at: 0,
+            gain: self.gain,
         }
     }
 }

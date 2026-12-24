@@ -12,6 +12,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import fr.neezer.mobile.bridge.NzLikes
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.TrackRow
 import java.lang.ref.WeakReference
@@ -372,6 +377,15 @@ object NzListRows {
         // stop the others: its rows stay as they were, which is what a scroll
         // would have shown too.
         return live.sumOf { window -> runCatching { window.refreshLoaded() }.getOrDefault(0) }
+    }
+
+    /**
+     * The core's « these rows changed » ([NzLikes.version]): a heart, or a title
+     * the server just said is gone while a list shows it. Once per process,
+     * on a [scope] of the main thread.
+     */
+    fun follow(scope: CoroutineScope): Job = scope.launch {
+        NzLikes.version.drop(1).collect { changed() }
     }
 
     /** How many windows are still alive (a test's count). */

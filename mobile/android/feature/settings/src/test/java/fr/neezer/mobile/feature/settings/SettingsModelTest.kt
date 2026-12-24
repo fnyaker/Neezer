@@ -379,11 +379,15 @@ class SettingsModelTest {
         )
         assertEquals(listOf("Qualité : Opus 64 · au prochain titre"), toasts)
 
-        // The other four rungs travel the same way, and the fifth is a no-op.
+        // The others travel the same way, and a word no rung has is a no-op.
         model.setPlaybackQuality("AUTO")
         assertEquals(uniffi.nz_ffi.Quality.AUTO, playback.settings.quality)
         model.setPlaybackQuality("OPUS_256")
-        assertEquals("a rung the engine has no place for is ignored", 2, playback.writes.size)
+        assertEquals(uniffi.nz_ffi.Quality.OPUS256, playback.settings.quality)
+        model.setPlaybackQuality("OPUS_192")
+        assertEquals(uniffi.nz_ffi.Quality.OPUS192, playback.settings.quality)
+        model.setPlaybackQuality("OPUS_999")
+        assertEquals("a rung nobody has is ignored", 4, playback.writes.size)
     }
 
     /** No player (the core did not start): the card says so and changes nothing. */

@@ -631,6 +631,7 @@ fn to_play(id: &str, title: &str) -> TrackRef {
         liked: false,
         artist_refs: Vec::new(),
         source: None,
+        gain: None,
     }
 }
 

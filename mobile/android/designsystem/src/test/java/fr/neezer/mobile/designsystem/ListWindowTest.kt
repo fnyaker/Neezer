@@ -1,5 +1,8 @@
 package fr.neezer.mobile.designsystem
 
+import fr.neezer.mobile.bridge.NzLikes
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -178,5 +181,22 @@ class ListWindowTest {
         assertEquals("a nudge is not a scroll: the fling counts stay", 2, window.requests)
         assertTrue("a row that did not move is not rewritten", untouched === window.rowAt(0))
         assertTrue("the window is registered", NzListRows.live() >= 1)
+    }
+
+    /** A title the server says is gone (or a heart) in a list on screen: the core announces, the row follows. */
+    @Test
+    fun aRowTheCoreAnnouncesRepaintsTheOpenWindow() {
+        val source = KeptSource(libraryRows)
+        val window = ListWindow(source, pageSize)
+        window.onVisible(first = 0, last = 9, scrolling = false)
+        val following = NzListRows.follow(CoroutineScope(Dispatchers.Unconfined))
+        assertEquals("following costs nothing", 0, window.refreshes)
+
+        source.kept += 3
+        NzLikes.announced(listOf("deezer:3"))
+        following.cancel()
+
+        assertEquals(true, window.rowAt(3)?.downloaded)
+        assertEquals("one window() per page in memory", 1, window.refreshes)
     }
 }

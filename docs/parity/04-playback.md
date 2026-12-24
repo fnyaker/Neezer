@@ -37,6 +37,7 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Status**: DIFFERENT (Auto = NATIVE-ONLY ladder; 256/192 MISSING natively).
 - **Proven by**: none against web.
 - Status (lot 3): **SAME** default (FLAC, no `q`: `Quality::default()` and `AudioSettings::default()` are FLAC with trim on; a stored "AUTO" is kept, other unknown values migrate to Flac). Auto stays a NATIVE-ONLY choice; the metered cap (Opus128) stays native-only; 256/192 MISSING.
+- Status (2026-12-24): **SAME** — `Auto`, then the web's six rungs, in its order and with its words, in the player's menu and in Réglages. Auto keeps its three steps (320/128/64). The setting is stored under a name an older app knows, with the exact one beside it; an unknown name sent by a remote is refused, never played as something else. Proven by: `wire_playback.rs::the_web_s_middle_rungs_play_and_a_listed_loudness_is_not_asked` (real server: `q=OPUS_256`, then `q=OPUS_192&start=` in the same title, the next title kept at 192), `quality.rs::a_new_rung_is_stored_so_an_older_build_still_reads_the_settings`, `NowPlayingGoldenTest`.
 
 ### A3. Head (first 6 s) fast start + handover
 - **Web**: only in browser (not on the native-element WebView). `startHeadHandover` l.1038: `GET /stream/<id>/head` (bg header via `fetchYielding` from `prefetchHead` playcache l.206, OggS check) done earlier; on tap plays blob, opens rest on idle element `GET /api/stream/<ref>?start=5.700`, non-bg, 8 s abandon; `finishHead` l.1155 at the handover → `?start=6.000`.
@@ -49,7 +50,8 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Native**: `player/fault.rs`: retry ladder 2/5/10 s for Offline/NotReady/5xx Provider/cut body, then stall (never skips on a bad link); 4xx/decode ⇒ immediate Skip (max `FAULT_SKIPS_MAX=3`, never on repeat-one), NO probe on skip (a 404 is never marked unavailable); `on_error` NC l.3143; cut body inside the engine: `MAX_RESUMES=3` immediate `Range: bytes=N-` resume, no delay (AUD `source.rs`).
 - **Status**: DIFFERENT (attempt count 4 vs 3+stall, delays 800n vs 2/5/10 s, probe-on-error missing, Range-resume vs full restart).
 - **Proven by**: in-crate fault tests (counts of ladder steps), none against the web.
-- Status (2026-12-23): **SAME for what is heard, two choices final.** Ported: one immediate retry when the server gave no answer at all, then 2/5/10 s; with no link (a tunnel) the title waits, its cause said, no attempt spent, and goes on by itself where it was (`netWaiting`; 10 min at most, a pause ends the wait). Before, `Offline` lost its type on the way to the policy, so a tunnel SKIPPED the title. Final, better on a phone: a longer ladder than `800·n` (a radio that wakes up takes seconds), and a stall that keeps the title instead of the web's skip. A 404 is not marked unavailable in the lists. Proven by: `player/tests/parity.rs` `a_title_cut_by_a_tunnel_goes_on_by_itself_after_it`, `fault.rs`.
+- Status (2026-12-23): **SAME for what is heard, two choices final.** Ported: one immediate retry when the server gave no answer at all, then 2/5/10 s; with no link (a tunnel) the title waits, its cause said, no attempt spent, and goes on by itself where it was (`netWaiting`; 10 min at most, a pause ends the wait). Before, `Offline` lost its type on the way to the policy, so a tunnel SKIPPED the title. Final, better on a phone: a longer ladder than `800·n` (a radio that wakes up takes seconds), and a stall that keeps the title instead of the web's skip. Proven by: `player/tests/parity.rs` `a_title_cut_by_a_tunnel_goes_on_by_itself_after_it`, `fault.rs`.
+- Status (2026-12-24): **SAME** for the mark — the web never marks on the 404 itself: it asks `GET /track/<id>/probe` and marks on `available: false` alone. So does the phone, for a title it passes at once too (it asked nothing there): one probe per failed title, every open list and every later one shows it, a replacement or a deletion takes it back; no answer marks nothing. Proven by: `player/tests/rules.rs` `a_404_marks_the_title_only_when_the_server_says_it_is_dead`, `lists` `a_verdict_reaches_open_and_later_lists_until_it_is_taken_back`.
 
 ### A5. 503 / X-NS-Error `deezer-*` refusal (disabled / unreachable / denied), YouTube refusals
 - **Web**: stream element errors → `recoverPlayback` runs → probe in parallel → `passRefused` l.1526 (`PROVIDER_SKIPS_MAX=10`, one toast per run). Sequence: stream (+ retries) + `GET /track/<id>/probe`.
@@ -61,7 +63,7 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 ### A6. Probe of a dead track
 - **Web**: `api.probeTrack` l.1109 `GET /track/<id>/probe`, once per track, triggered from `recoverPlayback`.
 - **Native**: `probe_once` NC l.3367 (once per row, not offline/podcast/downloaded/already-refused); `probed` l.3402; API `probe_track` l.275.
-- **Status**: SAME route and conditions; trigger differs (see A4/A5) → DIFFERENT on trigger.
+- **Status**: SAME route and conditions, and since 2026-12-24 the same trigger (the first failure of a title, one passed at once included; A5 excepted).
 - **Proven by**: `real_replace.rs` (probe ×2 = 2 requests, COUNT); in-crate `a_dead_title_is_probed_once…` rules.rs l.2328 (COUNT).
 
 ### A7. Restore on launch (queue restored, paused)
@@ -92,7 +94,8 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Status**: DIFFERENT.
 - **Proven by**: none.
 - Status (lot 3): **DIFFERENT (narrower)** — gains asked async (`Job::Gains`, 2 s late grace `GAIN_LATE_GRACE_S`), only the unknown ids of the moved window (`regain_window`). Residual: no disk cache, the list rows' `track.gain` unused. Proven by: in-crate audio/rules tests.
-- Status (2026-12-23): **SAME** — window of 9, kept on the device (4 000 titles, `player.gains`; a null is asked again): a title played again after a restart starts at its level, with no request. Left: the list rows' own `gain` is not read. Proven by: `player/tests/audio.rs` `a_loudness_learned_before_a_restart_is_applied_with_no_request`.
+- Status (2026-12-23): **SAME** — window of 9, kept on the device (4 000 titles, `player.gains`; a null is asked again): a title played again after a restart starts at its level, with no request. Proven by: `player/tests/audio.rs` `a_loudness_learned_before_a_restart_is_applied_with_no_request`.
+- Status (2026-12-24): **SAME** — the rows' own `gain` goes with the title into the queue: only what no list said is asked. On the real server, a playlist played and one title passed: 2 `POST /gains` before, 0 now. Proven by: `wire_playback.rs` (above), `player/tests/audio.rs` `a_loudness_the_list_said_is_applied_and_only_the_others_are_asked`.
 
 ### A11. Analysis verdict (genre/tempo)
 - **Web**: VERDICT rung `primeAnalyses` (`lib/analysis.js` l.295): `POST /analyses {ids}`, poll delays [1500,3000,6000,12000,25000], TTL 24 h, MISS 5 min, REASK 10 min, generation check `trackAnalyses([])` after 30 s. `GET /analysis/<id>` only for GenreTagSheet.
@@ -204,11 +207,11 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 ## 2. Counts
 Actions inventoried: **27**. Recounted after lot 3 (2026-12-21) from the Status lines.
 Recounted on 2026-12-23: SAME 24, DIFFERENT for good 3 (A5, A12, A27), MISSING 0, UNSURE 0.
-Left: the qualities 256 and 192 of the web's menu (A2), a 404 marked unavailable in the lists (A4), the rows' own `gain` (A10).
+Nothing left to port (2026-12-24).
 
 ## 3. Top divergences by risk
 1. ~~Default quality~~ **FIXED lot 3** (FLAC, no `q`). Was: native Auto sends `?q=OPUS_320`/128/64 where web sends no `q` (FLAC). Different bytes, archive/transcode path.
-2. Generic errors: native retries 3× with a 12 s answer timeout (also on POST) and skips 4xx at once without probing; web retries 4× with a 30 s deadline, no POST timeout, and probes in parallel. A 404 never marks a track unavailable natively.
+2. Generic errors: native retries 3× with a 12 s answer timeout (also on POST) and skips 4xx at once without probing; web retries 4× with a 30 s deadline, no POST timeout, and probes in parallel. A 404 never marks a track unavailable natively (**FIXED 2026-12-24**, A4).
 3. ~~Track start blocks on POST `/gains` + GET `/audio/edges` (User lane) natively, non-blocking on web; gains never cached.~~ **FIXED lot 3** (bounds beside the start, gains async), cached since 2026-12-23.
 4. ~~Restore-on-launch opens a stream while paused~~ **FIXED 2026-12-23** (A7).
 5. ~~Seek chase, autoplay threshold~~ **FIXED 2026-12-23** (A8, A24); lyrics trigger: final (A12).

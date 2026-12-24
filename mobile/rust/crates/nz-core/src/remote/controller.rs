@@ -475,6 +475,7 @@ fn row_of(entry: &nz_player::Entry) -> Row {
         position: 0,
         played_at: 0,
         added_at: 0,
+        gain: entry.gain,
     }
 }
 

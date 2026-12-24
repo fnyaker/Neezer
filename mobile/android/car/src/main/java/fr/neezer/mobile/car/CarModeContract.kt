@@ -215,4 +215,5 @@ internal fun TrackRow.asQueueRef(): TrackRef = TrackRef(
     durationS = durationS,
     episode = false,
     liked = liked,
+    gain = gain,
 )

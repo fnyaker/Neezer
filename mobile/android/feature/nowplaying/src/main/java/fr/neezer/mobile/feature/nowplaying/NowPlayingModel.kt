@@ -559,24 +559,30 @@ fun qualityLabel(quality: Quality): String = when (quality) {
     Quality.AUTO -> "Auto"
     Quality.FLAC -> "FLAC"
     Quality.OPUS320 -> "Opus 320"
+    Quality.OPUS256 -> "Opus 256"
+    Quality.OPUS192 -> "Opus 192"
     Quality.OPUS128 -> "Opus 128"
     Quality.OPUS64 -> "Opus 64"
 }
 
-/** The badge's short form, in mono: the same five rungs. */
+/** The badge's short form, in mono. */
 fun qualityShort(quality: Quality): String = when (quality) {
     Quality.AUTO -> "AUTO"
     Quality.FLAC -> "FLAC"
     Quality.OPUS320 -> "320"
+    Quality.OPUS256 -> "256"
+    Quality.OPUS192 -> "192"
     Quality.OPUS128 -> "128"
     Quality.OPUS64 -> "64"
 }
 
-/** One line of French for a rung, the SPA's `HINT` (its five the player has). */
+/** One line of French for a rung, the SPA's `HINT`. */
 fun qualityHint(quality: Quality): String = when (quality) {
     Quality.AUTO -> "Selon le débit mesuré"
     Quality.FLAC -> "Sans perte"
     Quality.OPUS320 -> "Haute qualité"
+    Quality.OPUS256 -> "Haute qualité"
+    Quality.OPUS192 -> "Bon compromis"
     Quality.OPUS128 -> "Standard"
     Quality.OPUS64 -> "Données réduites"
 }

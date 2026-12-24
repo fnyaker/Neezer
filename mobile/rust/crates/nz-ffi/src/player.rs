@@ -70,6 +70,8 @@ pub enum Repeat {
 pub enum Quality {
     Auto,
     Opus320,
+    Opus256,
+    Opus192,
     Opus128,
     Opus64,
     Flac,
@@ -107,7 +109,7 @@ pub struct SleepState {
 ///
 /// One FFI call carries up to 4 000 of these (≈ 300 KB bare, ≈ 900 KB with every
 /// title): the queue crosses ONCE, never row by row.
-#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Default)]
 pub struct TrackRef {
     pub key: String,
     pub id: String,
@@ -131,6 +133,9 @@ pub struct TrackRef {
     /// leave it out): a title a remote control sent keeps what it is.
     #[uniffi(default = None)]
     pub source: Option<String>,
+    /// The list row's own loudness ([`crate::lists::TrackRow`]), dB.
+    #[uniffi(default = None)]
+    pub gain: Option<f64>,
 }
 
 /// What the queue was started from, so the Flow can refill and the history can
@@ -556,6 +561,7 @@ impl PlayerApi {
                     liked: row.liked,
                     artist_refs: people(row.artist_refs),
                     source: nz_core::lists::is_other_source(&row.source).then_some(row.source),
+                    gain: row.gain,
                 })
                 .collect(),
             None => Vec::new(),
@@ -1050,6 +1056,7 @@ fn core_track(track: TrackRef) -> core::TrackRef {
             })
             .collect(),
         source: track.source,
+        gain: track.gain,
     }
 }
 
@@ -1079,6 +1086,7 @@ fn track_ref(track: core::TrackRef) -> TrackRef {
         liked: track.liked,
         artist_refs: people(track.artist_refs),
         source: track.source,
+        gain: track.gain,
     }
 }
 
@@ -1150,6 +1158,8 @@ fn quality_of(quality: core::Quality) -> Quality {
     match quality {
         core::Quality::Auto => Quality::Auto,
         core::Quality::Opus320 => Quality::Opus320,
+        core::Quality::Opus256 => Quality::Opus256,
+        core::Quality::Opus192 => Quality::Opus192,
         core::Quality::Opus128 => Quality::Opus128,
         core::Quality::Opus64 => Quality::Opus64,
         core::Quality::Flac => Quality::Flac,
@@ -1160,6 +1170,8 @@ fn core_quality(quality: Quality) -> core::Quality {
     match quality {
         Quality::Auto => core::Quality::Auto,
         Quality::Opus320 => core::Quality::Opus320,
+        Quality::Opus256 => core::Quality::Opus256,
+        Quality::Opus192 => core::Quality::Opus192,
         Quality::Opus128 => core::Quality::Opus128,
         Quality::Opus64 => core::Quality::Opus64,
         Quality::Flac => core::Quality::Flac,

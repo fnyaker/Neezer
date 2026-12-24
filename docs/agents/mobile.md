@@ -733,7 +733,7 @@ the end — anything else missing is a bug.
 | Library: playlists + folders (sheet, move, order), favourites, artists, albums, uploads (+ upload usage), dislikes, unavailable, history (library leaf), local tracks | `routes/Library`, `LibraryNav`, `FolderSheet`, `MoveToFolderSheet`, `DislikedTracks`, `UnavailableList`, `routes/History`, `lib/playlistfolders.js` | MB8 |
 | Playlist: 4 000 rows, edit, reorder, add/remove (`AddTracksSheet`), members (role-driven), share link, read-only public link (`/shared/playlist/<id>`), recommended tracks at the bottom, export to services, import from link (`/import/<url>`) | `routes/Playlist`, `PlaylistTracks`, `PlaylistMembersSheet`, `ShareSheet`, `ExportSheet`, `routes/Import`, `routes/SharedPlaylist`, `lib/linkimport.js`, `lib/services.js` | MB9 |
 | Track actions: the ONE context-menu spec (every list), like/dislike, play next/add to queue, swipe right = play next, radio (track/artist/genre), add to playlist (picker), credits, replace (sheet, candidates), delete upload, go to album/artist, share | `ContextMenu`, `lib/trackmenu.js`, `PlaylistPicker`, `ReplaceSheet`, `lib/actions.js`, `lib/replace.js`, `lib/trackverdict.js` | MB10 |
-| Player engine: queue (4 000), shuffle, repeat, gapless, crossfade, silence trim, normalisation (ReplayGain), quality (Auto/320/128/64/FLAC), first-track normalisation, seek plan (`/ready`, `?start=`), listen accounting, podcast progress, play cache | `Player.svelte`, `lib/playback.js`, `lib/audio/seekplan.js`, `lib/gaincache.js`, `lib/edges.js`, `lib/playcache.js`, `lib/podcastProgress.js` | MB3b |
+| Player engine: queue (4 000), shuffle, repeat, gapless, crossfade, silence trim, normalisation (ReplayGain), quality (Auto/FLAC/320/256/192/128/64), first-track normalisation, seek plan (`/ready`, `?start=`), listen accounting, podcast progress, play cache | `Player.svelte`, `lib/playback.js`, `lib/audio/seekplan.js`, `lib/gaincache.js`, `lib/edges.js`, `lib/playcache.js`, `lib/podcastProgress.js` | MB3b |
 | Mini player, full-screen player (phone thumb column, tablet reading columns), queue editor (one component, drag, remove, clear upcoming), sleep timer (incl. end of track), quality menu + badge, podcast speed, more menu, lyrics (synced, the phone's lyrics VIEW), lyric card (share image), full credits | `PlayerBar`, `MobileNowPlaying`, `DesktopNowPlaying`, `NowPlaying`, `ImmersivePlayer`, `QueueList`, `SleepButton`, `lib/sleep.js`, `QualityMenu`, `SpeedButton`, `NowPlayingMore`, `Lyrics`, `LyricCard`, `lib/lyriccard.js` | MB11 |
 | Audio effects: EQ (picker, meter, ten horizontal band rails, presets), bass lift, mono/balance, output naming + direct/processed verdict, « Gain » and its saturation forecast | `AudioEffects`, `TrimControl`, `lib/eqpresets.js`, `lib/audio/output.js`, `pan.js`, `forecast.js`, `saturation.js`, android `AudioRoute.kt` | MB12 |
 | Podcasts: subscriptions, search/subscribe by URL, show (by UUID or Deezer id), episodes (cursor), progress, auto-archive, markers, chapters (list, sheet, ticks), transcript panel + search, start/stop server transcription, episode panel | `routes/Podcasts`, `Show`, `PodcastCard`, `PodcastEpisodePanel`, `ChapterList`, `ChapterSheet`, `ChapterTicks`, `TranscriptPanel`, `lib/markers.js`, `lib/chapters.js`, `lib/transcript*.js` | MB13 |
@@ -4676,8 +4676,8 @@ badge, a podcast's rate — and the data behind them, in Rust.
   `ListHandle → asRowSource() → ListWindow` (64-row pages); a drag's target is the finger's distance
   over the row height, and only what is AFTER the playhead can move or be removed — refused in the
   MODEL as well as drawn without controls, so a gesture and the model cannot disagree.
-- **The quality badge offers the FIVE rungs the player can load**, not the SPA's six: the desktop
-  made the same call (D14a) and the reason is the same — `nz_audio::Quality` has no 256/192.
+- **The quality badge offers `Auto` and the web's six rungs**, in its order (`PLAYER_QUALITIES`), and
+  Réglages the same list (`QUALITY_CHOICES`): a rung the engine gains goes in both.
 - **The card's PIXELS are Android's, its RULES are Rust's.** The canvas needs the font's real
   metrics, and the mobile Rust workspace has neither a text rasteriser nor an image encoder while
   the two shared manifests are closed to a feature lot (worker rule 3). So the SPA's geometry,
@@ -4737,7 +4737,7 @@ emulator API 35 x86_64 `-no-window -no-audio` on this lot's own port 5660):
   its consumer in this lot is the card, and Pochette's `--cover-ac` is MB16's theme wiring
   (`NzTheme(coverAccent = …)` already lifts it in `:designsystem`).
 - `full_credits(key)` is MB7's `track_credits` (one page, one route, one component).
-- Five quality rungs (the desktop's rule), not the SPA's six.
+- `Auto` on top of the SPA's six quality rungs.
 - `PartyButton`/`RemoteButton`/`VizSurface` are slots, empty until their lots land (rule 5).
 - `:app`'s `AppGraph.openPlayer()`/`openQueue()` now call `NowPlayingState` — two lines, in the two
   stubs MB0 left with exactly that comment (a shared file, declared in the PR).
@@ -5261,11 +5261,11 @@ makes a theme a property of the APP instead of a screen.
   played `Auto`. The card now writes the PLAYER — `PlaybackAudio` → `PlayerApi.setAudio`, exactly
   what the player's own badge calls — and reads it back through `Store::load_audio()`
   (`LocalSettings::read`), so both screens name the same rung; `player.quality` survives only as the
-  migration source (`load_audio` adopts it on the first native start, `OPUS_256`/`OPUS_192` step
-  down to 128 because `nz_audio::Quality` has no such rung, and a fresh device is `AUTO`).
+  migration source (`load_audio` adopts it on the first native start, its six rungs
+  kept as they are, and a fresh device is `FLAC`).
   Measured: `player.quality = "OPUS_64"` with no `player.audio` → `Opus64` where it read `Auto`;
-  a tap on « Opus 64 » → one `setAudio`, zero `player.quality` writes; the card offers five rungs,
-  `Auto` included, and no longer offers 256/192 (`SettingsQualityTest`).
+  a tap on « Opus 64 » → one `setAudio`, zero `player.quality` writes; the card offers
+  `Auto` and the web's six rungs (`SettingsQualityTest`).
 
 **The checklist against `routes/Settings.svelte`** (every user setting, where it lives now):
 
@@ -11509,6 +11509,18 @@ Verdict per row: `docs/parity/04-playback.md`. Tests: `player/tests/parity.rs`, 
   ladder's steps: a weak link must not pay a second open.
 - **What a title sounds like is kept on the device** (`player/levels.rs`): 0 requests and the right level from
   the first sample after a restart. Only real values: « not measured » is asked again.
+- **A new value of a stored enum must not break the build before it.** serde refuses the WHOLE `player.audio` on
+  a name it does not know, so an app put back one version lost every sound setting. `Opus256`/`Opus192` are written
+  `Opus128`, the exact name beside it (`quality_exact`). On the LAN they are never named: a peer serves the four
+  rungs it knows (`WireQuality`), else the server answers.
+- **The list already said the loudness**: `Row.gain` → `TrackRef.gain` → `Entry.gain` → `Levels::learn_listed`,
+  and `POST /api/gains` asks only for the rest (a playlist played, one title passed: 2 requests before, 0 now). It
+  never replaces a measured one. A screen that builds a `TrackRef` passes `gain`; forgotten, it costs a request.
+- **Only the server's verdict marks a title dead** (`Registry::mark_unavailable`, from `Player::probed`): a failed
+  title is probed once, a 404 or a refused probe alone marks nothing. The set lives for the session; `replace` and
+  `delete` clear it, by the title's key or its id. The rows on screen follow `announce` (`NzListRows.follow`).
+- **The next title follows a quality chosen at once** (`Job::Quality` offers the work again): the warm started
+  3 s later at the OLD rung, so the next title was fetched at one quality and asked at another.
 - **The worker never waits for a write** (`Reports::send`): one slow `POST /podcast/progress` froze every press.
 - **A list is refilled three titles early, a Flow at its last title** with a reserve (`FLOW_REFILL_N` = 2). A title
   chosen before « Plus / moins comme ça » is never played after it (`Core::flow_presses`).

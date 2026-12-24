@@ -189,7 +189,7 @@ pub struct AudioRoute {
 /// that turns an id back into a track. A bare `{key, id}` is still valid (a
 /// queue arriving from another device, a remote command); the row then shows
 /// its id as its title, which is honest and visible.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrackRef {
     pub key: String,
     pub id: String,
@@ -213,6 +213,8 @@ pub struct TrackRef {
     /// everything else: what a remote command's row says it is, kept so the
     /// owner's own state publishes it back as one (party-remote.md).
     pub source: Option<String>,
+    /// The loudness the list row said, dB ([`crate::lists::Row::gain`]).
+    pub gain: Option<f64>,
 }
 
 impl TrackRef {
@@ -261,7 +263,7 @@ impl TrackRef {
             explicit: None,
             local: None,
             podcast: self.episode.then_some(true),
-            gain: None,
+            gain: self.gain.filter(|gain| gain.is_finite()),
             unavailable: None,
             archived: None,
             published: None,
@@ -2396,6 +2398,8 @@ impl Player {
                 liked: false,
                 artist_refs: Vec::new(),
                 source: Some(public::SOURCE.to_owned()),
+                // Read from the page itself (`Public::gains`).
+                gain: None,
             });
         }
         if tracks.is_empty() {
@@ -2924,7 +2928,11 @@ impl Player {
                 self.delivering.store(false, Ordering::SeqCst);
                 self.deliver();
             }
-            Job::Quality => self.follow_quality(work),
+            Job::Quality => {
+                self.follow_quality(work);
+                // The next titles too, before the warm starts at the old rung.
+                self.offer_work(work);
+            }
             Job::QualityKept => {
                 self.publish_fault("Qualité appliquée au prochain titre".to_owned());
             }
@@ -4153,13 +4161,21 @@ impl Player {
         });
     }
 
-    /// The window's loudness the downloads keep (`offline/keep.rs`).
+    /// The window's loudness that is already here: said by the list the queue
+    /// was built from (`gaincache.js#primeGains`, `t.gain`), else kept with the
+    /// downloads (`offline/keep.rs`).
     fn recall_gains(&self, work: &mut Work) {
         let machine = self.lock();
+        let wanted = machine.audio.wants_loudness();
         let index = machine.state.index().max(0) as usize;
         for row in machine.state.queue().iter().skip(index).take(PRIME_WINDOW) {
-            if let Some(id) = row.reference()
-                && !work.levels.has_gain(id)
+            let Some(id) = row.reference().filter(|_| !public::is_public(row)) else {
+                continue;
+            };
+            if let Some(gain) = row.gain.filter(|_| !row.is_podcast()) {
+                work.levels.learn_listed(id, gain as f32, wanted);
+            }
+            if !work.levels.has_gain(id)
                 && let Some(gain) = self.core.kept_gain(id)
             {
                 work.levels.learn_gain(id, Some(gain));
@@ -4804,6 +4820,7 @@ impl Player {
             liked: false,
             artist_refs: card.artist_refs,
             source: nz_player::is_other_source(&card.source).then_some(card.source),
+            gain: card.gain,
         }
         .entry()
     }
@@ -5373,12 +5390,10 @@ impl Player {
             }
         };
         let text = Faults::cause_text(Some(&resolver));
-        if action != fault::Action::Skip {
-            // The row stays (a retry, or a pause with its cause): ask the
-            // server what really happened, once — a dead title must not cost
-            // the whole ladder (`Player.svelte#recoverPlayback`).
-            self.probe_once(&id, &resolver, work);
-        }
+        // Ask the server what really happened, once: a dead title must not cost
+        // the whole ladder (`Player.svelte#recoverPlayback`), and one passed at
+        // once (a 404, a body nobody decodes) is dead only if the server says so.
+        self.probe_once(&id, &resolver, work);
         match action {
             fault::Action::Retry(delay) => {
                 {
@@ -5627,8 +5642,9 @@ impl Player {
 
     /// Forgets every play-cache copy of a row; `true` when there was one.
     /// `GET /api/track/<id>/probe`, once per row (`Player.svelte#probeCurrent`):
-    /// the first time a row fails and STAYS (a retry, a pause), the server is
-    /// asked whether the title is dead or the moment was bad. Asked off the
+    /// the first time a row fails, the server is
+    /// asked whether the title is dead or the moment was bad. A row passed at
+    /// once is asked about too, for the lists ([`Player::probed`]). Asked off the
     /// worker (the ladder keeps its clock); the answer comes back as
     /// [`Job::Probed`]. Not asked — as on the web — offline, for a podcast,
     /// for a copy on this device (`curIsBlob`), and not when the stream already
@@ -5674,14 +5690,22 @@ impl Player {
     /// refusal code is handed to the policy as the stream would have carried
     /// it, anything else leaves the recovery running (`fault::probe_cause`).
     fn probed(&self, id: String, probe: nz_model::TrackProbe, now: u64, work: &mut Work) {
-        let current = {
+        let (key, current) = {
             let machine = self.lock();
-            machine
-                .state
-                .current()
-                .and_then(|entry| entry.reference())
-                .is_some_and(|reference| reference == id)
+            let named = |entry: &Entry| entry.reference() == Some(id.as_str());
+            let row = machine.state.queue().iter().find(|entry| named(entry));
+            (
+                row.map_or_else(|| id.clone(), |entry| entry.key().to_owned()),
+                machine.state.current().is_some_and(named),
+            )
         };
+        if !probe.available {
+            // Said even of a row already passed: the web, which retries, is
+            // still on it; here a 404 costs no wait.
+            if self.core.lists().mark_unavailable(&key, &id) > 0 {
+                self.core.announce(vec![key]);
+            }
+        }
         if !current {
             // We already moved on (`curId !== id`).
             return;
@@ -5758,6 +5782,8 @@ impl Player {
         for quality in [
             nz_api::Quality::Flac,
             nz_api::Quality::Opus320,
+            nz_api::Quality::Opus256,
+            nz_api::Quality::Opus192,
             nz_api::Quality::Opus128,
             nz_api::Quality::Opus64,
         ] {
@@ -6358,13 +6384,15 @@ fn entries_of(tracks: Vec<TrackRef>) -> Vec<Entry> {
         .collect()
 }
 
-/// 0 is the smallest body (64), 3 the largest (FLAC).
+/// 0 is the smallest body (64), 5 the largest (FLAC).
 fn rung_rank(quality: nz_audio::Quality) -> u8 {
     match quality {
         nz_audio::Quality::Opus64 => 0,
         nz_audio::Quality::Opus128 => 1,
-        nz_audio::Quality::Opus320 => 2,
-        nz_audio::Quality::Flac => 3,
+        nz_audio::Quality::Opus192 => 2,
+        nz_audio::Quality::Opus256 => 3,
+        nz_audio::Quality::Opus320 => 4,
+        nz_audio::Quality::Flac => 5,
     }
 }
 
@@ -6464,6 +6492,8 @@ fn api_quality(quality: nz_audio::Quality) -> nz_api::Quality {
     match quality {
         nz_audio::Quality::Flac => nz_api::Quality::Flac,
         nz_audio::Quality::Opus320 => nz_api::Quality::Opus320,
+        nz_audio::Quality::Opus256 => nz_api::Quality::Opus256,
+        nz_audio::Quality::Opus192 => nz_api::Quality::Opus192,
         nz_audio::Quality::Opus128 => nz_api::Quality::Opus128,
         nz_audio::Quality::Opus64 => nz_api::Quality::Opus64,
     }
@@ -6508,6 +6538,7 @@ fn row_of(entry: &Entry, position: usize) -> crate::lists::Row {
         position: position as u32,
         played_at: 0,
         added_at: 0,
+        gain: entry.gain,
     }
 }
 

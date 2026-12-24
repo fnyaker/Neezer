@@ -299,8 +299,8 @@ impl From<nz_api::Quality> for WireQuality {
             nz_api::Quality::Flac => WireQuality::Flac,
             nz_api::Quality::Opus64 => WireQuality::Opus64,
             nz_api::Quality::Opus128 => WireQuality::Opus128,
-            // The two rungs a peer never serves: the nearest one below is what a
-            // request may honestly ask for, and the answer says what was served.
+            // The two rungs a peer never serves: 320 is what a request may
+            // ask for (an older peer refuses a word it does not know), and the answer says what was served.
             nz_api::Quality::Opus320 | nz_api::Quality::Opus256 | nz_api::Quality::Opus192 => {
                 WireQuality::Opus320
             }
@@ -419,7 +419,7 @@ mod tests {
             serde_json::to_value(WireQuality::Flac).expect("json"),
             serde_json::json!("FLAC")
         );
-        // The two rungs a peer never serves fold onto the nearest one below.
+        // The two rungs a peer never serves fold onto the next one above.
         assert_eq!(
             WireQuality::from(nz_api::Quality::Opus256),
             WireQuality::Opus320

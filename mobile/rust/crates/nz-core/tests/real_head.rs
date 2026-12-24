@@ -200,6 +200,7 @@ fn row(id: &str) -> TrackRef {
         liked: false,
         artist_refs: Vec::new(),
         source: None,
+        gain: None,
     }
 }
 

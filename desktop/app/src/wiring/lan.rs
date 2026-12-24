@@ -689,6 +689,8 @@ fn api_quality(quality: nz_audio::Quality) -> Quality {
     match quality {
         nz_audio::Quality::Flac => Quality::Flac,
         nz_audio::Quality::Opus320 => Quality::Opus320,
+        nz_audio::Quality::Opus256 => Quality::Opus256,
+        nz_audio::Quality::Opus192 => Quality::Opus192,
         nz_audio::Quality::Opus128 => Quality::Opus128,
         nz_audio::Quality::Opus64 => Quality::Opus64,
     }
@@ -699,7 +701,9 @@ fn audio_quality(quality: Quality) -> nz_audio::Quality {
     match quality {
         Quality::Opus64 => nz_audio::Quality::Opus64,
         Quality::Opus128 => nz_audio::Quality::Opus128,
-        Quality::Opus320 | Quality::Opus256 | Quality::Opus192 => nz_audio::Quality::Opus320,
+        Quality::Opus192 => nz_audio::Quality::Opus192,
+        Quality::Opus256 => nz_audio::Quality::Opus256,
+        Quality::Opus320 => nz_audio::Quality::Opus320,
         Quality::Flac => nz_audio::Quality::Flac,
     }
 }
@@ -1544,12 +1548,12 @@ mod tests {
         for engine in [
             nz_audio::Quality::Flac,
             nz_audio::Quality::Opus320,
+            nz_audio::Quality::Opus256,
+            nz_audio::Quality::Opus192,
             nz_audio::Quality::Opus128,
             nz_audio::Quality::Opus64,
         ] {
             assert_eq!(audio_quality(api_quality(engine)), engine);
         }
-        // The server's two rungs the desktop does not offer land on the nearest.
-        assert_eq!(audio_quality(Quality::Opus256), nz_audio::Quality::Opus320);
     }
 }

@@ -241,7 +241,7 @@ internal fun SleepButton(sleep: SleepState?, model: NowPlayingModel) {
     }
 }
 
-/** The badge and its five rungs — the ones the player can LOAD (desktop's rule). */
+/** The badge and its menu: `Auto` and the web's six rungs. */
 @Composable
 internal fun QualityButton(quality: Quality, model: NowPlayingModel) {
     var open by remember { mutableStateOf(false) }
@@ -291,19 +291,13 @@ internal fun QualityButton(quality: Quality, model: NowPlayingModel) {
     }
 }
 
-/**
- * The five rungs the player has: `Auto`, FLAC, 320, 128, 64.
- *
- * **Not the SPA's six.** `QualityMenu.svelte` lists OPUS_256 and OPUS_192 too,
- * and the player cannot load them (`nz_audio::Quality` has no 256/192; the desktop
- * made the same call, `desktop.md` *D14a*: "a menu that offered them would save a
- * value the player cannot load"). The server accepts the two, so the day the
- * engine gains them this list grows — in one place.
- */
+/** `Auto`, then `QualityMenu.svelte`'s six rungs, in its order. */
 internal val PLAYER_QUALITIES = listOf(
     Quality.AUTO,
     Quality.FLAC,
     Quality.OPUS320,
+    Quality.OPUS256,
+    Quality.OPUS192,
     Quality.OPUS128,
     Quality.OPUS64,
 )

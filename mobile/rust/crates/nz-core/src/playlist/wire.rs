@@ -288,6 +288,7 @@ pub(super) fn row_of(track: &Track, position: u32) -> Row {
         position,
         played_at: 0,
         added_at: 0,
+        gain: track.gain,
     }
 }
 
@@ -804,6 +805,9 @@ struct StoredRow {
     unavailable: bool,
     source: String,
     position: u32,
+    /// Absent from a page an older build kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gain: Option<f64>,
 }
 
 impl From<&Row> for StoredRow {
@@ -821,6 +825,7 @@ impl From<&Row> for StoredRow {
             unavailable: row.unavailable,
             source: row.source.clone(),
             position: row.position,
+            gain: row.gain,
         }
     }
 }
@@ -846,6 +851,7 @@ impl From<StoredRow> for Row {
             position: row.position,
             played_at: 0,
             added_at: 0,
+            gain: row.gain,
         }
     }
 }

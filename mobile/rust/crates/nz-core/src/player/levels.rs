@@ -6,10 +6,9 @@
 //! answered, un-normalised, then jumped to its level under the listener.
 //!
 //! A real value is known for good. An « absent » (`null`: the server has not
-//! measured the file yet) is remembered for this process only: the web keeps it
-//! a week because its lists bring the gain meanwhile, and the rows here do not
-//! carry it. A real value is never replaced by an absent one. The oldest leave
-//! past the caps.
+//! measured the file yet) is remembered for this process only, and a list read
+//! since that says the value wins over it. A real value is never replaced by an
+//! absent one. The oldest leave past the caps.
 
 use std::collections::{HashMap, HashSet};
 
@@ -109,6 +108,17 @@ impl Levels {
         }
     }
 
+    /// The loudness a list row carried, for a title nobody measured yet here.
+    /// `keep`: written to the device, which is worth a write only to somebody
+    /// whose sound depends on it.
+    pub fn learn_listed(&mut self, id: &str, g: f32, keep: bool) {
+        if self.gain(id).is_none() {
+            let moved = self.gains_moved;
+            self.learn_gain(id, Some(g));
+            self.gains_moved = moved || keep;
+        }
+    }
+
     /// The gains a request for `ids` brought: an id it does not name is absent.
     pub fn learn_gains(&mut self, ids: &[String], gains: Vec<(String, Option<f32>)>) {
         for (id, gain) in gains {
@@ -197,6 +207,20 @@ mod tests {
         levels.learn_gain("a", Some(1.0));
         levels.learn_gain("a", None);
         assert!(!levels.gains_moved && !levels.edges_moved);
+    }
+
+    #[test]
+    fn a_listed_loudness_fills_what_is_not_known_and_is_written_for_whom_it_serves() {
+        let mut levels = Levels::default();
+        levels.learn_listed("a", -7.5, false);
+        assert_eq!(levels.gain("a"), Some(-7.5));
+        assert!(!levels.gains_moved, "normalisation off: no write");
+        levels.learn_gain("b", None);
+        levels.learn_listed("b", -3.0, true);
+        assert_eq!(levels.gain("b"), Some(-3.0), "a later list has measured it");
+        assert!(levels.gains_moved);
+        levels.learn_listed("b", -9.0, true);
+        assert_eq!(levels.gain("b"), Some(-3.0), "what is known stands");
     }
 
     #[test]

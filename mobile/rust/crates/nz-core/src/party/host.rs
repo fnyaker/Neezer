@@ -231,6 +231,7 @@ mod tests {
             position: 0,
             played_at: 0,
             added_at: 0,
+            gain: None,
         }
     }
 

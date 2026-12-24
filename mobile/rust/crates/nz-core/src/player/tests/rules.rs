@@ -686,6 +686,7 @@ fn a_queue_of_4000_rows_costs_less_than_4_mb_counted() {
                 },
             ],
             source: None,
+            gain: Some(-7.5),
         })
         .collect();
     // The tap's own cost, against a copy of the same rows made right beside it.
@@ -2619,6 +2620,75 @@ fn a_dead_title_is_probed_once_and_passed_with_the_webs_sentence() {
         0,
         "a title that plays is never probed"
     );
+    player.shutdown();
+}
+
+/// **A title that answers 404 is marked in the lists only when the server says
+/// it is dead** (`Player.svelte#probeCurrent` → `markUnavailable`). « a » is
+/// gone, « b » is there after all, the server cannot say for « c »: each passed
+/// at once, each asked about once, and « a » alone wears the badge, in the list
+/// on screen and in the one opened afterwards. The old core asked nothing and
+/// marked nothing.
+#[test]
+fn a_404_marks_the_title_only_when_the_server_says_it_is_dead() {
+    let dir = TempDir::new("probe-404");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    let ids = ["a", "b", "c", "d"];
+    for id in ids {
+        bench.track(id, &path);
+    }
+    for id in ["a", "b", "c"] {
+        bench.refuse(id, "404");
+    }
+    bench.probe("a", r#"{"available":false,"reason":"unavailable"}"#);
+    bench.probe("c", "503");
+    let (core, player) = core_and_player(&dir, bench.base());
+    let rows = || -> Vec<crate::lists::Row> {
+        ids.iter()
+            .map(|id| crate::lists::Row {
+                key: format!("row-{id}"),
+                id: (*id).to_owned(),
+                ..crate::lists::Row::test_row(1, id)
+            })
+            .collect()
+    };
+    let flags = |list: &crate::lists::List| -> Vec<bool> {
+        list.window(0, 4)
+            .iter()
+            .map(|row| row.unavailable)
+            .collect()
+    };
+    let open = core.lists().open(rows());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: ids.iter().map(|id| track_ref_of(id, 3)).collect(),
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let on = pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot.index == Some(3) && snapshot.state == PlayState::Playing
+    });
+    assert_eq!(on.index, Some(3), "three titles passed, none waited for");
+    let probes = |id: &str| hits_of(&bench, before, "GET", &format!("/api/track/{id}/probe")).len();
+    let asked = || ids.map(probes);
+    pump_until(&mut sink, &player, 10.0, |_| {
+        flags(&open)[0] && asked() == [1, 1, 1, 0]
+    });
+    println!("MEASURE 404: probes {:?}, dead {:?}", asked(), flags(&open));
+    assert_eq!(asked(), [1, 1, 1, 0], "one question per failed title");
+    assert_eq!(flags(&open), [true, false, false, false]);
+    assert_eq!(
+        flags(&core.lists().open(rows())),
+        [true, false, false, false],
+        "and in the list opened next"
+    );
+    core.lists().clear_unavailable("a");
+    assert_eq!(flags(&open), [false; 4], "replaced: the badge goes");
     player.shutdown();
 }
 

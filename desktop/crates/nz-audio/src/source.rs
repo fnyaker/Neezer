@@ -48,6 +48,8 @@ pub type TrackId = String;
 pub enum Quality {
     Flac,
     Opus320,
+    Opus256,
+    Opus192,
     Opus128,
     Opus64,
 }
@@ -59,6 +61,8 @@ impl Quality {
         match self {
             Quality::Flac => None,
             Quality::Opus320 => Some("OPUS_320"),
+            Quality::Opus256 => Some("OPUS_256"),
+            Quality::Opus192 => Some("OPUS_192"),
             Quality::Opus128 => Some("OPUS_128"),
             Quality::Opus64 => Some("OPUS_64"),
         }
@@ -69,6 +73,8 @@ impl Quality {
         match self {
             Quality::Flac => "FLAC",
             Quality::Opus320 => "OPUS_320",
+            Quality::Opus256 => "OPUS_256",
+            Quality::Opus192 => "OPUS_192",
             Quality::Opus128 => "OPUS_128",
             Quality::Opus64 => "OPUS_64",
         }
@@ -79,6 +85,8 @@ impl Quality {
         match value.trim().to_ascii_uppercase().as_str() {
             "FLAC" | "LOSSLESS" => Some(Quality::Flac),
             "OPUS_320" | "320" | "OPUS320" => Some(Quality::Opus320),
+            "OPUS_256" | "256" | "OPUS256" => Some(Quality::Opus256),
+            "OPUS_192" | "192" | "OPUS192" => Some(Quality::Opus192),
             "OPUS_128" | "128" | "OPUS128" => Some(Quality::Opus128),
             "OPUS_64" | "64" | "OPUS64" => Some(Quality::Opus64),
             _ => None,

@@ -150,6 +150,26 @@ mod tests {
         )
     }
 
+    /// 256 and 192 are the person's choice, never a peer's file: the tolerated
+    /// copy answers, else the server is asked for the very rung.
+    #[test]
+    fn a_rung_no_peer_serves_is_asked_of_the_server() {
+        for wanted in [Quality::Opus256, Quality::Opus192] {
+            let of = |copies: &[Quality]| {
+                let tolerated = Tolerance::default_set();
+                decide(None, &[own(copies)], wanted, &tolerated, true, None)
+            };
+            assert_eq!(of(&[Quality::Opus64]), Source::Server(wanted));
+            assert_eq!(
+                of(&[Quality::Opus320]),
+                Source::Peer {
+                    peer: PEER,
+                    quality: Quality::Opus320,
+                }
+            );
+        }
+    }
+
     /// Acceptance: "`decide` is exhaustively tested against the six-row table
     /// (every combination of local / W present / in T / out of T / server reachable
     /// or not / no candidate: 48 cases, each asserted)".

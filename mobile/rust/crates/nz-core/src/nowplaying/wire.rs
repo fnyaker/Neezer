@@ -273,6 +273,7 @@ fn row(track: &Track, position: u32) -> Row {
         position,
         played_at: 0,
         added_at: 0,
+        gain: track.gain,
     }
 }
 

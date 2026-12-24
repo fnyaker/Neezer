@@ -1916,9 +1916,8 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
   `publish` puts the four `xesam` fields and `Playing` on the bus, `playerctl -p neezer play-pause`
   (what Hyprland's binding runs) and a direct `PlayPause` call both arrive as
   `AppEvent::Mpris(PlayPause)`, and an emptied queue reads `Stopped`.
-- **The rule, quality applies at the NEXT track and says so.** The badge opens the app's five rungs
-  (Auto/FLAC/320/128/64 — `PlaybackQuality` has no 256/192; a menu that offered them would save a
-  value the player cannot load), the choice is saved in `kv` (`playback.quality`, the SPA keeps it on
+- **The rule, quality applies at the NEXT track and says so.** The badge opens `Auto` and the
+  web's six rungs (FLAC/320/256/192/128/64; Auto itself steps on 320/128/64), the choice is saved in `kv` (`playback.quality`, the SPA keeps it on
   the device) and the toast says « au prochain titre »; `AppState::load` reads it when it opens the
   next source. Podcast speed is per show (`channel_id`, else the album's Deezer id) and is applied by
   a watcher on the current entry, so an episode started from another screen still gets its show's
@@ -2361,7 +2360,7 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
   a pager, the failure list, the cache gauges);
   `widgets/download_badge.rs` (`chip` for a row that repaints anyway, `Badge` for one that does not).
 - **The rule, a download is a FILE, not a streaming rung**: the picker offers the SPA's six (256 and
-  192 included). `nz-audio`'s ladder has no 256/192, and needs none: a download plays by path
+  192 included). A download plays by path
   (`an_opus_256_download_plays`, a real 256 kb/s file with the link cut).
 - **The rule, offline is the OPENER's answer**: a downloaded track plays with the link cut because
   `NetOpener::local` (`wiring/engine.rs`) asks the play cache first and then
