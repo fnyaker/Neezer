@@ -45,8 +45,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -170,7 +175,15 @@ internal fun ScanView(
     picture: @Composable () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(GROUND)) {
-        if (phase == ScanPhase.Looking) picture()
+        // The frame's place, for the veil around it: white words on a white wall
+        // were not there at all (seen on CI's emulator).
+        var hole by remember { mutableStateOf(Rect.Zero) }
+        if (phase == ScanPhase.Looking) {
+            picture()
+            Canvas(Modifier.fillMaxSize()) {
+                clipRect(hole.left, hole.top, hole.right, hole.bottom, ClipOp.Difference) { drawRect(VEIL) }
+            }
+        }
         Column(
             Modifier.fillMaxSize().safeDrawingPadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -198,7 +211,7 @@ internal fun ScanView(
                         else -> null to null
                     }
                     if (why == null || act == null) {
-                        Aim(Modifier.size(240.dp))
+                        Aim(Modifier.size(240.dp).onGloballyPositioned { hole = it.boundsInRoot() })
                     } else {
                         Column(
                             Modifier.widthIn(max = 320.dp).padding(NzSpacing.l),
@@ -230,6 +243,7 @@ internal fun ScanView(
 }
 
 private val GROUND = Color(0xFF0C0C0B)
+private val VEIL = GROUND.copy(alpha = 0.6f)
 
 /** Four corners, where the code goes. */
 @Composable

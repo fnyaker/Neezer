@@ -112,7 +112,7 @@ class DevicesSheetGoldenTest {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
                 ScanView("Scanner le code de l'écran", phase, note, onClose = {}, onAct = onAct) {
-                    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xFF4A4A46)))
+                    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.White))
                 }
             }
         }

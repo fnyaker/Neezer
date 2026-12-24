@@ -187,6 +187,8 @@
       linear-gradient(var(--c), var(--c)) 100% 100% / var(--w) var(--l);
     background-repeat: no-repeat;
     border-radius: 6px;
+    /* The room around it: white corners on a white wall would not be seen. */
+    box-shadow: 0 0 0 100vmax rgba(12, 12, 11, 0.5);
   }
   .aim.ready {
     opacity: 1;
