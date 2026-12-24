@@ -549,7 +549,9 @@ if ! await_text "Scanner le code de l'écran" 15; then
 fi
 camera=0
 for _ in $(seq 1 20); do
-    if adb_dev shell dumpsys media.camera 2>/dev/null | grep -A20 -i "active camera clients" | grep -qF "$ui_package"; then
+    # The clients of now, not the log of past ones further down.
+    clients="$(adb_dev shell dumpsys media.camera 2>/dev/null | grep -A20 -i "active camera clients" || true)"
+    if grep -qF "$ui_package" <<<"$clients"; then
         camera=1
         break
     fi
