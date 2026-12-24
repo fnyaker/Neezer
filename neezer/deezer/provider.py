@@ -88,6 +88,9 @@ class TrackUnavailable(DeezerError):
 # Podcast audio URLs come from third-party feed metadata, so they are attacker
 # influenced. Only ordinary http(s) to a public address is fetched.
 MAX_EPISODE_REDIRECTS = 5
+# More than 24 h at 128 kbit/s. The host is anybody's: one that never ends its
+# answer (a live radio in a feed, or on purpose) filled the disk.
+MAX_EPISODE_BYTES = 2 << 30
 
 # -- name resolution, with the deadline the system resolver doesn't offer -----
 #
@@ -950,9 +953,17 @@ class DeezerProvider:
                         current = urljoin(current, location)
                         continue
                     resp.raise_for_status()
+                    too_big = DeezerError(f"{urlsplit(current).hostname} sent more than an episode can be")
+                    said = str(resp.headers.get("Content-Length") or "")
+                    if said.isdecimal() and int(said) > MAX_EPISODE_BYTES:
+                        raise too_big
                     first = True
+                    got = 0
                     for chunk in resp.iter_content(65536):
                         if chunk:
+                            got += len(chunk)
+                            if got > MAX_EPISODE_BYTES:
+                                raise too_big
                             if first:
                                 if looks_like_a_page(chunk):
                                     raise DeezerError(

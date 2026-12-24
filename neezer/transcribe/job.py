@@ -256,7 +256,7 @@ def enqueue(episode_id, user=None, force=False, language=None, app=None,
 
     when = now()
     source = source if source in SOURCES else "server"
-    with db.atomic():
+    with write_atomic():
         if transcript is None:
             transcript = PodcastTranscript.create(
                 episode=episode,
@@ -1028,7 +1028,7 @@ def drop_worker_leases(worker):
         return 0
     when = now()
     released = 0
-    with db.atomic():
+    with write_atomic():
         for lease in list(
             PodcastTranscriptLease.select().where(
                 PodcastTranscriptLease.worker == holder
@@ -1759,7 +1759,7 @@ def _rebuild_one(payload, path, root):
         return False
     when = now()
     duration = int(payload.get("duration_ms") or 0) or int(episode.duration or 0) * 1000
-    with db.atomic():
+    with write_atomic():
         if transcript is None:
             transcript = PodcastTranscript.create(
                 episode=episode,

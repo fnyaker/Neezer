@@ -552,7 +552,7 @@ def _rows_for(provider, ids, user_id, admin) -> list:
 
 
 def _run_save(app, job, ids, title, user_id, admin, provider=_SERVER):
-    from ..db import PlaylistMember, User, close_connection, db, open_connection
+    from ..db import PlaylistMember, User, close_connection, open_connection, write_atomic
     from ..deezer import backfill
 
     try:
@@ -564,7 +564,7 @@ def _run_save(app, job, ids, title, user_id, admin, provider=_SERVER):
                 rows = _rows_for(provider, ids, user_id, admin)
                 if not rows:
                     raise RuntimeError("no playable track")
-                with db.atomic():
+                with write_atomic():
                     pl = Playlist.create(user=User[user_id], name=title, comment=_comment(job))
                     PlaylistMember.create(
                         playlist=pl, user=User[user_id], role="owner", added=pl.created

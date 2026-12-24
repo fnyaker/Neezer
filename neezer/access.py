@@ -389,7 +389,7 @@ def _running() -> list:
 def ensure_server_account(owner=None, grant_all=True, provider=None):
     """The row of the server's own account at ``provider`` (by default the one
     source where it may hold one), created if missing. Returns it."""
-    from .db import ProviderAccount, ProviderGrant, db, now
+    from .db import ProviderAccount, ProviderGrant, now, write_atomic
 
     source = next(p for p in _of_the_server() if provider in (None, p.id))
     pid = source.id
@@ -401,7 +401,7 @@ def ensure_server_account(owner=None, grant_all=True, provider=None):
     owner = owner if owner is not None else _server_owner(source)
     if row is not None and row.user_id is not None:
         return row
-    with db.atomic():
+    with write_atomic():
         existing = None
         if owner is not None:
             # The holder may already have linked a personal account: that row
@@ -450,12 +450,12 @@ def ensure_default_server_grant() -> bool:
     is the one-time repair; a later deliberate restriction stays removed
     because the key is written only once.
     """
-    from .db import ProviderAccount, ProviderGrant, db
+    from .db import ProviderAccount, ProviderGrant, write_atomic
 
     if _meta_get(SERVER_GRANT_KEY) is not None:
         return False
     rows = list(ProviderAccount.select().where(ProviderAccount.mode == SERVER))
-    with db.atomic():
+    with write_atomic():
         if _meta_get(SERVER_GRANT_KEY) is not None:
             return False
         for row in rows:
@@ -483,9 +483,9 @@ def _open(source):
 def bootstrap():
     """The first run on a server: what everybody had before §15, written down
     as grants. Runs once (``acc.boot``), and never takes anything away."""
-    from .db import db
+    from .db import write_atomic
 
-    with db.atomic():
+    with write_atomic():
         if _meta_get(BOOT_KEY) is not None:
             return
         for source in _sources().values():
@@ -504,7 +504,7 @@ def open_anonymous(done=frozenset()) -> frozenset:
     without an account (Deezer's public catalogue, a source just installed).
     Never again once written, so an admin who closes it keeps it closed.
     Returns the ids seen to."""
-    from .db import db
+    from .db import write_atomic
 
     changed = False
     sources = _sources()
@@ -514,7 +514,7 @@ def open_anonymous(done=frozenset()) -> frozenset:
             continue
         if _meta_get(key) is not None:
             continue
-        with db.atomic():
+        with write_atomic():
             if _meta_get(key) is not None:
                 continue
             _open(source)

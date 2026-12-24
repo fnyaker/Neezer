@@ -78,6 +78,7 @@ from .db import (
     db,
     now,
     open_connection,
+    write_atomic,
 )
 from .playlist_access import bump_version
 from .providers.base import LIBRARY, Provider
@@ -322,7 +323,7 @@ def _save_playlist(user, local_id, name, comment, tracks, deezer_ref=None):
     if existing is not None and existing.user_id != user.id:
         local_id, existing = uuid.uuid4(), None
     created = existing is None
-    with db.atomic():
+    with write_atomic():
         if existing is None:
             existing = Playlist.create(
                 id=local_id, user=user, name=(name or "Playlist")[:255],
@@ -419,7 +420,7 @@ class DeezerSource:
             tracks = []
             for i in range(0, len(refs), CHUNK):
                 raw = self._call(self.client.dz.gw.get_tracks, refs[i : i + CHUNK])
-                with db.atomic():
+                with write_atomic():
                     tracks += self._upsert(raw)
             return _star(StarredTrack, user.id, [t.id for t in tracks])
         if kind == "artists":
@@ -429,7 +430,7 @@ class DeezerSource:
             starred = []
             for item in items:
                 raw = self._call(self.client.dz.gw.get_album_tracks, item["ref"])
-                with db.atomic():
+                with write_atomic():
                     self._upsert(raw)
                     album = Album.get_or_none(Album.id == ids.album_uuid(item["ref"]))
                     if album is None:
@@ -443,7 +444,7 @@ class DeezerSource:
         if kind == "playlists":
             for item in items:
                 raw = self._call(self.client.dz.gw.get_playlist_tracks, item["ref"])
-                with db.atomic():
+                with write_atomic():
                     tracks = self._upsert(raw)
                 _save_playlist(
                     user, ids.playlist_uuid(item["ref"]), item.get("title"),
@@ -526,7 +527,7 @@ class HitSource:
         from .sources import attach_entity
 
         if kind == "tracks":
-            with db.atomic():
+            with write_atomic():
                 tracks = self._tracks(items)
             return _star(StarredTrack, user.id, [t.id for t in tracks])
         if kind == "artists":
@@ -541,7 +542,7 @@ class HitSource:
             starred = []
             for item in items:
                 found = list(self.adapter.library_album(item["ref"], self.client))
-                with db.atomic():
+                with write_atomic():
                     tracks = self._tracks(found)
                 album_id = tracks[0].album_id if tracks else None
                 if album_id is not None:
@@ -551,7 +552,7 @@ class HitSource:
         if kind == "playlists":
             for item in items:
                 found = list(self.adapter.library_playlist(item["ref"], self.client))
-                with db.atomic():
+                with write_atomic():
                     tracks = self._tracks(found)
                 local = ids.entity_uuid(self.provider, "playlist", item["ref"])
                 pl = _save_playlist(user, local, item.get("title"), item.get("description"), tracks)

@@ -336,6 +336,8 @@ empty body (`looks_like_a_page`) — instead of listing formats it would one day
 `download_episode_to` drops its partial too.
 `iter_episode` sends constant headers and never reads `provider.dz` (reading it LOGS IN): an episode
 is a file on somebody else's host and plays with Deezer down or the ARL dead.
+An episode stops at `MAX_EPISODE_BYTES` (2 GiB, over 24 h at 128 kbit/s), announced or received: a feed naming
+a live radio, or a hostile host, never ends its answer. The partial goes with the failure.
 
 **Podcasts** are Deezer *shows*/*episodes*, kept in dedicated `PodcastChannel`/`PodcastEpisode` tables
 (not Track rows — episodes have no artist/album and map onto Subsonic's podcast types). The gw methods
@@ -1760,3 +1762,5 @@ settle (a folder two albums share, a file that is gone) goes through the row's o
 **A transaction that reads then writes opens with `db.write_atomic()`.** SQLite refuses it « database is locked » at
 once if anybody wrote in between, and `busy_timeout` does not help a lock upgrade: importing a favourited playlist
 failed 3 tries out of 3 (`test_somebody_writing_in_the_middle_of_the_import_only_waits`), and lost its heart.
+`tests/test_write_transactions.py` reads every `with db.atomic()` and fails on one whose first call is a read: 35 had
+stayed deferred, among them saving an imported playlist (« L'enregistrement a échoué », seen once in a full run).

@@ -29,7 +29,7 @@ from datetime import datetime
 from flask import Blueprint, current_app, jsonify, request, session
 
 from .. import audit, invites, jsonbody, sessions
-from ..db import Invite, User, db, now
+from ..db import Invite, User, db, now, write_atomic
 from ..managers.user import (
     InvalidUserName,
     PasswordMismatch,
@@ -610,7 +610,7 @@ def admin_invite_create():
 
     at = now()
     try:
-        with db.atomic():
+        with write_atomic():
             if invites.live_count(at) >= invites.MAX_LIVE:
                 raise _LiveCap
             row, token = invites.create(request.webuser, note, expires_in, at)

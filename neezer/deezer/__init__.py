@@ -120,14 +120,14 @@ def stored_arl() -> "str | None":
 
 def store_arl(value) -> None:
     """Persist (or clear, with a falsy value) the admin-set ARL."""
-    from ..db import Meta, ProviderAccount, db, now
+    from ..db import Meta, ProviderAccount, now, write_atomic
     from ..managers.user import encrypt_password
 
     value = (value or "").strip()
     if value and not valid_arl(value):
         raise ValueError("malformed ARL")
     blob = _SERVER_ARL_PREFIX + encrypt_password(value) if value else None
-    with db.atomic():
+    with write_atomic():
         row = _server_row()
         if row is None:
             if value:
