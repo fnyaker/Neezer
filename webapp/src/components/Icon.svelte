@@ -122,6 +122,12 @@
   {:else if name === "smartphone"}
     <rect x="5" y="2" width="14" height="20" rx="2" />
     <path d="M12 18h.01" />
+  {:else if name === "scan"}
+    <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+    <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+    <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+    <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+    <path d="M7 12h10" />
   {:else if name === "cast"}
     <path d="M2 16.1A5 5 0 0 1 5.9 20" />
     <path d="M2 12.05A9 9 0 0 1 9.95 20" />

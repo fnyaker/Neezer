@@ -103,7 +103,7 @@
         note("wait", "Connexion au serveur…", "");
         return setTimeout(pair, 5000);
       }
-      var link = w.location.protocol + "//" + w.location.host + ROOT + "/app/#/?ecran=" + r.code;
+      var link = w.location.protocol + "//" + w.location.host + ROOT + "/ecran/" + r.code;
       $("code-text").textContent = r.code.slice(0, 3) + " " + r.code.slice(3);
       qr(link);
       note("pair", "Diffuser sur cet écran", "Scanne, ou entre ce code dans Appareils, Diffuser.");

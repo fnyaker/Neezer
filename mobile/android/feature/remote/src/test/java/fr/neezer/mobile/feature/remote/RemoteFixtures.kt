@@ -159,6 +159,9 @@ class FakeRemoteService(
     var screens: MutableList<RemoteScreen> = mutableListOf()
     var failDevices: Exception? = null
 
+    /** A television's code the server does not know. */
+    var failCode: Exception? = null
+
     override suspend fun devices(): RemoteDevices {
         record("devices")
         failDevices?.let { throw it }
@@ -193,6 +196,7 @@ class FakeRemoteService(
 
     override suspend fun screenCreate(code: String?): RemoteScreen {
         record("screenCreate:${code ?: ""}")
+        if (code != null) failCode?.let { throw it }
         failDevices?.let { throw it }
         val made = screen(id = "screen-${screens.size + 1}", online = code != null)
         screens += made

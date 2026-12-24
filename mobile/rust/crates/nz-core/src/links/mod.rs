@@ -77,6 +77,11 @@ pub enum AppLink {
     ReleaseShelf {
         kind: String,
     },
+    /// The code a television shows (`/tv`), out of its QR code: `/ecran/<code>`,
+    /// or `#/?ecran=<code>` as a page opened before still draws it.
+    Screen {
+        code: String,
+    },
 }
 
 /// Parses an incoming URL. `None` for anything this app does not open.
@@ -149,6 +154,8 @@ pub fn parse(raw: &str) -> Option<AppLink> {
         ["invite", code] => {
             return Some(AppLink::Invite { code: decode(code) });
         }
+        // Whatever the path prefix the server is under.
+        [.., "ecran", code] => return screen(code),
         _ => {}
     }
 
@@ -160,6 +167,15 @@ pub fn parse(raw: &str) -> Option<AppLink> {
         None if segments.is_empty() || segments == ["app"] => Some(AppLink::Home),
         None => None,
     }
+}
+
+/// Six letters or digits, or nothing (`webapp/src/lib/screencode.js`).
+fn screen(code: &str) -> Option<AppLink> {
+    (code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_alphanumeric())).then(|| {
+        AppLink::Screen {
+            code: code.to_ascii_uppercase(),
+        }
+    })
 }
 
 /// One route of the SPA's table (`App.svelte`), percent-decoded.
@@ -174,7 +190,11 @@ fn parse_route(route: &str) -> Option<AppLink> {
     let tail: Vec<&str> = segments.collect();
 
     let link = match (head, tail.as_slice()) {
+        (None, _) if query_param(query, "ecran").is_some() => {
+            return screen(query_param(query, "ecran")?);
+        }
         (None, _) => AppLink::Home,
+        (Some("ecran"), [code]) => return screen(code),
         (Some("search"), []) => AppLink::Search {
             q: query_param(query, "q").map(decode),
         },
@@ -387,6 +407,32 @@ fn hex_value(digit: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A television's QR code, whoever hands it over: this app's scanner, or the
+    /// server's page through `intent://ecran/<code>` (`spa.py#screen_code_link`).
+    #[test]
+    fn the_code_of_a_television_is_read_and_nothing_near_it() {
+        let screen = Some(AppLink::Screen {
+            code: "ABC234".into(),
+        });
+        for raw in [
+            "https://neezer.example/ecran/ABC234",
+            "http://192.168.1.10:5000/musique/ecran/abc234",
+            "https://neezer.example/app/#/?ecran=ABC234",
+            "neezer://ecran/ABC234",
+        ] {
+            assert_eq!(parse(raw), screen, "{raw}");
+        }
+        for raw in [
+            "https://neezer.example/ecran/ABC2345",
+            "https://neezer.example/ecran/",
+            "https://neezer.example/app/#/?ecran=ABC23%",
+            "neezer://ecran/é2345",
+            "ABC234",
+        ] {
+            assert_eq!(parse(raw), None, "{raw}");
+        }
+    }
 
     /// The SPA's own links, with and without an origin.
     #[test]

@@ -433,6 +433,12 @@ fun NzApp(graph: AppGraph) {
                 },
                 overlay = {
                     NowPlayingHost(nav = graph)
+                    // The code of a television scanned by another app, kept until
+                    // somebody is signed in.
+                    fr.neezer.mobile.feature.remote.ScreenLinkHost(
+                        ready = hasChrome(destination, startRoute),
+                        onDriving = { graph.go(uniffi.nz_ffi.AppLink.RemoteClaim("")) },
+                    )
                     if (NowPlayingState.open) {
                         TrackActionsHost()
                         EntityActionsHost()

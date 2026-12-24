@@ -16,9 +16,12 @@
   import { submitField } from "../lib/fieldkeys.js";
   import { driving, drive, comeBack } from "../lib/remote/driving.js";
   import { modalFocus } from "../lib/modal.js";
+  import { screenCode } from "../lib/screencode.js";
+  import { readPhoto, scanWay } from "../lib/qrread.js";
   import { sheet, veil, swap, collapse } from "../lib/motion.js";
   import Icon from "./Icon.svelte";
   import LoadFailed from "./LoadFailed.svelte";
+  import QrScan from "./QrScan.svelte";
 
   const EVERY = 2000; // while the sheet is on screen
   const VIEWS = [
@@ -42,6 +45,9 @@
   let naming = false;
   let draft = "";
   let field = null;
+  let scanning = false;
+  let photo = null;
+  const scan = scanWay();
   let qrPath = "";
   let qrSize = 0;
 
@@ -68,6 +74,7 @@
     clearTimeout(timer);
     timer = null;
     naming = false;
+    scanning = false;
   }
   onDestroy(stop);
   const close = () => screenSheet.set(null);
@@ -135,6 +142,27 @@
       if (!screen && me === run) find(null, me);
     } finally {
       busy = false;
+    }
+  }
+
+  const WRONG = "Ce n'est pas le code d'un écran";
+  /** What a QR code says: the television's code ends the scan, and links it. */
+  function scanned(text) {
+    const found = screenCode(text);
+    if (!found) return false;
+    code = found;
+    pair();
+    return true;
+  }
+  async function snapped() {
+    const file = photo.files[0];
+    photo.value = "";
+    if (!file) return;
+    try {
+      const said = await readPhoto(file);
+      if (!said || !scanned(said)) toasts.push(said ? WRONG : "Aucun QR code sur cette photo", "error");
+    } catch {
+      toasts.push("Photo illisible", "error");
     }
   }
 
@@ -214,7 +242,7 @@
   const slide = (list, id) => Math.max(0, list.findIndex((x) => x.id === id));
 </script>
 
-<svelte:window on:keydown={(e) => open && !naming && e.key === "Escape" && close()} />
+<svelte:window on:keydown={(e) => open && !naming && !scanning && e.key === "Escape" && close()} />
 
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
@@ -264,6 +292,14 @@
                   <input id="screen-code" bind:value={code} maxlength="7" placeholder="Code affiché" autocomplete="off" autocapitalize="characters" spellcheck="false" />
                   <button class="ic" type="submit" disabled={code.replace(/[^a-z0-9]/gi, "").length !== 6 || busy} aria-label="Relier cet écran"><Icon name="check" size={18} /></button>
                 </span>
+                {#if scan}
+                  <button class="ghost" type="button" disabled={busy} on:click={() => (scan === "live" ? (scanning = true) : photo.click())}>
+                    <Icon name="scan" size={16} /> Scanner le code
+                  </button>
+                {/if}
+                {#if scan === "photo"}
+                  <input class="photo" bind:this={photo} type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true" on:change={snapped} />
+                {/if}
               </form>
             {/if}
           </div>
@@ -297,6 +333,9 @@
       {/if}
     </div>
   </div>
+{/if}
+{#if open && scanning}
+  <QrScan title="Scanner le code de l'écran" wrong={WRONG} read={scanned} onClose={() => (scanning = false)} />
 {/if}
 
 <style>
@@ -462,6 +501,9 @@
     text-transform: none;
     letter-spacing: 0;
     color: var(--text-dim);
+  }
+  .photo {
+    display: none;
   }
   .field:focus-within,
   header input:focus {

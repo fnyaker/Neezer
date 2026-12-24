@@ -55,8 +55,10 @@ import fr.neezer.mobile.designsystem.NzSheetWindow
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.RemoteDevice
 import uniffi.nz_ffi.RemoteScreen
+import uniffi.nz_ffi.resolveLink
 
 /**
  * « Appareils » — `DevicesSheet.svelte`, ported: the players open on this
@@ -337,6 +339,19 @@ private fun ScreenPage(
     val screen = state.screen
     var code by remember { mutableStateOf("") }
     LaunchedEffect(screen?.id) { code = "" }
+    var scanning by remember { mutableStateOf(false) }
+    if (scanning) {
+        QrScanner(
+            title = "Scanner le code de l'écran",
+            wrong = "Ce n'est pas le code d'un écran",
+            read = { said ->
+                val link = runCatching { resolveLink(said) }.getOrNull() as? AppLink.Screen
+                link?.let { model.pair(it.code) }
+                link != null
+            },
+            onClose = { scanning = false },
+        )
+    }
     Column(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
@@ -437,6 +452,14 @@ private fun ScreenPage(
                             enabled = !state.pairing && code.count { it.isLetterOrDigit() } == DevicesModel.CODE,
                         )
                     }
+                    NzButton(
+                        text = "Scanner le code",
+                        glyph = NzGlyph.Scan,
+                        kind = NzButtonKind.Secondary,
+                        enabled = !state.pairing,
+                        onClick = { scanning = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }

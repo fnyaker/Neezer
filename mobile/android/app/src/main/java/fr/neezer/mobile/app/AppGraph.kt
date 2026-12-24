@@ -175,6 +175,8 @@ class AppGraph(private val application: Application) : NzNavigator {
             // door MB5 left out, and the page its cards open).
             is AppLink.Releases -> nav.navigate(Routes.Releases) { launchSingleTop = true }
             is AppLink.ReleaseShelf -> nav.navigate(Routes.ReleaseShelf(link.kind))
+            // A television's code opens a sheet, not a page (`ScreenLinkHost`).
+            is AppLink.Screen -> fr.neezer.mobile.feature.remote.ScreenLink.open(link.code)
         }
     }
 

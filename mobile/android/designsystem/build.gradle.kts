@@ -77,7 +77,7 @@ dependencies {
     // The system's back (`Back.kt`): the sheet closes itself.
     implementation(libs.androidx.activity.compose)
     // `NzQr`: a link as a QR code, drawn on Compose's canvas.
-    implementation("com.google.zxing:core:3.5.3")
+    implementation(libs.zxing.core)
     // The rows the design system draws are UniFFI records; the types are the
     // bridge's, so a component never re-declares a `TrackRow`.
     api(project(":bridge"))

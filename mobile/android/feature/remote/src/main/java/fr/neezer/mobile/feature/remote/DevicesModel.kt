@@ -148,6 +148,19 @@ class DevicesModel(
     /** The screen `id`, or the next one: one made and never opened serves again. */
     fun cast(id: String? = null) {
         _state.update { it.copy(casting = true, screen = null, failure = null) }
+        follow(id)
+    }
+
+    /** « Diffuser » on the television whose code came with a link. */
+    fun castCode(code: String) {
+        if (_state.value.pairing) return
+        reading?.cancel()
+        _state.update { it.copy(casting = true, screen = null, failure = null) }
+        // No link is made meanwhile: the television's own is the one to show.
+        pair(code) { linked -> if (_state.value.casting) if (linked) follow(null) else cast() }
+    }
+
+    private fun follow(id: String?) {
         read(SCREEN_MS) {
             val held = _state.value.screen
             val before = wrote
@@ -175,15 +188,17 @@ class DevicesModel(
     }
 
     /** The code a television shows (`/tv`). */
-    fun pair(code: String) {
+    fun pair(code: String, then: (Boolean) -> Unit = {}) {
         val typed = code.filter { it.isLetterOrDigit() }.uppercase()
         if (typed.length != CODE || _state.value.pairing) return
         _state.update { it.copy(pairing = true) }
         writes.launch {
+            var linked = false
             try {
                 val before = _state.value.screen
                 val made = withContext(io) { service.screenCreate(typed) }
                 wrote += 1
+                linked = true
                 _state.update { it.copy(screen = made) }
                 // The one made for the QR code was never opened: it goes.
                 if (before != null && !before.online && !before.loaded) {
@@ -197,6 +212,7 @@ class DevicesModel(
             } finally {
                 _state.update { it.copy(pairing = false) }
             }
+            then(linked)
         }
     }
 

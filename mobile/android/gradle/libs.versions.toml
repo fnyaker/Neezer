@@ -30,6 +30,9 @@ media3 = "1.10.1"
 # consumer, which is why the pin was never checked until now.
 coil = "3.5.0"
 jna = "5.19.1"
+# The QR scanner of « Diffuser »: `minCompileSdk=36`, as this tree.
+camera = "1.7.0"
+zxing = "3.5.3"
 work = "2.12.0"
 profileinstaller = "1.4.1"
 
@@ -60,6 +63,10 @@ testUiautomator = "2.4.0"
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 androidx-annotation = { module = "androidx.annotation:annotation", version.ref = "annotation" }
+androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camera" }
+androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camera" }
+androidx-camera-compose = { module = "androidx.camera:camera-compose", version.ref = "camera" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
 androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }

@@ -59,6 +59,10 @@ pub enum AppLink {
     ReleaseShelf {
         kind: String,
     },
+    /// The code a television shows (`/tv`), out of its QR code.
+    Screen {
+        code: String,
+    },
 }
 
 impl From<nz_core::links::AppLink> for AppLink {
@@ -82,6 +86,7 @@ impl From<nz_core::links::AppLink> for AppLink {
             Core::Recap { year } => AppLink::Recap { year },
             Core::Releases => AppLink::Releases,
             Core::ReleaseShelf { kind } => AppLink::ReleaseShelf { kind },
+            Core::Screen { code } => AppLink::Screen { code },
         }
     }
 }
@@ -125,6 +130,9 @@ mod tests {
             nz_core::links::AppLink::Releases,
             nz_core::links::AppLink::ReleaseShelf {
                 kind: "artists".into(),
+            },
+            nz_core::links::AppLink::Screen {
+                code: "ABC234".into(),
             },
         ];
         for link in all {

@@ -58,6 +58,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
+    <!-- « Diffuser »: the QR code a television shows. Asked for by the tap on
+         « Scanner le code », and a tablet without a camera installs all the same. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+
     <!-- A phone that plays for hours must be able to ask for the battery
          exemption, once, when Android actually killed it. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />

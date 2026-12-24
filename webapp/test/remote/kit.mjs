@@ -92,7 +92,7 @@ export async function startBench({ shots = null, env = {} } = {}) {
       host: "127.0.0.1",
       hmr: false,
       watch: null,
-      proxy: Object.fromEntries(["/api", "/cast", "/tv", "^/t/"].map((p) => [p, `http://127.0.0.1:${server.port}`])),
+      proxy: Object.fromEntries(["/api", "/cast", "/tv", "/ecran", "^/t/"].map((p) => [p, `http://127.0.0.1:${server.port}`])),
     },
   });
   await vite.listen();

@@ -1,7 +1,7 @@
 <script>
   import Router, { replace } from "svelte-spa-router";
   import { wrap } from "svelte-spa-router/wrap";
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, tick } from "svelte";
   import { followTitle } from "./lib/pagetitle.js";
   import { onboardingTarget, stepFor, stepFromPath } from "./lib/onboarding.js";
   import { get } from "svelte/store";
@@ -36,6 +36,7 @@
   import { startFlow } from "./lib/flow.js";
   import { trackKey } from "./lib/trackkey.js";
   import { location } from "./lib/router.js";
+  import { screenCode } from "./lib/screencode.js";
   // The app's ONE source of motion (docs/agents/transitions.md): the page enter
   // and the two entrances the shell itself owns.
   import { screenKey, pageEnter, fadeIn, rise } from "./lib/motion.js";
@@ -584,6 +585,7 @@
     startHealthWatch();
     startPartyResume();
     startRemoteHosting();
+    readScreenCode();
     warmParts();
   }
   // This device may have been lent (a remote-control link made on it): answer
@@ -596,14 +598,17 @@
     // « Appareils »: another device of this account may take control of this one.
     startHere(isDriving);
     resumeDriving();
-    readScreenCode();
   }
-  // A television's QR code (/tv) opens « Diffuser » on the screen that shows it.
-  function readScreenCode() {
-    const m = /[?&]ecran=([A-Za-z0-9]{6})(?:&|$)/.exec(location.hash);
-    if (!m || !remoteHosting) return;
+  // A television's QR code (/tv) opens « Diffuser » on the screen that shows it:
+  // at the start, after the sign-in it asked for, or in a tab already open.
+  // `window.location`: the bare name is this file's own route store.
+  async function readScreenCode() {
+    const found = screenCode(window.location.hash);
+    if (!found || !$user || REMOTE || onboardingRequired || switching || isDisplay) return;
     replace("/");
-    screenSheet.set({ code: m[1] });
+    screenSheet.set(null);
+    await tick();
+    screenSheet.set({ code: found });
   }
   // Another device changed the hearts or the playlists, and this one is watched.
   $: if ($elsewhere) catchUp();
@@ -756,7 +761,7 @@
   }
 </script>
 
-<svelte:window on:keydown={onKey} />
+<svelte:window on:keydown={onKey} on:hashchange={readScreenCode} />
 
 {#if screenMissing && screenFailure}
   <div class="boot-retry">

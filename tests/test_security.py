@@ -503,7 +503,8 @@ class WebHardeningTestCase(unittest.TestCase):
         # No blanket https: wildcard — that made any injection an exfil channel.
         self.assertNotIn("connect-src 'self' https:", csp)
         self.assertNotIn("img-src 'self' data: https:;", csp)
-        self.assertIn("Permissions-Policy", headers)
+        # The camera for the app's own pages (a television's QR code), no one else's.
+        self.assertEqual(headers["Permissions-Policy"], "geolocation=(), camera=(self), microphone=()")
 
     def test_csp_lets_the_app_paint_the_covers_it_keeps(self):
         """The web app paints every cover it holds on the device from a blob:
