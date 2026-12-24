@@ -49,6 +49,25 @@ pub struct Wanted {
     pub label: TrackLabel,
 }
 
+impl Wanted {
+    /// A title asked alone, as the list it was tapped in draws it: its sleeve, its
+    /// length and its loudness (`offline.js#slimTrack` keeps the same).
+    pub(super) fn adopt(&mut self, row: &crate::lists::Row) {
+        if self.label.title.is_empty() {
+            self.label.title = row.title.clone();
+        }
+        if self.label.artist.is_empty() {
+            self.label.artist = row.artists.clone();
+        }
+        self.label.cover = row.cover.clone();
+        self.label.duration_s = row.duration_s;
+        self.label.explicit = row.explicit;
+        self.gain = row.gain;
+        let key = crate::actions::reference_of(&row.key);
+        self.row = (key != self.id).then(|| key.to_owned());
+    }
+}
+
 /// A resolved context: what it is called, and every title it holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolved {

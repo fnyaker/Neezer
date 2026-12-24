@@ -278,7 +278,7 @@ class FakeRows(
                 row.album.contains(filter, ignoreCase = true)
         }
         val sorted = when (by) {
-            PlaylistSort.Position, PlaylistSort.Added -> kept
+            PlaylistSort.Position -> kept
             PlaylistSort.Title -> kept.sortedBy { it.title }
             PlaylistSort.Artist -> kept.sortedBy { it.artists }
             PlaylistSort.Album -> kept.sortedBy { it.album }

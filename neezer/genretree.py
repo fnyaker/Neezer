@@ -30,7 +30,6 @@ re-deciding the verdicts is the caller's job (``webui/genre.py``).
 from __future__ import annotations
 
 import heapq
-import json
 import logging
 import threading
 import time
@@ -476,14 +475,14 @@ def _check_cycle(child_name, parent_name):
 
 def add_parent(child, parent, weight=1.0):
     """Put ``child`` under ``parent`` (or change the link's weight)."""
-    from .db import db
+    from .db import write_atomic
 
     w = _clamp(weight)
     _materialise()
     ctag, ptag = _tag(child), _tag(parent)
     invalidate()
     _check_cycle(ctag.name, ptag.name)
-    with db.atomic():
+    with write_atomic():
         old = _set_edge(ctag.id, ptag.id, w)
         _touch(ctag)
         _log_push([(ctag.id, ptag.id, old)])
@@ -491,11 +490,11 @@ def add_parent(child, parent, weight=1.0):
 
 
 def remove_parent(child, parent):
-    from .db import db
+    from .db import write_atomic
 
     _materialise()
     ctag, ptag = _tag(child), _tag(parent)
-    with db.atomic():
+    with write_atomic():
         old = _set_edge(ctag.id, ptag.id, None)
         if old is None:
             return get().version
@@ -508,7 +507,7 @@ def move(child, parent, weight=1.0, old_parent=None):
     """Move ``child`` under ``parent``: from ``old_parent`` when given (its
     other parents stay), else out of every parent it had. ``parent`` None makes
     it a root."""
-    from .db import GenreParent, db
+    from .db import GenreParent, write_atomic
 
     _materialise()
     ctag = _tag(child)
@@ -517,7 +516,7 @@ def move(child, parent, weight=1.0, old_parent=None):
     invalidate()
     if ptag is not None:
         _check_cycle(ctag.name, ptag.name)
-    with db.atomic():
+    with write_atomic():
         ops = []
         q = GenreParent.select().where(GenreParent.child == ctag.id)
         if old_parent is not None:
@@ -538,12 +537,12 @@ def move(child, parent, weight=1.0, old_parent=None):
 def remove_node(name):
     """Take ``name`` out of the tree before its tag is deleted: its children
     rise to its parents (the weights multiply). Not undoable."""
-    from .db import GenreParent, db
+    from .db import GenreParent, write_atomic
 
     if not _seeded():
         return get().version
     tag = _tag(name)
-    with db.atomic():
+    with write_atomic():
         ups = [(r.parent_id, r.weight) for r in GenreParent.select().where(GenreParent.child == tag.id)]
         downs = [(r.child_id, r.weight) for r in GenreParent.select().where(GenreParent.parent == tag.id)]
         for cid, cw in downs:
@@ -569,7 +568,7 @@ def undo():
     """Take back the last write. The edges it changed go back to what they
     were; those whose tag has since been deleted are skipped. Returns False
     when there is nothing to undo."""
-    from .db import GenreParent, GenreTag, Meta, db
+    from .db import GenreTag, Meta, write_atomic
 
     n = int(_meta_get(LOG_COUNT_KEY, "0") or 0)
     while n > 0:
@@ -585,7 +584,7 @@ def undo():
         for part in text.split(";"):
             c, p, w = part.split(",")
             ops.append((int(c), int(p), float(w) if w else None))
-        with db.atomic():
+        with write_atomic():
             live = {t.id for t in GenreTag.select(GenreTag.id)}
             for c, p, w in reversed(ops):
                 if c in live and p in live:
@@ -610,7 +609,7 @@ def seed_tree() -> int:
     genre the person moved, un-parented or re-weighted is never put back, and
     one they deleted stays deleted. The shelves of ``UMBRELLAS`` are created
     the first time only. Existing tags are never touched."""
-    from .db import GenreParent, GenreTag, Meta, db
+    from .db import GenreParent, GenreTag, Meta, write_atomic
     from .deezer import genre_tree
     from .deezer.genre import DEFAULT_COLORS
 
@@ -618,7 +617,7 @@ def seed_tree() -> int:
     if done is not None and str(done) == str(genre_tree.TREE_VERSION):
         return 0
     added = 0
-    with db.atomic():
+    with write_atomic():
         tags = {t.name: t for t in GenreTag.select()}
         if done is None:
             for i, name in enumerate(genre_tree.UMBRELLAS):

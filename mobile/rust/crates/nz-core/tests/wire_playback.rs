@@ -533,7 +533,7 @@ fn a_radio_from_a_title_sends_what_the_web_sends() {
 /// A playlist goes on where it was left, on another device: a title played
 /// twenty seconds in, a pause that lasts, ONE `PUT …/resume` — and the second
 /// phone opens the page, reads the title and the second, and « Reprendre »
-/// (`NZPlaylistPlayer.resume`: the queue, then a seek) sounds from there and
+/// (`NZPlaylistPlayer.playAt`: one `PlayAt`) sounds from there and
 /// nowhere before.
 #[test]
 fn a_playlist_goes_on_where_it_was_left_on_another_device() {
@@ -583,9 +583,21 @@ fn a_playlist_goes_on_where_it_was_left_on_another_device() {
     assert!((20..30).contains(&left.at_s), "{left:?}");
     let player = Player::open(Arc::clone(&core)).expect("the player");
     let (_, mut sink) = player.take_sink().expect("the sink");
-    play_page(&player, &bench, &page, left.index);
     let at = f64::from(left.at_s);
-    player.command(Command::Seek { s: at }, 1);
+    // The app's ONE command: a play then a seek has a moment at 0 s between.
+    player.command(
+        Command::PlayAt {
+            tracks: page.rows.iter().map(track_ref).collect(),
+            start: left.index,
+            at_s: at,
+            context: Some(Context {
+                kind: "playlist".to_owned(),
+                id: Some(id.clone()),
+                title: None,
+            }),
+        },
+        1,
+    );
     let mut lowest = f64::MAX;
     pump_until(&mut sink, 60.0, "« Reprendre » sounds from there", || {
         if player.position().playing {

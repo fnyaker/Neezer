@@ -15,7 +15,7 @@ import logging
 
 from peewee import IntegrityError
 
-from .db import EntityRef, Track, TrackSource, db, now
+from .db import EntityRef, Track, TrackSource, db, now, write_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ def attach(track, provider, ref, offer=None):
     for key in ("quality", "fmt", "bitrate"):
         if offer and offer.get(key) is not None:
             fields[key] = offer[key]
-    with db.atomic():
+    with write_atomic():
         row = TrackSource.get_or_none(
             (TrackSource.provider == provider) & (TrackSource.ref == ref)
         )

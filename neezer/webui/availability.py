@@ -35,8 +35,8 @@ from ..db import (
     StarredTrack,
     Track,
     User,
-    db,
     now,
+    write_atomic,
 )
 from deezerpy.errors import is_transport_failure
 
@@ -649,7 +649,7 @@ def replace_everywhere(app, source, target, user_id, admin):
     touched = set()
     favorites = 0
     actor = User.get_or_none(User.id == user_id) if user_id else None
-    with db.atomic():
+    with write_atomic():
         for row in rows:
             # In place, at the same position: a replacement must not
             # reshuffle the playlist it repairs.
@@ -816,7 +816,7 @@ def _remove_everywhere(app, track, user_id, admin):
     touched = {row.playlist_id for row in rows}
 
     actor = User.get_or_none(User.id == user_id) if user_id else None
-    with db.atomic():
+    with write_atomic():
         for pid in touched:
             pl = Playlist.get_or_none(Playlist.id == pid)
             if pl is None:

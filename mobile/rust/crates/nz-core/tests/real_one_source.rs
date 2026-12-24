@@ -226,6 +226,9 @@ fn the_app_walks_a_server_that_never_had_deezer() {
     let elsewhere: Vec<_> = asked
         .iter()
         .filter(|line| !line.starts_with("fake:"))
+        // The open catalogue the tags of a new title are read from, once the
+        // server is quiet (`neezer/enrich`): no source of music.
+        .filter(|line| !line.starts_with("https://musicbrainz.org/"))
         .collect();
     assert!(elsewhere.is_empty(), "asked somebody else: {elsewhere:?}");
     drop(core);

@@ -205,6 +205,8 @@ pub struct Core {
     playlist_list: Arc<crate::library::ListLife>,
     /// The person's actions on the kept bodies, for the reads beside them.
     edits: Arc<edits::Edits>,
+    /// The hearts tapped since the kept favourites (`library/stars.rs`).
+    stars: crate::library::Stars,
     pending_hearts: Arc<crate::entity::PendingHearts>,
     /// Where each playlist was left (`playlist/resume.rs`).
     pub(crate) marks: crate::playlist::resume::Marks,
@@ -229,6 +231,9 @@ pub struct Core {
 struct Liked {
     /// `/me/favorite-ids`'s tracks; `None` while no copy was read.
     set: Option<std::collections::HashSet<String>>,
+    /// The titles of « Je n'aime pas » in the same answer, read back from the
+    /// device's copy the first time a menu asks ([`Core::track_disliked`]).
+    disliked: Option<std::collections::HashSet<String>>,
     /// Every heart flipped in this process, its last state: it wins over the
     /// set (a write may still be on its way), and it alone is never "the set"
     /// — one tap on a device with no copy must not unlight every other row.
@@ -306,6 +311,7 @@ impl Core {
             liked: RwLock::new(Liked::default()),
             playlist_list: Arc::default(),
             edits: Arc::default(),
+            stars: Default::default(),
             pending_hearts: Arc::default(),
             marks: Default::default(),
             positions_pulled: Mutex::new(None),
@@ -419,6 +425,10 @@ impl Core {
     /// The hearts whose playlist the server is still importing (`entity/pending.rs`).
     pub(crate) fn pending_hearts(&self) -> &Arc<crate::entity::PendingHearts> {
         &self.pending_hearts
+    }
+
+    pub(crate) fn stars(&self) -> &crate::library::Stars {
+        &self.stars
     }
 
     /// The person's actions on the kept bodies ([`edits`]).
@@ -630,6 +640,11 @@ pub(crate) fn liked_key(raw: &str) -> String {
     nz_player::migrate_key(bare)
 }
 
+/// A disliked title among the taps.
+fn dislike_key(key: &str) -> String {
+    format!("disliked-track:{}", liked_key(key))
+}
+
 /// A disliked artist among the hearts.
 fn artist_key(id: &str) -> String {
     format!("disliked-artist:{id}")
@@ -688,16 +703,53 @@ impl Core {
             .unwrap_or_else(|err| err.into_inner())
             .touched
             .insert(liked_key(key), on);
+        self.star_tapped(key, on);
+    }
+
+    /// Whether « Je n'aime pas » holds for this title (`stores.js#disliked`): the
+    /// last tap in this process, else the server's word; `None` when neither says
+    /// anything. No request.
+    pub fn track_disliked(&self, key: &str) -> Option<bool> {
+        self.ensure_liked();
+        {
+            let guard = self.liked.read().unwrap_or_else(|err| err.into_inner());
+            if let Some(on) = guard.touched.get(&dislike_key(key)) {
+                return Some(*on);
+            }
+            if let Some(set) = &guard.disliked {
+                return Some(set.contains(&liked_key(key)));
+            }
+            // No answer was ever kept: nothing to read back.
+            guard.set.as_ref()?;
+        }
+        let kept = self.cached_favorite_ids()?;
+        let set: std::collections::HashSet<String> =
+            kept.disliked.iter().map(|id| liked_key(id)).collect();
+        let on = set.contains(&liked_key(key));
+        self.liked
+            .write()
+            .unwrap_or_else(|err| err.into_inner())
+            .disliked = Some(set);
+        Some(on)
+    }
+
+    /// One thumb flipped: every menu of the title follows (and back on a refusal).
+    pub(crate) fn mark_disliked(&self, key: &str, on: bool) {
+        self.liked
+            .write()
+            .unwrap_or_else(|err| err.into_inner())
+            .touched
+            .insert(dislike_key(key), on);
     }
 
     /// A fresh `/me/favorite-ids` answer replaces the set (the taps of this
     /// process still win: one may be on its way).
     pub(crate) fn seed_liked(&self, ids: &[String], disliked_artists: &[String]) {
         let set = Liked::set_of(ids, disliked_artists);
-        self.liked
-            .write()
-            .unwrap_or_else(|err| err.into_inner())
-            .set = Some(set);
+        let mut guard = self.liked.write().unwrap_or_else(|err| err.into_inner());
+        guard.set = Some(set);
+        // The answer was kept just before: read back when a menu asks.
+        guard.disliked = None;
     }
 
     pub(crate) fn kept_gain(&self, id: &str) -> Option<f32> {
@@ -722,6 +774,7 @@ impl Core {
         // server, a launch whose cookie died (`library/life.rs`).
         self.playlist_list.reset();
         self.edits.forget_left();
+        self.stars.reset();
     }
 
     /// A person was confirmed (`set_me`): the hearts held for ANOTHER person —
@@ -739,8 +792,12 @@ impl Core {
                 // Another person signed in: their playlists are not these.
                 self.playlist_list.reset();
                 self.edits.forget_left();
+                self.stars.reset();
             }
-            None => guard.owner = Some(owner.to_owned()),
+            None => {
+                guard.owner = Some(owner.to_owned());
+                self.stars.reset();
+            }
         }
     }
 

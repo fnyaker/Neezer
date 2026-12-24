@@ -37,6 +37,7 @@ import fr.neezer.mobile.bridge.NzPlayChoice
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.chosenNow
 import fr.neezer.mobile.bridge.heart
+import fr.neezer.mobile.bridge.NzHearts
 import fr.neezer.mobile.bridge.heartWrite
 import fr.neezer.mobile.bridge.said
 import fr.neezer.mobile.bridge.send
@@ -85,6 +86,9 @@ data class EntityTarget(
     /** Among what the person keeps (a card of their library): the menu lets it go. */
     val kept: Boolean = false,
 )
+
+/** The card with its heart as it is now: followed a moment ago, its menu offers « Ne plus suivre ». */
+internal fun EntityTarget.asKept(): EntityTarget = copy(kept = NzHearts.kept(kind, id, kept))
 
 /** One entry of a card's menu (`trackmenu.js#buildEntityMenu`), in its order. */
 enum class EntityEntry(val label: String, val glyph: NzGlyph) {
@@ -454,7 +458,7 @@ fun EntityActionsHost() {
         ) { text, label, run -> NzToasts.show(text, label, run) }
         EntityMenuRunner(NzEntityActionsPort(core), dislike = artists::set) { NzToasts.show(it) }
     }
-    val target = request.target
+    val target = request.target.asKept()
     // In the core's memory: no request, no disk.
     val disliked = remember(request) { target.kind == "artist" && core.screens().artistDisliked(target.id) }
     EntityMenuSheet(
@@ -462,7 +466,7 @@ fun EntityActionsHost() {
         entries = entityEntries(target, disliked = disliked),
         onRun = { entry ->
             EntityActions.close()
-            runner.run(entry, request.target, request.nav)
+            runner.run(entry, target, request.nav)
         },
         onDismiss = EntityActions::close,
     )

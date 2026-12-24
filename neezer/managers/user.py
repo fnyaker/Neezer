@@ -30,7 +30,7 @@ except ImportError:  # pycryptodomex
     from Cryptodome.Cipher import AES  # nosec B413 - pycryptodomex, not the abandoned pyCrypto
     from Cryptodome.Random import get_random_bytes  # nosec B413 - pycryptodomex, not the abandoned pyCrypto
 
-from ..db import Invite, PodcastChannel, ProviderAccount, Track, User, db, now
+from ..db import Invite, PodcastChannel, ProviderAccount, Track, User, db, now, write_atomic
 from ..utils import get_secret_key
 from .passmemory import memory
 
@@ -373,7 +373,7 @@ class UserManager:
     def _delete(user):
         from .. import lan
 
-        with db.atomic():
+        with write_atomic():
             lan.account_deleted(user.id)
             user.delete_instance(recursive=True)
 
@@ -417,7 +417,7 @@ class UserManager:
 
         from .. import access
 
-        with db.atomic():
+        with write_atomic():
             target = UserManager._locked(uid)
             if disabled is True and target.id == actor.id:
                 raise SelfDisable("Can't disable your own account")
@@ -464,7 +464,7 @@ class UserManager:
 
         from .. import access, lan
 
-        with db.atomic():
+        with write_atomic():
             target = UserManager._locked(uid)
             was_active_admin = target.admin and not target.disabled
             if target.id == actor.id:

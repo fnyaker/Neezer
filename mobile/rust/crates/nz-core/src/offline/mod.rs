@@ -581,8 +581,8 @@ impl Offline {
                 }
             })
             .collect();
-        // Most recent first, the SPA's own order (`listDownloads` sorts by
-        // `lastPlayedAt`, then `addedAt` for a title never played).
+        // Last arrived first. The SPA sorts by last PLAYED; here a play does not
+        // reshuffle the list the person is reading (docs/parity/02, A13).
         drop(by_track);
         drop(labels);
         rows.sort_by(|a, b| {
@@ -818,7 +818,18 @@ impl Offline {
         let api = self.inner.core.api()?;
         self.configure();
         let api = api.with_tag(TAG_OFFLINE);
-        let resolved = sets::resolve(&api, kind, id, title_hint, artist_hint).await?;
+        let mut resolved = sets::resolve(&api, kind, id, title_hint, artist_hint).await?;
+        if kind == "track"
+            && let Some(row) = self
+                .inner
+                .core
+                .lists()
+                .find(|row| [&row.key, &row.id].iter().any(|name| *name == row_id))
+        {
+            for wanted in &mut resolved.tracks {
+                wanted.adopt(&row);
+            }
+        }
         self.queue_resolved(kind, id, row_id, resolved, quality)
     }
 
@@ -849,9 +860,27 @@ impl Offline {
         kind: &str,
         id: &str,
         row_id: &str,
-        resolved: sets::Resolved,
+        mut resolved: sets::Resolved,
         quality: &str,
     ) -> Result<SetRow, CoreError> {
+        // The other way round of `add_set`'s single title: one taken alone first
+        // is stored under its row's UUID, and its list goes on with that file.
+        if kind != "track" {
+            let downloaded = Arc::clone(&self.inner.worker.snapshot().downloaded);
+            let labels = lock(&self.inner.labels);
+            // The labels say what was asked at once, the worker a moment later.
+            let held = |key: &str| {
+                downloaded.contains(key) || labels.contains_key(&format!("track:{key}"))
+            };
+            for wanted in &mut resolved.tracks {
+                if !held(&wanted.id)
+                    && let Some(row) = wanted.row.take_if(|row| held(row))
+                {
+                    wanted.label.id.clone_from(&row);
+                    wanted.row = Some(std::mem::replace(&mut wanted.id, row));
+                }
+            }
+        }
         if resolved.tracks.is_empty() {
             return Err(CoreError::Invalid {
                 detail: format!(

@@ -86,6 +86,19 @@ private object InlineIo : CoroutineDispatcher() {
     }
 }
 
+/** An `io` whose blocks wait for [release]: a server that has not answered. */
+private class HeldIo : CoroutineDispatcher() {
+    private val waiting = ArrayDeque<Runnable>()
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        waiting += block
+    }
+
+    fun release() {
+        while (true) (waiting.removeFirstOrNull() ?: return).run()
+    }
+}
+
 class TrackActionsModelTest {
 
     // The hearts' truth is process-wide: every test starts from no tap.
@@ -724,6 +737,7 @@ class TrackActionsModelTest {
         assertEquals(listOf(TrackActionsFixtures.KEY), harness.player.next)
         assertEquals(listOf(TrackActionsFixtures.KEY), harness.player.queued)
         assertEquals(listOf(TrackActionsFixtures.KEY), harness.player.radios)
+        assertEquals("the title being heard goes on: said, or nothing shows", "Radio lancée", harness.toasts.last().text)
         assertEquals(0, harness.service.playlistCalls)
         assertEquals(0, harness.service.candidateQueries.size)
     }
@@ -925,7 +939,13 @@ class TrackActionsModelTest {
         harness.model.addToPlaylist(TrackActionsFixtures.PLAYLIST_ID, "Route du soir")
         assertEquals(1, service.adds.size)
         assertEquals(listOf(TrackActionsFixtures.KEY), service.adds[0].third)
-        assertEquals("Ajouté à « Route du soir »", harness.toasts.last().text)
+        // Old: closed on the answer, a second playlist cost the whole way back.
+        assertEquals("the picker stays for another playlist", 0, harness.closed)
+        val ticked = harness.model.state.value.picker!!
+        assertEquals(setOf(TrackActionsFixtures.PLAYLIST_ID), ticked.added)
+        assertEquals("the count follows the box", 5u, ticked.lists!!.first { it.id == TrackActionsFixtures.PLAYLIST_ID }.nbTracks)
+        harness.model.leavePicker(whole = false)
+        assertEquals("« Terminé » after a tick closes the menu behind too", 1, harness.closed)
 
         val failing = FakeService()
         failing.failAdd = TrackActionsFixtures.offline()
@@ -936,6 +956,7 @@ class TrackActionsModelTest {
             refused.model.state.value.picker!!.added.contains(TrackActionsFixtures.OTHER_PLAYLIST_ID),
         )
         assertEquals("Réessayer", refused.toasts.last().action)
+        assertEquals(service.lists.map { it.nbTracks }, refused.model.state.value.picker!!.lists!!.map { it.nbTracks })
 
         failing.failAdd = null
         refused.toasts.last().run?.invoke()
@@ -1027,6 +1048,27 @@ class TrackActionsModelTest {
             listOf("Version de June"),
             harness.model.state.value.replace!!.candidates.map { it.title },
         )
+        // `submitSearch`: the same words again are on screen already.
+        harness.model.searchReplace(" June ")
+        assertEquals(2, service.candidateQueries.size)
+    }
+
+    /// `activeQ`: « Chercher aussi ailleurs » repeats what the PERSON typed, or
+    /// nothing. The server's own words sent back as `q` made it a typed search,
+    /// which leaves out the file of the same title already in the library.
+    @Test
+    fun the_fallback_search_asks_what_the_person_typed_and_nothing_else() {
+        val service = FakeService()
+        val harness = Harness(service = service)
+        harness.model.openReplace()
+        harness.model.searchFallbacks()
+        assertEquals("", service.candidateQueries.last().second)
+
+        // Another search may ask the other sources again (`load` → `yt = "idle"`).
+        harness.model.searchReplace("June")
+        assertFalse(harness.model.state.value.replace!!.fallbacksAsked)
+        harness.model.searchFallbacks()
+        assertEquals(Triple(TrackActionsFixtures.KEY, "June", true), service.candidateQueries.last())
     }
 
     /// The fallback search APPENDS what is new and never duplicates a candidate.
@@ -1155,7 +1197,30 @@ class TrackActionsModelTest {
         )
     }
 
-    /// MOBILEKT09-02: the menu stays up until the answer; the same tap twice is ONE request.
+    /// A slow link: the menu goes with the tap (`ContextMenu.svelte`) and the
+    /// add is said at once (`addTrackToPlaylist`), before the server answers.
+    @Test
+    fun a_write_from_the_menu_closes_it_before_the_answer() {
+        val service = FakeService()
+        service.addGate = CompletableDeferred()
+        val harness = Harness(service = service)
+        harness.model.run(MenuAction.AddToLastPlaylist(TrackActionsFixtures.PLAYLIST_ID, "Route du soir"))
+        // Old: 0 closed and no toast until the server's answer.
+        assertEquals(1, harness.closed)
+        assertEquals(listOf("Ajouté à « Route du soir »"), harness.toasts.texts())
+
+        for (action in listOf(MenuAction.Favorite(on = true), MenuAction.Dislike(on = true))) {
+            val held = HeldIo()
+            val slow = Harness(io = held)
+            slow.model.run(action)
+            assertEquals("$action", 1, slow.closed)
+            assertTrue("nothing answered yet", slow.toasts.entries.isEmpty())
+            held.release()
+            assertEquals(1, slow.toasts.entries.size)
+        }
+    }
+
+    /// MOBILEKT09-02: the same tap twice is ONE request.
     @Test
     fun the_last_playlist_entry_pressed_twice_adds_once() {
         val service = FakeService()
@@ -1335,9 +1400,8 @@ class TrackActionsModelTest {
         harness.model.close()
         assertFalse(harness.host.isActive)
         gate.complete(Unit)
-        // Old: 0 adds, 0 toasts (the add was cancelled with the sheet). New: 1 and 1.
+        // Old: 0 adds (the add was cancelled with the sheet). New: 1; its box said it.
         assertEquals(1, service.adds.size)
-        assertEquals(listOf("Ajouté à « Route du soir »"), harness.toasts.texts())
     }
 
     /// « Télécharger » closes the sheet FIRST: the queueing, and the « Réessayer »

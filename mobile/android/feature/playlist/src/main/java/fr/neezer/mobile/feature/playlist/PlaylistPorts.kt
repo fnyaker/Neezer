@@ -77,14 +77,13 @@ interface PlaylistRows {
     fun sort(by: PlaylistSort, descending: Boolean): Int
 }
 
-/** The five orders the SPA offers, plus the playlist's own (`lib/tracklist.js#SORTS`). */
+/** The orders the SPA offers, plus the playlist's own (`lib/tracklist.js#SORTS`). */
 enum class PlaylistSort(val label: String) {
     Position("Ordre d'origine"),
     Title("Titre"),
     Artist("Artiste"),
     Album("Album"),
     Duration("Durée"),
-    Added("Date d'ajout"),
 }
 
 private fun PlaylistSort.toFfi(): FfiSortKey = when (this) {
@@ -93,7 +92,6 @@ private fun PlaylistSort.toFfi(): FfiSortKey = when (this) {
     PlaylistSort.Artist -> FfiSortKey.ARTIST
     PlaylistSort.Album -> FfiSortKey.ALBUM
     PlaylistSort.Duration -> FfiSortKey.DURATION
-    PlaylistSort.Added -> FfiSortKey.ADDED
 }
 
 /** The real handle, read through the design system's adapter. */

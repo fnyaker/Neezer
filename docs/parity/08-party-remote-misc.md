@@ -1,15 +1,15 @@
 # 08 — Party / Remote / Car / Récap / Genre studio / Analysis / App links / Covers / leftovers
 
-Inventory only (read-only on the repo). Web = `webapp/src`, native shared client = `desktop/crates/nz-api` (`Api`), mobile core = `mobile/rust/crates/nz-core` (wraps desktop crates `nz-party`, `nz-remote`, `nz-analysis`).
+Settled 2026-12-24. The Native column describes the code of 2026-12-21; the Status column is the verdict. Web = `webapp/src`, native shared client = `desktop/crates/nz-api` (`Api`), mobile core = `mobile/rust/crates/nz-core` (wraps desktop crates `nz-party`, `nz-remote`, `nz-analysis`).
 Paths are relative to `/home/user/Neezer`. Lines are approximate (±5) where written `~`.
 
 ## 0. Cross-cutting transport differences (apply to every row below)
 
 | Topic | Web | Native |
 |---|---|---|
-| party/remote loops | raw `fetch` / `lib/remote/wire.js`: per-call timeout (probe 5 s, party poll 6 s, remote 6 s, queue 10 s), **no retry**, `cache:no-store`, never throws | `Api::get(Lane::User)`: **12 s** timeout (`ANSWER_TIMEOUT`), GET retried up to **3×** on Offline/transient 5xx with backoff (`nz-api`) |
-| mutations | no default timeout, never retried | 12 s timeout on mutations too |
-| gzip bodies | `jsonBody` gzips ≥16 KiB (`Content-Encoding: gzip`) | none in nz-api / nz-remote |
+| party/remote loops | raw `fetch`: per-call timeout (probe 5 s, party poll 6 s, remote 6 s, queue 10 s), no retry | the web's own timeouts (lot z8), one try per beat |
+| mutations | no default timeout, never retried | the same since lot 0 |
+| gzip bodies | `jsonBody` gzips ≥16 KiB | the same on the one route that sends that much, `/remote/host` (`client.rs#zipped`) |
 | validators | browser HTTP cache (ETag/304 on `/recap*` etc.) | SAME: nz-api sends `If-None-Match`, a 304 reuses the kept body |
 | background | `X-NS-Background` only when `background:true` (never remote/party) | `Lane::Bulk`/`Prefetch` add `X-NS-Background: 1` |
 
@@ -30,8 +30,8 @@ General proof state: since lot z8 the party and remote-lend rows are recorded in
 | P8 | Page close | `pagehide` → `fetch POST /api/party/<id>/state keepalive {track,playing:false,t,p}` | none | SAME in effect (2026-12-21, party/remote lot) the desktop says `playing:false` at quit and at logout, the phone at logout. A swiped-away phone app keeps playing, so there is nothing to say; a system kill gives no callback, like a crashed tab | `nz-party` `a_host_comes_back_moves_on_and_says_goodbye` |
 | P9 | « Terminer » (end host) | `host.js:97 endParty`: stop loops, clear saved, `DELETE /api/party/<id>` (errors ignored) | `mod.rs:557 end_host`: stop loops then `party_end` DELETE `/party/<id>` body `{}` | SAME (fixed lot z8) | contract `party/end` (1 request, DELETE) |
 | P10 | Guest landing (peek) | `guest.js peekParty` `GET /api/party/<pid>` `no-store`; 404→null; no retry | `mod.rs:376 peek` → `guest::peek` GET `/party/<pid>`; saved to disk; `cached_peek` 0 requests | SAME for cold, native adds disk cache | fake COUNT (peek=1 cold/0 warm) |
-| P11 | « Rejoindre » (join) | `joinParty`: **no re-peek**; `POST /party/<pid>/join {name}` (lid in sessionStorage `party.lid.<pid>`) in parallel with poll and clock; join failure ignored (listen seatless) | `mod.rs:402 join`: name trimmed ≤32; **peek again**, then `take_seat` POST `/party/<pid>/join {name}` serialised before `Guest::start`; failure → Phase::Failed, refuses to listen | SAME (2026-12-21, party/remote lot) a refused or lost join costs the seat, not the music; 404 is still « Cette party n'existe plus » | contract `party/join-leave` for the requests; the seatless branch by reading only |
-| P12 | Guest poll | `GET /api/party/<pid>?l=<lid>&q=<spread.toFixed(1)>&st=<status>` (params only when known), 1000 ms (FAST 350 when buffering or handover<4 s), timeout 6 s, failure → next poll still 1 s, offline flag after 6 s; 404 → ended; `me===false` → re-join | `nz-party/guest.rs poll_loop`: `party_state(pid,lid,q:u32 rounded,Some(st))`, `st` always sent; failure backoff 1,2,4,8 s; 404 → Ended; `me==Some(false)` → rejoin (POST join) | SAME (fixed lot z8: `q` with 1 decimal as `toFixed(1)`, 6 s bound, a failure keeps the `POLL_MS` cadence). Not checked: the web's FAST 350 ms cadence | `wire_party`: query keys ⊆ {l,q,st}, measured ["l","st"] |
+| P11 | « Rejoindre » (join) | `joinParty`: **no re-peek**; `POST /party/<pid>/join {name}` (lid in sessionStorage `party.lid.<pid>`) in parallel with poll and clock; join failure ignored (listen seatless) | `mod.rs:402 join`: name trimmed ≤32; **peek again**, then `take_seat` POST `/party/<pid>/join {name}` serialised before `Guest::start`; failure → Phase::Failed, refuses to listen | SAME (2026-12-21, party/remote lot) a refused or lost join costs the seat, not the music; 404 is still « Cette party n'existe plus » | contract `party/join-leave` for the requests; `party::tests` `the_party_costs_the_pages_requests_and_never_more` for the seatless branch |
+| P12 | Guest poll | `GET /api/party/<pid>?l=<lid>&q=<spread.toFixed(1)>&st=<status>` (params only when known), 1000 ms (FAST 350 when buffering or handover<4 s), timeout 6 s, failure → next poll still 1 s, offline flag after 6 s; 404 → ended; `me===false` → re-join | `nz-party/guest.rs poll_loop`: `party_state(pid,lid,q:u32 rounded,Some(st))`, `st` always sent; failure backoff 1,2,4,8 s; 404 → Ended; `me==Some(false)` → rejoin (POST join) | SAME (fixed lot z8: `q` with 1 decimal as `toFixed(1)`, 6 s bound, a failure keeps the `POLL_MS` cadence). The 350 ms cadence, while buffering or close to a handover, is the same (`POLL_FAST_MS`), by reading | `wire_party`: query keys ⊆ {l,q,st}, measured ["l","st"] |
 | P13 | Guest chunk fetch | `GET /party/<pid>/chunk/<id>/<k>?f=<opus|flac>&sr=<44100|48000>` timeout 20 s; 503 → Retry-After (min 1, default 2); 404 → null; other retry 3; opus decode failure → FLAC fallback persisted `party.fmt`; lookahead ~20 s | `guest.rs chunk_path`: hard-coded `?f=opus&sr=48000`; ≤2 in flight, lookahead 4 chunks; any error retry fixed 2 s ignoring Retry-After; no FLAC fallback; no sr=44100; `api.bytes(Lane::User)` 12 s+retry | SAME (2026-12-21, party/remote lot) `f`/`sr` asked for this device, `Retry-After` honoured (404 end, 503 default 2 s, other 3 s), 20 s, FLAC when Opus does not decode. Deliberate: that choice is not persisted, the decoder is bundled with the app | `nz-party` `a_missing_chunk_is_asked_again_when_the_page_would`, `the_wanted_chunks_are_the_playheads_and_the_next_tracks_head` |
 | P14 | Guest clock | same as P3 on `/party/<pid>/clock` | same as P3 | SAME as P3 (fixed lot z8) | `nz-party` unit tests (as P3) |
 | P15 | « Quitter » (leave) | `navigator.sendBeacon(/party/<pid>/leave, {lid})` on pagehide/leave if lid | `guest.rs leave` POST `/party/<pid>/leave {lid}` via `api.send` fire-and-forget | SAME (fixed lot z8: the web explicit « Quitter » is now a fetch keepalive JSON `{lid}` via `guest.js leaveNow()`; `pagehide` still sends a beacon) | contract `party/join-leave` |
@@ -43,7 +43,7 @@ General proof state: since lot z8 the party and remote-lend rows are recorded in
 |---|---|---|---|---|---|
 | R1 | Controller state poll | `controller.js`: `GET /api/remote/state?sv=<sv|"">` timeout 6 s; POLL 1000 / FAST 300 (within 3 s of a command) / HIDDEN 5000; failure backoff `min(8000,500·2^min(f,4))`; 401 → end(restored) | `nz-remote controller.rs read_once`: `api.get(Lane::User,"/remote/state?sv=")` 12 s + GET retry ×3; same cadence constants, `retry(f)=500·2^min(f,4)`; end on Unauthorized/RemoteEnded | SAME (fixed lot z8: controller state timeout 6 s) | `nz-remote` unit tests only |
 | R2 | Queue read | `GET /api/remote/queue` timeout 10 s when `state.qv !== qv` | `GET /remote/queue` when `held_qv != read.qv` | SAME (fixed lot z8: queue timeout 10 s) | `nz-remote` unit tests only |
-| R3 | Command (play/pause/next/prev/jump/...) | `POST /api/remote/cmd {op,args}` timeout 6 s immediate; after OK `schedulePoll(300)`; failure toast + pollNow; never queued across outage | `flush`: each command POST `/remote/cmd` via `api.send` 12 s; follow-up 300 ms read UNSURE | SAME (fixed lot z8: command timeout 6 s) | `nz-remote` unit tests only |
+| R3 | Command (play/pause/next/prev/jump/...) | `POST /api/remote/cmd {op,args}` timeout 6 s immediate; after OK `schedulePoll(300)`; failure toast + pollNow; never queued across outage | `flush`: each command POST `/remote/cmd` via `api.send` 12 s; next read 300 ms after the answer (`controller.rs`, `POLL_FAST`) | SAME (fixed lot z8: command timeout 6 s) | `nz-remote` unit tests only |
 | R4 | Seek/volume drag | coalesced 150 ms | **no coalescing** | SAME (2026-12-21, party/remote lot) one command per 150 ms, the last value always leaves | `nz-remote` controller tests |
 | R5 | « Quitter la télécommande » | `POST /api/remote/leave {}` | `Remote::leave`: stop loop, `POST /remote/leave {}`, `restore()` | SAME — cause: contract not recorded | fake |
 | R6 | Host poll (lent device) | `host.js`: `GET /api/remote/host/<dev>/poll?since=<n>&chan=<chan>` timeout 6 s; FAST 700 when controllers else SLOW 1500; failure backoff `min(15000,1000·2^min(f,4))`; 401 stop | `nz-remote host.rs`: same path/cadence via `api.get` (12 s+retry) | SAME (fixed lot z8: host poll timeout 6 s, publish timeout 8 s) | `nz-remote` unit tests only |
@@ -125,14 +125,14 @@ General proof state: since lot z8 the party and remote-lend rows are recorded in
 ## 9. Counts (rows above)
 
 Total rows: 16 (P) + 14 (R) + 3 (C) + 4 (Q) + 16 (G) + 4 (A) + 3 (L/V) + 6 (X) = **66**.
-Counted from the Status column (leading verdict of each row): SAME **58** · DIFFERENT **3** (G9, A1, A4) · MISSING **1** (A3) · NATIVE-ONLY **3** (C3, L1, X4) · UNSURE **0**. Total 65.
+Counted from the Status column (leading verdict of each row): SAME **58** · DIFFERENT **3** (G9, A1, A4) · MISSING **1** (A3) · NATIVE-ONLY **3** (C3, L1, X4) · no gap to judge **1** (X6). Total 66.
 
 ## 10. Top divergences by risk
 
 1. ~~P6 party heartbeat serializes as an idle publish~~ **FIXED lot z8** (`PartyPublish::wire()`; contract `party/heartbeat`).
 2. ~~P5 failed party publish is never resent~~ **FIXED lot z8** (`a_refused_line_is_said_again_after_the_spas_delays`).
 3. ~~R7 remote host POSTs state every poll cycle~~ **FIXED**: volume (contract `remote/lend-cut`: 1 publish in 6.0 s, was 5 in 6.1 s), `context`, gzip of a big queue.
-4. **Transport semantic change**: every web raw-fetch loop becomes `Api::get` with 12 s timeout + GET retries ×3; mutations get a 12 s timeout. The party/remote loops (clock, party poll, controller state/queue/cmd, host poll/publish) now carry the web's own timeouts (lot z8: 5-6 s, queue 10 s, publish 8 s); other loops still differ.
+4. ~~Transport: 12 s timeouts, retries, mutations~~ **FIXED** lots 0 and z8 (section 0).
 5. ~~Guest join/poll/chunk: P11, P12, P13~~ **FIXED** (lot z8, then the party/remote lot).
 6. ~~P4 desktop `next.start`, P2/P7 resume and recover, P8 farewell~~ **FIXED party/remote lot** (contracts `party/resume`, `party/recover`).
 7. ~~R4 coalescing, R8 settings mirror~~ **FIXED party/remote lot** (150 ms; 26 keys); R12 fixed lot z8.
@@ -141,4 +141,4 @@ Counted from the Status column (leading verdict of each row): SAME **58** · DIF
 
 ## 11. Unattributed `/api/` routes (not in my area, not read in depth)
 
-`/api/me` (net probe), `/api/version`, `/api/lan/*`, `/api/lan/roster`, `GET /api/flow`, `/api/shared/playlist/<token>/stream/<mid>`, `/api/cover/*`, `/api/stream/*`, `/api/podcast/*`, onboarding/admin/invite/access-groups/accounts-import/replace/automatch/import-playlist/services-export/upload/similar/enrich/credits/releases/history/moods routes — treated as other agents' or UNSURE; their native fns are in `desktop/crates/nz-api/src/endpoints/*.rs` (route list: `grep -n "fn " desktop/crates/nz-api/src/endpoints/*.rs`).
+`/api/me` (net probe), `/api/version`, `/api/lan/*`, `/api/lan/roster`, `GET /api/flow`, `/api/shared/playlist/<token>/stream/<mid>`, `/api/cover/*`, `/api/stream/*`, `/api/podcast/*`, onboarding/admin/invite/access-groups/accounts-import/replace/automatch/import-playlist/services-export/upload/similar/enrich/credits/releases/history/moods routes — in the other inventories; their native fns are in `desktop/crates/nz-api/src/endpoints/*.rs` (route list: `grep -n "fn " desktop/crates/nz-api/src/endpoints/*.rs`).

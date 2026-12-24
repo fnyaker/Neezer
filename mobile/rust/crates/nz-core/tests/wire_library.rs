@@ -392,3 +392,41 @@ async fn an_upload_sends_what_the_web_sends() {
     bench.assert_wire(mark, "library/upload");
     done(core, dir);
 }
+
+/// [A21] A file the person sent has no provider's id: its menu's « Télécharger »
+/// names it by its row, and « Téléchargés » draws it as the list did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_own_file_downloads() {
+    let bench = Bench::start(&[]);
+    let (core, dir) = bench.device("bench", "phone").await;
+    let file = audio_files().remove(0);
+    core.upload_file(file.to_str().expect("a path"), "Envoi un.flac")
+        .await
+        .expect("the file went");
+    let rows = core.local().await.expect("my files");
+    let row = rows[0].clone();
+    let _list = core.lists().open(rows);
+    let core = Arc::new(core);
+    let offline = nz_core::offline::Offline::start(Arc::clone(&core));
+    offline.start_session().await;
+    let mark = bench.wire_mark();
+    offline
+        .add_set("track", &row.id, "", &row.title, &row.artists)
+        .await
+        .expect("queued");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !offline.is_downloaded(&row.id) {
+        assert!(Instant::now() < deadline, "{:?}", offline.state());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let kept = offline.downloads().remove(0);
+    assert_eq!((kept.title, kept.duration_s), (row.title, row.duration_s));
+    assert!(row.duration_s > 0);
+    let streams = bench.wire_since(mark, 1);
+    let streams = streams.iter().filter(|w| w.p.starts_with("/api/stream/"));
+    assert_eq!(streams.count(), 1, "one request");
+    offline.shutdown();
+    drop(offline);
+    let core = Arc::try_unwrap(core).unwrap_or_else(|_| panic!("the only owner"));
+    done(core, dir);
+}

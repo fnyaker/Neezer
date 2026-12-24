@@ -196,7 +196,11 @@ pub(crate) fn open_empty(core: &Arc<Core>, keys: Vec<String>) -> Arc<ListHandle>
 /// Opens a list over `rows`, registered so a later lot's patch reaches it.
 pub(crate) fn open_rows(core: &Arc<Core>, rows: Vec<Row>) -> Arc<ListHandle> {
     let registry: &Registry = core.lists();
-    let list = registry.open(rows);
+    over(registry.open(rows))
+}
+
+/// A handle over a list the core opened itself.
+pub(crate) fn over(list: Arc<List>) -> Arc<ListHandle> {
     Arc::new(ListHandle { list })
 }
 

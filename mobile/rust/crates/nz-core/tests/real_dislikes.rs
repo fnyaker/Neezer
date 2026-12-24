@@ -15,7 +15,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::Bench;
+use nz_core::actions::{MenuAction, MenuContext, MenuEntry, MenuItem};
 use nz_core::core::Core;
+use nz_core::lists::Row;
 
 fn requests(core: &Core) -> u64 {
     core.stats().iter().map(|tag| tag.requests).sum()
@@ -166,4 +168,47 @@ async fn an_artist_disliked_is_listed_and_comes_back_on_the_real_server() {
 
     let _ = core.logout().await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `stores.js#disliked`: a title disliked on one device, or before a restart,
+/// offers « Retirer de « Je n'aime pas » » in the menu of any list that shows it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disliked_title_says_so_in_every_menu_on_the_real_server() {
+    let bench = Bench::start(&["--tracks", "200", "--big-playlist", "200"]);
+    let (first, first_dir) = bench.device("bench", "phone").await;
+    let big = bench.big_playlist();
+    let row = first.playlist(&big).await.expect("the page").rows[0].clone();
+    first
+        .set_track_dislike(&row.key, true)
+        .await
+        .expect("disliked");
+
+    let (core, dir) = bench.device("bench", "tablet").await;
+    let row = core.playlist(&big).await.expect("the page").rows[0].clone();
+    core.favorite_ids().await.expect("read at sign-in");
+    let before = requests(&core);
+    assert_eq!(thumb(&core, &row), Some(false), "« Retirer »");
+    core.set_disliked(&row.id, false)
+        .await
+        .expect("Réglages → « Retirer »");
+    assert_eq!(requests(&core) - before, 1, "a menu asks nothing");
+    assert_eq!(thumb(&core, &row), Some(true), "« Je n'aime pas » again");
+
+    let _ = first.logout().await;
+    let _ = core.logout().await;
+    let _ = std::fs::remove_dir_all(first_dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What the menu's thumb would write.
+fn thumb(core: &Core, row: &Row) -> Option<bool> {
+    core.track_menu(row, &MenuContext::own_list())
+        .into_iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Item(MenuItem {
+                action: MenuAction::Dislike { on },
+                ..
+            }) => Some(on),
+            _ => None,
+        })
 }

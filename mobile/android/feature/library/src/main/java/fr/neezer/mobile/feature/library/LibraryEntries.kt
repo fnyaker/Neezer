@@ -273,6 +273,7 @@ fun LibraryEntry(
                 showSuggestions = model::showSuggestions,
                 retrySuggestions = model::wantSuggestions,
                 pick = model::pickSuggestion,
+                settled = model::dropSettledDead,
             ),
             historyItems = {
                 rememberHistoryItems(

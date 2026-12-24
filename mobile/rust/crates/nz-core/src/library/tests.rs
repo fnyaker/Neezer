@@ -1213,3 +1213,68 @@ async fn a_folder_write_in_flight_never_undoes_another_one() {
         assert!(has(&kept));
     }
 }
+
+/// A heart lit while the favourites fly is in none of that answer, and stays on
+/// screen; the next answer, which has not heard of it either, neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_favourites_read_in_flight_never_takes_a_heart_back() {
+    let (server, dir, core) = configured().await;
+    let core = std::sync::Arc::new(core);
+    let gone = core.favorites().await.expect("the list")[3].key.clone();
+    let elsewhere = core.lists().open(vec![Row::test_row(7, "Suite")]);
+    let mut held = crate::core::gate::hold(&server.base(), "GET /api/me/favorites");
+    let reading = tokio::spawn({
+        let core = std::sync::Arc::clone(&core);
+        async move { core.favorites().await }
+    });
+    held.arrived().await;
+    core.star_tapped("deezer:7", true);
+    core.star_tapped(&gone, false);
+    held.release();
+    let rows = reading.await.expect("no panic").expect("the list");
+    let check = |rows: &[Row]| {
+        assert_eq!(rows.len(), FAVORITES_ROWS, "one in, one out");
+        assert_eq!(rows[0].key, crate::core::liked_key("deezer:7"));
+        assert_eq!(rows[0].position, 0);
+        assert!(rows[0].liked);
+        assert!(rows.iter().all(|row| row.key != gone));
+        assert_eq!(rows[FAVORITES_ROWS - 1].position, FAVORITES_ROWS as u32 - 1);
+    };
+    check(&rows);
+    drop(elsewhere);
+    // The device's copy says the same after a restart, with no request.
+    drop(core);
+    let core = dir.core();
+    core.restore().await.expect("the same person");
+    server.forget();
+    check(&core.cached_favorites().expect("the copy"));
+    assert_eq!(server.count(), 0);
+}
+
+/// A refused heart leaves the list as it found it, and a title nothing on the
+/// device can show asks for a read instead of being lost.
+#[tokio::test]
+async fn a_refused_heart_leaves_the_favourites_and_an_unknown_title_is_missed() {
+    let (server, _dir, core) = configured().await;
+    let favorites = core.open_favorites(core.favorites().await.expect("the list"));
+    let _elsewhere = core.lists().open(vec![Row::test_row(7, "Suite")]);
+    // The search keeps its hits, the count its truth.
+    favorites.filter("suite");
+    server.break_route("/api/favorite", 500);
+    let refused = core.set_track_favorite("deezer:7", true);
+    refused.await.expect_err("the server refused");
+    assert_eq!(
+        (favorites.len(), favorites.source_len()),
+        (0, FAVORITES_ROWS)
+    );
+    core.star_tapped("deezer:7", true);
+    assert_eq!(
+        (favorites.len(), favorites.source_len()),
+        (1, FAVORITES_ROWS + 1)
+    );
+    core.star_tapped("deezer:7", true);
+    assert_eq!(favorites.source_len(), FAVORITES_ROWS + 1, "never twice");
+    assert_eq!(core.favorites_missed(), 0);
+    core.star_tapped("deezer:8", true);
+    assert_eq!(core.favorites_missed(), 1);
+}

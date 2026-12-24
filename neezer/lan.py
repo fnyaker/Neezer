@@ -66,6 +66,7 @@ from .db import (
     User,
     db,
     now,
+    write_atomic,
 )
 from . import playlist_access as placcess
 from .managers.user import fold_name
@@ -1123,7 +1124,7 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
     not_after = at_time + timedelta(days=days)
     device_pub_bytes = bytes.fromhex(pubkey)
 
-    with db.atomic():
+    with write_atomic():
         if device is None:
             device = LanDevice.create(
                 id=secrets.token_hex(12),

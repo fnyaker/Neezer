@@ -1087,6 +1087,96 @@ async fn a_row_uuid_reaches_the_title_stored_by_its_stream_id() {
     offline.shutdown();
 }
 
+/// The other way round: the title first, then its playlist. It was fetched and
+/// stored a second time, under its stream id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_playlist_goes_on_with_the_title_taken_alone_before_it() {
+    let scratch = Scratch::new("alone-first");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["row-601", "601", "602"], 4 * 1024),
+        playlist_rows_json("6", "Alias", &[("row-601", "601"), ("row-602", "602")]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    offline
+        .add_set("track", "row-601", "", "Titre 601", "Artiste")
+        .await
+        .expect("queued");
+    // Whether it has landed yet or not: the playlist follows at once.
+    offline
+        .add_set("playlist", "6", "", "", "")
+        .await
+        .expect("queued");
+    assert!(
+        wait_until(Duration::from_secs(30), || offline
+            .progress("playlist", "6")
+            .is_some_and(|set| set.complete()))
+        .await
+    );
+    assert_eq!((server.hits("row-601"), server.hits("601")), (1, 0));
+    assert_eq!(offline.state().storage.tracks, 2, "no second copy");
+    for key in ["row-601", "601", "row-602", "602"] {
+        assert!(offline.is_downloaded(key), "{key} says « téléchargé »");
+    }
+
+    // The one taken alone goes, the playlist keeps its file.
+    offline
+        .remove_set("track", "row-601")
+        .await
+        .expect("its own set");
+    assert!(
+        wait_until(Duration::from_secs(10), || offline
+            .progress("track", "row-601")
+            .is_none())
+        .await
+    );
+    assert!(offline.is_downloaded("601"), "the playlist still holds it");
+    offline.shutdown();
+}
+
+/// A title asked from its own menu keeps what its row drew: « Téléchargés » showed
+/// it with no sleeve and 0:00, and its picture was never kept for a dead link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_title_keeps_its_sleeve_and_its_length() {
+    let scratch = Scratch::new("single");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["row-701", "8"], 4 * 1024),
+        playlist_json("42", "Nuit", &["701"]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    let _list = core.lists().open(vec![crate::lists::Row {
+        key: "deezer:row-701".to_owned(),
+        id: "row-701".to_owned(),
+        cover: Some("/api/cover/8".to_owned()),
+        duration_s: 200,
+        gain: Some(-6.0),
+        ..crate::lists::Row::test_row(701, "Titre 701")
+    }]);
+    offline
+        .add_set("track", "row-701", "", "Titre 701", "Artiste")
+        .await
+        .expect("queued");
+    let sleeve = format!("{}/api/cover/8", server.base);
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            offline.is_downloaded("row-701") && core.cache().covers().file(&sleeve).is_some()
+        })
+        .await,
+        "the title and its sleeve"
+    );
+    let row = offline.downloads().remove(0);
+    assert_eq!(
+        (row.cover.as_deref(), row.duration_s, row.artist.as_str()),
+        (Some("/api/cover/8"), 200, "Artiste")
+    );
+    assert_eq!(core.kept_gain("row-701"), Some(-6.0));
+    assert_eq!(server.hits("gains"), 0, "the row said it");
+    offline.shutdown();
+}
+
 /// **Defect 3 — a running title says how far it is.** The worker's own
 /// `Running` (title, bytes) used to stop at `nz-offline`, so a single title's
 /// button read « 0 / 1 » until it landed. Measured on a 64 KiB/s link, a

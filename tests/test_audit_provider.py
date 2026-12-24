@@ -6,6 +6,8 @@
 """Audit: the Deezer session under several threads, episodes without Deezer,
 and the addresses a podcast fetch refuses."""
 
+import http.server
+import os
 import tempfile
 import threading
 import time
@@ -181,6 +183,54 @@ class EpisodeWithoutDeezerTestCase(unittest.TestCase):
         body = b"".join(p.iter_episode("https://cdn.example.org/e.mp3"))
         self.assertTrue(body.startswith(b"ID3"))
         self.assertIn("Mozilla", seen["headers"]["User-Agent"])
+
+
+class EndlessEpisodeTestCase(unittest.TestCase):
+    """A real host on a socket that never ends its answer: a live radio named by
+    a feed, or a hostile one. It used to fill the disk."""
+
+    CAP = 1 << 20
+
+    def _fetch(self, length=None):
+        sent = [0]
+
+        class Host(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                if length:
+                    self.send_header("Content-Length", str(length))
+                self.end_headers()
+                try:
+                    self.wfile.write(b"ID3\x03")
+                    # Ends by itself well past the cap, so the old code fails
+                    # the test instead of filling the disk here.
+                    while sent[0] < 40 * EndlessEpisodeTestCase.CAP:
+                        self.wfile.write(bytes(65536))
+                        sent[0] += 65536
+                except OSError:
+                    pass  # the client left, as it should
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/e.mp3"
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(provider_mod, "MAX_EPISODE_BYTES", self.CAP, create=True), \
+                mock.patch.object(provider_mod, "check_public_url", lambda u: ["127.0.0.1"]):
+            with self.assertRaises(DeezerError) as caught:
+                _provider().download_episode_to(url, os.path.join(tmp, "e.mp3"))
+            self.assertEqual(os.listdir(tmp), [], "nothing is left behind")
+        self.assertIn("more than an episode", str(caught.exception))
+
+    def test_a_host_that_never_ends_is_cut(self):
+        self._fetch()
+
+    def test_an_announced_size_past_the_cap_is_refused(self):
+        self._fetch(length=self.CAP * 50)
 
 
 class PublicAddressTestCase(unittest.TestCase):

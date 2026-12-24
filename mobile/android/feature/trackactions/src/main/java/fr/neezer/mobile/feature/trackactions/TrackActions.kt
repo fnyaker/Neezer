@@ -370,7 +370,7 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
             onCancelCreating = model::cancelCreating,
             onName = model::namePlaylist,
             onRetry = model::loadPicker,
-            onDismiss = if (request.picker) model::close else model::backToMenu,
+            onDismiss = { model.leavePicker(whole = request.picker) },
             modifier = modifier,
         )
         TrackActionsModel.Sheet.Share -> TrackShareHost(

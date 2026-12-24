@@ -61,7 +61,7 @@ from flask import Blueprint, jsonify, request
 from peewee import Case, IntegrityError, fn
 
 from .. import jsonbody
-from ..db import Playlist, PlaylistFolder, PlaylistMember, PlaylistPlacement, db
+from ..db import Playlist, PlaylistFolder, PlaylistMember, PlaylistPlacement, db, write_atomic
 
 from . import _uuid_text, login_required, same_origin_guard
 
@@ -330,7 +330,7 @@ def place_new_playlist(user, playlist, folder=None):
     prepends the new playlist locally). Two statements, one transaction.
     Returns the position written.
     """
-    with db.atomic():
+    with write_atomic():
         lowest = (
             PlaylistPlacement.select(fn.MIN(PlaylistPlacement.position))
             .where((PlaylistPlacement.user == user) & _container_clause(folder))
@@ -474,7 +474,7 @@ def create_playlist_folder():
         # Its own ``atomic()``: a real transaction standalone, a SAVEPOINT when
         # the caller is already in one, so a clash rolls back just this insert
         # (``deezer.library.create_or_get`` states the rule for every upsert).
-        with db.atomic():
+        with write_atomic():
             if (
                 PlaylistFolder.select()
                 .where(PlaylistFolder.user == user)

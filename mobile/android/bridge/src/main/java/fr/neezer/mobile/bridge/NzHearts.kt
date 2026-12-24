@@ -43,6 +43,7 @@ object NzHearts {
     val artists: SharedFlow<ArtistDrawn> = artistDrawings.asSharedFlow()
 
     fun artistDrawn(ids: List<String>, on: Boolean) {
+        ids.forEach { told["artist:$it"] = on }
         artistDrawings.tryEmit(ArtistDrawn(ids, on))
     }
 
@@ -57,9 +58,26 @@ object NzHearts {
 
     fun mute(ids: List<String>, on: Boolean) = muting.update { if (on) it + ids else it - ids.toSet() }
 
+    private val told = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * `actions.js#entityHeart`: the last heart the server took in this process,
+     * from a card or a page, else what the card says ([listed]).
+     */
+    fun kept(kind: String, id: String, listed: Boolean): Boolean = told["$kind:$id"] ?: listed
+
+    /** A heart written: its card's menu offers the way back. A refusal changes nothing. */
+    fun settled(kind: String, id: String, heart: HeartOutcome) {
+        if (heart.state == HeartState.DONE || heart.state == HeartState.IMPORTING) told["$kind:$id"] = heart.on
+    }
+
+    /** Signed out: the next account's hearts are its own. */
+    fun forget() = told.clear()
+
     fun install(screens: Screens) = screens.subscribeHearts(object : HeartsListener {
         override fun onImportEnded(id: String, title: String, error: String?) {
             NzLibrary.favoriteChanged("playlist")
+            told["playlist:$id"] = error == null
             drawings.tryEmit(Drawn(id, error == null))
             endings.tryEmit(Ended(id, title, error))
         }
@@ -85,6 +103,7 @@ suspend fun Screens.heart(
     artist: String? = null,
     artistId: String? = null,
 ): HeartOutcome = setEntityFavorite(kind, id, on, title, artist, artistId).also {
+    NzHearts.settled(kind, id, it)
     if (it.state == HeartState.DONE) NzLibrary.favoriteChanged(kind)
 }
 

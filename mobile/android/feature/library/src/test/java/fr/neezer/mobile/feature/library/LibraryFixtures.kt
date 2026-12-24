@@ -29,7 +29,14 @@ import uniffi.nz_ffi.UploadUsageData
 class FakeRows(initial: List<TrackRow>, private val versionOf: ULong = 1uL) : LibraryRows {
     override val handle: uniffi.nz_ffi.ListHandle? = null
 
-    private val items = initial
+    /** Set by a test as the core patches its list in place: the version moves. */
+    var items = initial
+        set(value) {
+            field = value
+            visible = if (query.isBlank()) value else matches(query)
+            patches++
+        }
+    private var patches = 0uL
     private var query = ""
     private var visible = initial
 
@@ -74,7 +81,7 @@ class FakeRows(initial: List<TrackRow>, private val versionOf: ULong = 1uL) : Li
     private fun matches(value: String): List<TrackRow> =
         items.filter { it.title.contains(value, ignoreCase = true) }
 
-    override fun version(): ULong = versionOf
+    override fun version(): ULong = versionOf + patches
 
     // The real handle's `source_window`: the rows as opened, search and sort ignored.
     override fun sourceLen(): Int = items.size

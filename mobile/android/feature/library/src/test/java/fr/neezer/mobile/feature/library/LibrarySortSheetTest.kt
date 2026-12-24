@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
  *
  * La même règle que la porte de la soirée (MB20) : ce qui se peint dans une case
  * de 48 dp est mesuré là où la personne le reçoit. Ici, la porte remplace sept
- * chips qui débordaient à 360 dp : avant tout tap, « Date d'ajout » n'existe
+ * chips qui débordaient à 360 dp : avant tout tap, « Durée » n'existe
  * nulle part ; après, la feuille le montre et le choix remonte à l'action.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -53,17 +53,17 @@ class LibrarySortSheetTest {
 
         val door = "Trier les favoris — Ordre d'origine, croissant"
         rule.onNodeWithContentDescription(door).assertIsDisplayed()
-        rule.onNodeWithText("Date d'ajout").assertDoesNotExist()
+        rule.onNodeWithText("Durée").assertDoesNotExist()
 
         rule.onNodeWithContentDescription(door).performClick()
 
         rule.onNodeWithText("Trier les favoris").assertIsDisplayed()
-        listOf("Ordre d'origine", "Titre", "Artiste", "Album", "Durée", "Date d'ajout")
+        listOf("Ordre d'origine", "Titre", "Artiste", "Album", "Durée")
             .forEach { label -> rule.onNodeWithText(label).assertIsDisplayed() }
 
-        rule.onNode(hasText("Date d'ajout") and hasClickAction()).performClick()
+        rule.onNode(hasText("Durée") and hasClickAction()).performClick()
 
-        assertEquals(listOf(FavoriteSort.Added), picked)
+        assertEquals(listOf(FavoriteSort.Duration), picked)
         rule.onNodeWithText("Trier les favoris").assertDoesNotExist()
     }
 

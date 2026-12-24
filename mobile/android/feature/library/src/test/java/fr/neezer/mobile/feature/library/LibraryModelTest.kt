@@ -308,6 +308,9 @@ class LibraryModelTest {
         /** How many status reads still say « running ». */
         var replaceRunningReads = 0
 
+        /** Holds the status read back: the job is still running. */
+        var replaceGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
         override suspend fun bestReplacements(key: String, n: Int): List<uniffi.nz_ffi.ReplaceCandidate> {
             bestAsked += key to n
             bestInFlight++
@@ -328,6 +331,7 @@ class LibraryModelTest {
 
         override suspend fun replaceStatus(job: String): uniffi.nz_ffi.MutationReport {
             replaceStatuses += job
+            replaceGate?.await()
             failReplaceStatus?.let { if (replaceStatusFailures-- > 0) throw it }
             if (replaceRunningReads-- > 0) return report(job = job, running = true)
             return report(job = job, running = false, ok = true).copy(playlists = 2u, favorites = 1u)
@@ -876,10 +880,14 @@ class LibraryModelTest {
         assertEquals(1, service.unavailableCalls)
         val row = dead[0]
         val stand = candidate(title = row.title, album = "Le matin")
+        val job = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.replaceGate = job
         model.pickSuggestion(row, stand)
         model.pickSuggestion(row, stand)
+        assertTrue("gone at once", row.key in model.state.value.deadDropped)
+        job.complete(Unit)
         assertEquals("one request, a second press sends nothing", listOf(row.key to stand.id), service.replaced)
-        assertTrue(row.key in model.state.value.deadDropped)
+        assertEquals("the server still lists it: its word wins", emptySet<String>(), model.state.value.deadDropped)
         assertTrue(model.state.value.deadReplacing.isEmpty())
         assertEquals(listOf("job-replace"), service.replaceStatuses)
         assertEquals(
@@ -1080,6 +1088,73 @@ class LibraryModelTest {
         harness.model.selectLeaf(LibraryLeaf.Albums)
         harness.model.selectLeaf(LibraryLeaf.Albums)
         assertEquals(2, service.albumCalls)
+    }
+
+    /**
+     * `actions.js#FAVORITES_FRESH_AGE`: back on the library, a list older than a
+     * minute is asked again once (another device may have changed it), a younger one
+     * never. A heart tapped here asks nothing: the core moves the title itself, but
+     * for a title it could not show.
+     */
+    @Test
+    fun aListOlderThanAMinuteIsReadAgainAndAHeartAsksNothing() {
+        var now = 0L
+        val service = FakeLibrary()
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = {},
+            clock = { now },
+        )
+        model.load(LibraryLeaf.Favorites)
+        now = LibraryModel.FRESH_MS - 1
+        model.refreshStale()
+        assertEquals("a visit a moment later", 1, service.favoritesCalls)
+
+        var missed = 0uL
+        val real = fr.neezer.mobile.bridge.NzLikes.missed
+        fr.neezer.mobile.bridge.NzLikes.missed = { missed }
+        try {
+            fr.neezer.mobile.bridge.NzLikes.announced(emptyList())
+            model.refreshStale()
+            val calls = service.favoritesCalls
+            fr.neezer.mobile.bridge.NzLikes.touch("k-heart", true)
+            fr.neezer.mobile.bridge.NzLikes.announced(listOf("k-heart"))
+            model.refreshStale()
+            assertEquals("a heart asks nothing", calls, service.favoritesCalls)
+            missed = 1uL
+            fr.neezer.mobile.bridge.NzLikes.announced(listOf("k-heart"))
+            model.refreshStale()
+            model.refreshStale()
+            assertEquals("a title the core could not show: once", calls + 1, service.favoritesCalls)
+
+            now += LibraryModel.FRESH_MS
+            model.refreshStale()
+            model.refreshStale()
+            assertEquals("a minute old: once", calls + 2, service.favoritesCalls)
+        } finally {
+            fr.neezer.mobile.bridge.NzLikes.missed = real
+        }
+    }
+
+    /** A title replaced from its sheet leaves « Indisponibles » at once, selection included. */
+    @Test
+    fun aTitleSettledElsewhereLeavesTheDeadList() {
+        val dead = LibraryFixtures.rows(3).map { it.copy(unavailable = true) }
+        val rows = FakeRows(dead)
+        val harness = Harness(service = FakeLibrary(cachedUnavailable = null, freshUnavailable = rows), leaf = LibraryLeaf.Unavailable).loaded()
+        harness.model.toggleDead("k-1")
+        harness.model.dropSettledDead()
+        assertEquals(emptySet<String>(), harness.state.deadDropped)
+        rows.items = dead.map { if (it.key == "k-1") it.copy(unavailable = false) else it }
+        harness.model.dropSettledDead()
+        assertEquals(setOf("k-1"), harness.state.deadDropped)
+        assertEquals(emptySet<String>(), harness.state.deadSelected)
+        harness.model.toggleAllDead()
+        assertEquals(setOf("k-0", "k-2"), harness.state.deadSelected)
+        assertEquals("no request", 1, harness.service.unavailableCalls)
     }
 
     /**
@@ -1333,12 +1408,12 @@ class LibraryModelTest {
         first.model.sortLeaf(LibraryLeaf.Local, FavoriteSort.Title)
         first.model.reverseLeaf(LibraryLeaf.Local)
         first.model.filterLeaf(LibraryLeaf.Local, "nuit")
-        first.model.sortLeaf(LibraryLeaf.Downloaded, FavoriteSort.Added)
+        first.model.sortLeaf(LibraryLeaf.Downloaded, FavoriteSort.Duration)
         first.model.sortArtists(ArtistSort.Name)
 
         val again = Harness(prefs = prefs).state
         assertEquals(TrackTools(sort = FavoriteSort.Title, descending = true), again.toolsOf(LibraryLeaf.Local))
-        assertEquals(TrackTools(sort = FavoriteSort.Added), again.toolsOf(LibraryLeaf.Downloaded))
+        assertEquals(TrackTools(sort = FavoriteSort.Duration), again.toolsOf(LibraryLeaf.Downloaded))
         assertEquals(ArtistSort.Name, again.artistSort)
     }
 
@@ -1354,7 +1429,7 @@ class LibraryModelTest {
         val sortsBefore = eightThousand.sorts
         val filtersBefore = eightThousand.filters
 
-        harness.model.sortFavorites(FavoriteSort.Added)
+        harness.model.sortFavorites(FavoriteSort.Duration)
 
         assertEquals("one sort for the tap", sortsBefore + 1, eightThousand.sorts)
         assertEquals("both dimensions go through the handle", filtersBefore + 1, eightThousand.filters)

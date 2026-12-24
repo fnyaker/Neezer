@@ -53,7 +53,7 @@ from ..db import (
     PodcastEpisode,
     PodcastTranscript,
     PodcastTranscriptSegment,
-    db,
+    write_atomic,
 )
 from ..ratelimit import WindowLimiter
 from ..transcribe import engine, export as transcripts, job, seasons, settings
@@ -498,7 +498,7 @@ def _meta_set(key, value):
 
 
 def _store(updates):
-    with db.atomic():
+    with write_atomic():
         for key, value in updates.items():
             _meta_set(META_PREFIX + key, value)
 

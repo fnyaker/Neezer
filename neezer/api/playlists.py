@@ -28,6 +28,7 @@ from ..db import (
     User,
     Track,
     db,
+    write_atomic,
 )
 
 from ..numparse import read_int
@@ -292,7 +293,7 @@ def update_playlist():
     if public:
         playlist.public = public in (True, "True", "true", 1, "1")
 
-    with db.atomic():
+    with write_atomic():
         added = _add_songs(playlist, to_add, request.user)
         remove = _visible_indexes(playlist, to_remove, request.user)
         if remove:

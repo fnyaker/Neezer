@@ -64,6 +64,7 @@ from ..db import (
     User,
     db,
     now,
+    write_atomic,
 )
 from deezerpy.errors import is_transport_failure
 
@@ -4909,7 +4910,7 @@ def create_playlist():
             return error
     provider = _provider()
     track_rows = _addable_tracks(provider, refs)
-    with db.atomic():
+    with write_atomic():
         if Playlist.select().where(Playlist.user == user).count() >= PLAYLIST_MAX_PER_USER:
             return jsonify({"error": "playlist limit"}), 409
         pl = Playlist.create(user=user, name=title, comment=description)
