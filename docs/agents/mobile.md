@@ -4078,8 +4078,8 @@ API 35 x86_64 `-no-window -no-audio`, my own port 5640, the device bench inside 
 - **L'ordre des favoris est un choix, pas un filtre : un contrôle + une feuille, retenu sur
   l'appareil.** Sept chips dans une bande qui défile mettaient « Durée » et « Date d'ajout » hors
   écran à 360 dp (`LibraryScreen.kt:362`), et une chip Material sert à filtrer (multi-choix), pas à
-  choisir durablement un ordre parmi sept — Apple Music et Spotify mettent un « Sort » dans un coin,
-  la direction dans le même panneau. `NzListTools` porte un disque de tri dont le nom accessible dit l'ordre courant, `SortSheet` offre les six
+  choisir durablement un ordre parmi six — Apple Music et Spotify mettent un « Sort » dans un coin,
+  la direction dans le même panneau. `NzListTools` porte un disque de tri dont le nom accessible dit l'ordre courant, `SortSheet` offre les cinq
   lignes et l'interrupteur « Décroissant » ; le tri reste local au noyau (**un** `filter` + **un**
   `sort`, **zéro requête** sur 8 000 titres), la liste revient en haut, et `SharedPreferences`
   « library » (deux clés, `apply()`) rend le même ordre au redémarrage.
