@@ -215,18 +215,23 @@ class BandsTestCase(_Library):
 
 class AssemblyTestCase(_Library):
     def test_no_duplicate_and_the_artist_cap_holds(self):
-        ids = self.catalog.mix_ids("energie", 20)
-        self.assertEqual(len(ids), len(set(ids)))
-        # E0 has eight matching titles; the cap keeps it at three when the
-        # high/fast pool has enough other artists (it does: 28 titles).
-        by_artist = {}
-        for tid in ids:
-            track = next(t for rows in self.rows.values() for t in rows if t.id == tid)
-            by_artist[track.artist_id] = by_artist.get(track.artist_id, 0) + 1
-        self.assertLessEqual(max(by_artist.values()), 3, by_artist)
-        # The prolific artist has eight matching titles: it is exactly capped,
-        # not merely rare because the mix is one title per artist.
-        self.assertEqual(by_artist.get(self.prolific.id, 0), 3, by_artist)
+        # The prolific artist has eight matching titles; the cap holds every day.
+        # The draw is seeded by the user's random id, and one day in 300 it keeps
+        # two of them, which a cap allows: a week says the cap is what stops them.
+        artist_of = {t.id: t.artist_id for rows in self.rows.values() for t in rows}
+        kept = []
+        for day in range(7):
+            catalog = moods.catalog(
+                self.user, (date.fromisoformat(DAY) + timedelta(days=day)).isoformat())
+            ids = catalog.mix_ids("energie", 20)
+            self.assertEqual(len(ids), 20)
+            self.assertEqual(len(ids), len(set(ids)))
+            by_artist = {}
+            for tid in ids:
+                by_artist[artist_of[tid]] = by_artist.get(artist_of[tid], 0) + 1
+            self.assertLessEqual(max(by_artist.values()), 3, by_artist)
+            kept.append(by_artist.get(self.prolific.id, 0))
+        self.assertIn(3, kept)
 
     def test_no_artist_comes_back_within_three_places(self):
         ids = self.catalog.mix_ids("energie", 20)
