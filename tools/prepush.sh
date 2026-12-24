@@ -55,7 +55,11 @@ names=() pids=()
 go() { local n="$1"; shift; ( "$@" ) > "$logs/$n.log" 2>&1 & pids+=($!); names+=("$n"); }
 # measure.wasm is never committed: the one lying here may be of another branch.
 web() { cd webapp && node measure/build.mjs && npm test && npm run build; }
-clippy() { cd mobile/rust && cargo clippy --workspace --all-targets --locked -- -D warnings; }
+# With clippy, the guards that read the sources: a second each, and they were found out by CI.
+clippy() {
+    cd mobile/rust && cargo clippy --workspace --all-targets --locked -- -D warnings \
+        && cargo test --locked -p nz-core --test decode_guard --test borrow_guard
+}
 native() { cd server/native && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --no-default-features; }
 touched neezer deezerpy tests && go server python tools/partest.py
 touched webapp && go web web

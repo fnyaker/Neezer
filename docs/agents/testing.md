@@ -399,6 +399,8 @@ before any of our packages was asked for. Our packages all come from the Ubuntu 
 third-party source that fails to fetch is set aside by name (a warning annotation says which) and
 the update runs once more; an Ubuntu archive that fails stays a failure. A new workflow step that
 needs `apt-get` calls the script, never a bare `sudo apt-get update`.
+`apt-install.sh`, beside it, leaves the runner's mirror for `archive.ubuntu.com` past 10 minutes: at 25 kB/s it stalled
+nothing, so no timeout of apt's fired, and `CPU floor` spent its 80 minutes there (`master`, 2026-12-24).
 
 **The image ships `ffmpeg` alone, never `ffprobe`** (the Dockerfile leaves its 141 MB out: the server
 never calls it), and `Python 3.13 (image)` runs the suite there. A Python test that inspects an

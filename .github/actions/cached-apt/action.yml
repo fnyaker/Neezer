@@ -98,23 +98,10 @@ runs:
         # The runner's third-party sources are not ours to fail on (the script
         # says why).
         "$GITHUB_ACTION_PATH/apt-update.sh"
-        # A cold cache still meets the archive once, so the two ways a *single
-        # connection* fails are handled rather than paid:
-        #   - `Acquire::ForceIPv4` removes a broken IPv6 route, the usual reason
-        #     a fast mirror serves a runner at dial-up speed (apt.conf(5), THE
-        #     ACQUIRE GROUP);
-        #   - `Acquire::Retries` retries the files that stall or truncate, and
-        #     `Acquire::http::Timeout` turns "connected but silent" into a retry
-        #     (apt.conf(5): "Number of retries to perform").
-        # None of this makes a slow mirror fast. What makes it never matter again
-        # is the cache above: one cold run per (image, package list), ever.
-        sudo apt-get \
-          -o Dir::Cache::archives="$cache/" \
-          -o APT::Keep-Downloaded-Packages=true \
-          -o Acquire::ForceIPv4=true \
-          -o Acquire::Retries=3 \
-          -o Acquire::http::Timeout=30 \
-          install -y --no-install-recommends $APT_PACKAGES
+        # A mirror that fails, or crawls, is the script's to handle. What makes
+        # it never matter again is the cache above: one cold run per (image,
+        # package list), ever.
+        "$GITHUB_ACTION_PATH/apt-install.sh" "$cache"
         # `apt-get install` deletes the .deb unless asked not to; without this
         # the cache the post step saves would be empty and every run cold. The
         # chmod is what the save needs: apt wrote them as root.
