@@ -293,8 +293,8 @@ def flow_next():
     (neezer/discover.py#flow_next). Body: ``sid`` (the session's own id),
     ``d`` the discovery level, ``energy`` the aim (null: any), ``heard``
     [{id, s: seconds played}] oldest first, ``more`` / ``less`` [id] oldest
-    first, ``exclude`` [id] what the queue holds, ``n`` 1 or 2 (the second is
-    held in reserve by the player, for a skip before the next choice), ``from``
+    first, ``exclude`` [id] what the queue holds, ``n`` 1 to 3 (what follows
+    the first is held in reserve by the player, for a skip before the next choice), ``from``
     the playlist (its id) or ``"favorites"`` the Flow was launched from: its
     titles first (neezer/flowseed.py)."""
     from . import _playlist_guard, _ref_list, refs
@@ -319,7 +319,7 @@ def flow_next():
             return denied
     sid = "".join(ch for ch in str(data.get("sid") or "")[:32] if ch.isalnum()) or None
     try:
-        n = read_int(data.get("n") or 1, 1, 2)
+        n = read_int(data.get("n") or 1, 1, 3)
     except (TypeError, ValueError, OverflowError):
         n = 1
     heard_raw = data.get("heard") if isinstance(data.get("heard"), list) else []

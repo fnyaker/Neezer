@@ -18,6 +18,18 @@ pub(super) fn play(ids: &[&str]) -> Command {
     }
 }
 
+/// A list that ends where it ends (a mood): no top-up joins it.
+pub(super) fn play_only(ids: &[&str]) -> Command {
+    match play(ids) {
+        Command::PlayQueue { tracks, start, .. } => Command::PlayQueue {
+            tracks,
+            start,
+            context: Some(nz_player::Context::new("mood")),
+        },
+        other => other,
+    }
+}
+
 pub(super) fn keys(player: &Player) -> Vec<String> {
     player.queue_rows().into_iter().map(|row| row.key).collect()
 }
@@ -131,7 +143,7 @@ fn a_title_tapped_while_a_start_waits_plays_at_once_and_keeps_its_queue() {
             asked(&bench, path) == 1
         });
         let tap = Instant::now();
-        player.command(play(&["b", "c"]), 2);
+        player.command(play_only(&["b", "c"]), 2);
         pump_while(&mut sink, &format!("« b » heard during {name}"), || {
             sounds(&player, "b")
         });
@@ -352,7 +364,7 @@ fn a_list_tapped_while_a_station_refills_plays_at_once_and_keeps_its_rows() {
     pump_while(&mut sink, "the refill asked", || {
         asked(&bench, "/api/radio/next") == 1
     });
-    player.command(play(&["b", "c"]), 2);
+    player.command(play_only(&["b", "c"]), 2);
     pump_while(&mut sink, "« b » heard during the refill", || {
         sounds(&player, "b")
     });
@@ -656,7 +668,7 @@ fn a_screens_late_answer_never_replaces_a_later_choice() {
 
     let late = player.choose();
     let follows = player.current_choice();
-    player.command(play(&["b", "c"]), 3);
+    player.command(play_only(&["b", "c"]), 3);
     pump_while(&mut sink, "« b » heard", || sounds(&player, "b"));
     assert_eq!(player.command_chosen(play(&["r1", "r2"]), 4, late), None);
     assert_eq!(player.command_chosen(Command::Next, 5, follows), None);
@@ -675,7 +687,7 @@ fn a_pause_while_a_screen_asks_is_not_followed_by_music() {
         let bench = station_bench(&dir);
         let player = player_for(&dir, bench.base());
         let (_, mut sink) = player.take_sink().expect("the sink");
-        player.command(play(&["b", "c"]), 1);
+        player.command(play_only(&["b", "c"]), 1);
         pump_while(&mut sink, "« b » heard", || sounds(&player, "b"));
         let choice = player.choose();
         player.command(Command::Pause, 2);
@@ -685,7 +697,7 @@ fn a_pause_while_a_screen_asks_is_not_followed_by_music() {
         }
         assert!(
             player
-                .command_chosen(play(&["a", "c"]), 3, choice)
+                .command_chosen(play_only(&["a", "c"]), 3, choice)
                 .is_some()
         );
         if !again {

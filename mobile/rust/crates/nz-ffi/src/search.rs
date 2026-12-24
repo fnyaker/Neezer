@@ -165,6 +165,8 @@ pub enum SearchFallback {
     Unavailable,
     /// No link at all: nothing was sent.
     Offline,
+    /// `404` on a pasted link: this video cannot be had.
+    Gone,
     /// Anything else the server answered.
     Failed,
 }
@@ -175,6 +177,7 @@ impl From<core::YoutubeFailure> for SearchFallback {
             core::YoutubeFailure::Denied => SearchFallback::Denied,
             core::YoutubeFailure::Unavailable => SearchFallback::Unavailable,
             core::YoutubeFailure::Offline => SearchFallback::Offline,
+            core::YoutubeFailure::Gone => SearchFallback::Gone,
             core::YoutubeFailure::Failed => SearchFallback::Failed,
         }
     }
@@ -218,6 +221,9 @@ pub struct SearchResults {
     pub youtube_available: bool,
     /// Why the fallback answered nothing, when it failed.
     pub youtube_failure: Option<SearchFallback>,
+    /// The term is ONE video's link: the video is the whole list, and the source
+    /// `youtube` alone is asked, at once.
+    pub linked: bool,
     /// The distinct results across the tabs — the radio's own count.
     pub radio_total: u32,
     /// Whether that count is broad enough for « Lancer la radio ».
@@ -351,6 +357,7 @@ fn results(core: &Arc<core_type::Core>, data: core::SearchData) -> SearchResults
         youtube_answered: data.youtube_answered,
         youtube_available: data.youtube_available,
         youtube_failure: data.youtube_failure.map(Into::into),
+        linked: data.linked,
         radio_total: data.radio_total,
         radio_offered: data.radio_offered,
         has_results,
@@ -562,6 +569,13 @@ impl Screens {
     }
 }
 
+/// Whether the box holds ONE YouTube video's link and nothing else
+/// (`youtube.js#videoLink`): the screen then waits for no other key. No request.
+#[uniffi::export]
+pub fn nz_pasted_youtube_video(text: String) -> bool {
+    core::playlist_link(&text).is_none() && nz_core::links::pasted_video(&text).is_some()
+}
+
 /// The shortest term the library search asks for (`Search.svelte#run`: one
 /// character), so the screen's debounce and the core's gate cannot drift apart.
 /// The transcripts' own two-character gate is the core's (`min_term`).
@@ -651,6 +665,7 @@ mod tests {
             core::YoutubeFailure::Denied,
             core::YoutubeFailure::Unavailable,
             core::YoutubeFailure::Offline,
+            core::YoutubeFailure::Gone,
             core::YoutubeFailure::Failed,
         ] {
             let crossed = SearchFallback::from(failure);
@@ -658,6 +673,7 @@ mod tests {
                 SearchFallback::Denied => core::YoutubeFailure::Denied,
                 SearchFallback::Unavailable => core::YoutubeFailure::Unavailable,
                 SearchFallback::Offline => core::YoutubeFailure::Offline,
+                SearchFallback::Gone => core::YoutubeFailure::Gone,
                 SearchFallback::Failed => core::YoutubeFailure::Failed,
             };
             assert_eq!(back, failure);

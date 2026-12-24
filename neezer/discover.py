@@ -1964,20 +1964,27 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
     wo = (1.0 - share) * kept(other) if other else 0.0
     group = known if wk + wo > 0 and rng.random() * (wk + wo) < wk else (other or known)
 
-    items = [mix.Item(c.key, score(c), artist=_artist_key(c), track=c.track, payload=c)
-             for c in group]
-    # What weighs next to nothing is not a candidate: the assembler's artist
-    # gap would otherwise reach past the last near titles for one of them (a
-    # far favourite, measured: 1-3 lo-fi titles in 100 of a techno session).
-    top = max((it.score for it in items), default=0.0)
-    items = [it for it in items if it.score >= top * RELEVANCE_FLOOR]
     fixed = []
     if recent:
         rows = dict(Track.select(Track.id, Track.artist).where(Track.id.in_(list(recent)[-6:])).tuples())
         fixed = [mix.Item(t, 1.0, artist=rows.get(t), track=t) for t in list(recent)[-6:] if t in rows]
-    picked = mix.assemble(items, max(n, min(PICK_DRAW, len(items))), rng,
-                          temperature=BAND_TEMPERATURE, cap=PER_ARTIST, gap=3, fixed=fixed)
-    out = [it.payload for it in picked[:n]]
+
+    def chosen(cs, want, before):
+        items = [mix.Item(c.key, score(c), artist=_artist_key(c), track=c.track, payload=c) for c in cs]
+        # What weighs next to nothing is not a candidate: the assembler's artist
+        # gap would otherwise reach past the last near titles for one of them (a
+        # far favourite, measured: 1-3 lo-fi titles in 100 of a techno session).
+        top = max((it.score for it in items), default=0.0)
+        items = [it for it in items if it.score >= top * RELEVANCE_FLOOR]
+        return mix.assemble(items, max(want, min(PICK_DRAW, len(items))), rng,
+                            temperature=BAND_TEMPERATURE, cap=PER_ARTIST, gap=3, fixed=before)[:want]
+
+    picked = chosen(group, n, fixed)
+    if len(picked) < n:
+        # The group drawn has run dry (a person with three known titles left):
+        # the reserve comes from the other one, not from nowhere.
+        picked += chosen(other if group is known else known, n - len(picked), fixed + picked)
+    out = [it.payload for it in picked]
     for c in out:
         c.energy = energy_of(c)
     if out:

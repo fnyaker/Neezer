@@ -6,8 +6,9 @@
 // and left the cursor pointing past rows no longer on screen, so the next
 // press skipped a block of episodes. The poll therefore MERGES: the show's own
 // fields come from the answer, the episodes already listed are refreshed in
-// place, and what the answer holds that the list does not (an episode
-// published meanwhile) goes to the head, where the newest ones are.
+// place, and what the answer holds that the list does not goes where the answer
+// puts it: at the head for an episode published meanwhile, after its neighbour
+// for an older one that slid into the page because another left the show.
 
 /**
  * @param {object|null} current the show on screen (its episodes may span pages)
@@ -20,11 +21,22 @@ export function mergeShowPoll(current, fresh) {
   const got = fresh.episodes || [];
   const byId = new Map(got.map((ep) => [String(ep.id), ep]));
   const known = new Set(have.map((ep) => String(ep.id)));
-  const added = got.filter((ep) => !known.has(String(ep.id)));
+  const head = [];
+  const after = new Map(); // a listed episode's id -> the new ones that follow it
+  let last = null;
+  for (const ep of got) {
+    const id = String(ep.id);
+    if (known.has(id)) last = id;
+    else if (last === null) head.push(ep);
+    else after.set(last, [...(after.get(last) || []), ep]);
+  }
   return {
     ...current,
     ...fresh,
-    episodes: [...added, ...have.map((ep) => byId.get(String(ep.id)) || ep)],
+    episodes: [
+      ...head,
+      ...have.flatMap((ep) => [byId.get(String(ep.id)) || ep, ...(after.get(String(ep.id)) || [])]),
+    ],
   };
 }
 

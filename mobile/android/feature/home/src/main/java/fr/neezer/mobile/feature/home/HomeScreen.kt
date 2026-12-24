@@ -1459,17 +1459,17 @@ private fun EnergyStepper(flow: FlowStateData, actions: HomeActions, modifier: M
             glyph = NzGlyph.ChevronDown,
             contentDescription = "Plus calme",
             onClick = { actions.nudge(-1) },
-            enabled = (flow.energy ?: 0.5) > 0.1,
+            enabled = (flow.sessionEnergy ?: 0.5) > 0.1,
         )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("ÉNERGIE", style = Sillon.type.labelSmall, color = colors.dim)
-            Text(flow.energyName, style = Sillon.type.label, color = colors.tx, maxLines = 1)
+            Text(flow.sessionEnergyName, style = Sillon.type.label, color = colors.tx, maxLines = 1)
         }
         NzIconButton(
             glyph = NzGlyph.ChevronUp,
             contentDescription = "Plus énergique",
             onClick = { actions.nudge(1) },
-            enabled = (flow.energy ?: 0.5) < 0.9,
+            enabled = (flow.sessionEnergy ?: 0.5) < 0.9,
         )
     }
 }

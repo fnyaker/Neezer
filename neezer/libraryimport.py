@@ -829,10 +829,9 @@ def run(app, account_id, kinds=None, only=None) -> dict:
         opts = options(fresh)  # the default may have moved meanwhile
         opts["last"] = report
         _save_options(row, opts)
-    if any(report["added"].values()):
-        with _listing_lock:
-            for key in [k for k in _listings if k[0] == str(row.id)]:
-                _listings.pop(key, None)
+    # The listings held stay: they say what the ACCOUNT holds, and what is here is
+    # read at each answer (``decorate``). Dropped, the next item ticked in the
+    # open picker had no listing to be found in, and was never imported.
     return report
 
 
@@ -955,21 +954,26 @@ def listing(app, row, kind, fresh=False):
 
 
 def decorate(row, kind, items):
-    """One listing as the picker shows it: ``on``, ``imported``, ``in_library``."""
+    """One listing as the picker shows it: ``on``, ``imported``, ``in_library``.
+    An artist the person dislikes is off, and says so: no import follows it."""
     known = _known(row.id, kind)
     local = _local_ids(row.provider, kind, [str(i["ref"]) for i in items])
     present = _present(row, kind, list(local.values()))
+    away = dislikes.artist_identity(row.user_id) if kind == "artists" else None
     out = []
     for i in items:
         ref = str(i["ref"])
         entity = local.get(ref)
+        gone = away is not None and away.holds(
+            row.provider, ref, entity=str(entity) if entity is not None else None, name=i.get("name"))
         out.append(
             dict(
                 i,
                 ref=ref,
-                on=not known.get(ref, False),
+                on=not known.get(ref, False) and not gone,
                 imported=ref in known,
                 in_library=entity is not None and str(entity) in present,
+                **({"disliked": True} if gone else {}),
             )
         )
     return out
@@ -1000,10 +1004,16 @@ def set_items(app, row, kind, refs, on):
     """Tick or untick items. Unticked: never imported again, and an artist's
     or an album's star comes off (a playlist stays). Ticked: imported now, on
     a thread (``imported`` False when a run already in flight holds the
-    account: that run takes them before it ends). Returns ``{"on", "imported"}``."""
+    account: that run takes them before it ends). ONE artist ticked is the person
+    choosing to follow it, so it is no longer disliked; a whole list ticked
+    leaves the disliked ones alone. Returns ``{"on", "imported"}``."""
     refs = list(dict.fromkeys(str(r)[:64] for r in refs))
     account = str(row.id)
     if on:
+        if kind == "artists" and len(refs) == 1:
+            entity = _local_ids(row.provider, kind, refs).get(refs[0])
+            artist = Artist.get_or_none(Artist.id == entity) if entity is not None else None
+            dislikes.set_artist_disliked(row.user_id, False, artist=artist, pair=(row.provider, refs[0]))
         for i in range(0, len(refs), CHUNK):
             LibraryItem.delete().where(
                 (LibraryItem.account == account) & (LibraryItem.kind == kind)

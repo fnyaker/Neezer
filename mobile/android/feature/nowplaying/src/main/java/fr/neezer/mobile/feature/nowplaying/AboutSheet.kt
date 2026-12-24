@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.nowplaying
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -12,7 +13,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,11 +28,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
@@ -44,11 +53,14 @@ import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberPaneEnter
 import fr.neezer.mobile.designsystem.nzItems
 import uniffi.nz_ffi.AppLink
+import uniffi.nz_ffi.ArtistData
 import uniffi.nz_ffi.NowPlaying
+import uniffi.nz_ffi.TrackRow
 
 /**
  * « À propos » — what lives under the full-screen player
@@ -82,7 +94,7 @@ fun AboutSheet(
     val key = track?.key
 
     if (about != null && key != null) {
-        LaunchedEffect(key) { about.load(key, key) }
+        LaunchedEffect(key, track.artistId) { about.load(key, key, track.artistId) }
     }
     val state = about?.state?.collectAsState()?.value ?: AboutModel.State(loading = false)
 
@@ -262,33 +274,28 @@ internal fun AboutBody(
             }
         }
 
-        // The artist is the title's own: known from the first frame, no pane.
+        // The title's own artist: the name is known from the first frame, the
+        // rest of the card comes with its answer.
         val artist = track?.artistId
+        val card = state.artist
         if (artist != null) {
             item(key = "artist") {
-                Column {
-                    SectionTitle("L'artiste")
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = NzMinTouchTarget)
-                            .clickable(role = Role.Button) {
-                                onLeave()
-                                nav.go(AppLink.Artist(artist))
-                            }
-                            .padding(vertical = NzSpacing.xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                    ) {
-                        Text(
-                            text = track.artists,
-                            style = Sillon.type.body,
-                            color = colors.tx,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(glyph = NzGlyph.ChevronRight, size = 18.dp, tint = colors.dim, contentDescription = null)
+                if (card != null) {
+                    ArtistCard(
+                        card = card,
+                        top = about?.top().orEmpty(),
+                        stale = state.artistStale,
+                        nav = nav,
+                        onLeave = onLeave,
+                        onPlay = { row -> about?.playTop(player, row) },
+                    )
+                } else {
+                    Column {
+                        SectionTitle(ABOUT_ARTIST)
+                        ArtistDoor(name = track.artists, picture = null, fans = 0u) {
+                            onLeave()
+                            nav.go(AppLink.Artist(artist))
+                        }
                     }
                 }
             }
@@ -335,40 +342,8 @@ internal fun AboutBody(
             }
             SimilarPhase.Rows -> {
                 nzItems(state.similar, key = { row -> "similar:${row.key}" }) { row ->
-                    Row(
-                        similarEnter
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .clip(RoundedCornerShape(NzRadius.field))
-                            // `NowPlayingMore.svelte` lists them in a `TrackList`: a
-                            // tap plays from there, a long press is the title's menu.
-                            .combinedClickable(
-                                role = Role.Button,
-                                onClick = { key?.let { about?.playFrom(player, row, it) } },
-                                onLongClick = {
-                                    fr.neezer.mobile.feature.trackactions.TrackActions.open(row, nav)
-                                },
-                                onLongClickLabel = "Plus d'actions pour ${row.title}",
-                            )
-                            .padding(horizontal = NzSpacing.xs, vertical = NzSpacing.xxs),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                    ) {
-                        CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                row.title,
-                                style = Sillon.type.body,
-                                color = colors.tx,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            fr.neezer.mobile.designsystem.NzArtistLine(
-                                row = row,
-                                style = Sillon.type.bodySmall,
-                                color = colors.dim,
-                            )
-                        }
+                    TitleRow(row = row, nav = nav, modifier = similarEnter) {
+                        key?.let { about?.playFrom(player, row, it) }
                     }
                 }
                 item(key = "similar-actions") {
@@ -389,6 +364,151 @@ internal fun AboutBody(
                     }
                 }
             }
+        }
+    }
+}
+
+internal const val ABOUT_ARTIST = "À propos de l'artiste"
+
+/** The artist's card, for the test that finds it inert. */
+internal const val ABOUT_ARTIST_TAG = "about-artist"
+
+/**
+ * « À propos de l'artiste » (`NowPlayingMore.svelte`'s `.about`): who they are,
+ * their five popular titles, the artists like them.
+ *
+ * [stale] = the previous title's artist, while the new one is asked for: the card
+ * holds its place so nothing below jumps, dimmed, and answers no tap.
+ */
+@Composable
+private fun ArtistCard(
+    card: ArtistData,
+    top: List<TrackRow>,
+    stale: Boolean,
+    nav: NzNavigator,
+    onLeave: () -> Unit,
+    onPlay: (TrackRow) -> Unit,
+) {
+    val dim by animateFloatAsState(
+        targetValue = if (stale) STALE_ALPHA else 1f,
+        animationSpec = Sillon.motion.tween(NzDur.Fast, NzEase.Standard),
+        label = "about-artist-stale",
+    )
+    val enter = Modifier.nzPaneEnter(rememberPaneEnter("artist:${card.id}"))
+    val inert = if (stale) {
+        Modifier
+            .clearAndSetSemantics {}
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        // A tap is swallowed; a drag still scrolls the panel.
+                        event.changes.filter { it.changedToUp() }.forEach { it.consume() }
+                    }
+                }
+            }
+    } else {
+        Modifier
+    }
+    fun open(id: String) {
+        onLeave()
+        nav.go(AppLink.Artist(id))
+    }
+    Column(Modifier.testTag(ABOUT_ARTIST_TAG).graphicsLayer { alpha = dim }.then(inert).then(enter)) {
+        SectionTitle(ABOUT_ARTIST)
+        ArtistDoor(name = card.name, picture = card.picture, fans = card.fans ?: 0u) { open(card.id) }
+        if (top.isNotEmpty()) {
+            SectionTitle("Titres populaires")
+            for (row in top) {
+                TitleRow(row = row, nav = nav) { onPlay(row) }
+            }
+        }
+        if (card.related.isNotEmpty()) {
+            SectionTitle("Artistes similaires")
+            // Lazy: a portrait out of sight is not fetched.
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
+                nzItems(card.related, key = { other -> "related:${other.id}" }) { other ->
+                    Column(
+                        Modifier
+                            .width(88.dp)
+                            .clip(RoundedCornerShape(NzRadius.card))
+                            .clickable(role = Role.Button) { open(other.id) }
+                            .padding(NzSpacing.xs),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    ) {
+                        Avatar(name = other.name, sizeDp = 72.dp, url = other.picture)
+                        Text(
+                            text = other.name,
+                            style = Sillon.type.labelSmall,
+                            color = Sillon.colors.tx,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** `.about.stale`'s opacity. */
+private const val STALE_ALPHA = 0.4f
+
+/** The artist's line: portrait, name, fans, the way to their page. */
+@Composable
+private fun ArtistDoor(name: String, picture: String?, fans: UInt, onOpen: () -> Unit) {
+    val colors = Sillon.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(NzRadius.field))
+            .clickable(role = Role.Button, onClick = onOpen)
+            .padding(vertical = NzSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        Avatar(name = name, sizeDp = 52.dp, url = picture)
+        Column(Modifier.weight(1f)) {
+            Text(name, style = Sillon.type.body, color = colors.tx, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (fans > 0u) {
+                Text(nzCount(fans, "fan"), style = Sillon.type.bodySmall, color = colors.dim, maxLines = 1)
+            }
+        }
+        Icon(glyph = NzGlyph.ChevronRight, size = 18.dp, tint = colors.dim, contentDescription = null)
+    }
+}
+
+/** One title of the panel: a tap plays from there, a long press is its menu. */
+@Composable
+private fun TitleRow(row: TrackRow, nav: NzNavigator, modifier: Modifier = Modifier, onPlay: () -> Unit) {
+    val colors = Sillon.colors
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(NzRadius.field))
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onPlay,
+                onLongClick = { fr.neezer.mobile.feature.trackactions.TrackActions.open(row, nav) },
+                onLongClickLabel = "Plus d'actions pour ${row.title}",
+            )
+            .padding(horizontal = NzSpacing.xs, vertical = NzSpacing.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
+        Column(Modifier.weight(1f)) {
+            Text(
+                row.title,
+                style = Sillon.type.body,
+                color = colors.tx,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            fr.neezer.mobile.designsystem.NzArtistLine(row = row, style = Sillon.type.bodySmall, color = colors.dim)
         }
     }
 }
@@ -437,7 +557,8 @@ internal fun SideColumn(
             } else {
                 val key = state.current?.key
                 if (about != null && key != null) {
-                    LaunchedEffect(key) { about.load(key, key) }
+                    val artistId = state.current?.artistId
+                    LaunchedEffect(key, artistId) { about.load(key, key, artistId) }
                 }
                 val panel = about?.state?.collectAsState()?.value ?: AboutModel.State()
                 AboutBody(

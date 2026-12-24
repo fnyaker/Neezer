@@ -36,6 +36,8 @@ CLIENTS = {
     "mobile/android/feature/onboarding/src/main/java/fr/neezer/mobile/feature/onboarding/OnboardingScreen.kt": (3, FORMS),
     "mobile/android/feature/playlist/src/main/java/fr/neezer/mobile/feature/playlist/ImportScreen.kt": (3, "the links read before parse_link"),
     "mobile/android/feature/playlist/src/main/java/fr/neezer/mobile/feature/playlist/PlaylistPorts.kt": (1, CATALOGUE),
+    "mobile/android/feature/search/src/main/java/fr/neezer/mobile/feature/search/SearchModel.kt": (
+        1, "a YouTube video's link in the box is asked of YouTube alone, as sourcesearch.js does"),
     "mobile/android/feature/search/src/main/java/fr/neezer/mobile/feature/search/SearchScreen.kt": (1, GLYPH),
     "mobile/android/feature/settings/src/main/java/fr/neezer/mobile/feature/settings/SettingsCopy.kt": (1, GLYPH),
     "mobile/android/feature/settings/src/main/java/fr/neezer/mobile/feature/settings/SettingsModel.kt": (2, FORMS),
@@ -51,7 +53,7 @@ CLIENTS = {
     "mobile/rust/crates/nz-core/src/playlist/mod.rs": (1, CATALOGUE),
     "mobile/rust/crates/nz-core/src/playlist/wire.rs": (5, "the prefixes of the keys rows already have"),
     "mobile/rust/crates/nz-core/src/search/link.rs": (6, "the links read before parse_link; the server reads any other"),
-    "mobile/rust/crates/nz-core/src/search/mod.rs": (5, "the web's « YT » mark, and what an older server does not say"),
+    "mobile/rust/crates/nz-core/src/search/mod.rs": (6, "the web's « YT » mark, what an older server does not say, and a video's link"),
     "mobile/rust/crates/nz-core/src/search/radio.rs": (1, "YouTube's search is looser than a catalogue: its own bar"),
     "mobile/rust/crates/nz-core/src/setup/deezer.rs": (1, "the server's Deezer account, set by its admin"),
     "mobile/rust/crates/nz-ffi/src/offline.rs": (1, CATALOGUE),

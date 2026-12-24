@@ -496,6 +496,15 @@ impl From<&ShowSearch> for TranscriptSearchData {
     }
 }
 
+/// One poll of an open show.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Default)]
+pub struct ShowStatusData {
+    /// The show as it now stands.
+    pub show: ShowData,
+    /// How many episodes joined the held list: the rows under them moved.
+    pub added: u32,
+}
+
 /// What `/api/podcast/<id>/auto_archive` answered.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Default)]
 pub struct ShowArchiveData {
@@ -700,9 +709,13 @@ impl Screens {
     /// The archive poll: the show's fresh header, ONE request (no markers). The
     /// device's rows and cursor are kept — the first page's rows are updated in
     /// place, never cut back to 50 (`Core::show_status`).
-    pub async fn podcast_show_status(&self, id: String) -> Result<ShowData, NzError> {
-        let show = self.core().show_status(&id).await.map_err(NzError::from)?;
-        Ok(ShowData::from(&show))
+    /// `added` rows joined the list: the caller reads the held page again.
+    pub async fn podcast_show_status(&self, id: String) -> Result<ShowStatusData, NzError> {
+        let status = self.core().show_status(&id).await.map_err(NzError::from)?;
+        Ok(ShowStatusData {
+            show: ShowData::from(&status.show),
+            added: status.added,
+        })
     }
 
     /// The episodes `start..start+count` this device holds, for the rows a

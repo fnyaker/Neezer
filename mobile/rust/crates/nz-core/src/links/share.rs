@@ -134,6 +134,44 @@ pub fn youtube_video_id(link: &str) -> Option<String> {
     candidate.filter(|id| is_video_id(id)).map(str::to_owned)
 }
 
+/// The video a link PASTED IN THE SEARCH BOX names (`youtube.js#videoLink`), or
+/// `None`: the text is then words to search for.
+///
+/// Stricter than a share ([`youtube_video_id`]): the whole box must be the link
+/// (a sentence around it is a search), and eleven letters typed alone are a word,
+/// not a video.
+pub fn pasted_video(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 2048 || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let url = if text.contains("://") {
+        Url::parse(text)?
+    } else {
+        Url::parse(&format!("https://{text}"))?
+    };
+    if url.userinfo || !matches!(url.origin().port(), 80 | 443) {
+        return None;
+    }
+    let segments: Vec<&str> = url
+        .path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let id = match (url.hostname(), segments.as_slice()) {
+        ("youtu.be" | "www.youtu.be", [id]) => *id,
+        ("youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com", path) => {
+            match path {
+                ["watch"] => query_value(url.query.as_deref(), "v")?,
+                ["shorts" | "embed" | "live" | "v", id] => *id,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    is_video_id(id).then(|| id.to_owned())
+}
+
 /// One query parameter's raw value.
 fn query_value<'a>(query: Option<&'a str>, name: &str) -> Option<&'a str> {
     query?.split('&').find_map(|pair| {
@@ -233,6 +271,44 @@ mod tests {
         for end in (0..=hostile.len()).filter(|end| hostile.is_char_boundary(*end)) {
             let _ = shared_url(&hostile[..end]);
             let _ = youtube_video_id(&hostile[..end]);
+        }
+    }
+
+    /// The web's own two tables (`webapp/test/youtube.test.mjs`).
+    #[test]
+    fn a_link_pasted_in_the_box_is_read_like_the_web() {
+        for link in [
+            format!("https://www.youtube.com/watch?v={ID}"),
+            format!("https://youtube.com/watch?v={ID}&t=42s"),
+            format!("http://m.youtube.com/watch?feature=share&v={ID}"),
+            format!("https://music.youtube.com/watch?v={ID}&si=abc"),
+            format!("https://youtu.be/{ID}?si=XyZ"),
+            format!("youtu.be/{ID}"),
+            format!("  www.youtube.com/watch?v={ID}  "),
+            format!("https://www.youtube.com/shorts/{ID}"),
+            format!("https://www.youtube.com/embed/{ID}?start=3"),
+            format!("https://www.youtube.com/live/{ID}"),
+            format!("HTTPS://WWW.YOUTUBE.COM/watch?v={ID}"),
+        ] {
+            assert_eq!(pasted_video(&link).as_deref(), Some(ID), "{link}");
+        }
+        for text in [
+            String::new(),
+            ID.to_owned(),
+            "alors on danse".to_owned(),
+            format!("https://www.youtube.com/watch?v={}", &ID[1..]),
+            "https://www.youtube.com/playlist?list=PL1".to_owned(),
+            "https://www.youtube.com/@RickAstleyYT".to_owned(),
+            format!("https://evil.example/watch?v={ID}"),
+            format!("https://youtube.com.evil.example/watch?v={ID}"),
+            format!("https://youtube.com@evil.example/watch?v={ID}"),
+            format!("https://user:pw@youtube.com/watch?v={ID}"),
+            format!("https://youtube.com:8443/watch?v={ID}"),
+            format!("javascript://youtube.com/watch?v={ID}"),
+            format!("https://youtu.be/{ID}/extra"),
+            format!("https://www.youtube.com/watch?v={ID} et la suite"),
+        ] {
+            assert_eq!(pasted_video(&text), None, "{text}");
         }
     }
 }

@@ -298,13 +298,17 @@ class ShowModel(
      * before, 12 of 21 drawn rows were the copy's episode one index off and
      * one id was held at two indices (the LazyColumn's duplicate-key crash);
      * now 0 and 0.
+     *
+     * [grown]: a poll put that many episodes into the list this page holds. The
+     * rows in view are that much further down it, so they are read too: the
+     * LazyColumn finds each by its key and nothing moves under the finger.
      */
-    private suspend fun replace(page: uniffi.nz_ffi.ShowPageData, stale: Boolean) {
+    private suspend fun replace(page: uniffi.nz_ffi.ShowPageData, stale: Boolean, grown: Int = 0) {
         val id = _state.value.id
         val loaded = page.loaded.toInt()
         val window = lastWindow?.let { range ->
             val first = range.first.coerceIn(0, (loaded - 1).coerceAtLeast(0))
-            first..range.last.coerceIn(first, (loaded - 1).coerceAtLeast(first))
+            first..(range.last + grown).coerceIn(first, (loaded - 1).coerceAtLeast(first))
         }
         val fetched = if (window != null && loaded > 0) {
             runCatching { core { episodeCards(id, window.first, window.last - window.first + 1) } }
@@ -340,7 +344,21 @@ class ShowModel(
                 version = current.version + 1,
             )
         }
-        if (!stale) startWatching()
+        // A grown list is a poll's own: it is being watched already.
+        if (!stale && grown == 0) startWatching()
+    }
+
+    /**
+     * `showmerge.js#mergeShowPoll`: episodes published while the page is open
+     * join it at the top. The core merged them into the page it holds; the
+     * screen reads that page again (disk, no request), after a further page
+     * still landing on the old order.
+     */
+    private suspend fun takeNew(id: String, added: Int) {
+        if (added <= 0) return
+        moreJob?.join()
+        val page = core { cachedShow(id) } ?: return
+        if (_state.value.id == id) replace(page, stale = false, grown = added)
     }
 
     /**
@@ -403,7 +421,8 @@ class ShowModel(
                     null
                 }
                 if (fresh != null && _state.value.id == id) {
-                    _state.update { it.copy(show = fresh, version = it.version + 1) }
+                    _state.update { it.copy(show = fresh.show, version = it.version + 1) }
+                    takeNew(id, fresh.added.toInt())
                     refreshRows()
                 }
             }
@@ -560,13 +579,14 @@ class ShowModel(
             return
         }
         val before = show.archivedCount
-        val fresh = try {
+        val status = try {
             core { showStatus(state.id) }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (_: Throwable) {
             null
         }
+        val fresh = status?.show
         if (fresh != null) {
             val reachable = reachable(fresh, state.cards)
             val moved = fresh.archivedCount > before
@@ -578,6 +598,7 @@ class ShowModel(
                     version = it.version + 1,
                 )
             }
+            takeNew(state.id, status.added.toInt())
             if (moved) refreshRows()
         } else {
             stalled += 1

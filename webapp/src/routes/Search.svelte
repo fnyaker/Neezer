@@ -28,6 +28,7 @@
   import {
     answersLink,
     askSource,
+    askedFor,
     askWider,
     askedSources,
     searchable,
@@ -254,8 +255,8 @@
   const flying = {};
   let sourceTimer;
   $: offered = askedSources($mainSource, $fallbackSources, $access.can);
-  $: asked = offered.filter((s) => !off[s.id]);
   $: term = q.trim();
+  $: asked = askedFor(offered.filter((s) => !off[s.id]), term);
   $: linked = asked.some((s) => answersLink(s, term));
   const answered = (all, s, t) => !!t && all[s.id]?.for === t;
   $: waiting = term && !playlistLink(term) ? asked.filter((s) => !answered(hits, s, term)) : [];

@@ -19,6 +19,7 @@ import uniffi.nz_ffi.PositionInfo
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.ShowArchiveData
 import uniffi.nz_ffi.ShowData
+import uniffi.nz_ffi.ShowStatusData
 import uniffi.nz_ffi.ShowPageData
 import uniffi.nz_ffi.ShowTranscribeData
 import uniffi.nz_ffi.TrackRef
@@ -67,7 +68,7 @@ interface PodcastService {
      * The archive poll: the show's fresh header, one request. The rows and the
      * cursor the device holds stay (never cut back to the first page).
      */
-    suspend fun showStatus(id: String): ShowData
+    suspend fun showStatus(id: String): ShowStatusData
 
     /** The episodes `start..start+count` of the loaded page. No request. */
     suspend fun episodeCards(id: String, start: Int, count: Int): List<EpisodeData>
@@ -170,7 +171,7 @@ class NzPodcastService(private val screens: Screens) : PodcastService {
 
     override suspend fun showMore(id: String): ShowPageData = screens.podcastShowMore(id)
 
-    override suspend fun showStatus(id: String): ShowData = screens.podcastShowStatus(id)
+    override suspend fun showStatus(id: String): ShowStatusData = screens.podcastShowStatus(id)
 
     override suspend fun episodeCards(id: String, start: Int, count: Int): List<EpisodeData> =
         // The core answers 200 cards at most: a longer queue (« Lire » from the

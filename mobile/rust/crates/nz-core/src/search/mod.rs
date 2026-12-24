@@ -193,6 +193,8 @@ pub enum YoutubeFailure {
     Unavailable,
     /// No link at all: nothing was sent.
     Offline,
+    /// `404` on a pasted link: this video cannot be had.
+    Gone,
     /// Anything else the server answered.
     Failed,
 }
@@ -279,6 +281,10 @@ pub struct SearchData {
     pub youtube_available: bool,
     /// Why the fallback answered nothing, when it failed.
     pub youtube_failure: Option<YoutubeFailure>,
+    /// `term` is ONE video's link ([`crate::links::pasted_video`]): there is
+    /// nothing to look for. The video is the whole list, and YouTube alone is
+    /// asked for it ([`Core::source_hits`]).
+    pub linked: bool,
     /// The distinct results across the tabs (`queryradio.js#countSearchResults`).
     pub radio_total: u32,
     /// Whether that count is broad enough for « Lancer la radio » (30).
@@ -451,7 +457,11 @@ impl Core {
         // A pasted playlist link is an IMPORT, not a query: the SPA answers
         // nothing at all for one (`Search.svelte#run`), so no request is spent on
         // a search that cannot answer.
-        if term.chars().count() < min_term(scope) || link::playlist_link(term).is_some() {
+        // One video's link neither: its own door has the answer.
+        if term.chars().count() < min_term(scope)
+            || link::playlist_link(term).is_some()
+            || pasted_video(term, scope).is_some()
+        {
             return Ok(self.empty(term, scope));
         }
         let api = self.api()?;
@@ -648,8 +658,15 @@ impl Core {
         let Some(source) = asked.iter().find(|one| one.id == source) else {
             return Ok(self.empty(term, Scope::Library));
         };
-        if term.is_empty() {
+        if term.is_empty() || link::playlist_link(term).is_some() {
             return Ok(self.empty(term, Scope::Library));
+        }
+        if let Some(id) = pasted_video(term, Scope::Library) {
+            // Only YouTube knows what a YouTube link is.
+            if source.id != YOUTUBE {
+                return Ok(self.empty(term, Scope::Library));
+            }
+            return self.linked_video(term, &id).await;
         }
         if wire::read_snapshot(self, term, Scope::Library).is_none() {
             // The screen's own search did not land (a launch from a deep link, a
@@ -694,6 +711,39 @@ impl Core {
         Ok(self.build(&stored, true))
     }
 
+    /// The one video a pasted link names, as the whole answer: ONE request, of
+    /// the id alone (never what the link carries about who shared it). Nothing is
+    /// kept: the link is not a term anybody types again.
+    async fn linked_video(&self, term: &str, id: &str) -> Result<SearchData, CoreError> {
+        let answer = match self.api() {
+            Ok(api) => {
+                let api = Arc::new(api.with_tag(TAG_SEARCH));
+                let before = wire::totals(&api);
+                let answer = wire::fetch_youtube_video(&api, id).await;
+                wire::note_traffic(self, &api, before);
+                answer
+            }
+            Err(cause) => Err(cause),
+        };
+        let mut data = self.empty(term, Scope::Library);
+        data.youtube_answered = true;
+        match answer {
+            Ok(track) => {
+                data.tracks = vec![wire::row(&track, 0)];
+                data.youtube = 1;
+            }
+            Err(cause) => {
+                tracing::debug!(%cause, "the pasted video was not found");
+                data.youtube_failure = Some(match &cause {
+                    CoreError::Provider { status: 404, .. }
+                    | CoreError::Server { status: 404, .. } => YoutubeFailure::Gone,
+                    _ => youtube_failure(&cause),
+                });
+            }
+        }
+        Ok(data)
+    }
+
     /// « Chercher plus largement sur YouTube »: one wider search of
     /// the source that offers it (`/api/search/source/<id>?q=&wide=1`), ONE request
     /// on the `User` lane, counted under [`TAG_SEARCH`].
@@ -713,7 +763,7 @@ impl Core {
             term: term.to_owned(),
             ..WideYoutube::default()
         };
-        if term.is_empty() {
+        if term.is_empty() || pasted_video(term, Scope::Library).is_some() {
             return answer;
         }
         let Some(source) = self.search_sources().into_iter().find(|one| one.wide) else {
@@ -789,7 +839,7 @@ impl Core {
     /// which is the SPA's own behaviour for a stale screen.
     pub async fn search_as_radio(&self, term: &str) -> Result<RadioPlan, CoreError> {
         let term = term.trim();
-        if term.is_empty() {
+        if term.is_empty() || pasted_video(term, Scope::Library).is_some() {
             return Ok(RadioPlan::default());
         }
         if wire::read_snapshot(self, term, Scope::Library).is_none() {
@@ -862,8 +912,11 @@ impl Core {
         if term.chars().count() < MIN_TRANSCRIPT_TERM || link::playlist_link(term).is_some() {
             return;
         }
-        // A pasted title's link opened something; as a recent search it is only
-        // a line of URL nobody can read.
+        // A pasted link opened something; as a recent search it is only a line of
+        // URL nobody can read.
+        if pasted_video(term, Scope::Library).is_some() {
+            return;
+        }
         let pasted = crate::links::shared_url(term);
         if crate::links::is_page_link(pasted.as_deref().unwrap_or(term)) {
             return;
@@ -951,6 +1004,7 @@ impl Core {
             term: term.to_owned(),
             scope,
             youtube_available: !self.search_sources().is_empty(),
+            linked: link::playlist_link(term).is_none() && pasted_video(term, scope).is_some(),
             ..SearchData::default()
         }
     }
@@ -1138,6 +1192,16 @@ fn video_error(cause: CoreError) -> CoreError {
 /// The fallback's two refusals, as `SearchScreen.kt#sentenceOf` says them.
 const DENIED: &str = "Tu n'as pas accès à YouTube sur ce serveur.";
 const UNAVAILABLE: &str = "YouTube ne répond pas pour le moment.";
+
+/// The source a pasted video's link belongs to.
+const YOUTUBE: &str = "youtube";
+
+/// The video `term` is the link of, in the scope that searches titles.
+fn pasted_video(term: &str, scope: Scope) -> Option<String> {
+    (scope == Scope::Library)
+        .then(|| crate::links::pasted_video(term))
+        .flatten()
+}
 
 /// The cause of a failed fallback, as the screen's state.
 fn youtube_failure(cause: &CoreError) -> YoutubeFailure {
@@ -1838,6 +1902,7 @@ mod lot_tests {
             core.note_search(term);
         }
         core.note_search("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M");
+        core.note_search("https://youtu.be/dafaaaaaaa1");
         core.note_search("Écoute ça : https://www.deezer.com/fr/track/3135556");
         assert_eq!(
             core.recent_searches(),
@@ -2269,6 +2334,26 @@ mod lot_tests {
         assert_eq!(row.id, "9b2f0000-0000-4000-8000-00000000abcd");
         assert_eq!(row.key, row.id);
         assert_eq!(row.duration_s, 213);
+    }
+
+    /// The same link in the search box: the id alone leaves the phone, and a
+    /// video that is gone is its own cause (no « Réessayer » would bring it back).
+    #[tokio::test]
+    async fn a_pasted_link_sends_its_id_and_tells_a_dead_video() {
+        let (server, _dir, core) = testing::configured().await;
+        server.forget();
+        let link = format!("https://youtu.be/{}?si=TRACKER", testing::VIDEO_ID);
+        let found = core.source_hits(&link, "youtube").await.expect("it");
+        assert_eq!(found.tracks.len(), 1);
+        assert_eq!(server.routes(), vec!["GET /api/youtube/video"]);
+        assert_eq!(
+            server.last_query("/api/youtube/video", "url").as_deref(),
+            Some(testing::VIDEO_ID)
+        );
+        let dead = format!("https://youtu.be/{}", testing::GONE_ID);
+        let gone = core.source_hits(&dead, "youtube").await.expect("a state");
+        assert!(gone.linked && gone.tracks.is_empty());
+        assert_eq!(gone.youtube_failure, Some(YoutubeFailure::Gone));
     }
 
     /// What a share cannot play says why, in the person's words: no request for

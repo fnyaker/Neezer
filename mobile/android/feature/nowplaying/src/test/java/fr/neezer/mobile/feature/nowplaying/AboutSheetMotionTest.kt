@@ -9,6 +9,10 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithTag
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzRowSource
@@ -72,7 +76,8 @@ class AboutSheetMotionTest {
 
     private fun mount(service: NowPlayingService, level: NzMotionLevel = NzMotionLevel.Full): AboutModel {
         val about = AboutModel(service, CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined)
-        val track = FakePlayerPort.track(key = "9001")
+        // No artist page: the radio's section is in view from the first frame.
+        val track = FakePlayerPort.track(key = "9001").copy(artistId = null)
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = level) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
@@ -142,5 +147,60 @@ class AboutSheetMotionTest {
         rule.onNodeWithText("Titres similaires indisponibles : le serveur ne répond pas.").assertExists()
         rule.onNodeWithText("Réessayer").assertExists()
         assertTrue(abs(loadingTop - sheetTop()) < 0.5f)
+    }
+
+    private val went = mutableListOf<uniffi.nz_ffi.AppLink>()
+
+    private val recording = object : NzNavigator by navigator {
+        override fun go(link: uniffi.nz_ffi.AppLink) {
+            went += link
+        }
+    }
+
+    /**
+     * The artist's card (`NowPlayingMore.svelte`'s `.about`): who they are, their
+     * titles, the artists like them. While the next title's artist is asked for it
+     * holds its place and answers no tap.
+     */
+    @Test
+    fun theArtistsCardOpensTheirPageAndIsInertWhileStale() {
+        val service = FakeService()
+        val gate = CompletableDeferred<Unit>()
+        service.artistGates["42"] = gate
+        val about = AboutModel(service, CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined)
+        val track = androidx.compose.runtime.mutableStateOf(FakePlayerPort.track(key = "9001"))
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    AboutSheet(about = about, player = FakePlayerPort(), nav = recording, track = track.value, onClose = {})
+                }
+            }
+        }
+        rule.waitForIdle()
+        // The door to their page is there before the answer, which moves nothing.
+        rule.onNodeWithText(ABOUT_ARTIST.uppercase()).assertExists()
+        val top = sheetTop()
+        rule.runOnIdle { gate.complete(Unit) }
+        rule.waitForIdle()
+        rule.onNodeWithText("Artiste 42").assertExists()
+        assertTrue(abs(top - sheetTop()) < 0.5f)
+        shot("apropos-artiste-360dp.png")
+        rule.onNodeWithTag(ABOUT_ARTIST_TAG, useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("Artiste 42").performTouchInput { click() }
+        rule.waitForIdle()
+        assertEquals(listOf<uniffi.nz_ffi.AppLink>(uniffi.nz_ffi.AppLink.Artist("42")), went)
+
+        val at = rule.onNodeWithText("Artiste 42").getUnclippedBoundsInRoot()
+        service.artistGates["43"] = CompletableDeferred()
+        track.value = FakePlayerPort.track(key = "9002").copy(artistId = "43")
+        rule.waitForIdle()
+        assertTrue(about.state.value.artistStale)
+        // Its words are out of the tree a reader follows, and a tap there goes nowhere.
+        assertEquals(0, rule.onAllNodesWithText("Artiste 42").fetchSemanticsNodes().size)
+        rule.onRoot().performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(at.left.toPx() + 20f, (at.top + at.bottom).toPx() / 2f))
+        }
+        rule.waitForIdle()
+        assertEquals(1, went.size)
     }
 }

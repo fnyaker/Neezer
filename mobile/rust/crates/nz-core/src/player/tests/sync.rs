@@ -245,6 +245,67 @@ fn snapshots_reach_a_listener_in_order_and_the_last_is_the_newest() {
     rig.player.shutdown();
 }
 
+/// Answers every snapshot with one more change, `left` times: changes that come
+/// as fast as they are told.
+struct Echo {
+    player: std::sync::Weak<Player>,
+    left: AtomicUsize,
+    told: Mutex<Vec<(thread::ThreadId, u64)>>,
+}
+
+impl crate::player::Sink for Echo {
+    fn on_snapshot(&self, snapshot: crate::player::Snapshot) {
+        let row = (thread::current().id(), snapshot.version);
+        self.told.lock().unwrap().push(row);
+        let left = self.left.load(Ordering::SeqCst);
+        if left > 0
+            && let Some(player) = self.player.upgrade()
+        {
+            self.left.store(left - 1, Ordering::SeqCst);
+            player.set_ducked(left.is_multiple_of(2));
+        }
+    }
+
+    fn on_queue_changed(&self, _version: u64) {}
+
+    fn on_fault(&self, _cause: String) {}
+}
+
+/// The thread that presses tells a few changes, never everybody's for as long as
+/// they come: the worker tells the rest, in order, down to the last. On the old
+/// code this thread told them all.
+#[test]
+fn a_press_is_not_held_by_the_changes_of_others() {
+    let mut rig = rig(Fixture::Silence8);
+    rig.queue(0);
+    let echo = Arc::new(Echo {
+        player: Arc::downgrade(&rig.player),
+        left: AtomicUsize::new(500),
+        told: Mutex::default(),
+    });
+    rig.player.subscribe(echo.clone());
+    let me = thread::current().id();
+    rig.player.command(Command::SetVolume { v: 0.4 }, 1);
+    let mine = |told: &[(thread::ThreadId, u64)]| told.iter().filter(|row| row.0 == me).count();
+    let told = mine(&echo.told.lock().unwrap());
+    assert!(
+        told <= 16,
+        "{told} snapshots told by the thread that pressed"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let newest = || rig.player.snapshot().version;
+    while echo.left.load(Ordering::SeqCst) > 0
+        || echo.told.lock().unwrap().last().map(|row| row.1) != Some(newest())
+    {
+        assert!(Instant::now() < deadline, "the last change was never told");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let versions: Vec<u64> = echo.told.lock().unwrap().iter().map(|row| row.1).collect();
+    assert!(versions.is_sorted(), "{versions:?}");
+    rig.player.shutdown();
+}
+
 /// A track that ends by itself (a gapless handover, nobody tapping): the screen
 /// moves to the next row when the speaker does, row after row.
 #[test]

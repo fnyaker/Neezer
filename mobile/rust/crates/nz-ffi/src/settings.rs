@@ -315,6 +315,8 @@ pub struct AccountItemData {
     pub on: bool,
     /// Already starred here.
     pub in_library: bool,
+    /// An artist this person dislikes: off, and « Tout cocher » leaves it.
+    pub disliked: bool,
 }
 
 /// An account's listing of one kind.
@@ -340,6 +342,7 @@ impl From<core_settings::AccountItemsView> for AccountItemsData {
                     cover: item.cover,
                     on: item.on,
                     in_library: item.in_library,
+                    disliked: item.disliked,
                 })
                 .collect(),
             refreshing: view.refreshing,

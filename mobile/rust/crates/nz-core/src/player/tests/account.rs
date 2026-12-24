@@ -218,11 +218,8 @@ fn a_queue_with_no_owner_is_the_person_kept_on_the_device() {
     let core = Arc::new(dir.core());
     core.set_network(crate::core::NetworkState::None);
     let player = Player::open(Arc::clone(&core)).expect("opened");
-    // « b » is not on the device: it fails to open, and stays the one.
-    let (_, mut sink) = player.take_sink().expect("the sink");
-    pump_while(&mut sink, "« b » refused by the dead link", || {
-        player.snapshot().error.is_some()
-    });
+    // « b » is not on the device: it is shown, not opened, and stays the one.
+    assert_eq!(player.snapshot().error, None);
     assert_eq!(keys(&player), ["a", "b", "c"]);
     assert_eq!(player.snapshot().index, Some(1));
     assert_eq!(

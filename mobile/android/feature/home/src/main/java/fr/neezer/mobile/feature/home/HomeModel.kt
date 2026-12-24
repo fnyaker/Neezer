@@ -282,7 +282,9 @@ class HomeModel(
     /** One notch up ([direction] > 0) or down, from the player's controls. */
     fun nudge(direction: Int) {
         val next = service.nudgeEnergy(direction) ?: return
-        _state.update { it.copy(flow = it.flow?.copy(energy = next, energyName = energyName(it, next))) }
+        // This Flow's notch, not the hero's (`flow.js#nudgeEnergy`): the next
+        // Flow still starts where the home says.
+        _state.update { it.copy(flow = it.flow?.copy(sessionEnergy = next)) }
         // The device's own name for the notch: the player's steering has no
         // hero ladder to name it from, and its label went blank on every tap.
         publishFlow()

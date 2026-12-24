@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.nz_ffi.ArtistData
 import uniffi.nz_ffi.PlayerCommand
 import uniffi.nz_ffi.TrackCreditsData
 import uniffi.nz_ffi.TrackRow
@@ -18,7 +19,7 @@ import uniffi.nz_ffi.TrackRow
 /**
  * What lives under the full-screen player — `NowPlayingMore.svelte`, for music.
  *
- * Two sections, each ONE request and each failing on its own (the SPA's rule:
+ * Three sections, each ONE request and each failing on its own (the SPA's rule:
  * a section that cannot load is simply absent, and the panel is never a failed
  * page):
  *
@@ -30,10 +31,10 @@ import uniffi.nz_ffi.TrackRow
  *   server sends it. The playing row is filtered out of what is DRAWN (the SPA's
  *   own filter), and « Tout lire » starts the list as a radio.
  *
- * The artist's own card (`À propos de l'artiste`, its bio and its popular
- * titles) is NOT duplicated here: it is MB7's artist page, and the panel offers
- * the one tap that opens it. A card that repeats a page is how two screens start
- * disagreeing.
+ * - **À propos de l'artiste** — `/api/artist/<id>`, the artist page's own answer
+ *   (portrait, fans, five popular titles, similar artists): asked when the panel
+ *   is opened and never before, the device's copy first, once per artist. The
+ *   page tapped from here then opens from that copy.
  *
  * An episode has no such panel yet: its chapters, description and transcript are
  * MB13's (`PodcastEpisodePanel`), and until that lot lands the player offers no
@@ -57,11 +58,19 @@ class AboutModel(
         val loading: Boolean = false,
         /** « Tout lire » is in flight (a second press is the same press). */
         val playing: Boolean = false,
+        /** The artist's page, [artistFor]'s: the previous one's while the next is asked for. */
+        val artist: ArtistData? = null,
+        val artistFor: String? = null,
+        /** The artist of the title playing. */
+        val artistId: String? = null,
     ) {
+        /** Another artist's card, kept in its place (no jump below) but dimmed and inert. */
+        val artistStale: Boolean get() = artist != null && artistFor != artistId
+
         val hasCredits: Boolean get() = credits?.let { !it.empty } == true
 
         /** Nothing at all to show: « Rien à afficher. ». */
-        val empty: Boolean get() = !hasCredits && similar.isEmpty() && !loading && !similarFailed
+        val empty: Boolean get() = !hasCredits && artist == null && similar.isEmpty() && !loading && !similarFailed
     }
 
     /**
@@ -89,6 +98,7 @@ class AboutModel(
 
     private var creditsJob: Job? = null
     private var similarJob: Job? = null
+    private var artistJob: Job? = null
 
     /** The source the panel's windowed list reads (a page of 64 at a time). */
     var source: NzRowSource? = null
@@ -104,20 +114,26 @@ class AboutModel(
      * first, then the fresh one) and the radio. They used to run one after the
      * other, so the similar titles waited for the credits' round trip.
      */
-    fun load(key: String, seedKey: String) {
+    fun load(key: String, seedKey: String, artistId: String? = null) {
         if (key.isBlank()) return
+        loadArtist(artistId?.ifBlank { null })
         if (_state.value.key == key) return
         creditsJob?.cancel()
         similarJob?.cancel()
         val memo = synchronized(memos) { memos[key] }
         val similar = memo?.similar
         source = memo?.source
-        _state.value = State(
-            key = key,
-            credits = memo?.credits,
-            similar = similar.orEmpty(),
-            loading = similar == null,
-        )
+        _state.update {
+            State(
+                key = key,
+                credits = memo?.credits,
+                similar = similar.orEmpty(),
+                loading = similar == null,
+                artist = it.artist,
+                artistFor = it.artistFor,
+                artistId = it.artistId,
+            )
+        }
         if (memo?.creditsFresh != true) loadCredits(key, haveCopy = memo?.credits != null)
         if (similar == null) loadSimilar(key, seedKey)
     }
@@ -142,6 +158,31 @@ class AboutModel(
                 creditsFresh = true
             }
             _state.update { if (it.key == key) it.copy(credits = fresh) else it }
+        }
+    }
+
+    /** `NowPlayingMore.svelte#loadAbout`: the next title of the same artist asks nothing. */
+    private fun loadArtist(id: String?) {
+        if (_state.value.artistId == id) return
+        artistJob?.cancel()
+        _state.update {
+            if (id == null) it.copy(artist = null, artistFor = null, artistId = null) else it.copy(artistId = id)
+        }
+        if (id == null || _state.value.artistFor == id) return
+        artistJob = scope.launch {
+            fun show(data: ArtistData) = _state.update {
+                if (it.artistId == id) it.copy(artist = data, artistFor = id) else it
+            }
+            withContext(io) { runCatching { service.cachedArtist(id) }.getOrNull() }?.let(::show)
+            val fresh = withContext(io) { runCatching { service.artist(id) }.getOrNull() }
+            if (fresh != null) {
+                show(fresh)
+                return@launch
+            }
+            // No answer and no copy: the previous artist never stays under another title.
+            _state.update {
+                if (it.artistId == id && it.artistFor != id) it.copy(artist = null, artistFor = null) else it
+            }
         }
     }
 
@@ -187,7 +228,7 @@ class AboutModel(
     /** « Réessayer » on the similar section alone: one tap, one request. */
     fun retry(key: String, seedKey: String) {
         if (_state.value.key != key) {
-            load(key, seedKey)
+            load(key, seedKey, _state.value.artistId)
             return
         }
         if (similarJob?.isActive == true) return
@@ -197,6 +238,7 @@ class AboutModel(
     fun clear() {
         creditsJob?.cancel()
         similarJob?.cancel()
+        artistJob?.cancel()
         source = null
         _state.value = State()
     }
@@ -225,15 +267,26 @@ class AboutModel(
      * position — but these titles are not in the queue, so the jump landed on
      * whatever queue row sat at that index.
      */
-    fun playFrom(player: PlayerPort, row: TrackRow, contextId: String) {
-        val rows = _state.value.similar
+    fun playFrom(player: PlayerPort, row: TrackRow, contextId: String) =
+        playList(player, _state.value.similar, row, "similar", contextId)
+
+    /** The artist's popular titles the card shows (`about.top.slice(0, 5)`). */
+    fun top(): List<TrackRow> = _state.value.artist?.top.orEmpty().take(TOP_TITLES)
+
+    /** A tap on one of them: these five from it, as the artist's. */
+    fun playTop(player: PlayerPort, row: TrackRow) {
+        val artist = _state.value.artist?.id ?: return
+        playList(player, top(), row, "artist", artist)
+    }
+
+    private fun playList(player: PlayerPort, rows: List<TrackRow>, row: TrackRow, kind: String, contextId: String) {
         val start = rows.indexOfFirst { it.key == row.key }
         if (start < 0) return
         player.command(
             PlayerCommand.PlayQueue(
                 tracks = rows.map(::ref),
                 start = start.toUInt(),
-                context = uniffi.nz_ffi.PlayContext(kind = "similar", id = contextId),
+                context = uniffi.nz_ffi.PlayContext(kind = kind, id = contextId),
             ),
         )
     }
@@ -248,6 +301,7 @@ class AboutModel(
     private companion object {
         /** The SPA's own bound (`memo.size > 30`). */
         const val MEMO_TITLES = 30
+        const val TOP_TITLES = 5
     }
 
     private fun ref(row: TrackRow) = uniffi.nz_ffi.TrackRef(

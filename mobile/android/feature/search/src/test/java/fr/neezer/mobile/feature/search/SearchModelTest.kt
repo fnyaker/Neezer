@@ -1,6 +1,8 @@
 package fr.neezer.mobile.feature.search
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -115,6 +117,115 @@ class SearchModelTest {
         runCurrent()
         assertEquals(1, bench.service.fallbacks)
         assertEquals("2 requests for the settled query", 2, bench.service.searches + bench.service.fallbacks)
+    }
+
+    /**
+     * The fallback's beat is counted from the last key (`Search.svelte`'s
+     * `ytTimer`): a list that took 500 ms leaves 300 ms, not 800 more.
+     */
+    @Test
+    fun theFallbackIsAskedEightHundredMillisecondsAfterTheLastKey() = bench { bench ->
+        bench.model.onQuery("daft punk")
+        advanceTimeBy(SearchModel.YOUTUBE_MS - 1)
+        runCurrent()
+        assertEquals(1, bench.service.searches)
+        assertEquals("not before", 0, bench.service.fallbacks)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals("at 800 ms", 1, bench.service.fallbacks)
+    }
+
+    /** A list slower than the beat: the fallback follows it at once, never before. */
+    @Test
+    fun aSlowListIsNotFollowedByAnotherWait() = bench { bench ->
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        bench.service.gate = gate
+        bench.model.onQuery("daft punk")
+        advanceTimeBy(3 * SearchModel.YOUTUBE_MS)
+        runCurrent()
+        assertEquals("the library's bytes first", 0, bench.service.fallbacks)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(1, bench.service.fallbacks)
+    }
+
+    private val link = "https://youtu.be/dafaaaaaaa1"
+
+    private fun linkService(found: SearchAnswer = linkedAnswer(link, found = true)) = FakeSearchService(woven = found).apply {
+        videoLink = link
+        fresh[link] = linkedAnswer(link, found = false)
+        // A server where another source leads: it knows nothing of a link.
+        asked = listOf(SearchSource("maison", "Maison", wide = false)) + SearchFixtures.sources
+    }
+
+    /** `Search.svelte#run`: YouTube alone is asked, once, with no beat to wait for. */
+    @Test
+    fun aPastedVideoLinkAsksForThatVideoAtOnce() = bench(linkService()) { bench ->
+        bench.model.start()
+        runCurrent()
+        val seen = mutableListOf<List<SearchBlock>>()
+        val watch = launch(UnconfinedTestDispatcher(testScheduler)) {
+            bench.model.state.collect { seen += searchBlocks(it, 10) }
+        }
+        bench.model.onQuery(link)
+        runCurrent()
+        assertEquals("no time passed", 0L, testScheduler.currentTime)
+        assertEquals(listOf("$link:youtube"), bench.service.askedOf)
+        val state = bench.model.state.value
+        assertEquals(1, state.answer?.trackCount)
+        assertFalse("nothing wider than one video", state.offersWide)
+        assertTrue("never « Aucun résultat » on the way", seen.flatten().none { it is SearchBlock.Note })
+        assertEquals("the list goes from the skeleton to the video", 1, searchBlocks(state, 10).count { it is SearchBlock.Track })
+        watch.cancel()
+        advanceUntilIdle()
+        assertEquals("and nothing more", 1, bench.service.fallbacks)
+    }
+
+    /** The chip off takes the video away, on brings it back: no other request. */
+    @Test
+    fun theChipHidesAndShowsAPastedVideoWithoutAsking() = bench(linkService()) { bench ->
+        bench.model.start()
+        bench.model.onQuery(link)
+        advanceUntilIdle()
+        bench.model.toggleYoutube()
+        advanceUntilIdle()
+        assertEquals(0, bench.model.state.value.answer?.trackCount)
+        bench.model.toggleYoutube()
+        advanceUntilIdle()
+        assertEquals(1, bench.model.state.value.answer?.trackCount)
+        assertEquals(1, bench.service.fallbacks)
+    }
+
+    /** A video that cannot be had: why, and never « Aucun résultat ». */
+    @Test
+    fun aPastedVideoThatFailsSaysWhy() =
+        bench(linkService(linkedAnswer(link, found = false, failure = SearchFallback.GONE))) { bench ->
+            bench.model.start()
+            bench.model.onQuery(link)
+            advanceUntilIdle()
+            val blocks = searchBlocks(bench.model.state.value, 10)
+            assertEquals(
+                SearchBlock.Fallback(FallbackStatus.Failed(SearchFallback.GONE, "YouTube")),
+                blocks.last(),
+            )
+            assertTrue(blocks.none { it is SearchBlock.Note })
+            bench.model.retryFallback()
+            advanceUntilIdle()
+            assertEquals("« Réessayer » asks once more", 2, bench.service.fallbacks)
+        }
+
+    /** Nothing found and the fallback failed: both are said (the web's two lines). */
+    @Test
+    fun anEmptyListStillSaysTheFallbackFailed() {
+        val state = SearchModel.State(
+            query = "zzz",
+            answer = emptyAnswer("zzz"),
+            youtube = SearchModel.YoutubeUi.Failed(SearchFallback.UNAVAILABLE, "YouTube"),
+            sources = SearchFixtures.sources,
+        )
+        val blocks = searchBlocks(state, 10)
+        assertTrue(blocks.any { it is SearchBlock.Note })
+        assertTrue(blocks.any { it is SearchBlock.Fallback })
     }
 
     /** A new key CANCELS the read in flight: one query at a time, never two. */

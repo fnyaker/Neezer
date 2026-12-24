@@ -217,8 +217,14 @@ pub struct FlowNext {
 pub struct FlowState {
     /// The playing queue is this device's Flow: the steering row is shown.
     pub live: bool,
+    /// The notch a Flow STARTS from: the hero's.
     pub energy: Option<f64>,
     pub energy_name: String,
+    /// The notch of the Flow that plays: the controls' (`flowSession.energy`).
+    #[serde(default)]
+    pub session_energy: Option<f64>,
+    #[serde(default)]
+    pub session_energy_name: String,
     /// The genres the Flow rests on (`[]`: the whole taste).
     pub styles: Vec<String>,
     /// How far it may stray, 0…1.
@@ -620,37 +626,21 @@ impl Core {
 
     /// One notch up (`direction > 0`) or down, from the session's own notch or —
     /// from "Libre" — the playing title's energy when it has one
-    /// (`flow.js#nudgeEnergy`). Local only: the caller re-aims with
-    /// [`Core::flow_feedback`] when a Flow is live.
+    /// (`flow.js#nudgeEnergy`). It moves THIS Flow only: the notch the next one
+    /// starts from is the home's. Local: the caller re-aims with
+    /// [`Core::flow_feedback`].
     pub fn nudge_energy(&self, direction: i32) -> Option<f64> {
+        let prefs = self.home_prefs();
         if direction == 0 {
-            return self.home_prefs().energy;
+            return self.flow_session().aim(&prefs).energy;
         }
-        let session = self.flow_state();
-        let from = session
-            .energy
-            .unwrap_or_else(|| self.playing_energy().unwrap_or(0.5));
-        let mut index = 0usize;
-        for (candidate, value) in NOTCHES.iter().enumerate() {
-            if (value - from).abs() < (NOTCHES[index] - from).abs() {
-                index = candidate;
-            }
-        }
-        // `flow.js#nudgeEnergy`: an aimed notch always steps; from "Libre" the
-        // step is taken in the asked direction unless the nearest notch is
-        // already past it.
-        let mut step = index as i32;
-        if session.energy.is_some()
-            || NOTCHES[index] == from
-            || (NOTCHES[index] - from) * (direction as f64) <= 0.0
-        {
-            step += direction.signum();
-        }
-        let step = step.clamp(0, NOTCHES.len() as i32 - 1) as usize;
-        let value = NOTCHES[step];
-        let _edit = self.edits().begin(prefs::KEY_ENERGY, "");
-        self.store_energy(Some(value));
-        Some(value)
+        let playing = self.playing_energy();
+        let session = prefs::update_session(self, |session| {
+            let mut aim = session.aim(&prefs);
+            aim.energy = Some(prefs::nudged(aim.energy, playing, direction));
+            session.aim = Some(aim);
+        });
+        session.aim(&prefs).energy
     }
 
     /// "Lancer le Flow": the SPA's OWN body (`flow.js#startFlow`), so the notch,
@@ -673,7 +663,7 @@ impl Core {
         let api = Arc::new(api.with_tag(TAG_HOME));
         let before = wire::totals(&api);
         let answer = async {
-            let mut tracks = wire::flow_pick(&api, &body).await?;
+            let mut tracks = self.measured(wire::flow_pick(&api, &body).await?);
             let reserve = (tracks.len() > FLOW_QUEUED).then(|| tracks.remove(FLOW_QUEUED));
             tracks.truncate(FLOW_QUEUED);
             home_session(self, |kept| {
@@ -712,21 +702,23 @@ impl Core {
         let api = Arc::new(api.with_tag(TAG_HOME));
         let before = wire::totals(&api);
         // `flow.js`: « plus comme ça » and a re-aim are a pick (`PICK_N` = 2:
-        // the next title and a new reserve); « moins comme ça » drops the
-        // reserve and asks ONE (`lessLikeThis` → `ask(1)`). The phone asked 1
-        // for all three.
+        // the next title and a new reserve); « moins comme ça » asks ONE (`lessLikeThis` → `ask(1)`). The phone asked 1
+        // for all three. The reserve was chosen before the press: it goes in
+        // every case (`reserve = null`), or a failed pick would play it.
         let n = match kind {
             FlowFeedback::More | FlowFeedback::Reaim => FLOW_PICK_N,
             FlowFeedback::Less => 1,
         };
-        if kind == FlowFeedback::Less {
-            home_session(self, |kept| kept.reserve = None);
-        }
+        home_session(self, |kept| {
+            kept.reserve = None;
+            kept.presses += 1;
+        });
         let sid = session.sid.clone();
         let answer = async {
             let exclude = self.queued_keys();
             let body = self.flow_body(&prefs, &session, n, &exclude);
-            let mut tracks = wire::flow_pick(&api, &body).await?.into_iter();
+            let picked = wire::flow_pick(&api, &body).await?;
+            let mut tracks = self.measured(picked).into_iter();
             let next = tracks.next();
             if let Some(reserve) = tracks.next() {
                 home_session(self, |kept| kept.reserve = Some((sid, reserve)));
@@ -736,6 +728,29 @@ impl Core {
         .await;
         self.note_home_traffic(&api, before);
         answer
+    }
+
+    /// How many times the Flow's controls were pressed: a title chosen before
+    /// the last press, wherever it is held, is not to be played after it
+    /// (`flow.js`'s `gen`).
+    pub(crate) fn flow_presses(&self) -> u64 {
+        home_session(self, |kept| kept.presses)
+    }
+
+    /// Remembers the energies a pick came with, for the first notch from
+    /// « Libre » ([`Core::nudge_energy`]).
+    pub(crate) fn note_flow_energies(&self, titles: Vec<(String, Option<f64>)>) {
+        if titles.iter().any(|(_, energy)| energy.is_some()) {
+            prefs::update_session(self, |session| session.measured(titles));
+        }
+    }
+
+    fn measured(&self, picked: Vec<(TrackCard, Option<f64>)>) -> Vec<TrackCard> {
+        let titles = picked
+            .iter()
+            .map(|(card, energy)| (card.key.clone(), *energy));
+        self.note_flow_energies(titles.collect());
+        picked.into_iter().map(|(card, _)| card).collect()
     }
 
     /// The Flow's reserve (`flow.js`'s `reserve`): the title a start (the
@@ -836,10 +851,13 @@ impl Core {
 
     fn flow_state_with(&self, prefs: &Prefs) -> FlowState {
         let (_, up_next, live) = self.queue_view();
+        let session_energy = self.flow_session().aim(prefs).energy;
         FlowState {
             live,
             energy: prefs.energy,
             energy_name: energy_name(prefs.energy),
+            session_energy,
+            session_energy_name: energy_name(session_energy),
             styles: prefs.styles.clone(),
             level: prefs.level,
             aim: aim_summary(&prefs.styles, prefs.level),
@@ -908,13 +926,13 @@ impl Core {
         snapshot.entries.get(snapshot.index).cloned()
     }
 
-    /// The playing title's measured energy, when the queue row carries one
-    /// (`flow.js#nudgeEnergy`'s starting point from "Libre").
+    /// The playing title's energy as the server measured it, when it came with
+    /// a Flow pick (`flow.js#nudgeEnergy`'s starting point from "Libre").
     fn playing_energy(&self) -> Option<f64> {
-        // `Entry` carries no energy: the server's measured value travels with a
-        // Flow pick only. A Flow that started from a pick therefore nudges from
-        // what the person asked, never from a number the row does not have.
-        None
+        let playing = self.playing_row()?;
+        let energies = self.flow_session().energies;
+        let mine = |key: &String| key == playing.key() || Some(key.as_str()) == playing.reference();
+        energies.iter().find(|(key, _)| mine(key)).map(|row| row.1)
     }
 
     /// What the queue holds, so a Flow does not hand back what it already has
@@ -952,6 +970,7 @@ impl Core {
             *session = Session {
                 sid: Session::new_sid(),
                 from,
+                aim: Some(prefs.aim()),
                 ..Session::default()
             };
         });
@@ -1006,11 +1025,12 @@ impl Core {
         // Two decimals: the server rounds to its own notch (`flow.js#body`
         // sends `Number(level.toFixed(2))`).
         let level = (prefs.level * 100.0).round() / 100.0;
+        let aim = session.aim(prefs);
         let mut body = serde_json::json!({
             "sid": if session.sid.is_empty() { serde_json::Value::Null } else { session.sid.clone().into() },
             "d": level,
-            "energy": prefs.energy,
-            "styles": prefs.styles,
+            "energy": aim.energy,
+            "styles": aim.styles,
             "heard": session
                 .heard
                 .iter()
@@ -1210,6 +1230,8 @@ struct HomeSession {
     styles: Option<Vec<FlowStyleRow>>,
     /// The Flow's reserve and the session it was chosen for.
     reserve: Option<(String, TrackCard)>,
+    /// [`Core::flow_presses`].
+    presses: u64,
 }
 
 fn home_session<T>(core: &Core, use_it: impl FnOnce(&mut HomeSession) -> T) -> T {
@@ -1946,20 +1968,69 @@ mod lot_tests {
         );
     }
 
-    /// The hero's notches step one at a time, and a step stores the notch.
+    /// The controls step one notch at a time, in the Flow that plays: the notch
+    /// the next one starts from stays the home's (`flow.js#nudgeEnergy` writes
+    /// `flowSession`, never `startEnergy`).
     #[test]
-    fn a_notch_nudge_steps_one_notch_and_stores_it() {
+    fn a_notch_nudge_steps_one_notch_of_this_flow_alone() {
         let dir = testing::TempDir::new("home-nudge");
         let core = dir.core();
         // From "Libre" with nothing playing the SPA starts at the middle notch
         // (0.5) and takes one step UP from it (`flow.js#nudgeEnergy`).
         assert_eq!(core.nudge_energy(1), Some(0.7), "from Libre, up from 0.5");
-        assert_eq!(core.home_prefs().energy, Some(0.7));
+        assert_eq!(core.home_prefs().energy, None, "the start notch is Libre");
         assert_eq!(core.nudge_energy(1), Some(0.9));
-        assert_eq!(core.nudge_energy(-1), Some(0.7));
-        core.store_energy(Some(0.9));
         assert_eq!(core.nudge_energy(1), Some(0.9), "the loudest notch holds");
-        core.store_energy(Some(0.1));
+        assert_eq!(core.nudge_energy(-1), Some(0.7));
+        assert_eq!(core.nudge_energy(0), Some(0.7), "read, not moved");
+        let state = core.flow_state();
+        assert_eq!((state.energy, state.session_energy), (None, Some(0.7)));
+        assert_eq!(state.energy_name, "Libre");
+        assert_eq!(state.session_energy_name, "Énergique");
+        for _ in 0..4 {
+            core.nudge_energy(-1);
+        }
         assert_eq!(core.nudge_energy(-1), Some(0.1), "the softest notch holds");
+    }
+
+    /// A Flow keeps what it was started with: its style (a station's) and its
+    /// notch reach the refill, whatever the home is set to meanwhile.
+    #[tokio::test]
+    async fn a_flow_keeps_its_own_aim_to_its_last_title() {
+        let (_server, _dir, core) = testing::configured().await;
+        core.store_energy(Some(0.3));
+        core.save_styles(&["Techno".to_owned()]);
+        let (session, _) = core.flow_start_body(Some("Fado"), None);
+        core.store_energy(Some(0.9));
+        core.save_styles(&["House".to_owned()]);
+
+        let refill = core.flow_refill_body(Some(&session.sid), &[], 1);
+        assert_eq!(refill["energy"], 0.3);
+        assert_eq!(refill["styles"], serde_json::json!(["Fado"]));
+        core.nudge_energy(1);
+        let refill = core.flow_refill_body(Some(&session.sid), &[], 1);
+        assert_eq!(refill["energy"], 0.5);
+        assert_eq!(refill["styles"], serde_json::json!(["Fado"]));
+
+        // Another device's Flow, and a session an older app wrote: the home's.
+        let foreign = core.flow_refill_body(Some("another"), &[], 1);
+        assert_eq!(foreign["styles"], serde_json::json!(["House"]));
+        prefs::update_session(&core, |session| session.aim = None);
+        let old = core.flow_refill_body(Some(&session.sid), &[], 1);
+        assert_eq!(old["energy"], 0.9);
+        assert_eq!(old["styles"], serde_json::json!(["House"]));
+    }
+
+    /// A press drops the title chosen before it: when the pick that follows
+    /// fails, nothing the person just steered away from is left to play.
+    #[tokio::test]
+    async fn a_press_drops_the_reserve_chosen_before_it() {
+        for kind in [FlowFeedback::More, FlowFeedback::Less, FlowFeedback::Reaim] {
+            let (server, _dir, core) = testing::configured().await;
+            let start = core.start_flow(false).await.expect("a Flow");
+            server.break_route("/api/flow/next", 503);
+            core.flow_feedback(kind).await.expect_err("the pick failed");
+            assert!(core.take_flow_reserve(&start.sid).is_none(), "{kind:?}");
+        }
     }
 }

@@ -219,6 +219,11 @@ class FakeSearchService(
     override fun importOffer(text: String): ImportOffer? =
         offer?.takeIf { text.contains(it.url) }
 
+    /** The one text that is a video's link. */
+    var videoLink: String? = null
+
+    override fun isVideoLink(text: String): Boolean = text.trim() == videoLink
+
     override val minTerm: Int = 1
 
     override val topTracks: Int = 10
@@ -281,6 +286,19 @@ fun emptyAnswer(term: String, scope: SearchScope = SearchScope.LIBRARY): SearchA
         playlists = emptyList(),
         top = null,
     )
+
+/** What the core answers for a pasted video's link: its empty list, then the [found] video. */
+fun linkedAnswer(term: String, found: Boolean, failure: SearchFallback? = null): SearchAnswer =
+    SearchFixtures.answer(
+        term = term,
+        trackCount = if (found) 1 else 0,
+        youtubeAt = if (found) 0 else null,
+        artists = emptyList(),
+        albums = emptyList(),
+        playlists = emptyList(),
+        top = null,
+        youtubeFailure = failure,
+    ).copy(linked = true)
 
 /** `NzException.Unsupported`, the server being older than a route (rule 7). */
 fun unsupported(feature: String = "transcription"): NzException =

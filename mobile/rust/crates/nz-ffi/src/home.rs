@@ -168,8 +168,12 @@ pub struct FlowNextData {
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct FlowStateData {
     pub live: bool,
+    /// The notch a Flow STARTS from: the hero's.
     pub energy: Option<f64>,
     pub energy_name: String,
+    /// The notch of the Flow that plays: the controls'.
+    pub session_energy: Option<f64>,
+    pub session_energy_name: String,
     pub styles: Vec<String>,
     pub level: f64,
     /// "Techno, House +1 · Voisin" — the door's label.
@@ -193,6 +197,8 @@ impl From<core::FlowState> for FlowStateData {
             live: state.live,
             energy: state.energy,
             energy_name: state.energy_name,
+            session_energy: state.session_energy,
+            session_energy_name: state.session_energy_name,
             styles: state.styles,
             level: state.level,
             aim: state.aim,

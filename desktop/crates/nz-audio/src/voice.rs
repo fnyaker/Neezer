@@ -157,6 +157,11 @@ impl VoiceConsumer {
         Some((left, right))
     }
 
+    /// Where the next frame is in the track, in media seconds.
+    pub(crate) fn position_s(&self, sample_rate: f64) -> f64 {
+        self.start_s + self.media / sample_rate
+    }
+
     /// Media frames played so far: a podcast at 1.5× still reads media time.
     pub(crate) fn media(&self) -> f64 {
         self.media

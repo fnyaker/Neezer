@@ -1212,6 +1212,8 @@ mod tests {
         vec![Row::test_row(0, "Ouverture"), Row::test_row(1, "Suite")]
     }
 
+    static SINK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// The acceptance's first line: a like is on every open list BEFORE the
     /// request is answered, one POST leaves, and the version a screen re-windows
     /// on moved.
@@ -1223,9 +1225,9 @@ mod tests {
         let queue = registry.open(rows());
         let before = favourites.version();
         let version_before = rows_version();
-        // The sink is per PROCESS (the app has one shell), so this test asserts
-        // what its own write caused and tolerates a sibling test's announce — the
-        // one assertion a shared static can honestly make.
+        // The sink is per PROCESS (the app has one shell): one test at a time
+        // (together, they lost each other's sink 287 times out of 300).
+        let _alone = SINK.lock().await;
         let listening = std::sync::Arc::new(CountingSink::default());
         subscribe(listening.clone());
 
@@ -1309,6 +1311,7 @@ mod tests {
     /// row drawn before re-read it (the player's heart used to stay « non aimé »).
     #[tokio::test]
     async fn a_like_outside_every_open_list_still_flips_the_set_and_is_announced() {
+        let _alone = SINK.lock().await;
         let (_server, _dir, core) = testing::configured().await;
         let listening = std::sync::Arc::new(CountingSink::default());
         subscribe(listening.clone());

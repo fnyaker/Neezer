@@ -142,7 +142,8 @@ class AccountPickerModel(
 
     fun toggle(item: AccountItemData) = change(listOf(item), !item.on)
 
-    fun setAll(on: Boolean) = change(state.shown, on)
+    /** « Tout cocher » is no change of mind about an artist one dislikes: only its own row, ticked, follows it. */
+    fun setAll(on: Boolean) = change(if (on) state.shown.filterNot { it.disliked } else state.shown, on)
 
     /** The sheet went away: no read after it. */
     fun close() = job.cancel()
@@ -192,9 +193,9 @@ class AccountPickerModel(
         val moving = items.filter { it.on != on && it.reference !in state.pending }
         if (moving.isEmpty()) return
         val refs = moving.map { it.reference }.toSet()
-        val before = moving.associate { it.reference to it.inLibrary }
+        val before = moving.associateBy { it.reference }
         edit(kind) { item ->
-            if (item.reference in refs) item.copy(on = on, inLibrary = if (on) item.inLibrary else false) else item
+            if (item.reference in refs) item.copy(on = on, inLibrary = on && item.inLibrary, disliked = !on && item.disliked) else item
         }
         state = state.copy(pending = state.pending + refs)
         writes.launch {
@@ -204,9 +205,7 @@ class AccountPickerModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                edit(kind) { item ->
-                    if (item.reference in refs) item.copy(on = !on, inLibrary = before[item.reference] ?: item.inLibrary) else item
-                }
+                edit(kind) { before[it.reference] ?: it }
                 toast(NzErrors.text(e).ifBlank { "Échec" })
             } finally {
                 state = state.copy(pending = state.pending - refs)
@@ -346,7 +345,7 @@ private fun PickRow(item: AccountItemData, kind: String, enabled: Boolean, onTog
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val detail = item.detail
+            val detail = if (item.disliked) "Tu n'aimes pas" else item.detail
             if (item.inLibrary || detail != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
                     if (item.inLibrary) {

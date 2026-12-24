@@ -52,8 +52,6 @@ use std::time::Duration;
 use nz_cache::Cache;
 use serde::{Deserialize, Serialize};
 
-use super::source::block_on;
-
 /// The SPA's cap on remembered episodes (`podcastProgress.js` `MAX`).
 pub const MAX_REMEMBERED: usize = 400;
 /// A position below this is an accidental tap, not a place to resume.
@@ -283,10 +281,31 @@ pub struct Reports {
     flush_after: Option<std::time::Instant>,
     /// How many flushes in a row failed, for the back-off.
     flush_failures: u32,
+    /// The positions on their way ([`Reports::send`]).
+    sending: Option<Sending>,
+    /// A position written while others were on their way: sent as soon as they
+    /// are answered.
+    again: bool,
     /// The episode being played, whether it sounds, and whose listen it is.
     listening: Option<(String, bool, Option<String>)>,
     /// Whose position is being written, when it is not the signed-in person's.
     writing_for: Option<String>,
+}
+
+/// Positions being sent, off the player's worker, one after the other.
+struct Sending {
+    owner: String,
+    /// One position the player just wrote, not the tick's catch-up.
+    fresh: bool,
+    task: tokio::task::JoinHandle<Answered>,
+}
+
+/// What the server answered them.
+struct Answered {
+    /// Accepted, or refused for good: they need not be kept.
+    settled: Vec<(String, String)>,
+    /// One met a bad moment, and those behind it were not sent.
+    failed: bool,
 }
 
 /// How long after a failed position write it is sent again: the web's
@@ -334,6 +353,8 @@ impl Reports {
             drained_for: None,
             flush_after: None,
             flush_failures: 0,
+            sending: None,
+            again: false,
             listening: None,
             writing_for: None,
         }
@@ -494,59 +515,130 @@ impl Reports {
     }
 
     fn flush_pending_at(&mut self, now: std::time::Instant) {
+        if !self.settle(now) {
+            return;
+        }
         let Some(owner) = self.signed_in() else {
             return;
         };
         if self.drained_for.as_deref() == Some(owner.as_str()) {
             return;
         }
-        if self.flush_after.is_some_and(|at| now < at) || self.core.api().is_err() {
+        if self.flush_after.is_some_and(|at| now < at) {
             return;
         }
-        let pending = self
+        let Ok(api) = self.core.api() else {
+            return;
+        };
+        let mut rows = self
             .cache
             .pending_progress()
             .pending(&owner)
             .unwrap_or_default();
-        if pending.is_empty() {
+        if rows.is_empty() {
             self.drained_for = Some(owner);
             return;
         }
-        let whole = pending.len() <= FLUSH_BATCH;
-        for (episode, body) in pending.iter().take(FLUSH_BATCH) {
-            let row: PendingBody = nz_model::decode::from_str(body).unwrap_or_default();
-            let Ok(api) = self.core.api() else {
-                return;
+        rows.truncate(FLUSH_BATCH);
+        self.send(api, owner, rows, false);
+    }
+
+    /// Sends kept positions on the player's runtime: the worker, which opens
+    /// the title the person taps, never waits for the answer (it did: up to
+    /// 30 s of a dead link in front of a tap). [`Reports::settle`] reads it.
+    fn send(
+        &mut self,
+        api: Arc<nz_api::Api>,
+        owner: String,
+        rows: Vec<(String, String)>,
+        fresh: bool,
+    ) {
+        let mut gone = self.gone.clone();
+        let task = self.runtime.spawn(async move {
+            let mut answered = Answered {
+                settled: Vec::new(),
+                failed: false,
             };
-            let answer = block_on(
-                &self.runtime,
-                &mut self.gone,
-                api.save_podcast_progress(episode, row.position, row.duration, row.finished),
-            );
-            match answer {
-                Some(Ok(())) => {
-                    let _ = self.cache.pending_progress().sent(&owner, episode);
-                    tracing::debug!(episode = %episode, "pending position flushed");
+            for (episode, body) in rows {
+                let row: PendingBody = nz_model::decode::from_str(&body).unwrap_or_default();
+                let answer = tokio::select! {
+                    biased;
+                    // The player closed: what is not settled is kept.
+                    _ = gone.wait_for(|stop| *stop) => break,
+                    answer = api.save_podcast_progress(
+                        &episode, row.position, row.duration, row.finished,
+                    ) => answer,
+                };
+                if let Err(error) = &answer
+                    && !refused_for_good(error)
+                {
+                    tracing::debug!(%error, "position kept for later");
+                    answered.failed = true;
+                    break;
                 }
-                Some(Err(error)) if refused_for_good(&error) => {
-                    let _ = self.cache.pending_progress().sent(&owner, episode);
-                    tracing::debug!(episode = %episode, %error, "pending position refused; dropped");
-                }
-                Some(Err(error)) => {
-                    // Still no link (or a server in trouble): the rest waits,
-                    // and the next try backs off.
-                    self.flush_failures = self.flush_failures.saturating_add(1);
-                    self.flush_after = Some(now + flush_backoff(self.flush_failures));
-                    tracing::debug!(%error, failures = self.flush_failures, "flush deferred");
-                    return;
-                }
-                None => return,
+                answered.settled.push((episode, body));
+            }
+            answered
+        });
+        self.sending = Some(Sending { owner, fresh, task });
+    }
+
+    /// Reads what the server answered; `false` while it has not. Only the
+    /// worker deletes, and only the very position that was sent: one written
+    /// meanwhile stays, and goes next.
+    fn settle(&mut self, now: std::time::Instant) -> bool {
+        let Some(sending) = &self.sending else {
+            return true;
+        };
+        if !sending.task.is_finished() {
+            return false;
+        }
+        let Some(Sending { owner, fresh, task }) = self.sending.take() else {
+            return true;
+        };
+        let Ok(answered) = self.runtime.block_on(task) else {
+            return true;
+        };
+        let pending = self.cache.pending_progress();
+        if !answered.settled.is_empty() {
+            let kept = pending.pending(&owner).unwrap_or_default();
+            for row in answered.settled.iter().filter(|row| kept.contains(row)) {
+                let _ = pending.sent(&owner, &row.0);
             }
         }
-        self.flush_failures = 0;
-        self.flush_after = None;
-        if whole {
-            self.drained_for = Some(owner);
+        if answered.failed {
+            // A fresh one is tried again [`PROGRESS_RETRY`] later (the web's
+            // `lastSync = now - SYNC_MIN_MS + 3000`); the catch-up backs off.
+            let wait = if fresh {
+                PROGRESS_RETRY
+            } else {
+                self.flush_failures = self.flush_failures.saturating_add(1);
+                flush_backoff(self.flush_failures)
+            };
+            let at = now + wait;
+            if !fresh || self.flush_after.is_none_or(|after| after < at) {
+                self.flush_after = Some(at);
+            }
+        } else if !fresh || self.again {
+            self.flush_failures = 0;
+            self.flush_after = None;
+        }
+        self.again = false;
+        true
+    }
+
+    /// Waits for the server's answers, as the ticks would read them.
+    #[cfg(test)]
+    fn answered(&mut self) {
+        while let Some(sending) = &self.sending {
+            while !sending.task.is_finished() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let again = self.again;
+            self.settle(std::time::Instant::now());
+            if again {
+                self.flush_pending();
+            }
         }
     }
 
@@ -562,51 +654,25 @@ impl Reports {
         self.map()
     }
 
+    /// Keeps the position on the device, then sends it, off the worker.
     fn push(&mut self, id: &str, entry: &EpisodeProgress) {
         let owner = self.owner();
         let body = PendingBody::of(entry);
+        self.remember_pending(owner.clone(), id, &body);
         // The session's cookie is the signed-in person's: another listener's
         // position waits for them, with the ones that found no link.
         let theirs = owner == self.signed_in();
-        let (true, Ok(api)) = (theirs, self.core.api()) else {
-            self.remember_pending(owner, id, &body);
+        let (true, Some(owner), Ok(api)) = (theirs, owner, self.core.api()) else {
             return;
         };
-        let answer = block_on(
-            &self.runtime,
-            &mut self.gone,
-            api.save_podcast_progress(id, body.position, body.duration, body.finished),
-        );
-        match answer {
-            Some(Ok(())) => {
-                // Accepted: an OLDER position of this episode still waiting
-                // would move it back on the next flush, so its row goes too.
-                if let Some(owner) = owner {
-                    let _ = self.cache.pending_progress().sent(&owner, id);
-                }
-            }
-            Some(Err(error)) if refused_for_good(&error) => {
-                tracing::debug!(%error, "position refused for good; not kept");
-                if let Some(owner) = owner {
-                    let _ = self.cache.pending_progress().sent(&owner, id);
-                }
-            }
-            Some(Err(error)) => {
-                // Kept, and tried again [`PROGRESS_RETRY`] later by the tick's
-                // flush — the web's `lastSync = now - SYNC_MIN_MS + 3000` —
-                // not at the next 1 s tick: a server that just failed is not
-                // asked again at once.
-                tracing::debug!(%error, "position refused; tried again shortly");
-                self.remember_pending(owner, id, &body);
-                let retry = std::time::Instant::now() + PROGRESS_RETRY;
-                if self.flush_after.is_none_or(|at| at < retry) {
-                    self.flush_after = Some(retry);
-                }
-            }
-            // The player closed under the request: whether the server got it
-            // is unknown, so it is kept (resending the same body is harmless).
-            None => self.remember_pending(owner, id, &body),
+        if !self.settle(std::time::Instant::now()) {
+            self.again = true;
+            return;
         }
+        let Ok(text) = serde_json::to_string(&body) else {
+            return;
+        };
+        self.send(api, owner, vec![(id.to_owned(), text)], true);
     }
 
     fn remember_pending(&mut self, owner: Option<String>, id: &str, body: &PendingBody) {
@@ -786,13 +852,16 @@ mod tests {
         let (mut reports, _stop) = reports_for(&core, &runtime);
 
         reports.podcast_position("ep-1", 100.0, 600.0, 1_000);
+        reports.answered();
         reports.podcast_finished("ep-1", 0.0, 2_000);
+        reports.answered();
         let heard = reports.mirror()["ep-1"].clone();
         assert!(heard.done);
         assert_eq!(heard.d, 600.0, "the length the mirror knew");
         assert_eq!(reports.resume_point("ep-1", 600.0), None);
 
         reports.podcast_unplayed("ep-1", 0.0, 3_000);
+        reports.answered();
         let fresh = reports.mirror()["ep-1"].clone();
         assert!(!fresh.done);
         assert_eq!(fresh.t, 0.0);
@@ -841,9 +910,11 @@ mod tests {
         let (mut reports, _stop) = reports_for(&core, &runtime);
 
         reports.podcast_position("ep-1", 100.0, 600.0, 1_000);
+        reports.answered();
         assert_eq!(bench.progress().len(), 1, "the pause pushes once");
         for _ in 0..5 {
             reports.flush_pending();
+            reports.answered();
         }
         let posted = bench.progress().len();
         println!("POSTs after 1 push + 5 ticks: {posted}");
@@ -861,6 +932,7 @@ mod tests {
         crate::player::tests::online(&core);
         for _ in 0..3 {
             reports.flush_pending();
+            reports.answered();
         }
         assert_eq!(episodes_posted(&bench.progress()), vec!["ep-1", "ep-2"]);
     }
@@ -923,6 +995,7 @@ mod tests {
         online(&core);
         for _ in 0..5 {
             reports.flush_pending();
+            reports.answered();
         }
         let mut posted = episodes_posted(&bench.progress());
         println!("POSTs after 5 ticks: {}", posted.len());
@@ -934,6 +1007,42 @@ mod tests {
         posted.sort();
         posted.dedup();
         assert_eq!(posted.len(), 30, "thirty different episodes");
+        assert_eq!(
+            core.cache().pending_progress().len(&owner(&core)).unwrap(),
+            0
+        );
+    }
+
+    /// Positions written while the server is still answering the first: the
+    /// worker waits for none of them, and the server ends on the newest. The
+    /// answer used to be awaited there, in front of any tap.
+    #[test]
+    fn a_position_never_waits_for_the_answer_of_the_one_before() {
+        use crate::player::tests::{Bench, TempDir, core_for};
+        let dir = TempDir::new("progress-held");
+        let bench = Bench::start();
+        let core = Arc::new(core_for(&dir, bench.base()));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (mut reports, _stop) = reports_for(&core, &runtime);
+        let gate = bench.hold("/api/podcast/progress");
+        reports.podcast_position("ep-1", 100.0, 600.0, 1_000);
+        reports.podcast_position("ep-1", 130.0, 600.0, 2_000);
+        reports.flush_pending();
+        assert!(bench.progress().is_empty(), "nothing was answered yet");
+        gate.open();
+        reports.answered();
+        reports.answered();
+        let positions: Vec<serde_json::Value> = bench
+            .progress()
+            .iter()
+            .map(|body| serde_json::from_str::<serde_json::Value>(body).expect("json"))
+            .map(|body| body["position"].clone())
+            .collect();
+        assert_eq!(positions, vec![100, 130], "each once, the newest last");
         assert_eq!(
             core.cache().pending_progress().len(&owner(&core)).unwrap(),
             0
@@ -1001,6 +1110,7 @@ mod tests {
         reports.follow("ep-1", false);
         reports.follow("ep-1", true);
         reports.for_listener(|reports| reports.podcast_position("ep-1", 120.0, 600.0, 2_000));
+        reports.answered();
         assert_eq!(sent(), 1);
         assert_eq!(reports.mirror()["ep-1"].t, 120.0);
         assert_eq!(core.episode_mirror(&first)["ep-1"].t, 100.0);
@@ -1037,6 +1147,7 @@ mod tests {
         bench.fail_progress(1);
         let failed_at = std::time::Instant::now();
         reports.podcast_position("ep-1", 100.0, 600.0, 1_000);
+        reports.answered();
         assert_eq!(attempts(), 1, "the write is tried once");
         assert!(bench.progress().is_empty(), "the server refused it");
 
@@ -1044,8 +1155,10 @@ mod tests {
             reports.flush_pending_at(failed_at + Duration::from_secs(tick));
         }
         let early = attempts();
-        reports.flush_pending_at(failed_at + PROGRESS_RETRY + Duration::from_millis(100));
-        reports.flush_pending_at(failed_at + PROGRESS_RETRY + Duration::from_secs(1));
+        for late in [1, 2] {
+            reports.flush_pending_at(failed_at + PROGRESS_RETRY + Duration::from_secs(late));
+            reports.answered();
+        }
         println!(
             "MEASURE failed position: {early} attempt(s) by +2 s, {} by +4 s, accepted {:?}",
             attempts(),

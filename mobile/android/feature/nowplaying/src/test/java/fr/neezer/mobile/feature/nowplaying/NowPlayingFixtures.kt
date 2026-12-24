@@ -267,12 +267,43 @@ class FakeService(
 
     override suspend fun cachedCredits(key: String): TrackCreditsData? = null
 
+    /** What `GET /api/artist/<id>` was asked for, in order. */
+    val artistsAsked = mutableListOf<String>()
+    val artistGates = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
+    val cachedArtists = mutableMapOf<String, uniffi.nz_ffi.ArtistData>()
+
+    override suspend fun cachedArtist(id: String): uniffi.nz_ffi.ArtistData? = cachedArtists[id]
+
+    override suspend fun artist(id: String): uniffi.nz_ffi.ArtistData {
+        artistsAsked += id
+        artistGates[id]?.await()
+        if (id in failArtists) throw IllegalStateException("le serveur ne répond pas")
+        return artistPage(id)
+    }
+
+    val failArtists = mutableSetOf<String>()
+
     override suspend fun credits(key: String): TrackCreditsData {
         creditsCalls += 1
         return credits
     }
 
     companion object {
+        fun artistPage(id: String, name: String = "Artiste $id") = uniffi.nz_ffi.ArtistData(
+            id = id,
+            deezerId = id,
+            name = name,
+            picture = null,
+            fans = 1_200u,
+            favorite = false,
+            credited = 0u,
+            library = true,
+            bio = null,
+            top = (1..7).map { row("$id-top$it", "Populaire $it de $id") },
+            albums = emptyList(),
+            related = listOf(uniffi.nz_ffi.ArtistTileData(id = "r-$id", name = "Proche de $id", picture = null)),
+        )
+
         fun lyrics(): LyricsData = LyricsData(
             synced = listOf(
                 LyricLine(timeMs = 0u, text = "Il est cinq heures"),

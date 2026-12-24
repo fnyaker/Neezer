@@ -180,6 +180,12 @@ interface NowPlayingService {
     suspend fun cachedCredits(key: String): TrackCreditsData?
 
     suspend fun credits(key: String): TrackCreditsData
+
+    /** The artist page as the device has it — disk only, 0 requests. */
+    suspend fun cachedArtist(id: String): uniffi.nz_ffi.ArtistData? = null
+
+    /** `GET /api/artist/<id>` — « À propos de l'artiste », one request. */
+    suspend fun artist(id: String): uniffi.nz_ffi.ArtistData? = null
 }
 
 /** One tap's answer, in the model's own words (`min`/`max` become French copy). */
@@ -246,6 +252,10 @@ class NzNowPlayingService(private val screens: Screens) : NowPlayingService {
         screens.cachedTrackCredits(key)
 
     override suspend fun credits(key: String): TrackCreditsData = screens.trackCredits(key)
+
+    override suspend fun cachedArtist(id: String): uniffi.nz_ffi.ArtistData? = screens.cachedArtist(id)
+
+    override suspend fun artist(id: String): uniffi.nz_ffi.ArtistData = screens.artist(id)
 }
 
 /** The core's screens, or `null` when the native library could not be loaded. */

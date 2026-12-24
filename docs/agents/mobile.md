@@ -10436,7 +10436,9 @@ avec la règle que chacune laisse :
 - **Un poll ne réécrit jamais une première page par-dessus les pages ajoutées.** Le poll
   d'archivage d'une émission appelait `show(id)`, qui stocke la page 1 seule : 150 lignes
   retombaient à 50. `show_status` fusionne l'en-tête et les lignes de la page 1 déjà tenues
-  (1 requête au lieu de 2, 150 lignes gardées).
+  (1 requête au lieu de 2, 150 lignes gardées). Un épisode publié entre-temps entre en tête : le
+  poll dit combien (`ShowStatus::added`), l'écran relit la page tenue avec la fenêtre allongée
+  d'autant, donc les lignes en vue ne bougent pas et aucun squelette ne passe.
 - **Un chemin chaud garde sa copie parsée en mémoire, vérifiée par `stat`** (`podcasts/pages.rs`) :
   40 fenêtres de défilement sur 2 000 épisodes lisaient le fichier 40 fois, 0 maintenant.
 - **Un poll de travail survit à une lecture ratée** (`admin/JobPoll.kt`, `pollJob`). Avant, une
@@ -10829,6 +10831,9 @@ l'inverse.
   disponible. » sur un 404 JSON, `Unsupported` sur un 404 sans phrase (serveur trop ancien, règle 7).
   Un partage n'est JAMAIS rejoué : ni sur une activité recréée (`savedInstanceState`), ni relancée depuis les
   récents (`FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`) ; `onNewIntent` couvre l'app déjà ouverte.
+- **Un lien collé dans la recherche est cette vidéo** (`links::pasted_video`, plus strict qu'un partage :
+  toute la boîte est le lien, onze lettres seules sont un mot). `SearchResults.linked` : aucun `/search`, YouTube
+  seul demandé, tout de suite, 1 requête (`real_search.rs`) ; un échec dit sa cause, jamais « Aucun résultat ».
 - **Kotlin non compilé ici** (pas de SDK Android dans le conteneur) : `SearchModelTest` (3 tests),
   `SearchBlocksTest` (2), `SharedLinksTest` (5, JVM pur) sont à faire tourner en CI.
 
@@ -11479,3 +11484,34 @@ which copy it out (`tests/borrow_guard.rs`). A test that hangs: `gdb -p PID -bat
 - **An answer to a write that carries the new state is adopted**: saving the ARL is 1 request, not 2.
 - **A tile's neighbours are asked after 0.9, 1.8, 3.6, 7.2, 14.4 and 28.8 s** (`lib/onboarding.js#RELATED_WAITS`):
   56.7 s of patience in 6 requests; it was 5 requests in 6.9 s.
+
+## The Flow that plays has its own aim (2026-12-23)
+
+`flow.js` keeps two things apart and the phone mixed them: the notch and styles the NEXT Flow starts from
+(the hero's, the account's: `Prefs`) and those of the Flow that plays (`Session.aim`, copied at the start).
+The player's + and − move the second one only (`FlowState.session_energy`), and refills read it: a press used to
+rewrite the home's notch, and a Flow started from one style lost it after two titles. A session without `aim`
+(an older app) goes on with the home's choices. Every press drops the reserve chosen before it.
+`real_flow.rs`: one nudge = 1 `POST /flow/next`, the hero's notch unchanged.
+
+## The player does what the web's does (2026-12-23)
+
+Verdict per row: `docs/parity/04-playback.md`. Tests: `player/tests/parity.rs`, `nz-audio/tests/switch.rs`.
+
+- **An error keeps its type up to the fault policy.** `ServerOpener` handed `Offline` to the engine without
+  recording it; the policy then read a sentence, found nothing to retry and SKIPPED a good title in a tunnel.
+  Every refusal of the opener goes through `Failures::record`, the one that costs no socket included (`api_for`).
+- **No link is not a failed attempt**: the title waits (`Work::waiting`), spends no retry and goes on by itself.
+- **A chased seek is for a title that is HEARD** (`MixerShared::sounding`): it goes on while `/ready` is polled up
+  to 90 s. A cut voice keeps its name and position, not its sound: its seek is a retry and fails at once.
+- **Paused at the launch, nothing is opened** (`Work::parked`): a whole FLAC per launch was fetched for nobody.
+- **A quality chosen applies to the title playing** (`Engine::switch_quality`): 1 stream, no hole. Not the Auto
+  ladder's steps: a weak link must not pay a second open.
+- **What a title sounds like is kept on the device** (`player/levels.rs`): 0 requests and the right level from
+  the first sample after a restart. Only real values: « not measured » is asked again.
+- **The worker never waits for a write** (`Reports::send`): one slow `POST /podcast/progress` froze every press.
+- **A list is refilled three titles early, a Flow at its last title** with a reserve (`FLOW_REFILL_N` = 2). A title
+  chosen before « Plus / moins comme ça » is never played after it (`Core::flow_presses`).
+- **A thread tells its listeners a few changes, never everybody's** (`Player::deliver`, 4, then `Job::Deliver`): the
+  holder of the delivery used to go on for as long as others changed something, and a press on the main thread was held
+  for minutes under a test that changes in a loop. `sync.rs` `a_press_is_not_held_by_the_changes_of_others`: 501 → ≤ 16.

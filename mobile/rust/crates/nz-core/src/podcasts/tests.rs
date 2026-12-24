@@ -927,7 +927,9 @@ async fn a_poll_never_cuts_the_pages_the_device_holds() {
     );
 
     server.forget();
-    let header = core.show_status(BIG_SHOW).await.expect("the poll");
+    let status = core.show_status(BIG_SHOW).await.expect("the poll");
+    assert_eq!(status.added, 0, "the page holds nothing new");
+    let header = status.show;
     assert_eq!(header.title, "Les Histoires");
     assert_eq!(header.archived_count, 8, "the header is the fresh one");
     assert_eq!(server.count(), 1, "one request, no markers (old poll: 2)");
@@ -954,6 +956,33 @@ async fn a_poll_never_cuts_the_pages_the_device_holds() {
         .collect();
     assert_eq!(ids.len(), 200, "no episode twice");
     assert_eq!(server.count(), 1);
+}
+
+/// An episode published while the page is open joins at the top, the further
+/// pages and the cursor kept (`showmerge.js#mergeShowPoll`); a row that slid into
+/// the first page because another one left it goes after its neighbour, not to
+/// the top.
+#[tokio::test]
+async fn a_poll_puts_what_the_device_lacks_where_the_server_has_it() {
+    let (_server, _dir, core) = configured("poll-new").await;
+    core.show(BIG_SHOW).await.expect("the first page");
+    core.show_more(BIG_SHOW).await.expect("page 2");
+    let ids = |core: &Core| -> Vec<String> {
+        let page = core.cached_show(BIG_SHOW).expect("copy");
+        page.episodes.iter().map(|one| one.id.clone()).collect()
+    };
+    let served = ids(&core);
+    super::pages::update(&core, BIG_SHOW, |page| {
+        page.episodes.remove(20);
+        page.episodes.drain(..2);
+    });
+    assert_eq!(ids(&core).len(), 97);
+
+    let status = core.show_status(BIG_SHOW).await.expect("the poll");
+    assert_eq!(status.added, 3);
+    assert_eq!(ids(&core), served, "each at its place, none twice");
+    let page = core.cached_show(BIG_SHOW).expect("copy");
+    assert_eq!(page.next.as_deref(), Some("offset:100"), "the cursor stays");
 }
 
 /// A poll before any copy keeps the page it read (nothing to merge into), so

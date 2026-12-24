@@ -21,6 +21,11 @@ use crate::effect::Effect;
 use crate::listen::ListenLedger;
 use crate::shuffle::{Rng, shuffled_positions};
 
+/// Titles still to play, the one playing included, when an endless queue asks
+/// for more (`lib/topup.js`'s `BUFFER`): asked on the last one, a bad moment of
+/// the link was a silence.
+const TOP_UP_BEFORE: i64 = 3;
+
 /// One queue row: what the lists and the player draw, and nothing else.
 ///
 /// This is `webapp/src/lib/remote/commands.js#slimTrack`, key by key, because
@@ -1237,10 +1242,14 @@ impl PlayerState {
         best
     }
 
+    /// Once per row, from [`TOP_UP_BEFORE`] titles before the end; a Flow picks
+    /// its next title as late as it can (`lib/flow.js#tick`): on the last one.
     fn should_ask_more(&self) -> bool {
+        let flow = self.context.as_ref().is_some_and(|c| c.kind == "flow");
+        let before = if flow { 1 } else { TOP_UP_BEFORE };
         self.autoplay
             && self.index >= 0
-            && self.index + 1 == self.queue.len() as i64
+            && self.index + before >= self.queue.len() as i64
             && self.context.as_ref().is_none_or(Context::wants_more)
             && self.asked_more.as_deref() != self.current_arc().map(|e| e.key())
     }

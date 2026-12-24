@@ -81,6 +81,27 @@ pub fn energy_steps() -> Vec<EnergyStep> {
 /// The notches a nudge can step through (`flow.js#NOTCHES`).
 pub const NOTCHES: [f64; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
 
+/// The notch one press up (`direction > 0`) or down lands on. An aimed Flow
+/// always steps; from "Libre" (`aimed` is `None`) the start is what plays, and
+/// the nearest notch is the step itself when it already lies the asked way.
+pub fn nudged(aimed: Option<f64>, playing: Option<f64>, direction: i32) -> f64 {
+    let from = aimed.or(playing).unwrap_or(0.5);
+    let mut index = 0usize;
+    for (candidate, value) in NOTCHES.iter().enumerate() {
+        if (value - from).abs() < (NOTCHES[index] - from).abs() {
+            index = candidate;
+        }
+    }
+    let mut step = index as i32;
+    if aimed.is_some()
+        || NOTCHES[index] == from
+        || (NOTCHES[index] - from) * f64::from(direction) <= 0.0
+    {
+        step += direction.signum();
+    }
+    NOTCHES[step.clamp(0, NOTCHES.len() as i32 - 1) as usize]
+}
+
 /// The name of the notch `value` is nearest to, ties upward — the SPA's
 /// `energyName`, so a measured 0.62 reads "Énergique" and never a number.
 pub fn energy_name(value: Option<f64>) -> String {
@@ -263,6 +284,19 @@ pub fn clamp_level(raw: f64) -> f64 {
     }
 }
 
+/// What ONE Flow aims at (`flow.js#flowSession`'s `energy` and `styles`): taken
+/// from the home's choices when it starts, then its own. A nudge moves this Flow
+/// and not the notch the next one starts from; a Flow started from one style
+/// keeps that style to its last title.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Aim {
+    /// `None`: "Libre".
+    #[serde(default)]
+    pub energy: Option<f64>,
+    #[serde(default)]
+    pub styles: Vec<String>,
+}
+
 /// The Flow session's own memory: the id the server keys it by and the two
 /// feedback lists (`flow.js#flowSession`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -281,9 +315,38 @@ pub struct Session {
     /// the player writes it at each change of title, every pick reads it.
     #[serde(default)]
     pub heard: Vec<(String, u32)>,
+    /// `None`: a session written before the aim was its own; it goes on with
+    /// the home's choices ([`Session::aim`]).
+    #[serde(default)]
+    pub aim: Option<Aim>,
+    /// The measured energy of the titles it was handed last, by row key
+    /// ([`Session::measured`]): a queue row does not carry it.
+    #[serde(default)]
+    pub energies: Vec<(String, f64)>,
 }
 
+/// More than what a Flow holds at once: the title playing, the next, the
+/// reserve, and a few skipped back to.
+const ENERGIES_MAX: usize = 12;
+
 impl Session {
+    /// The energies a pick came with, the oldest forgotten.
+    pub fn measured(&mut self, titles: impl IntoIterator<Item = (String, Option<f64>)>) {
+        for (key, energy) in titles {
+            if let Some(energy) = energy.filter(|energy| energy.is_finite()) {
+                self.energies.retain(|(known, _)| known != &key);
+                self.energies.push((key, energy));
+            }
+        }
+        let extra = self.energies.len().saturating_sub(ENERGIES_MAX);
+        self.energies.drain(..extra);
+    }
+
+    /// What this Flow aims at.
+    pub fn aim(&self, prefs: &Prefs) -> Aim {
+        self.aim.clone().unwrap_or_else(|| prefs.aim())
+    }
+
     /// One title heard, keeping the SPA's window.
     pub fn hear(&mut self, id: &str, seconds: u32) {
         if id.is_empty() {
@@ -339,6 +402,16 @@ pub struct Prefs {
     pub styles: Vec<String>,
     /// How far it strays, 0…1.
     pub level: f64,
+}
+
+impl Prefs {
+    /// What a Flow started now aims at.
+    pub fn aim(&self) -> Aim {
+        Aim {
+            energy: self.energy,
+            styles: self.styles.clone(),
+        }
+    }
 }
 
 impl Default for Prefs {
