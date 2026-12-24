@@ -2,9 +2,11 @@
 
 import ast
 import importlib.util
+import os
 import pathlib
 import re
 import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -99,6 +101,38 @@ class ShellTestCase(unittest.TestCase):
         # One word, written at once by its own process.
         found = [f for f in found if "deno eval" not in f]
         self.assertEqual(found, [], "read the text whole first: grep -q … <<<\"$(…)\"")
+
+
+class SlowMirrorTestCase(unittest.TestCase):
+    """The packages' own script, with a mirror that answers and never ends."""
+
+    def test_a_mirror_that_crawls_is_left_for_ubuntus_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            mirrors = home / "etc" / "apt-mirrors.txt"
+            mirrors.parent.mkdir()
+            mirrors.write_text("http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n")
+            calls = home / "calls"
+            tools = home / "bin"
+            tools.mkdir()
+            for name, body in {
+                "sudo": 'exec "$@"',
+                "apt-get": f'echo "$@" >> {calls}\n'
+                f'case "$*" in *download-only*) grep -q azure {mirrors} && exec sleep 600 ;; esac\nexit 0',
+            }.items():
+                (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+                (tools / name).chmod(0o755)
+            env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", APT_ROOT=str(mirrors.parent),
+                       APT_PACKAGES="cmake clang", APT_SLOW_AFTER="1")
+            script = pathlib.Path(__file__).parents[1] / ".github/actions/cached-apt/apt-install.sh"
+            ran = subprocess.run([str(script), str(home / "cache")], env=env, capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertNotIn("azure", mirrors.read_text())
+            asked = calls.read_text().splitlines()
+            self.assertEqual(len(asked), 3, asked)  # the crawl, the indexes, the install
+            self.assertIn("--download-only", asked[0])
+            self.assertEqual(asked[1], "update")
+            self.assertTrue(asked[2].endswith("install -y --no-install-recommends cmake clang"), asked[2])
 
 
 class EveryTestRunsTestCase(unittest.TestCase):
