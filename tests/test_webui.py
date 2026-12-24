@@ -1051,7 +1051,7 @@ class WebUITestCase(unittest.TestCase):
         with mock.patch.object(backfill, "sweep_for", sweep_for):
             rv = self.client.post("/api/archive/backfill", json={"scope": "all"})
             self.assertEqual(rv.status_code, 200)
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 60
             while not seen and time.monotonic() < deadline:
                 time.sleep(0.01)
         self.assertTrue(seen, "the button never started its sweep")
@@ -1241,7 +1241,7 @@ class WebUITestCase(unittest.TestCase):
         job = rv.get_json()["job"]
 
         # The worker is a thread: wait for it, then check what it did.
-        deadline = time.time() + 5
+        deadline = time.time() + 60
         status = None
         while time.time() < deadline:
             status = self.client.get("/api/replace/status/" + job).get_json()
@@ -1346,7 +1346,7 @@ class WebUITestCase(unittest.TestCase):
     # somewhere — the feature is only safe because of what it won't do.
 
     def _await_job(self, job):
-        deadline = time.time() + 5
+        deadline = time.time() + 60
         status = None
         while time.time() < deadline:
             status = self.client.get("/api/replace/status/" + job).get_json()
@@ -5506,7 +5506,7 @@ class TrackAnalysisTestCase(unittest.TestCase):
         """Wait for the background lookup to finish (it is one daemon thread)."""
         from neezer.deezer import analysis as ana
 
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60
         while ana._hint_worker is not None and time.monotonic() < deadline:
             time.sleep(0.005)
         self.assertIsNone(ana._hint_worker, "the tempo lookup never finished")

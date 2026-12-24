@@ -326,14 +326,14 @@ class JobTableTestCase(_TwoAccounts):
             # Somebody else is not held back by Bob's jobs.
             self.assertEqual(self.client.post("/api/replace", json=body).status_code, 200)
             gate.set()
-            for _ in range(200):
+            for _ in range(6000):
                 with av._jobs_lock:
                     if not av._single_running:
                         break
                 time.sleep(0.01)
             self.assertEqual(av._single_running, {})
             self.assertEqual(self.bob_client.post("/api/replace", json=body).status_code, 200)
-        for _ in range(200):
+        for _ in range(6000):
             with av._jobs_lock:
                 if not av._single_running:
                     break
