@@ -68,7 +68,7 @@ impl State {
         }
         self.read = true;
         self.taps = store::read(core, store::FAVORITE_TAPS, "")
-            .and_then(|body| serde_json::from_str(&body).ok())
+            .and_then(|body| nz_model::decode::from_str(&body).ok())
             .unwrap_or_default();
     }
 

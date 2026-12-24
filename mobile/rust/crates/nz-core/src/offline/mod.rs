@@ -860,9 +860,27 @@ impl Offline {
         kind: &str,
         id: &str,
         row_id: &str,
-        resolved: sets::Resolved,
+        mut resolved: sets::Resolved,
         quality: &str,
     ) -> Result<SetRow, CoreError> {
+        // The other way round of `add_set`'s single title: one taken alone first
+        // is stored under its row's UUID, and its list goes on with that file.
+        if kind != "track" {
+            let downloaded = Arc::clone(&self.inner.worker.snapshot().downloaded);
+            let labels = lock(&self.inner.labels);
+            // The labels say what was asked at once, the worker a moment later.
+            let held = |key: &str| {
+                downloaded.contains(key) || labels.contains_key(&format!("track:{key}"))
+            };
+            for wanted in &mut resolved.tracks {
+                if !held(&wanted.id)
+                    && let Some(row) = wanted.row.take_if(|row| held(row))
+                {
+                    wanted.label.id.clone_from(&row);
+                    wanted.row = Some(std::mem::replace(&mut wanted.id, row));
+                }
+            }
+        }
         if resolved.tracks.is_empty() {
             return Err(CoreError::Invalid {
                 detail: format!(
