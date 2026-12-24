@@ -186,6 +186,26 @@ class ServerAccountTestCase(_ImportCase):
         self.run_import(acc, kinds=["artists"])
         self.assertEqual(self.stars(StarredArtist, self.alice), {str(ids.artist_uuid(8))})
 
+    def test_the_picker_shows_a_disliked_artist_off_and_ticking_it_follows_it(self):
+        self.as_alice()
+        acc = str(self.server_account().id)
+        dislikes.set_artist_disliked(self.alice, True, pair=("deezer", "9"))
+        items = self.listing(acc, "artists").json["items"]
+        self.assertEqual({i["ref"]: (i["on"], i.get("disliked", False)) for i in items},
+                         {"9": (False, True), "8": (True, False)})
+
+        def tick(*refs):
+            url = f"/api/me/accounts/{acc}/library/artists"
+            self.assertEqual(self.client.put(url, json={"refs": refs, "on": True}).status_code, 200)
+
+        tick("9", "8")  # « Tout cocher »
+        self.assertIn("9", dislikes.artist_keys(self.alice), "a whole list changes nobody's mind")
+        self.assertNotIn(str(ids.artist_uuid(9)), self.stars(StarredArtist, self.alice))
+        tick("9")
+        self.assertEqual(dislikes.artist_keys(self.alice), [])
+        self.assertIn(str(ids.artist_uuid(9)), self.stars(StarredArtist, self.alice))
+        self.assertTrue(all(i["on"] for i in self.listing(acc, "artists").json["items"]))
+
     def test_another_source_s_artist_disliked_by_name_is_not_followed_either(self):
         artist = Artist.create(name="Édith Piaf")
         dislikes.set_artist_disliked(self.bob, True, artist=artist)
@@ -352,6 +372,17 @@ class PickerTestCase(_ImportCase):
         # Ticked again: imported at once.
         self.client.put(f"/api/me/accounts/{acc}/library/artists", json={"ref": "9", "on": True})
         self.assertIn(str(ids.artist_uuid(9)), self.stars(StarredArtist, self.alice))
+
+    def test_items_ticked_one_after_the_other_are_all_imported(self):
+        self.as_alice()
+        acc = str(self.server_account().id)
+        url = f"/api/me/accounts/{acc}/library/artists"
+        self.client.put(url, json={"refs": ["9", "8"], "on": False})
+        self.listing(acc, "artists")
+        for ref in ("9", "8"):
+            self.assertTrue(self.client.put(url, json={"ref": ref, "on": True}).get_json()["imported"], ref)
+        self.assertEqual(len(self.stars(StarredArtist, self.alice)), 2)
+        self.assertTrue(all(i["in_library"] for i in self.listing(acc, "artists").json["items"]))
 
     def test_a_whole_list_is_ticked_or_unticked_in_one_request(self):
         self.as_alice()

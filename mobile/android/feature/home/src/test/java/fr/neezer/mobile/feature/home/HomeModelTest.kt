@@ -95,7 +95,7 @@ class HomeModelTest {
         override fun nudgeEnergy(direction: Int): Double? {
             val next = if (direction > 0) 0.5 else 0.1
             // The device names the notch itself (`nz-core`'s ladder).
-            flowState = flowState.copy(energy = next, energyName = if (direction > 0) "Vive" else "Calme")
+            flowState = flowState.copy(sessionEnergy = next, sessionEnergyName = if (direction > 0) "Vive" else "Calme")
             return next
         }
 
@@ -278,11 +278,13 @@ class HomeModelTest {
         steer.loadFlow()
 
         steer.nudge(+1)
-        assertEquals("Vive", steer.state.value.flow?.energyName)
+        assertEquals("Vive", steer.state.value.flow?.sessionEnergyName)
+        assertEquals("the hero's notch is the next Flow's", 0.3, steer.state.value.notch)
 
         home.syncFlow(HomeModel.flowChanges.value)
-        assertEquals(0.5, home.state.value.flow?.energy)
-        assertEquals("Vive", home.state.value.flow?.energyName)
+        assertEquals(0.5, home.state.value.flow?.sessionEnergy)
+        assertEquals("Vive", home.state.value.flow?.sessionEnergyName)
+        assertEquals(0.3, home.state.value.notch)
         // The model that made the change does not re-read for nothing.
         val before = steer.state.value
         steer.syncFlow(HomeModel.flowChanges.value)

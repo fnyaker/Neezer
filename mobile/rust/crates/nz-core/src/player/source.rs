@@ -112,6 +112,14 @@ impl ServerOpener {
         })
     }
 
+    /// [`Self::api`] for the row `id`, its typed cause kept for the fault
+    /// policy like any answer's: with no link at all the engine's sentence was
+    /// all it had, no retry was due, and a tunnel skipped a good title.
+    fn api_for(&self, id: &str) -> Result<Arc<Api>, SourceError> {
+        self.api()
+            .inspect_err(|cause| self.failures.record(id, cause.clone()))
+    }
+
     /// Abandon every request in flight (the player is closing).
     pub fn shutdown(&self) {
         let _ = self.gone.send(true);
@@ -197,7 +205,7 @@ impl StreamOpener for ServerOpener {
         from_byte: Option<u64>,
         lane: nz_audio::Lane,
     ) -> Result<Box<dyn ByteStream>, SourceError> {
-        let api = self.api()?;
+        let api = self.api_for(id)?;
         let track = nz_api::TrackId::from(id);
         let mut gone = self.gone.subscribe();
         let answer = block_on(
@@ -228,7 +236,7 @@ impl StreamOpener for ServerOpener {
     }
 
     fn ready(&self, id: &str, quality: nz_audio::Quality) -> Result<StreamReady, SourceError> {
-        let api = self.api()?;
+        let api = self.api_for(id)?;
         let track = nz_api::TrackId::from(id);
         let mut gone = self.gone.subscribe();
         let answer = block_on(

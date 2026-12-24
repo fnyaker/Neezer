@@ -291,8 +291,13 @@ fun searchBlocks(state: SearchModel.State, topTracks: Int): List<SearchBlock> {
     }
     if (state.stale) blocks += SearchBlock.Stale
     if (!answer.hasResults) {
-        if (state.youtube !is SearchModel.YoutubeUi.Waiting) {
+        val failed = (state.youtube as? SearchModel.YoutubeUi.Failed)?.let { fallbackLine(state, answer) }
+        if (failed != null && answer.linked) {
+            // Nobody answered for this one video: that is not « aucun résultat ».
+            blocks += failed
+        } else if (state.youtube !is SearchModel.YoutubeUi.Waiting) {
             blocks += SearchBlock.Note("Aucun résultat pour « $term ».")
+            if (failed != null) blocks += failed
             // Nothing at all, YouTube included: the wide search is the one door.
             blocks += wideBlocks(state)
         } else {
@@ -1209,7 +1214,7 @@ private fun FallbackLine(status: FallbackStatus, actions: SearchActions) {
                     .weight(1f)
                     .semantics { liveRegion = LiveRegionMode.Polite },
             )
-            if (status.failure != SearchFallback.OFFLINE) {
+            if (status.failure != SearchFallback.OFFLINE && status.failure != SearchFallback.GONE) {
                 NzButton(
                     text = "Réessayer",
                     onClick = { actions.retryFallback() },
@@ -1282,6 +1287,7 @@ private fun sentenceOf(failure: SearchFallback, name: String): String = when (fa
     SearchFallback.DENIED -> "Tu n'as pas accès à $name sur ce serveur."
     SearchFallback.UNAVAILABLE -> "$name ne répond pas pour le moment."
     SearchFallback.OFFLINE -> "Hors ligne : $name n'a pas été interrogé."
+    SearchFallback.GONE -> "Cette vidéo n'est pas disponible."
     SearchFallback.FAILED -> "La recherche sur $name a échoué."
 }
 

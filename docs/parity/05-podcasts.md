@@ -131,15 +131,20 @@ Lines below follow the rows of §1 (kept here, not inside the tables). Row numbe
 - Rows 35, 37 — Status (2026-12-21, lot z6): **SAME** (JVM) — Retry-After honoured, one retry (toggle, startOne, startBatch, restart). Proven by: JVM `ShowModelTest`. Residual: 429 paths cannot be recorded until wirelog faults can send Retry-After (additive change in `tools/wirelog.py`, shared file).
 - Row 45 — Status (2026-12-21, lot z6): **REMOVED** — the OPTIONS probe and the extra re-reads are gone (no caller of `transcriptionSupported` left in ShowModel).
 - Row 8 — Status (2026-12-22): **SAME** (JVM) — the archive poll reads nothing in the background and its five-stall limit is not spent there; one read at once on return (the web waits for its next tick). Proven by: JVM `ShowModelTest`.
-- Rows 1, 13, 7, 23–29, 34, 36, 38–42, 46: unchanged (row 1 is wire-proven by contract `podcasts/open-list`, `the_list_opens_like_the_web`).
+- Row 19 — Status (2026-12-23): **different for good** — the download resolves every page first, `limit=100`: half the requests, and the whole list is in the queue that survives the process, where the web's walk stops with the tab.
+- Rows 28, 38 — Status (2026-12-23): **SAME** — both `DELETE` leave without a body. Proven by: `real_podcasts.rs::the_deletes_and_the_panel_search_are_the_webs`.
+- Row 34 — Status (2026-12-23): **SAME** — `GET …/transcript?limit=100&q=`, no `offset`. Proven by: the same test.
+- Row 29 — Status (2026-12-23): **SAME** — an episode published while the page is open joins the top at the next poll (`merge_status`, `showmerge.js#mergeShowPoll`), the rows in view stay where they are, the further pages and the cursor are kept, one request. A row that slid into the first page because another one left goes after its neighbour (the web puts it on top). Proven by: `real_podcasts.rs::an_episode_published_meanwhile_joins_the_open_show`, `a_poll_puts_what_the_device_lacks_where_the_server_has_it`; JVM `an episode published while the page is open joins the top`.
+- Row 41 — Status (2026-12-23): **different for good** — the ZIP leaves with `X-NS-Background: 1`: it yields to the title the person taps meanwhile.
+- Rows 1, 13, 7, 23–27, 36, 39, 40, 42, 46: unchanged (row 1 is wire-proven by contract `podcasts/open-list`, `the_list_opens_like_the_web`).
 
 ## 2. Counts
 
 Actions inventoried: **46** rows (44 web behaviours + 3 native-only, of which row 23 is a native-only twin of row 22). Job-polling helpers (`jobpoll.js`, `pollbackoff.js`) are not used by podcasts: recorded in §0, not counted.
 
-* (Counts after lots z6 and 3 (playback), by the latest Status lines; 45 rows remain, row 45 removed.)
-* SAME (S): **35** — rows 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 15, 16, 17, 18, 20, 21, 22 (lot 3), 24, 25, 26, 27, 30, 31, 32, 33, 35, 36, 37, 39, 40, 42, 43, 44 (JVM-only: 15, 16, 30–32, 35)
-* DIFFERENT (D): **8** — rows 8, 14, 19 (forbidden zone, see §1b), 28, 29, 34, 38, 41
+* (Counts of 2026-12-23, by the latest Status lines; 45 rows remain, row 45 removed.)
+* SAME (S): **41** — rows 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22 (lot 3), 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 43, 44 (JVM-only: 15, 16, 30–32, 35)
+* DIFFERENT (D): **2**, for good — rows 19, 41 (better on a phone, see §1b)
 * MISSING (M): **0** — rows 18, 21, 32 ported
 * NATIVE-ONLY (N): **2** — rows 23, 46 (row 45 removed)
 * UNSURE: **0**

@@ -319,6 +319,16 @@ class RepeatTestCase(_HardLibrary):
                 self.assertNotIn(f"deezer:{t.get('deezer_id')}", refs[:-1])
 
 
+    def test_a_start_gets_the_reserve_it_asks_for(self):
+        # The player asks 3 at a start (one plays, one follows, one in reserve);
+        # it was given 2, so the first skip after it had nothing ready.
+        for asked, given in ((3, 3), (9, 3), (1, 1)):
+            discover.forget_memory()
+            r = self.client.post("/api/flow/next", json={"sid": f"n{asked}", "d": 0.3, "n": asked})
+            ids = [t["id"] for t in r.json["tracks"]]
+            self.assertEqual((len(ids), len(set(ids))), (given, given))
+
+
 class FeedbackTestCase(_HardLibrary):
     def mult(self, track):
         discover.invalidate(self.user)

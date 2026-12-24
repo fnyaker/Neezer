@@ -410,11 +410,12 @@ impl Core {
     /// every further page and the cursor stay. A poll that stored the first page
     /// alone cut a 150-row list to 50 behind the screen's back: the rows past 50
     /// drew skeletons forever and « Charger plus » fetched page 2 again
-    /// (`a_poll_never_cuts_the_pages_the_device_holds`). New episodes are left
-    /// for the next open, so no index moves under a scrolling list.
+    /// (`a_poll_never_cuts_the_pages_the_device_holds`). An episode published
+    /// meanwhile joins at its place, the top (`showmerge.js#mergeShowPoll`): the
+    /// caller learns how many rows moved the list ([`ShowStatus::added`]).
     ///
     /// One request (the old poll, `show`, cost two: the page and the markers).
-    pub async fn show_status(&self, id: &str) -> Result<ShowCard, CoreError> {
+    pub async fn show_status(&self, id: &str) -> Result<ShowStatus, CoreError> {
         let api = self.podcasts_api()?;
         let mark = self.edits().mark(store::SHOW, id);
         let before = wire::totals(&api);
@@ -425,11 +426,17 @@ impl Core {
             fresh.show = header;
         }
         let header = fresh.show.clone();
-        let held = pages::update(self, &header.id, |page| merge_status(page, &fresh));
+        let mut added = 0;
+        let held = pages::update(self, &header.id, |page| {
+            added = merge_status(page, &fresh);
+        });
         if held.is_none() {
             pages::write(self, &fresh);
         }
-        Ok(header)
+        Ok(ShowStatus {
+            show: header,
+            added,
+        })
     }
 
     /// `POST /api/podcast/<id>/auto_archive` — archive this show's new episodes
@@ -1183,6 +1190,16 @@ impl Core {
     }
 }
 
+/// One poll of an open show ([`Core::show_status`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShowStatus {
+    /// The show as it now stands.
+    pub show: ShowCard,
+    /// How many episodes joined the list the device holds: the rows under them
+    /// moved, the screen reads the held page again.
+    pub added: u32,
+}
+
 /// What `/api/podcast/<id>/auto_archive` answered: the show, and what it queued.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShowArchiveAnswer {
@@ -1350,20 +1367,38 @@ fn resume_position(positions: &BTreeMap<String, Position>, episode: &str) -> Opt
 
 /// The archive poll's merge: the fresh header, the first page's rows updated
 /// where the device already holds them, everything else (further pages, the
-/// cursor, the order) as it was.
-fn merge_status(held: &mut ShowPage, fresh: &ShowPage) {
-    let at: std::collections::HashMap<String, usize> = held
+/// cursor, the order) as it was. A row the device does not hold goes where the
+/// fresh page puts it, after the row above it: the top for a new episode.
+/// Answers how many it added.
+fn merge_status(held: &mut ShowPage, fresh: &ShowPage) -> u32 {
+    let before = held.episodes.len();
+    let mut at: std::collections::HashMap<String, usize> = held
         .episodes
         .iter()
         .enumerate()
         .map(|(index, episode)| (episode.id.clone(), index))
         .collect();
+    // The unknown rows, under the index of the held row they come after.
+    let mut added: BTreeMap<Option<usize>, Vec<EpisodeCard>> = BTreeMap::new();
+    let mut above = None;
     for episode in &fresh.episodes {
-        if let Some(&index) = at.get(&episode.id) {
+        if let Some(index) = at.remove(&episode.id) {
             held.episodes[index] = episode.clone();
+            above = Some(index);
+        } else {
+            added.entry(above).or_default().push(episode.clone());
         }
     }
+    if !added.is_empty() {
+        let mut rows = added.remove(&None).unwrap_or_default();
+        for (index, episode) in std::mem::take(&mut held.episodes).into_iter().enumerate() {
+            rows.push(episode);
+            rows.extend(added.remove(&Some(index)).unwrap_or_default());
+        }
+        held.episodes = rows;
+    }
     held.show = fresh.show.clone();
+    (held.episodes.len() - before) as u32
 }
 
 fn write_progress(core: &Core, progress: &StoredProgress) {

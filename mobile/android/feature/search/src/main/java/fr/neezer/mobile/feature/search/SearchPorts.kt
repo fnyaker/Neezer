@@ -25,6 +25,7 @@ import uniffi.nz_ffi.TrackRef
 import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.TranscriptHit
 import uniffi.nz_ffi.WideYoutubeResults
+import uniffi.nz_ffi.nzPastedYoutubeVideo
 import uniffi.nz_ffi.nzSearchMinTerm
 import uniffi.nz_ffi.nzSearchTopTracks
 import uniffi.nz_ffi.nzSearchWideOfferBelow
@@ -65,6 +66,8 @@ data class SearchAnswer(
     val youtubeFailure: SearchFallback?,
     /** The library alone: [SearchService.searchWhole] has the rest. */
     val pending: Boolean = false,
+    /** The term is ONE video's link: the video is the whole list, from the source `youtube` alone. */
+    val linked: Boolean = false,
     val radioTotal: Int,
     val radioOffered: Boolean,
 ) {
@@ -148,6 +151,9 @@ interface SearchService {
     /** The playlist link in [text], if the box holds one (an import, not a query). */
     fun importOffer(text: String): ImportOffer?
 
+    /** Whether the box holds ONE YouTube video's link: it is asked for, not searched. */
+    fun isVideoLink(text: String): Boolean = false
+
     /** `POST /api/podcasts` for a catalogue show; answers the show's own id. */
     suspend fun subscribePodcast(deezerId: String): String
 
@@ -208,6 +214,8 @@ class NzSearchService(private val screens: Screens) : SearchService {
 
     override fun importOffer(text: String): ImportOffer? = screens.searchImportOffer(text)
 
+    override fun isVideoLink(text: String): Boolean = nzPastedYoutubeVideo(text)
+
     override val minTerm: Int get() = nzSearchMinTerm().toInt()
 
     override val topTracks: Int get() = nzSearchTopTracks().toInt()
@@ -239,6 +247,7 @@ fun SearchResults.toAnswer(): SearchAnswer = SearchAnswer(
     youtubeAvailable = youtubeAvailable,
     youtubeFailure = youtubeFailure,
     pending = pending,
+    linked = linked,
     radioTotal = radioTotal.toInt(),
     radioOffered = radioOffered,
 )

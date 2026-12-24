@@ -15,10 +15,13 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.google.common.util.concurrent.SettableFuture
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.Screens
 
 /**
@@ -44,6 +47,36 @@ object CoverArt {
         val encoded = uri.encodedSchemeSpecificPart ?: return null
         if (encoded.isEmpty()) return null
         return Uri.decode(encoded)
+    }
+}
+
+/**
+ * `Player.svelte#notificationArt`: the lock screen's sleeve is asked twice,
+ * 800 ms apart. Media3 asks a loader once per title, so one bad moment of the
+ * picture server left the whole title without its sleeve. An answer that there
+ * is none (a 404, an address refused) is not asked again.
+ */
+internal object ArtRetry {
+    const val ATTEMPTS = 2
+    const val PAUSE_MS = 800L
+
+    suspend fun <T> run(pause: suspend (Long) -> Unit, fetch: suspend () -> T): T {
+        for (attempt in 1 until ATTEMPTS) {
+            try {
+                return fetch()
+            } catch (error: Exception) {
+                if (error is CancellationException || final(error)) throw error
+            }
+            pause(PAUSE_MS * attempt)
+        }
+        return fetch()
+    }
+
+    private fun final(error: Exception): Boolean = when (error) {
+        is NzException.Server -> error.status.toInt() == 404
+        is NzException.Provider -> error.status.toInt() == 404
+        is NzException.Invalid -> true
+        else -> false
     }
 }
 
@@ -77,7 +110,9 @@ class NzBitmapLoader(
         val answer = SettableFuture.create<Bitmap>()
         val job = scope.launch {
             val bitmap = try {
-                decodeFile(File(client.coverPath(url, artworkPx.toUInt())))
+                ArtRetry.run(::delay) {
+                    decodeFile(File(client.coverPath(url, artworkPx.toUInt())))
+                }
             } catch (error: Exception) {
                 // A cover is never a playback failure: the notification keeps
                 // the groove, and the next state asks again (rule 3's "what was

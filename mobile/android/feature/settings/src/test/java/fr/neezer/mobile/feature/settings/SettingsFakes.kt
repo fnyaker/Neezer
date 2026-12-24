@@ -144,8 +144,8 @@ object SettingsFixtures {
         pickable = listOf("artists", "albums"),
     )
 
-    fun item(ref: String, title: String, on: Boolean = true, inLibrary: Boolean = false, detail: String? = null) =
-        uniffi.nz_ffi.AccountItemData(reference = ref, title = title, detail = detail, cover = null, on = on, inLibrary = inLibrary)
+    fun item(ref: String, title: String, on: Boolean = true, inLibrary: Boolean = false, detail: String? = null, disliked: Boolean = false) =
+        uniffi.nz_ffi.AccountItemData(reference = ref, title = title, detail = detail, cover = null, on = on, inLibrary = inLibrary, disliked = disliked)
 
     val shelf = LinkableSourceData(id = "shelf", name = "Ma discothèque", label = "Jeton", help = "")
 

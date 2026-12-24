@@ -248,4 +248,73 @@ class AboutModelTest {
         assertEquals(2, service.similarCalls)
         assertEquals(listOf("9002", "9003"), model.state.value.similar.map { it.key })
     }
+
+    /** `NowPlayingMore.svelte#loadAbout`: one request per artist, the device's copy first. */
+    @Test
+    fun the_artist_is_one_request_and_the_next_title_of_theirs_asks_nothing() = runTest {
+        val service = FakeService()
+        service.cachedArtists["42"] = FakeService.artistPage("42", name = "Copie")
+        val gate = CompletableDeferred<Unit>()
+        service.artistGates["42"] = gate
+        val model = model(service, this)
+        model.load("9001", "9001", "42")
+        advanceUntilIdle()
+        assertEquals("Copie", model.state.value.artist?.name)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("Artiste 42", model.state.value.artist?.name)
+        assertEquals("five of the seven", 5, model.top().size)
+
+        model.load("9002", "9002", "42")
+        assertFalse("the card stays, theirs", model.state.value.artistStale)
+        assertEquals("Artiste 42", model.state.value.artist?.name)
+        advanceUntilIdle()
+        assertEquals(listOf("42"), service.artistsAsked)
+    }
+
+    /** The previous artist is marked while the next is asked for, and never outlives a failure. */
+    @Test
+    fun the_previous_artist_never_sits_under_a_new_title() = runTest {
+        val service = FakeService()
+        val model = model(service, this)
+        model.load("9001", "9001", "42")
+        advanceUntilIdle()
+        val gate = CompletableDeferred<Unit>()
+        service.artistGates["43"] = gate
+        service.failArtists += "43"
+        model.load("9002", "9002", "43")
+        advanceUntilIdle()
+        assertTrue(model.state.value.artistStale)
+        assertEquals("Artiste 42", model.state.value.artist?.name)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(null, model.state.value.artist)
+
+        // Two titles on: the late answer of an artist left behind is not shown.
+        val late = CompletableDeferred<Unit>()
+        service.artistGates["44"] = late
+        model.load("9003", "9003", "44")
+        advanceUntilIdle()
+        model.load("9004", "9004", "45")
+        late.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("Artiste 45", model.state.value.artist?.name)
+        // A title with no artist has no card.
+        model.load("9005", "9005", null)
+        assertEquals(null, model.state.value.artist)
+    }
+
+    /** A popular title plays the five shown, from it, as the artist's. */
+    @Test
+    fun a_popular_title_plays_the_artists_five() = runTest {
+        val player = FakePlayerPort()
+        val model = model(FakeService(), this)
+        model.load("9001", "9001", "42")
+        advanceUntilIdle()
+        model.playTop(player, model.top()[2])
+        val command = player.commands.single() as PlayerCommand.PlayQueue
+        assertEquals(5, command.tracks.size)
+        assertEquals(2u, command.start)
+        assertEquals("artist" to "42", command.context?.let { it.kind to it.id })
+    }
 }

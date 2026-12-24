@@ -67,6 +67,13 @@ test("show poll: an episode published meanwhile goes to the head, once", async (
   assert.equal(mergeShowPoll(null, page1), page1, "nothing on screen: the answer itself");
 });
 
+test("show poll: an older episode that slides into the page keeps its place", async () => {
+  const { mergeShowPoll } = await import("../src/lib/showmerge.js");
+  // e2 left the show: the first page now ends with e51, not listed yet.
+  const out = mergeShowPoll({ id: "s", episodes: eps(1, 50) }, { id: "s", episodes: [...eps(1, 1), ...eps(3, 51)] });
+  assert.deepEqual(out.episodes.map((e) => e.id), eps(1, 51).map((e) => e.id));
+});
+
 test("show page: the poll merges, checks it is still wanted, and never doubles", () => {
   const poll = fn(SHOW, "pollArchive");
   assert.ok(poll, "pollArchive");

@@ -21,12 +21,19 @@ export function askedSources(main, fallbacks, can) {
 }
 
 // A video link in the box is not words to search for: the video it names is the
-// answer (ONE /api/youtube/video, free when already known).
+// answer (ONE /api/youtube/video, free when already known). Only its id leaves:
+// a shared link carries who shared it (`si=`).
 export const answersLink = (source, term) => source?.id === "youtube" && !!videoLink(term);
+
+/** Who is asked for `term`: a video link is no words for the others. */
+export function askedFor(sources, term) {
+  const own = sources.filter((s) => answersLink(s, term));
+  return own.length ? own : sources;
+}
 
 /** The hits of one source for `term`: a list of tracks, or a throw. */
 export async function askSource(source, term) {
-  if (answersLink(source, term)) return [(await api.youtubeVideo(term)).track];
+  if (answersLink(source, term)) return [(await api.youtubeVideo("https://youtu.be/" + videoLink(term))).track];
   const r = await (source.search == null ? api.youtubeSearch(term) : api.sourceSearch(source.id, term));
   return r.tracks || [];
 }

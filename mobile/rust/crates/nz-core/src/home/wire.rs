@@ -83,13 +83,15 @@ pub(super) async fn fetch_styles(api: &Api) -> Result<FlowStyles, CoreError> {
 }
 
 /// `POST /api/flow/next` — the bodies are `flow.js#body`'s own
-/// (`discover.py#flow_next` reads exactly these keys).
+/// (`discover.py#flow_next` reads exactly these keys). Each title with its
+/// measured energy, when it has one.
 pub(super) async fn flow_pick(
     api: &Api,
     body: &serde_json::Value,
-) -> Result<Vec<TrackCard>, CoreError> {
+) -> Result<Vec<(TrackCard, Option<f64>)>, CoreError> {
     let answer: TrackList = api.flow_pick(body).await?;
-    Ok(answer.tracks.iter().map(track_card).collect())
+    let card = |track| (track_card(track), track.energy);
+    Ok(answer.tracks.iter().map(card).collect())
 }
 
 /// `PUT /api/discover/prefs` with the notch only.

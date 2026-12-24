@@ -25,6 +25,7 @@ mod fade;
 mod head;
 mod latest;
 mod offline_only;
+mod parity;
 mod playhead;
 mod preload;
 mod rules;
@@ -191,6 +192,18 @@ pub struct BenchState {
     pub slices: Mutex<HashMap<String, Vec<u8>>>,
     /// The server knows no session any more: `GET /api/me` answers `401`.
     pub expired: AtomicBool,
+    /// Titles the server is still writing: a generated body that stops after
+    /// so many bytes until the gate opens.
+    pub writing: Mutex<HashMap<String, (usize, Arc<Gate>)>>,
+    /// The status `GET /api/stream/<id>/ready` answers, when it is no answer.
+    pub ready_status: Mutex<HashMap<String, u16>>,
+    /// Titles the server slices at a time: `/ready` says `offset` (an Opus of
+    /// an archived title).
+    pub sliced: Mutex<std::collections::HashSet<String>>,
+    /// `POST /api/radio/next` answers `503`.
+    pub radio_down: AtomicBool,
+    /// The measured energy every `/api/flow/next` title comes with.
+    pub energy: Mutex<Option<f64>>,
 }
 
 /// A door a test opens: the server's answer waits on it.
@@ -310,6 +323,34 @@ impl Bench {
             .unwrap()
             .insert(id.to_owned(), bytes);
         self
+    }
+
+    /// The server is still writing `id`: its stream stops after `bytes` until
+    /// the gate opens, and `/ready` answers `status`.
+    pub fn writing(&self, id: &str, bytes: usize, status: u16) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        let row = (bytes, Arc::clone(&gate));
+        self.state
+            .writing
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), row);
+        self.state
+            .ready_status
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), status);
+        gate
+    }
+
+    /// No title is being written any more: the bodies held end where they are,
+    /// and every title is whole from now on.
+    pub fn written(&self) {
+        let held = std::mem::take(&mut *self.state.writing.lock().unwrap());
+        self.state.ready_status.lock().unwrap().clear();
+        for (_, gate) in held.into_values() {
+            gate.open();
+        }
     }
 
     /// What `GET /api/track/<id>/probe` answers for `id`.
@@ -538,6 +579,19 @@ fn serve(mut stream: TcpStream, state: &Arc<BenchState>) -> std::io::Result<()> 
             stream.write_all(&bytes)?;
             stream.flush()
         }
+        Answer::Written(extra, bytes, first, gate) => {
+            let head = format!("HTTP/1.1 200 X\r\n{extra}\r\nConnection: close\r\n\r\n");
+            stream.write_all(head.as_bytes())?;
+            let (now, later) = bytes.split_at(first.min(bytes.len()));
+            stream.write_all(now)?;
+            stream.flush()?;
+            gate.wait();
+            // Given up meanwhile ([`Bench::written`]): the body ends there.
+            if !state.writing.lock().unwrap().is_empty() {
+                stream.write_all(later)?;
+            }
+            stream.flush()
+        }
         Answer::Body {
             status,
             extra,
@@ -582,6 +636,8 @@ enum Answer {
     Reply(u16, String, Vec<u8>),
     /// A generated body: no `Content-Length`, the end is the connection's.
     Generated(String, Vec<u8>),
+    /// The same, stopped after so many bytes until the gate opens.
+    Written(String, Vec<u8>, usize, Arc<Gate>),
     Body {
         status: u16,
         extra: String,
@@ -728,7 +784,18 @@ fn route(
                 }
             };
             match batch {
-                Some(ids) => json(200, tracks_json(&ids)),
+                Some(ids) => {
+                    let body = tracks_json(&ids);
+                    json(
+                        200,
+                        match *state.energy.lock().unwrap() {
+                            Some(energy) => {
+                                body.replace("{\"id\":", &format!("{{\"energy\":{energy},\"id\":"))
+                            }
+                            None => body,
+                        },
+                    )
+                }
                 None => json(200, r#"{"tracks":[]}"#.to_owned()),
             }
         }
@@ -784,6 +851,9 @@ fn route(
         }
         // A refill (`/radio/next`, `/radio/genre/next`): the same station, and
         // like the server it never hands back what the body excludes.
+        ("POST", "/api/radio/next") if state.radio_down.load(Ordering::SeqCst) => {
+            json(503, r#"{"error":"busy"}"#.to_owned())
+        }
         ("POST", "/api/radio/next") | ("POST", "/api/radio/genre/next") => {
             let excluded: Vec<String> = serde_json::from_str::<serde_json::Value>(body)
                 .ok()
@@ -862,10 +932,20 @@ fn route(
             let id = path
                 .trim_start_matches("/api/stream/")
                 .trim_end_matches("/ready");
+            let status = state.ready_status.lock().unwrap().get(id).copied();
+            if let Some(status) = status {
+                return json(status, r#"{"error":"refused"}"#.to_owned());
+            }
             if state.cold.lock().unwrap().contains(id) {
                 return json(
                     200,
                     r#"{"ready":false,"cached":false,"offset":false,"streaming":false}"#.to_owned(),
+                );
+            }
+            if state.sliced.lock().unwrap().contains(id) {
+                return json(
+                    200,
+                    r#"{"ready":false,"cached":false,"offset":true,"streaming":false}"#.to_owned(),
                 );
             }
             let known = state.tracks.lock().unwrap().contains_key(id);
@@ -973,6 +1053,15 @@ fn route(
             let gate = state.holds.lock().unwrap().get(id).cloned();
             if let Some(gate) = gate {
                 gate.wait();
+            }
+            let writing = state.writing.lock().unwrap().get(id).cloned();
+            if let Some((first, gate)) = writing {
+                return Answer::Written(
+                    "Content-Type: audio/flac\r\nAccept-Ranges: none".to_owned(),
+                    served.bytes,
+                    first,
+                    gate,
+                );
             }
             if let Some(start) = param("start")
                 && let Some(slice) = state.slices.lock().unwrap().get(id).cloned()

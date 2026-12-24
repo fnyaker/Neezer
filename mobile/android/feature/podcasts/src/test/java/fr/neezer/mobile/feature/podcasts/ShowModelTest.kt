@@ -2,6 +2,8 @@ package fr.neezer.mobile.feature.podcasts
 
 import fr.neezer.mobile.bridge.NzForeground
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -654,6 +656,53 @@ class ShowModelTest {
         assertEquals("ids held at two indices (old: 1)", 0, ids.size - ids.toSet().size)
         val keys = (0 until state.loaded).map { state.rowKey(it) }
         assertEquals("one key per row", keys.size, keys.toSet().size)
+    }
+
+    /**
+     * Row 29 (`showmerge.js#mergeShowPoll`): two episodes published while the
+     * page is open join at the top at the next poll. The rows in view are the
+     * same episodes, two further down, drawn in the state that moves them.
+     */
+    @Test
+    fun `an episode published while the page is open joins the top`() = runTest {
+        val before = (0 until 100).map { episode("ep-%05d".format(it)) }
+        val after = listOf(episode("ep-new-2"), episode("ep-new-1")) + before
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 100, next = "offset:100"))
+        service.cardsByIndex = before.withIndex().associate { it.index to it.value }.toMutableMap()
+        service.activeAnswer = 1
+        val model = ShowModel(service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope)
+        model.load("show-1")
+        runCurrent()
+        model.onVisible(20, 30, scrolling = false)
+        runCurrent()
+        val seen = (20..30).map { model.state.value.cards[it]?.id }
+
+        service.statusAdded = 2
+        service.onStatus = {
+            service.cachedShowAnswer = page("show-1", loaded = 102, next = "offset:100")
+            service.cardsByIndex = after.withIndex().associate { it.index to it.value }.toMutableMap()
+            service.activeAnswer = 0
+        }
+        val holes = mutableListOf<Int>()
+        val watch = launch(UnconfinedTestDispatcher(testScheduler)) {
+            model.state.collect { state ->
+                if (state.loaded == 102) holes += (22..32).count { state.cards[it] == null }
+            }
+        }
+        advanceTimeBy(ShowModel.SHOW_POLL_MS + 1)
+        runCurrent()
+        watch.cancel()
+
+        val state = model.state.value
+        assertEquals(102, state.loaded)
+        assertEquals("the cursor stays", "offset:100", state.next)
+        assertEquals("the rows in view are the same ones", seen, (22..32).map { state.cards[it]?.id })
+        assertTrue("never a skeleton in their place", holes.isNotEmpty() && holes.all { it == 0 })
+        assertEquals("one request", 1, service.count("showStatus:"))
+        assertEquals("the page itself is not asked again", 1, service.count("show:"))
+        val keys = (0 until state.loaded).map { state.rowKey(it) }
+        assertEquals(keys.size, keys.toSet().size)
     }
 
     /**

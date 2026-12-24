@@ -278,10 +278,10 @@ fn a_seek_and_a_removal_do_not_wait_for_a_stations_answer() {
 #[test]
 fn a_late_top_up_is_not_added_to_the_list_that_replaced_its_own() {
     let dir = TempDir::new("playhead-late");
-    let bench = bench_of(&dir, &["a", "b", "c", "r1"]);
+    let bench = bench_of(&dir, &["a", "b", "c", "d", "e", "r1"]);
     bench.track("x", &Fixture::Tone440.write(dir.path()));
     bench.radio(&["r1"]);
-    bench.list("/api/album/al1", &["b", "c"]);
+    bench.list("/api/album/al1", &["b", "c", "d", "e"]);
     let album = bench.hold("/api/album/al1");
     let station = bench.hold(REFILL);
     let player = player_for(&dir, bench.base());
@@ -296,14 +296,14 @@ fn a_late_top_up_is_not_added_to_the_list_that_replaced_its_own() {
         },
         2,
     );
-    pump_while(&mut sink, "« a », the last row, asks for more", || {
+    pump_while(&mut sink, "the list, near its end, asks for more", || {
         asked(&bench, REFILL) == 1
     });
     album.open();
     pump_while(&mut sink, "the album plays", || sounds(&player, "b"));
     station.open();
     let _ = pump(&mut sink, 1.0);
-    assert_eq!(keys(&player), ["b", "c"]);
+    assert_eq!(keys(&player), ["b", "c", "d", "e"]);
     player.shutdown();
 }
 

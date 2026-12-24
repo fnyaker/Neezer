@@ -68,6 +68,8 @@ object HomeFixtures {
         live = live,
         energy = 0.3,
         energyName = "Calme",
+        sessionEnergy = 0.3,
+        sessionEnergyName = "Calme",
         styles = listOf("Techno"),
         level = 0.4,
         aim = "Techno · Voisin",

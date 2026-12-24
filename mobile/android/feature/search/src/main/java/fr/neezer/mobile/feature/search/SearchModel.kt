@@ -154,6 +154,7 @@ class SearchModel(
                     wideName != null &&
                     youtubeOn &&
                     answer?.term == term &&
+                    !answer.linked &&
                     term.isNotEmpty() &&
                     added.rows < wideOfferBelow
             }
@@ -199,6 +200,18 @@ class SearchModel(
 
     /** The fallback's own beat, armed by an answer. */
     private var youtubeJob: Job? = null
+
+    /**
+     * The fallback's beat, counted from the last KEY (`Search.svelte#onInput`
+     * arms `ytTimer` beside the list's): what the list took of it is not waited
+     * for again.
+     */
+    private var beatJob: Job? = null
+
+    private fun startBeat() {
+        beatJob?.cancel()
+        beatJob = scope.launch { delay(YOUTUBE_MS) }
+    }
 
     /** The last of the device-term reads/writes: the next one runs after it. */
     private var kvJob: Job? = null
@@ -316,6 +329,7 @@ class SearchModel(
         if (shown != null && offer == null) return
         loadJob?.cancel()
         youtubeJob?.cancel()
+        beatJob?.cancel()
         // A new term: the wide search was the previous one's.
         wideJob?.cancel()
         _state.update { it.copy(wide = WideUi.Idle) }
@@ -333,7 +347,13 @@ class SearchModel(
             }
             return
         }
+        if (_state.value.scope == SearchScope.LIBRARY && runCatching { service.isVideoLink(text) }.getOrDefault(false)) {
+            // One video's link is whole as it stands: no other key to wait for.
+            loadJob = scope.launch { load(term, askFallbackNow = true) }
+            return
+        }
         val beat = if (_state.value.scope == SearchScope.PODCASTS) TRANSCRIPT_DEBOUNCE_MS else DEBOUNCE_MS
+        startBeat()
         loadJob = scope.launch {
             delay(beat)
             load(term, askFallbackNow = false)
@@ -456,6 +476,7 @@ class SearchModel(
         val term = _state.value.term
         if (term.length >= service.minTerm) {
             loadJob?.cancel()
+            startBeat()
             loadJob = scope.launch { load(term, askFallbackNow = false) }
         }
     }
@@ -468,6 +489,7 @@ class SearchModel(
         val term = _state.value.term
         if (term.length < service.minTerm) return
         loadJob?.cancel()
+        startBeat()
         loadJob = scope.launch { load(term, askFallbackNow = false) }
     }
 
@@ -506,6 +528,11 @@ class SearchModel(
                 withContext(io) { service.cachedSearch(term, _state.value.scope, on) }
             }.getOrNull()
             if (kept != null && term == _state.value.term) paint(kept, stale = _state.value.stale)
+            if (_state.value.answer?.linked == true) {
+                // A link's video is kept by this screen, not by the device.
+                showLinked(term, on)
+                return@launch
+            }
             if (!on) {
                 _state.update { it.copy(youtube = YoutubeUi.Idle) }
                 return@launch
@@ -641,7 +668,16 @@ class SearchModel(
                 service.search(term, _state.value.scope, _state.value.youtubeOn)
             }
             if (term != _state.value.term || fresh.scope != _state.value.scope) return
+            // Its empty list is a question, not an answer: « nothing found » is
+            // never on screen before YouTube said so.
+            if (fresh.linked) _state.update { it.copy(youtube = YoutubeUi.Waiting) }
             paint(fresh, stale = false)
+            if (fresh.linked) {
+                noVideo = fresh
+                youtubeJob?.cancel()
+                youtubeJob = scope.launch { showLinked(term, _state.value.youtubeOn) }
+                return
+            }
             // The library is on screen; the source that leads is slow today and
             // its page follows (one read, `pending`), never holding the others.
             _state.update { it.copy(loading = fresh.pending && !fresh.hasResults, failure = null) }
@@ -690,6 +726,26 @@ class SearchModel(
         }
     }
 
+    /**
+     * A pasted video's link (`Search.svelte#run`): YouTube alone is asked, at
+     * once, and what it has is the whole list. Off or not offered, there is
+     * nothing to ask. The video found stays for the chip pressed again.
+     */
+    private suspend fun showLinked(term: String, on: Boolean) {
+        val found = video?.takeIf { it.term == term }
+        val empty = noVideo?.takeIf { it.term == term }
+        when {
+            !on -> _state.update { it.copy(answer = empty ?: it.answer, youtube = YoutubeUi.Idle) }
+            found != null -> paint(found, stale = false)
+            _state.value.sources.none { it.id == YOUTUBE } -> _state.update { it.copy(youtube = YoutubeUi.Idle) }
+            else -> askFallback(term, wait = false)
+        }
+    }
+
+    /** The video of the last pasted link, and that link's list without it. */
+    private var video: SearchAnswer? = null
+    private var noVideo: SearchAnswer? = null
+
     /** Arms the fallback's own beat once an answer is on screen. */
     private fun armFallback(term: String, answer: SearchAnswer) {
         if (_state.value.scope != SearchScope.LIBRARY) return
@@ -715,14 +771,16 @@ class SearchModel(
         if (term != _state.value.term || _state.value.scope != SearchScope.LIBRARY) return
         if (wait) {
             _state.update { it.copy(youtube = YoutubeUi.Waiting) }
-            delay(YOUTUBE_MS)
+            beatJob?.join()
             if (term != _state.value.term || _state.value.scope != SearchScope.LIBRARY) return
         } else {
             _state.update { it.copy(youtube = YoutubeUi.Waiting) }
         }
         // Each source on its own: what one found is drawn while another is slow.
         // Those that answered are not asked again (a « Réessayer » is for the rest).
-        val left = _state.value.sources.filterNot { it.id in answeredFor(term) }
+        // A link is YouTube's: another source knows nothing of it.
+        val linked = _state.value.answer?.takeIf { it.term == term }?.linked == true
+        val left = _state.value.sources.filterNot { it.id in answeredFor(term) || (linked && it.id != YOUTUBE) }
         val failures = arrayOfNulls<YoutubeUi.Failed>(left.size)
         coroutineScope {
             left.forEachIndexed { index, source ->
@@ -743,6 +801,7 @@ class SearchModel(
             val failure = woven.youtubeFailure
             if (term == _state.value.term && _state.value.scope == SearchScope.LIBRARY) {
                 if (failure == null) answered = term to (answeredFor(term) + source.id)
+                if (failure == null && woven.linked) video = woven
                 paint(woven, stale = _state.value.stale)
             }
             failure?.let { YoutubeUi.Failed(it, source.name) }
@@ -797,6 +856,9 @@ class SearchModel(
 
         /** The SPA's fallback beat: 800 ms after the last keystroke. */
         const val YOUTUBE_MS = 800L
+
+        /** The source a pasted video's link belongs to. */
+        const val YOUTUBE = "youtube"
 
         /** The SPA's `RECENT_MAX`. */
         const val RECENT_MAX = 5

@@ -49,12 +49,14 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Native**: `player/fault.rs`: retry ladder 2/5/10 s for Offline/NotReady/5xx Provider/cut body, then stall (never skips on a bad link); 4xx/decode ⇒ immediate Skip (max `FAULT_SKIPS_MAX=3`, never on repeat-one), NO probe on skip (a 404 is never marked unavailable); `on_error` NC l.3143; cut body inside the engine: `MAX_RESUMES=3` immediate `Range: bytes=N-` resume, no delay (AUD `source.rs`).
 - **Status**: DIFFERENT (attempt count 4 vs 3+stall, delays 800n vs 2/5/10 s, probe-on-error missing, Range-resume vs full restart).
 - **Proven by**: in-crate fault tests (counts of ladder steps), none against the web.
+- Status (2026-12-23): **SAME for what is heard, two choices final.** Ported: one immediate retry when the server gave no answer at all, then 2/5/10 s; with no link (a tunnel) the title waits, its cause said, no attempt spent, and goes on by itself where it was (`netWaiting`; 10 min at most, a pause ends the wait). Before, `Offline` lost its type on the way to the policy, so a tunnel SKIPPED the title. Final, better on a phone: a longer ladder than `800·n` (a radio that wakes up takes seconds), and a stall that keeps the title instead of the web's skip. A 404 is not marked unavailable in the lists. Proven by: `player/tests/parity.rs` `a_title_cut_by_a_tunnel_goes_on_by_itself_after_it`, `fault.rs`.
 
 ### A5. 503 / X-NS-Error `deezer-*` refusal (disabled / unreachable / denied), YouTube refusals
 - **Web**: stream element errors → `recoverPlayback` runs → probe in parallel → `passRefused` l.1526 (`PROVIDER_SKIPS_MAX=10`, one toast per run). Sequence: stream (+ retries) + `GET /track/<id>/probe`.
 - **Native**: `fault.rs`: header read straight from the stream response; provider-wide ⇒ no retry, skip ≤10 (`PROVIDER_SKIPS_MAX=10`); YouTube refusal skip "titre passé"; `refused()` suppresses the probe when the stream already carried `X-NS-Error`.
 - **Status**: DIFFERENT (web: stream×N + probe; native: stream once, no probe). Documented as intended; must be confirmed by the owner.
 - **Proven by**: in-crate rules.rs (counts), none vs web.
+- Status (2026-12-23): **DIFFERENT for good** — the native stream reads `X-NS-Error` in the answer itself; an `<audio>` element cannot, hence the web's probe. One request fewer, same verdict.
 
 ### A6. Probe of a dead track
 - **Web**: `api.probeTrack` l.1109 `GET /track/<id>/probe`, once per track, triggered from `recoverPlayback`.
@@ -67,12 +69,14 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Native**: restore → `Effect::Load{autoplay:false}` → `engine.load` opens the stream while paused (+ `prime` requests).
 - **Status**: DIFFERENT (UNSURE until traced on a real server: my reading says native opens a stream, web does not).
 - **Proven by**: none.
+- Status (2026-12-23): **SAME** — a queue restored paused opens nothing (unless the file is on the device); the press on play opens it where it was left. Proven by: `player/tests/parity.rs` `a_queue_restored_paused_asks_nothing_before_play`.
 
 ### A8. Resume at a position / cold seek
 - **Web**: `performSeek` l.1628: seek past head → `?start=t` single request; in a finished file the browser sends `Range` implicitly (exact form UNSURE); generated stream → seek chase `startSeekChase` l.1723: first poll after 600 ms of `GET /stream/<id>/ready?q=` (`pollReady` l.1763; `lib/audio/seekplan.js#readiness`: 409+ranges=bytes→ready, 400→stop, ≥500→wait 1500 ms, `ready`→ready, `offset`→offset, else wait 1000 ms/1500 if `streaming`; 90 s cap), then `reloadForChase` l.1796 `?start=`.
 - **Native**: AUD `engine.rs` seek (~l.1670–1760): `ready` loop immediately (`seek_poll_limit` 30 s, `StreamReady::retry_delay` 1000/1500), ready Err ⇒ seek fails (no 409/400/5xx special cases); open (~2290–2420): `direct && target` → `?start=`, otherwise `GET /ready` then `?start=` if `offset`; finished file → `Range: bytes=N-` one request; `source.rs#ready` l.176; `/ready` through the retrying GET (3 attempts).
 - **Status**: DIFFERENT (poll start 0 vs 600 ms, error handling, caps 30 vs 90 s). Seek past head: SAME (`?start=t`).
 - **Proven by**: in-crate `a_seek_in_a_finished_file_lands_with_one_byte_range` (rules.rs l.795, COUNT/shape), none for the chase.
+- Status (2026-12-23): **SAME for what is heard** — the title goes on while the seek is chased (90 s; a 5xx or no answer waits 1.5 s); refused or out of time, the bar comes back to what is heard instead of the title being skipped. First poll at once, not after 600 ms: final, the slice is heard sooner for the same requests. Proven by: `nz-audio/tests/switch.rs` (3 tests), `player/tests/parity.rs` `a_seek_the_server_refuses_leaves_the_title_playing`.
 
 ### A9. Edges (silence trim) fetch
 - **Web**: EXTRA rung `primeEdgesAround` l.2696; `GET /audio/edges/<id>?db=` plain request, also for the next track, NO bg header; `localStorage audio.edges.v3`, 400 entries keyed by threshold (`lib/edges.js`).
@@ -80,6 +84,7 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Status**: DIFFERENT (timing blocking, bg header on next, cache).
 - **Proven by**: none.
 - Status (lot 3): **SAME** timing and lane (after the start, User lane, no bg header, not waited for; contracts `playback/tap`, `playback/next`). Residual: no cross-launch cache (the web keeps `localStorage audio.edges.v3`).
+- Status (2026-12-23): **SAME** — kept on the device (400, `player.edges`). Proven by: `player/tests/audio.rs` `silence_bounds_learned_before_a_restart_are_not_asked_again`.
 
 ### A10. Gains / ReplayGain
 - **Web**: `maybePrimeGains` window 9 ids (`GAIN_WINDOW=8`), POST `/gains` `{ids}` only unknown ids, IndexedDB (7 d null TTL), `track.gain` in lists = zero request.
@@ -87,18 +92,21 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Status**: DIFFERENT.
 - **Proven by**: none.
 - Status (lot 3): **DIFFERENT (narrower)** — gains asked async (`Job::Gains`, 2 s late grace `GAIN_LATE_GRACE_S`), only the unknown ids of the moved window (`regain_window`). Residual: no disk cache, the list rows' `track.gain` unused. Proven by: in-crate audio/rules tests.
+- Status (2026-12-23): **SAME** — window of 9, kept on the device (4 000 titles, `player.gains`; a null is asked again): a title played again after a restart starts at its level, with no request. Left: the list rows' own `gain` is not read. Proven by: `player/tests/audio.rs` `a_loudness_learned_before_a_restart_is_applied_with_no_request`.
 
 ### A11. Analysis verdict (genre/tempo)
 - **Web**: VERDICT rung `primeAnalyses` (`lib/analysis.js` l.295): `POST /analyses {ids}`, poll delays [1500,3000,6000,12000,25000], TTL 24 h, MISS 5 min, REASK 10 min, generation check `trackAnalyses([])` after 30 s. `GET /analysis/<id>` only for GenreTagSheet.
 - **Native**: `nowplaying/mod.rs#track_style` single `GET /analysis/<id>`, no polling, disk-kept.
 - **Status**: DIFFERENT (route, cadence, cache).
 - **Proven by**: none.
+- Status (2026-12-23): **SAME** — `nowplaying/mod.rs#track_style` sends `POST /analyses` and waits for the genre; the row above was out of date.
 
 ### A12. Lyrics
 - **Web**: `lib/lyrics.js`: `GET /lyrics/<trackKey>` for EVERY track once `playable` (not gated on the sheet), apicache `/lyrics/`.
 - **Native**: `nowplaying/mod.rs` same route `reference_of` key, User lane, disk cache; Kotlin `NowPlaying.kt` l.464 only when state PLAYING AND the full-screen player is open.
 - **Status**: DIFFERENT (trigger/timing), route SAME.
 - **Proven by**: `real_nowplaying.rs` (content only, not requests).
+- Status (2026-12-23): **DIFFERENT for good** — asked when the full player is open and playing, not for every title: the words are only drawn there, and a phone in a pocket saves one request per title.
 
 ### A13. Chapters (podcasts)
 - **Web**: `lib/chapters.js` → `api.swr("/podcast/episode/<id>/chapters")`, 40 in-memory entries; `LIVE_PATHS` ⇒ not offline cached; callers ChapterSheet/PodcastEpisodePanel/TranscriptPanel/Show.
@@ -111,6 +119,7 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Native**: `AboutModel.kt` + ENT l.170 credits, l.191 `track_radio`; no artist "about" request.
 - **Status**: credits/similar SAME; `GET /artist/<id>` MISSING (UNSURE: may be fed by another screen).
 - **Proven by**: none.
+- Status (2026-12-23): **SAME** — « À propos de l'artiste » (portrait, fans, five popular titles, similar artists): `GET /artist/<id>` when the panel opens, the device's copy first, once per artist. Proven by: `AboutModelTest`, `AboutSheetMotionTest`.
 
 ### A15. Next-track head prefetch
 - **Web**: `runPrefetch` waits for `playable` (re-poll 2 s) then `prefetchHead(upcoming[0])` (browser only): `GET /stream/<id>/head` + `X-NS-Background:1`, `fetchYielding` (Range resume ×3, waits 1/3/8 s, 256 KiB earned).
@@ -141,11 +150,13 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Web**: `armCrossfade` l.2797, `startSkipCrossfade` l.2927, `onEnded` l.3696; same stream URL grammar.
 - **Native**: audio engine mixes preloaded voice; skip → `load` (A1).
 - **Status**: UNSURE (request side equivalent to A18/A1; no separate request). **Proven by**: none.
+- Status (2026-12-23): **SAME** — no request of its own: A18's preload, A1's load.
 
 ### A20. Mid-track quality switch
 - **Web**: `switchQuality` l.1850: second element at new `q`, `?start=pos`, 8 s fail timer, swap.
 - **Native**: none; applies at next load.
 - **Status**: MISSING. **Proven by**: none.
+- Status (2026-12-23): **SAME** — the title playing goes on at the quality chosen: one more stream, 10 ms under both voices, no hole (quietest 100 ms: -22.6 dB on pink noise), none when the device holds a better copy; refused, « Qualité appliquée au prochain titre ». The Auto ladder's own steps wait for the next title. TO the original FLAC of a file with no seek table, the start is found by byte ranges (7 requests on the bench). Proven by: `nz-audio/tests/switch.rs`, `player/tests/parity.rs` `the_quality_chosen_is_the_one_heard_in_the_same_title`, `a_quality_that_does_not_come_is_said_for_the_next_title`.
 
 ### A21. Listen report `POST /listen`
 - **Web**: `closeListen` l.748 / `flushListen` l.760; flushed at the next track's EXTRA rung and on pagehide (`keepalive:true`, `api.js#reportListen` l.1149); also sent for 0-s/never-sounded rows; payload with the full context store object; skipped offline.
@@ -164,18 +175,21 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Status**: SAME route/body/thresholds; DIFFERENT in blocking behaviour and offline queue.
 - **Proven by**: none for requests.
 - Status (lot 3): a failed position write is re-sent after 3 s and leaving the foreground forces one write (see 05 row 22). Verdict stays **DIFFERENT** (blocking `block_on`, offline queue).
+- Status (2026-12-23): **SAME** — a position leaves off the worker (a slow answer froze every press); the offline queue stays, better on a phone. Proven by: `listen.rs` `a_position_never_waits_for_the_answer_of_the_one_before`.
 
 ### A24. Autoplay top-up
 - **Web**: `ensureUpcoming` l.3912: when `index >= queue.length-3`, min gap 5 s, "exhausted" memo, autoplay setting; `POST /radio/next` `{seed, recent, skipped, exclude}` (`nextBatch` l.3874).
 - **Native**: `need_more` NC l.2532: only when playing row is last (`should_ask_more`); body adds `"n": null`, exclude ≤400; `/radio/genre/next` variant.
 - **Status**: DIFFERENT (trigger threshold, body shape, genre route native-only).
 - **Proven by**: in-crate tests (COUNT).
+- Status (2026-12-23): **SAME** — asked from three titles before the end, once per row (which bounds it like the web's 5 s); an answer that brings nothing is remembered and silent while music is left. A page shared by link no longer asks the library's radio. Proven by: `player/tests/parity.rs` `a_station_is_refilled_before_its_last_title`, `a_refill_that_brings_nothing_is_silent_and_not_repeated`, `tests/shared.rs`.
 
 ### A25. Cover / artwork (player, notification)
 - **Web**: ART rung `cacheCoverFor` (no bg header) `GET /api/cover/<trackRef>`; `notificationArt` l.4054 (2 attempts, 800·(n+1) ms); prefetched covers via `cacheCover` with bg header; `<img>` via `coverqueue.js` (MAX_INFLIGHT 6, AHEAD_SLOTS 3, STALL_MS 4000).
 - **Native**: `core/covers.rs#cover_path` User lane `api.bytes` (`Accept: image/*, */*`), disk cache hit = 0 request; URL as carried by track data (e.g. `/api/cover/<album>`); Coil + `NzBitmapLoader`.
 - **Status**: DIFFERENT/UNSURE (id kind, no ART-rung ordering, no 2-attempt notification retry).
 - **Proven by**: none.
+- Status (2026-12-23): **SAME** — the notification's sleeve is asked twice, 800 ms apart, once when there is none (404). Proven by: `ArtRetryTest`.
 
 ### A26. Sleep timer / playback speed
 - Local in both (`lib/sleep.js` fade 15 s; `player/sleep.rs`; `lib/speed.js`). No requests.
@@ -185,20 +199,17 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Web**: strictly audio → ART → VERDICT → EXTRA, one rung at a time (`ladder.js`).
 - **Native**: no ladder: blocking prime, listen deferral, Kotlin lyrics trigger; background lanes (250 ms / 1 s quiet).
 - **Status**: DIFFERENT (mechanism). **Proven by**: `real_head.rs` for background-yield only.
+- Status (2026-12-23): **DIFFERENT for good** — the lanes hold background work back behind the audio by themselves; the web's ladder does it for one shared pool of browser connections.
 
 ## 2. Counts
 Actions inventoried: **27**. Recounted after lot 3 (2026-12-21) from the Status lines.
-SAME: 13 (A1, A2, A3, A6*, A9, A13*, A15, A16, A17, A18, A21, A22, A26) — * route/conditions same, trigger UNSURE/differs.
-DIFFERENT: 11 (A4, A5, A7, A8, A10, A11, A12, A23, A24, A25, A27).
-MISSING: 2 (A20, A14 artist-about).
-NATIVE-ONLY: 0.
-UNSURE: 1 (A19).
-(Before lot 3: SAME 7, DIFFERENT 16, MISSING 2, NATIVE-ONLY 1, UNSURE 1. A2 still carries the NATIVE-ONLY Auto choice and MISSING 256/192.)
+Recounted on 2026-12-23: SAME 24, DIFFERENT for good 3 (A5, A12, A27), MISSING 0, UNSURE 0.
+Left: the qualities 256 and 192 of the web's menu (A2), a 404 marked unavailable in the lists (A4), the rows' own `gain` (A10).
 
 ## 3. Top divergences by risk
 1. ~~Default quality~~ **FIXED lot 3** (FLAC, no `q`). Was: native Auto sends `?q=OPUS_320`/128/64 where web sends no `q` (FLAC). Different bytes, archive/transcode path.
 2. Generic errors: native retries 3× with a 12 s answer timeout (also on POST) and skips 4xx at once without probing; web retries 4× with a 30 s deadline, no POST timeout, and probes in parallel. A 404 never marks a track unavailable natively.
-3. ~~Track start blocks on POST `/gains` + GET `/audio/edges` (User lane) natively, non-blocking on web; gains never cached.~~ **FIXED lot 3** (bounds beside the start, gains async; gains still not cached).
-4. Restore-on-launch opens a stream while paused natively; web sends nothing (`preload="none"`).
-5. Seek chase: `/ready` handling (no 409/400/5xx cases, no 600 ms start) differs; `/analysis` vs `/analyses`, lyrics trigger, autoplay top-up threshold (last row vs last 3), early voice preload of next row (bg header) round off the list.
+3. ~~Track start blocks on POST `/gains` + GET `/audio/edges` (User lane) natively, non-blocking on web; gains never cached.~~ **FIXED lot 3** (bounds beside the start, gains async), cached since 2026-12-23.
+4. ~~Restore-on-launch opens a stream while paused~~ **FIXED 2026-12-23** (A7).
+5. ~~Seek chase, autoplay threshold~~ **FIXED 2026-12-23** (A8, A24); lyrics trigger: final (A12).
 No automated test compares a native request trace to the web's; "Proven by" above is limited to head/probe/archive counts.

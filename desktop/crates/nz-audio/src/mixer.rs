@@ -81,6 +81,14 @@ pub(crate) const VOLUME_RAMP_S: f64 = 0.020;
 /// The mute's anti-click ramp: short, so a mute is still felt as instant.
 pub(crate) const MUTE_RAMP_S: f64 = 0.005;
 
+/// How long the two voices of ONE title overlap when its quality changes: the
+/// same sound under both, so only a click has to be avoided.
+const SWITCH_FADE_MS: f64 = 10.0;
+
+/// Frames a late quality change may drop per buffer to catch up with what is
+/// heard: the callback's work stays bounded.
+const SWITCH_SKIP_FRAMES: usize = 8_192;
+
 /// How many voices can fade out at the same time. A skip during a crossfade
 /// needs two, a burst of skips a few more: each leaves within its own ramp. A
 /// fifth one replaces the quietest of the four (by then near silence).
@@ -341,6 +349,8 @@ pub struct MixerShared {
     /// ended. Written by the callback at an install, a gapless switch or the
     /// start of a fade, so the engine can name the track that is actually heard.
     current_generation: AtomicU64,
+    /// The last voice that went silent before its end: it failed, or was cut.
+    silenced: AtomicU64,
     /// The equalizer card's meter (MB12): the highest pre-limiter peak and
     /// limiter reduction SINCE THE LAST READING, so a reader slower than the
     /// buffers misses no peak. Written by the callback only while the card asked
@@ -368,6 +378,7 @@ impl MixerShared {
             paused: AtomicBool::new(true),
             pause_now: AtomicBool::new(false),
             current_generation: AtomicU64::new(0),
+            silenced: AtomicU64::new(0),
             meter_peak: AtomicU32::new(0),
             meter_reduction: AtomicU32::new(0),
             meter_buffers: AtomicU32::new(0),
@@ -442,6 +453,14 @@ impl MixerShared {
         self.current_generation.load(Ordering::Acquire)
     }
 
+    /// Whether a title is being heard (or paused): one that failed or was cut
+    /// keeps its position and its name, not its sound.
+    pub(crate) fn sounding(&self) -> bool {
+        self.clock
+            .voice()
+            .is_some_and(|voice| voice != self.silenced.load(Ordering::Acquire))
+    }
+
     fn note_current(&self, generation: u64) {
         self.current_generation.store(generation, Ordering::Release);
     }
@@ -504,6 +523,13 @@ pub(crate) enum MixerCmd {
     /// left of it. The queued next voice is dropped. Without the setting, or for
     /// an episode, it is [`MixerCmd::InstallCurrent`]`(None)`.
     FadeOutCurrent,
+    /// The title playing (voice `over`) at another quality: the voice takes over
+    /// where the one heard has got to, with no `Started` — nothing starts. Only
+    /// while `over` is the current voice; `None` drops one still waiting.
+    Switch {
+        over: u64,
+        voice: Option<VoiceConsumer>,
+    },
     /// The trim end the server measured, arriving after the voice was built (the
     /// app asks for the bounds of the track it is playing as well as the next).
     SetCurrentEnd(Option<f64>),
@@ -564,7 +590,7 @@ impl Playing {
     }
 
     fn position_s(&self, sample_rate: f64) -> f64 {
-        self.voice.start_s + self.voice.media() / sample_rate
+        self.voice.position_s(sample_rate)
     }
 
     fn remaining_s(&self, sample_rate: f64) -> Option<f64> {
@@ -615,6 +641,9 @@ pub(crate) struct Mixer {
     sample_rate: u32,
     current: Option<Playing>,
     next: Option<VoiceConsumer>,
+    /// The current title at another quality, and the voice it replaces
+    /// ([`MixerCmd::Switch`]).
+    switch: Option<(u64, VoiceConsumer)>,
     /// The voices a fade or a change is taking out. None is the current one:
     /// the clock, the name and the queue already point at what is heard next.
     outgoing: Fading,
@@ -691,6 +720,7 @@ impl Mixer {
                 sample_rate,
                 current: None,
                 next: None,
+                switch: None,
                 outgoing: Fading::new(),
                 skip_in_ms: None,
                 started: false,
@@ -799,6 +829,12 @@ impl Mixer {
             }
             MixerCmd::PromoteNext { .. } => {}
             MixerCmd::FadeOutCurrent => self.fade_out_current(),
+            MixerCmd::Switch { over, voice } => {
+                let waiting = voice.map(|voice| (over, voice));
+                if let Some((_, old)) = std::mem::replace(&mut self.switch, waiting) {
+                    old.stop();
+                }
+            }
             MixerCmd::SetCurrentEnd(end) => {
                 if let Some(current) = self.current.as_mut() {
                     current.trim_end_s = end;
@@ -911,6 +947,9 @@ impl Mixer {
             self.outgoing.stop_all();
         }
         if let Some(old) = self.next.take() {
+            old.stop();
+        }
+        if let Some((_, old)) = self.switch.take() {
             old.stop();
         }
         self.started = false;
@@ -1074,6 +1113,71 @@ impl Mixer {
         self.reported_media = 0;
     }
 
+    /// Brings the voice of a quality change to where the title is heard: what it
+    /// decoded of the past is dropped. The title left meanwhile takes it along.
+    fn chase_switch(&mut self) {
+        let Some((over, voice)) = self.switch.as_mut() else {
+            return;
+        };
+        let rate = f64::from(self.sample_rate.max(1));
+        let current = self.current.as_ref();
+        let Some(current) = current.filter(|current| current.voice.generation == *over) else {
+            voice.stop();
+            self.switch = None;
+            return;
+        };
+        let here = current.position_s(rate) - 0.5 / rate;
+        for _ in 0..SWITCH_SKIP_FRAMES {
+            if voice.position_s(rate) >= here || voice.frame().is_none() {
+                break;
+            }
+        }
+    }
+
+    /// Frames before the title reaches the voice waiting to replace it: 0, it
+    /// takes over now. `None`: none waits, or not one that can yet.
+    fn switch_in(&self, sample_rate: f64) -> Option<usize> {
+        let (_, voice) = self.switch.as_ref()?;
+        let current = self.current.as_ref()?;
+        if !self.started || self.outgoing.is_some() || !voice.primed(self.preroll) {
+            return None;
+        }
+        let ahead = voice.position_s(sample_rate) - current.position_s(sample_rate);
+        let frames = (ahead * sample_rate / current.voice.fastest().max(0.01)).round();
+        (frames >= 0.0).then_some(frames as usize)
+    }
+
+    /// The same title goes on from the other voice, at the same level.
+    fn take_switch(&mut self) {
+        let Some((_, voice)) = self.switch.take() else {
+            return;
+        };
+        let Some(mut old) = self.current.take() else {
+            voice.stop();
+            return;
+        };
+        let mut incoming = Playing::new(voice, self.sample_rate);
+        // What was learned since the voice left was built moves nothing now.
+        incoming.loudness = old.loudness;
+        incoming.trim_end_s = old.trim_end_s;
+        incoming.sync_level(
+            &self.settings,
+            self.settings.normalization(),
+            self.shared.volume(),
+            true,
+        );
+        old.fx.fade_to(0.0, SWITCH_FADE_MS);
+        incoming.fx.fade_to(0.0, 0.0);
+        incoming.fx.fade_to(1.0, SWITCH_FADE_MS);
+        let at = incoming.position_s(f64::from(self.sample_rate.max(1)));
+        let generation = incoming.voice.generation;
+        self.reported_media = incoming.voice.media().round().max(0.0) as u64;
+        self.shared.clock.start_at(at, generation);
+        self.shared.note_current(generation);
+        self.outgoing.push(old);
+        self.current = Some(incoming);
+    }
+
     /// The current voice is over (its ring ended, or a trim cut it): the next
     /// one takes over in the same buffer, or the queue goes silent and says so.
     ///
@@ -1113,6 +1217,7 @@ impl Mixer {
             let generation = current.voice.generation;
             current.voice.stop();
             self.current = None;
+            self.shared.silenced.store(generation, Ordering::Release);
             let _ = self.notes.push(MixerNote::Cut { generation });
             return;
         }
@@ -1124,6 +1229,8 @@ impl Mixer {
             old.voice.stop();
         }
         if failed {
+            let silenced = ended.unwrap_or(0);
+            self.shared.silenced.store(silenced, Ordering::Release);
             return;
         }
         if let Some(next) = self.next.take() {
@@ -1195,6 +1302,7 @@ impl Mixer {
             return;
         }
 
+        self.chase_switch();
         let mut done = 0;
         let mut starved = false;
         while done < frames {
@@ -1316,12 +1424,20 @@ impl Mixer {
         if self.current.is_none() && self.outgoing.is_none() {
             return end - start;
         }
+        let switch_in = self.switch_in(sample_rate);
+        if switch_in == Some(0) {
+            self.take_switch();
+            return 0;
+        }
         self.sync_levels(spec, false);
 
         // 2. How far may this span go? The trim end of the current voice bounds
         // it; so do the buffer and the fade scratch (defensive: a callback that
         // renders a bigger buffer than the output's own scratch just loops).
         let mut limit = (end - start).min(self.spare.len() / 2);
+        if let Some(frames) = switch_in {
+            limit = limit.min(frames);
+        }
         let speed = match self.current.as_ref() {
             Some(current) => current.voice.fastest(),
             None => 1.0,

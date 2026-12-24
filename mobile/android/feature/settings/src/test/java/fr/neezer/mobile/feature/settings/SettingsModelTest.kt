@@ -1021,6 +1021,20 @@ class SettingsModelTest {
         assertTrue(daft.on && daft.inLibrary)
         assertTrue(toasts.last().contains("Ce compte ne répond plus."))
 
+        // An artist one dislikes: « Tout cocher » leaves it, its own row follows it.
+        service.failures.clear()
+        service.listings["artists"] = listOf(
+            SettingsFixtures.item("75", "Justice", on = false),
+            SettingsFixtures.item("90", "Muse", on = false, disliked = true),
+        )
+        service.refreshingReads = 0
+        picker.retry()
+        picker.setAll(true)
+        assertEquals("items:artists:true" to "75", service.writes.last())
+        picker.toggle(picker.state.all.first { it.reference == "90" })
+        assertEquals("items:artists:true" to "90", service.writes.last())
+        assertTrue(picker.state.all.first { it.reference == "90" }.let { it.on && !it.disliked })
+
         // Another tab reads its own kind once; closing stops every read.
         picker.pick("albums")
         assertEquals(1, service.calls.count { it == "accountItems:albums" })

@@ -16,7 +16,8 @@
 //! - **A bad moment on the network is not a verdict about a track.** An
 //!   `Offline`, a `503 + Retry-After`, a `5xx` reopens the same source, three
 //!   times, **2 s, 5 s then 10 s** (android.md: "Network retry while stopped
-//!   (2/5/10 s on IO, 5xx retried)"). Past that it is a stall, not a skip: the
+//!   (2/5/10 s on IO, 5xx retried)"), the server that did not answer at all
+//!   once more at once before that. Past that it is a stall, not a skip: the
 //!   queue is not burned because the link died.
 //! - **A 4xx or a decode failure IS a verdict about that title**, so it costs
 //!   that title and not the list: the row is consumed and the next one starts.
@@ -115,6 +116,8 @@ pub struct Faults {
     retries: u32,
     /// Titles consumed in a row without one playing.
     skips: u32,
+    /// The current source was already asked again at once.
+    at_once: bool,
 }
 
 impl Faults {
@@ -144,6 +147,8 @@ impl Faults {
             // failure — one more try, then a SKIP: the title that skipped by
             // itself in the middle (reported 2026-12-01).
             Some(SourceError::Message(message)) if is_cut(message) => true,
+            // `SourceError::NotReady`, flattened by the engine.
+            Some(SourceError::Message(message)) if message.contains("pas encore archivé") => true,
             // Any other cause the opener never saw (the engine's own decode
             // failure) is not a network moment.
             Some(SourceError::Message(_)) | None => false,
@@ -207,6 +212,13 @@ impl Faults {
         repeat_one: bool,
     ) -> Action {
         if Self::retryable(cause) {
+            // The link blinked (a cell handover, Wi-Fi left behind): the web's
+            // first reload is immediate too. Only for a request that got no
+            // answer: a server in trouble is given its 2 s.
+            if matches!(cause, Some(SourceError::Offline)) && !self.at_once {
+                self.at_once = true;
+                return Action::Retry(Duration::ZERO);
+            }
             if self.retries < RETRY_DELAYS_S.len() as u32 {
                 let delay = RETRY_DELAYS_S[self.retries as usize];
                 self.retries += 1;
@@ -224,6 +236,7 @@ impl Faults {
             }
             self.skips += 1;
             self.retries = 0;
+            self.at_once = false;
             return Action::Skip;
         }
         if !has_next || repeat_one || self.skips >= FAULT_SKIPS_MAX {
@@ -231,6 +244,7 @@ impl Faults {
         }
         self.skips += 1;
         self.retries = 0;
+        self.at_once = false;
         Action::Skip
     }
 
@@ -238,6 +252,7 @@ impl Faults {
     pub fn started(&mut self) {
         self.skips = 0;
         self.retries = 0;
+        self.at_once = false;
     }
 
     /// A new source was asked for (a load, a seek): only the retry budget
@@ -245,6 +260,7 @@ impl Faults {
     /// loop.
     pub fn reloaded(&mut self) {
         self.retries = 0;
+        self.at_once = false;
     }
 
     /// How many titles in a row failed (a test reads it).
@@ -329,6 +345,11 @@ mod tests {
         let mut faults = Faults::new();
         assert_eq!(
             faults.failed(Some(&SourceError::Offline), true, false),
+            Action::Retry(Duration::ZERO),
+            "no answer at all: once at once, as the web"
+        );
+        assert_eq!(
+            faults.failed(Some(&SourceError::Offline), true, false),
             Action::Retry(Duration::from_secs(2))
         );
         assert_eq!(
@@ -396,7 +417,7 @@ mod tests {
     fn a_command_gives_the_link_a_fresh_ladder_and_keeps_the_streak() {
         let mut faults = Faults::new();
         faults.failed(Some(&not_found()), true, false);
-        for _ in 0..3 {
+        for _ in 0..4 {
             faults.failed(Some(&SourceError::Offline), true, false);
         }
         assert_eq!(
@@ -406,7 +427,7 @@ mod tests {
         faults.reloaded();
         assert_eq!(
             faults.failed(Some(&SourceError::Offline), true, false),
-            Action::Retry(Duration::from_secs(2)),
+            Action::Retry(Duration::ZERO),
             "the person's retry is retried, not stalled at once"
         );
         assert_eq!(faults.skips(), 1, "the streak survives a command");

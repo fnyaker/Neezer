@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { api } from "../src/lib/api.js";
-import { askSource, askWider, askedSources, searchable, sourceFailure, widens } from "../src/lib/sourcesearch.js";
+import { askSource, askWider, askedFor, askedSources, searchable, sourceFailure, widens } from "../src/lib/sourcesearch.js";
 
 const deezer = { id: "deezer", name: "Deezer", search: false, wide: false };
 const youtube = { id: "youtube", name: "YouTube", search: true, wide: true };
@@ -44,7 +44,7 @@ test("one request per question, at the door the server has", async () => {
     await askWider(youtube, "a b");
     await askSource({ id: "youtube", name: "YouTube" }, "a b");
     await askWider({ id: "youtube", name: "YouTube" }, "a b");
-    assert.deepEqual(await askSource(youtube, "https://youtu.be/fa5IWHDbftI"), [{ title: "v" }]);
+    assert.deepEqual(await askSource(youtube, "https://youtu.be/fa5IWHDbftI?si=who-shared-it"), [{ title: "v" }]);
     await api.search("a b", { lead: false, wait: 800 });
   } finally {
     globalThis.fetch = real;
@@ -63,4 +63,10 @@ test("a failure names the source it is about", () => {
   assert.match(sourceFailure({ status: 503 }, qobuz, "x"), /^Qobuz ne répond pas/);
   assert.match(sourceFailure({ status: 403 }, qobuz, "x"), /Qobuz/);
   assert.equal(sourceFailure({ status: 0 }, qobuz, "x"), "x");
+});
+
+test("a video link is asked of the source it belongs to, and of no other", () => {
+  assert.deepEqual(askedFor([qobuz, youtube], "https://youtu.be/fa5IWHDbftI"), [youtube]);
+  assert.deepEqual(askedFor([qobuz, youtube], "a b"), [qobuz, youtube]);
+  assert.deepEqual(askedFor([qobuz], "https://youtu.be/fa5IWHDbftI"), [qobuz], "its source is off: nothing changes");
 });

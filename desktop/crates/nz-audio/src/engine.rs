@@ -51,7 +51,8 @@ pub struct EngineConfig {
     /// Where a network body is spooled while it arrives. Defaults to
     /// `$XDG_CACHE_HOME/neezer/audio`.
     pub spool_dir: PathBuf,
-    /// How long a deferred seek keeps polling `/ready` before it gives up.
+    /// How long a load at a position keeps polling `/ready` before it fails; a
+    /// seek, whose title is heard meanwhile, [`CHASE_LIMITS`] times longer.
     pub seek_poll_limit: Duration,
     /// How many bytes a network source may spool ahead of the decoder. Rule 1
     /// in one number: a prefetched next track stops at this distance instead of
@@ -140,6 +141,33 @@ impl Built {
     fn stop(&self) {
         self.status.stop();
     }
+}
+
+/// How far ahead of what is heard a quality change opens the title, in seconds:
+/// opened within it, the new voice waits for its turn and nothing is dropped.
+const SWITCH_LEAD_S: f64 = 1.5;
+
+/// A quality change not heard by then is abandoned, the voice playing goes on
+/// (`Player.svelte#switchQuality`'s own 8 s).
+pub const SWITCH_WAIT: Duration = Duration::from_secs(8);
+
+/// `seekplan.js#readiness`: the wait after an answer that was a bad moment.
+const CHASE_RETRY: Duration = Duration::from_millis(1_500);
+
+/// A seek is chased this many times longer than a load waits
+/// ([`EngineConfig::seek_poll_limit`]): the title is heard meanwhile, 90 s as
+/// `Player.svelte#startSeekChase`.
+const CHASE_LIMITS: u32 = 3;
+
+/// How a quality change of the title playing ended ([`Engine::switch_quality`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switched {
+    /// Heard at the new quality (or as soon as a paused title goes on).
+    Done,
+    /// The title goes on at its old quality, the new one is for the next load.
+    Failed,
+    /// A load, a seek or a newer change came first.
+    Superseded,
 }
 
 /// What the engine remembers about a voice so it can stop or replace it.
@@ -270,6 +298,12 @@ struct Inner {
     /// Bumped by every `load`/`seek`: a loader whose mark is stale installs
     /// nothing.
     load_gen: AtomicU64,
+    /// Bumped by every quality change of the title playing: the last one wins
+    /// ([`Engine::switch_quality`]).
+    switch_gen: AtomicU64,
+    /// The seek (`load_gen`) last given up with the sound going on
+    /// ([`Engine::seek_given_up`]).
+    given_up: AtomicU64,
     /// Bumped by everything that changes WHICH ROW is current — a load, a
     /// promotion, a stop, a fade-out, a dropped next — and NOT by a seek. A
     /// preload is tied to it: a seek inside the row it follows neither cancels
@@ -512,6 +546,8 @@ impl Engine {
                 state: Mutex::new(State { current: None }),
                 preloaded,
                 load_gen: AtomicU64::new(0),
+                switch_gen: AtomicU64::new(0),
+                given_up: AtomicU64::new(0),
                 row_gen: AtomicU64::new(0),
                 preloading: Mutex::new(None),
                 adopt: Mutex::new(None),
@@ -587,6 +623,8 @@ impl Engine {
                 state: Mutex::new(State { current: None }),
                 preloaded,
                 load_gen: AtomicU64::new(0),
+                switch_gen: AtomicU64::new(0),
+                given_up: AtomicU64::new(0),
                 row_gen: AtomicU64::new(0),
                 preloading: Mutex::new(None),
                 adopt: Mutex::new(None),
@@ -1081,6 +1119,34 @@ impl Engine {
         inner.spawn_loader(format!("nz-seek-{mark}"), move || {
             seeking.run_seek(mark, &id, quality, target)
         });
+    }
+
+    /// Whether the last seek asked was given up — the server could not answer it
+    /// — with the title still heard where it was: its `Seeked` says where that
+    /// is, and no `Started` follows (`Player.svelte#startSeekChase`'s way out).
+    pub fn seek_given_up(&self) -> bool {
+        let last = self.inner.load_gen.load(Ordering::SeqCst);
+        last != 0 && self.inner.given_up.load(Ordering::SeqCst) == last
+    }
+
+    /// The quality of the voice being heard.
+    pub fn playing_quality(&self) -> Option<Quality> {
+        self.inner.now_playing().map(|(_, quality)| quality)
+    }
+
+    /// The title playing goes on at `quality` (`Player.svelte#switchQuality`):
+    /// it is opened a moment ahead of what is heard, on the User lane, while the
+    /// voice playing goes on, and takes over where that one has got to. No
+    /// event: nothing starts. `done` says how it ended, from another thread,
+    /// within [`SWITCH_WAIT`]. A load, a seek or a newer change supersedes it.
+    pub fn switch_quality(&self, quality: Quality, done: impl FnOnce(Switched) + Send + 'static) {
+        let inner = Arc::clone(&self.inner);
+        let mark = inner.load_gen.load(Ordering::SeqCst);
+        let turn = inner.switch_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.inner
+            .spawn_loader(format!("nz-switch-{turn}"), move || {
+                done(inner.run_switch(mark, turn, quality));
+            });
     }
 
     /// How far a network body may run ahead of the decoder, in bytes. What the
@@ -1731,6 +1797,100 @@ impl Inner {
         self.events.emit(EngineEvent::Seeked { position_s });
     }
 
+    /// [`Engine::switch_quality`], on its own thread.
+    fn run_switch(&self, mark: u64, turn: u64, quality: Quality) -> Switched {
+        let over = self.shared.current_generation();
+        let wanted = || {
+            !self.stopped.load(Ordering::Relaxed)
+                && mark == self.load_gen.load(Ordering::SeqCst)
+                && turn == self.switch_gen.load(Ordering::SeqCst)
+                && over == self.shared.current_generation()
+        };
+        let Some((id, _)) = self.now_playing() else {
+            return Switched::Superseded;
+        };
+        let deadline = Instant::now() + SWITCH_WAIT;
+        let built = loop {
+            let clock = &self.shared.clock;
+            // What the device still holds is mixed already.
+            let held = clock.latency_frames() as f64 / f64::from(clock.sample_rate().max(1));
+            let start = clock.position() + held + SWITCH_LEAD_S;
+            let length = self.info.get(over).and_then(|entry| entry.duration_s);
+            if length.is_some_and(|length| start + SWITCH_LEAD_S >= length) {
+                return Switched::Failed;
+            }
+            match guarded_build(self, &id, quality, Some(start), Lane::User, false, &wanted) {
+                Ok(built) if wanted() => break built,
+                Ok(built) => {
+                    built.stop();
+                    return Switched::Superseded;
+                }
+                Err(_) if !wanted() => return Switched::Superseded,
+                // Not at this quality yet: the server is still writing the title.
+                Err(EngineError::Source(SourceError::NotReady { .. }))
+                    if Instant::now() < deadline =>
+                {
+                    self.poll_wait(Duration::from_secs(1));
+                }
+                Err(error) => {
+                    tracing::debug!(id, %error, "the title did not open at the new quality");
+                    return Switched::Failed;
+                }
+            }
+        };
+        let generation = built.generation;
+        self.info.insert(
+            generation,
+            VoiceInfoEntry {
+                id: id.clone(),
+                quality,
+                start_s: built.position_s,
+                duration_s: built.duration_s,
+            },
+        );
+        let status = Arc::clone(&built.status);
+        self.send(MixerCmd::Switch {
+            over,
+            voice: Some(built.consumer),
+        });
+        loop {
+            if self.shared.current_generation() == generation {
+                let mut state = self.state.lock().expect("engine state poisoned");
+                if mark == self.load_gen.load(Ordering::SeqCst) {
+                    state.current = Some(Slot { status });
+                }
+                return Switched::Done;
+            }
+            if !wanted() {
+                return Switched::Superseded;
+            }
+            if self.shared.paused() {
+                // Nothing moves: it takes over when the title goes on.
+                return Switched::Done;
+            }
+            if Instant::now() >= deadline {
+                self.send(MixerCmd::Switch { over, voice: None });
+                return Switched::Failed;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The server cannot answer this seek: the title goes on where it is heard,
+    /// and the bar goes back to it. With nothing heard any more it is a failure
+    /// like another, to try again.
+    fn give_up_seek(&self, mark: u64, id: &str) {
+        if !self.shared.sounding() {
+            let later = SourceError::NotReady { retry_after: 2 };
+            self.fail(Some(id), later.into());
+            return;
+        }
+        self.given_up.store(mark, Ordering::SeqCst);
+        self.events.emit(EngineEvent::Seeked {
+            position_s: self.shared.clock.position(),
+        });
+    }
+
     /// The seek policy, on its own thread.
     fn run_seek(&self, mark: u64, id: &str, quality: Quality, target: f64) {
         let cancelled =
@@ -1789,37 +1949,52 @@ impl Inner {
                     }
                     return;
                 }
-                Ok(ready) => {
-                    if !deferred {
-                        deferred = true;
-                        self.events
-                            .emit(EngineEvent::SeekDeferred { target_s: target });
-                    }
-                    if started.elapsed() > self.cfg.seek_poll_limit {
-                        if !cancelled() {
-                            self.fail(
-                                Some(id),
-                                EngineError::Decode(
-                                    "le serveur ne peut pas encore répondre à ce déplacement"
-                                        .into(),
-                                ),
-                            );
-                        }
-                        return;
-                    }
-                    if !self.poll_wait(ready.retry_delay()) {
-                        return;
-                    }
-                }
-                Err(e) => {
+                // Nothing is heard: a retry of a title that stopped, whose
+                // cause the app must know now.
+                Err(e) if !self.shared.sounding() => {
                     if !cancelled() {
                         self.fail(Some(id), e.into());
                     }
                     return;
                 }
+                answer => {
+                    let wait = match answer {
+                        Ok(ready) => Some(ready.retry_delay()),
+                        // A bad moment (`seekplan.js#readiness`): the title is
+                        // still heard, and the answer may come.
+                        Err(SourceError::Offline | SourceError::NotReady { .. }) => {
+                            Some(CHASE_RETRY)
+                        }
+                        Err(SourceError::Provider { status, .. }) if status >= 500 => {
+                            Some(CHASE_RETRY)
+                        }
+                        Err(_) => None,
+                    };
+                    let limits = if self.shared.sounding() {
+                        CHASE_LIMITS
+                    } else {
+                        1
+                    };
+                    let over = started.elapsed() > self.cfg.seek_poll_limit * limits;
+                    let Some(wait) = wait.filter(|_| !over) else {
+                        if !cancelled() {
+                            self.give_up_seek(mark, id);
+                        }
+                        return;
+                    };
+                    if !deferred {
+                        deferred = true;
+                        self.events
+                            .emit(EngineEvent::SeekDeferred { target_s: target });
+                    }
+                    if !self.poll_wait(wait) {
+                        return;
+                    }
+                }
             }
         }
     }
+
     /// The seek policy's own wait: a deferred seek polls `/ready` every 1 s
     /// (1.5 s while an archive is written), but a shutdown must never wait out
     /// that interval — the engine JOINS this thread before the network runtime
@@ -2399,9 +2574,9 @@ fn build_at_mode(
                     });
                 }
                 if Instant::now() > deadline {
-                    return Err(EngineError::Decode(
-                        "le serveur ne peut pas encore répondre à ce déplacement".into(),
-                    ));
+                    // The server is still writing the title: a moment, never
+                    // the title's own failure (the app skipped it).
+                    return Err(SourceError::NotReady { retry_after: 2 }.into());
                 }
                 if !inner.poll_wait(ready.retry_delay()) {
                     return Err(EngineError::Decode("moteur arrêté".into()));

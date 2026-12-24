@@ -119,9 +119,14 @@ class FakePodcastService(
     /** What the archive poll answers; the show's header with its counts. */
     var statusAnswer: ShowData? = null
 
-    override suspend fun showStatus(id: String): ShowData {
+    /** The episodes the poll finds new, and what the core then holds. */
+    var statusAdded: Int = 0
+    var onStatus: () -> Unit = {}
+
+    override suspend fun showStatus(id: String): uniffi.nz_ffi.ShowStatusData {
         calls += "showStatus:$id"
-        return statusAnswer ?: shows.first()
+        onStatus()
+        return uniffi.nz_ffi.ShowStatusData(show = statusAnswer ?: shows.first(), added = statusAdded.toUInt())
     }
 
     override suspend fun activeTranscripts(id: String): Int {

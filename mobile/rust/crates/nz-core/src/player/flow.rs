@@ -33,8 +33,13 @@ use crate::playlist::Left;
 
 /// What the session remembers of what it heard (`flow.js#HEARD_MAX`).
 pub const HEARD_MAX: usize = 40;
-/// How many titles a refill asks for.
-pub const FLOW_REFILL_N: u8 = 1;
+/// How many titles a refill asks for (`flow.js`'s `PICK_N`): the next one, and
+/// the reserve that keeps the music going when the next pick fails or a
+/// « Suivant » comes faster than it.
+pub const FLOW_REFILL_N: u8 = 2;
+/// Seconds before the end of the last title when one more pick is tried
+/// (`flow.js`'s `LAST_TRY`).
+pub const LAST_TRY_S: f64 = 20.0;
 /// How many titles of a Flow START are queued (`flow.js#startFlow`:
 /// `tracks.slice(0, 2)`): the first plays, the second preloads. Any title after
 /// them is the RESERVE — held off the queue, queued when a choice fails or the
@@ -171,10 +176,18 @@ impl Filler {
     /// ([`crate::core::Core::flow_start_body`] / `flow_refill_body`): the
     /// notch, the level, the styles, the presses and what was heard reach every
     /// pick, not only the first.
-    pub fn flow(&mut self, body: &serde_json::Value) -> Result<Vec<nz_player::Entry>, String> {
+    pub fn flow(
+        &mut self,
+        core: &Core,
+        body: &serde_json::Value,
+    ) -> Result<Vec<nz_player::Entry>, String> {
         let api = Arc::clone(&self.api);
         let answer = self.wait(api.flow_pick(body))?;
-        Ok(entries(answer.tracks))
+        let energies: Vec<Option<f64>> = answer.tracks.iter().map(|track| track.energy).collect();
+        let rows = entries(answer.tracks);
+        let keys = rows.iter().map(|row| row.key().to_owned());
+        core.note_flow_energies(keys.zip(energies).collect());
+        Ok(rows)
     }
 
     /// One radio request: the ORIGINAL seed, and what this session already

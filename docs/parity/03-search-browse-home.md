@@ -105,7 +105,7 @@ Web: `StylePicker.svelte` `setStartStyles` — localStorage only, **0 requests**
 3. Native: `Core::start_flow` (home/mod.rs:653) / `player::start_flow` (player/mod.rs:2766) → `flow_start_body` (home/mod.rs:877) → `flow_body` (:929): `{sid, d, energy, styles, heard:[], more:[], less:[], exclude:[], n: 2}`; one request; queue = the two titles; **no reserve**.
 4. Status: **DIFFERENT** — `n` = 2 (native) vs 3 (web); the third title (reserve used for an instant « suivant » and as fallback when the next pick fails) does not exist natively. Other body keys SAME (`sid` serialised null when empty natively, always a 16-hex string at a start on both).
 5. Proven by: fake `the_flow_start_carries_the_notch_the_level_and_the_styles` (inspects body of a fake); `live.rs::a_flow_against_a_real_server_keeps_playing` (plays, counts nothing).
-- Status (2026-12-21, lot z5): **SAME for the request** — `POST /api/flow/next` body keys `[d,energy,exclude,heard,less,more,n,sid,styles]`, `n=3` (2 queued, the third kept as reserve; More/Reaim ask 2, Less asks 1 and clears the reserve). Proven by: contract `search/flow-start`, `wire_search.rs::the_flow_start_sends_what_the_web_sends`. Status (2026-12-21, lot 3): the player now queues the home's reserve too (`Player::take_flow_reserve` falls back to `Core::take_flow_reserve`), and its own start keeps 2 queued + the third as reserve (`flow::FLOW_QUEUED = 2`). Proven by: in-crate `rules::a_flow_the_home_started_queues_the_homes_reserve`, `rules::a_flow_start_keeps_its_third_title_as_the_reserve`. Residual: H10 (refill, `n` 1 vs 2) is unchanged.
+- Status (2026-12-21, lot z5): **SAME for the request** — `POST /api/flow/next` body keys `[d,energy,exclude,heard,less,more,n,sid,styles]`, `n=3` (2 queued, the third kept as reserve; More/Reaim ask 2, Less asks 1 and clears the reserve). Proven by: contract `search/flow-start`, `wire_search.rs::the_flow_start_sends_what_the_web_sends`. Status (2026-12-21, lot 3): the player now queues the home's reserve too (`Player::take_flow_reserve` falls back to `Core::take_flow_reserve`), and its own start keeps 2 queued + the third as reserve (`flow::FLOW_QUEUED = 2`). Proven by: in-crate `rules::a_flow_the_home_started_queues_the_homes_reserve`, `rules::a_flow_start_keeps_its_third_title_as_the_reserve`. The refill: H10.
 
 ### H10 The Flow keeps going (next title chosen while the playing one is the last)
 1. Web: `flow.js:369 tick()` (called by `Player.svelte` ~4×/s while `context.kind==="flow"`, Player.svelte:~3925): as soon as the playing title is the LAST of the queue, one pick (`pickNext`, flow.js:285): `POST /api/flow/next` with `n: 2` (PICK_N), `exclude` = last 400 queue refs, `heard` (≤40 `{id,s}`), `more`/`less` (≤20), `sid`, session `energy`, `d`. One attempt per playing title (+ one more « late » attempt when ≤ 20 s remain). The 2nd answer title becomes the reserve. In background (Android WebView) `prefetchAhead(10)` asks `n = 10 - have`.
@@ -113,6 +113,7 @@ Web: `StylePicker.svelte` `setStartStyles` — localStorage only, **0 requests**
 3. Native: nz-player emits `NeedMore` when `index+1 == len` once per row (`desktop/crates/nz-player/src/state.rs:1148 should_ask_more`); `player/mod.rs:2565 flow_refill_body(ctx.id, exclude, FLOW_REFILL_N=1)` → `POST /flow/next` `{… "n": 1}`; session (heard/more/less) from `home/prefs.rs` `Session` (caps 40/20 SAME).
 4. Status: **DIFFERENT** — n=1 vs 2 (no reserve ⇒ a slow pick = gap), no "late" second attempt, no `prefetchAhead` batch for background, `exclude` built from the queue snapshot (same 400 cap). Body keys SAME. Retry-after-failure behaviour UNSURE (native: `publish_fault`, no reserve fallback).
 5. Proven by: `live.rs::a_flow_against_a_real_server_keeps_playing` (plays only); fake `player/flow.rs`; none counts/sequences.
+- Status (2026-12-23): **SAME for what is heard** — a refill asks 2, the second is the reserve: queued when a pick fails, played at once when « Suivant » goes faster than the pick (which lands behind it); one more try 20 s before the end. `prefetchAhead` is final, not ported: the web batches 10 titles because its page freezes in the background, the native service goes on choosing one at a time with what was just heard. Proven by: `player/tests/parity.rs` `a_next_faster_than_the_flows_pick_plays_the_reserve`, `a_flow_whose_pick_failed_tries_once_more_before_the_end`.
 
 ### H11 Flow controls: « Plus comme ça », « Moins comme ça », énergie ± , re-aim
 1. Web: `FlowControls.svelte:151-175` → `flow.js:406 moreLikeThis` (→ `feedbackChanged` → `pickNext({replace})`, **n=2**), `:416 lessLikeThis` (`ask(1)` then replaceUpcoming + `player.next()`), `:442 nudgeEnergy` (session energy only; `feedbackChanged`; **no PUT**).
@@ -120,6 +121,7 @@ Web: `StylePicker.svelte` `setStartStyles` — localStorage only, **0 requests**
 3. Native: `Core::flow_feedback(kind)` (home/mod.rs:673) → always `n: 1`; `nudge_energy` (home/mod.rs:616) writes the **device/account notch** (`store_energy`) rather than a session-only energy.
 4. Status: **DIFFERENT** — More/Reaim ask 1 title (web 2); web's session energy and the persisted start notch are two values (a `nudge` never changes the start notch), native collapses them (a nudge changes the stored notch used by the next « Lancer le Flow »; no PUT though). Less: both ask 1 and skip.
 5. Proven by: fake `the_flow_feedback_records_the_press_and_asks_one_title`; none real.
+- Status (2026-12-23): **SAME** — the Flow that plays owns its aim (`home/prefs.rs#Aim`, `flowSession`'s `energy` and `styles`): a nudge moves it and neither the hero's notch nor the account's; a Flow started from one style keeps it at every refill; every press drops the reserve chosen before it. Proven by: `real_flow.rs::a_nudge_steers_this_flow_and_leaves_the_accounts_notch`, `home::a_flow_keeps_its_own_aim_to_its_last_title`, `a_press_drops_the_reserve_chosen_before_it`; JVM `aNudgeFromThePlayerNamesTheNotchAndTheHomeCardFollows`. From « Libre » the first step leaves from the playing title's measured energy, and a press drops the player's own copy of the reserve: `player/tests/parity.rs` `from_libre_the_first_step_leaves_from_the_title_playing`, `a_press_drops_the_reserve_the_player_holds`.
 
 ### H11b « Lancer en Flow » (playlist, sa carte, Favoris)
 `POST /api/flow/next` as H9 plus `from: <playlist id>|"favorites"`, at the start and at every refill, on both sides. Web `flow.js#flowFrom`; native `PlayEntity{kind:"flow-from"}` (player/flow.rs). Status **SAME**. Proven by: `flow.test.mjs`, `rules.rs::a_flow_from_a_list_names_it_at_every_request`.
@@ -167,6 +169,7 @@ Web: `Search.svelte` shows `ExplorerStyles` → `ExplorerStyles.svelte:341 loadS
 3. Status: **DIFFERENT** — (a) timing: web fires 800 ms after the last key, native 800 ms **after the list lands** (slow link: fallback starts later); (b) deadline 12 s vs 120 s (yt-dlp searches routinely exceed 12 s → native fails where web waits); (c) up to 3 attempts of 12 s on timeout (G2). Gate (`youtube_available`: source `place==fallback` + `youtube:search`, empty access list = allowed) SAME as `access.js`.
 4. Proven by: fake `a_refused_fallback_keeps_the_list_and_says_why`.
 - Status (2026-12-22, one search path): the two sides ask each source at `GET /api/search/source/<id>?q=`, the one that leads then the first fallback, side by side (`Search.svelte#askSource`, `SearchModel.askFallback` → `Core::source_hits`); `GET /search?q=…&wait=800` answers the library alone when its source is slow, and one `GET /search?q=…` completes it. Proven by: `wire_search.rs`, `each_source_is_asked_by_itself_and_keeps_what_the_other_found`, `a_slow_source_leaves_the_library_on_screen_then_completes_it`; `/youtube/search` stays for older apps, and for a server without the new route.
+- Status (2026-12-23): **SAME** — the beat is 800 ms from the last key, and the deadline of the source routes is 120 s on both sides (`nz-api::SLOW_GETS`). Better on a phone, kept: a list slower than the beat is waited for, so the library's bytes have the thin link first (the server answers it in 800 ms at most, `wait=800`), then the source is asked at once. Proven by: JVM `theFallbackIsAskedEightHundredMillisecondsAfterTheLastKey`, `aSlowListIsNotFollowedByAnotherWait`.
 
 ### S5 YouTube chip toggle (off/on) and « Réessayer » of the fallback
 Web `toggleYoutube` (Search.svelte:~300): off = 0 requests (re-rank without hits); on = `runYoutube(ytErrorHere)` (asks only if not answered / failed). Native `toggleYoutube` (SearchModel.kt:425): off = re-read of kept file, 0 requests; on = no request if answered, else `askFallback(wait=false)`. « Réessayer » = one `GET /youtube/search`. Status **SAME** (modulo S4 timeout). Proven by: fake.
@@ -176,12 +179,14 @@ Web `toggleYoutube` (Search.svelte:~300): off = 0 requests (re-rank without hits
 2. Native: the search box has no video-link branch (`Core::search` only guards playlist links, search/mod.rs:372). `Core::youtube_video` exists but is only wired to the Android share sheet (sends the extracted 11-char id, `?url=<id>`).
 3. Status: **MISSING** in the search box (a pasted link is searched as words: `GET /search?q=<url>` + `GET /youtube/search?q=<url>`). 
 4. Proven by: fake `a_shared_youtube_link_is_one_request…` (share sheet only).
+- Status (2026-12-23): **SAME** — the box reads the link itself (`links::pasted_video`, the web's two tables of forms): no `/search`, one `GET /youtube/video` at once, the video is the list; no wide offer, no radio, nothing in « Récents »; a failure says why instead of « Aucun résultat ». Different for good: `?url=` carries the 11-character id alone, never the link's `si=` (who shared it), and no other source is asked for a URL. Proven by: `real_search.rs::a_pasted_youtube_link_is_that_one_video` (1 request, no YouTube search), `share::a_link_pasted_in_the_box_is_read_like_the_web`; JVM `aPastedVideoLinkAsksForThatVideoAtOnce`, `aPastedVideoThatFailsSaysWhy`, `theChipHidesAndShowsAPastedVideoWithoutAsking`.
 
 ### S7 « Chercher plus largement sur YouTube »
 1. Web: `runWide` (Search.svelte:326) → `GET /api/youtube/search?wide=1&q=<term>` (api.js:669, 120 s deadline); offered when `mixed.promoted+appended < WIDE_UNDER(3)`; double tap = one request (`wideBusyFor`).
 2. Native: `SearchModel.searchWide` (SearchModel.kt:462) → `Core::youtube_wide` (search/mod.rs:509) → `GET /youtube/search?q=<term>&wide=1` (search/wire.rs:152), 12 s.
 3. Status: **DIFFERENT** — query-parameter ORDER (`wide=1&q=` vs `q=&wide=1`; same semantics, a byte-exact wire diff would flag it) and the 12 s vs 120 s deadline.
 4. Proven by: fake `the_wide_search_is_one_request…`.
+- Status (2026-12-23): **SAME** — one route on both sides, `GET /search/source/<id>?q=&wide=1`, and one deadline, 120 s.
 
 ### S8 Tabs (Tout/Titres/Artistes/Albums/Playlists), best result, ranking, promoted videos
 Web: pure (`searchrank.js` `topResult/rankSearchResults/wideResults/mixPodcasts`, `TOP_TRACKS=10`). Native: `search/rank.rs` port (`CATALOGUE_MIN 0.5`, `YOUTUBE_MIN 0.65`, `SHOWS_AFTER 2`, `TOP_TRACKS 10`, `WIDE_OFFER_BELOW 3` — constants identical). 0 requests either side. Status **SAME** (constants identical; the scoring body of `match_score`/`recording_key`/variant lists was NOT line-diffed — UNSURE on exact parity). Proven by: Rust unit tests with the SPA's fixtures (fake data only).
@@ -200,6 +205,7 @@ Web: `localStorage search.recent`, 5 terms, case-insensitive dedupe, ≥2 chars,
 1. Web: the shows come from the **`/search` answer's `podcasts` field** (`podcasts = $isAdmin ? results.podcasts`, Search.svelte:~690); in podcasts scope an admin's typing still runs `run(term)` = `GET /api/search?q=`.
 2. Native: `Scope::Shows` → `fetch_shows` → `GET /search/podcasts?q=` (search/wire.rs:172, nz-api podcasts.rs:57) — a different route (the web uses that one only on the Podcasts screen, `Podcasts.svelte:64`).
 3. Status: **DIFFERENT** (different route). 4. Proven by: fake `the_shows_tab_asks_the_shows_once`; none real.
+- Status (2026-12-23): **Different for good** — `GET /search/podcasts` is the same server search with the shows alone, asked when « Émissions » is opened; the web reads them from the whole five-family `/search`.
 
 ### S12 `GET /transcribe/status` on opening Explorer (non-admin)
 Web: `Search.svelte:600 loadTranscribeStatus()` (memoised once ready, module store). Native: `SearchModel.readTranscriptsReady` (SearchModel.kt:252) "ONE status read per screen" → `GET /transcribe/status`. Status: **UNSURE** — probably one extra GET on each Explorer visit vs web once per session (depends on whether `Core::transcripts_ready` memoises). Proven by: none.
@@ -210,6 +216,7 @@ Web: `Search.svelte:600 loadTranscribeStatus()` (memoised once ready, module sto
 2. Native: `SearchModel.launchRadio` → `Core::search_as_radio` (search/mod.rs:590): builds the same tracks/seed/context from the kept answer, **0 requests** (documented difference, radio.rs header); the player's `NeedMore` (last row only) then asks `POST /radio/next` one batch at a time.
 3. Status: **DIFFERENT** (intentional): web issues one extra `POST /radio/next` for a queue of 4…29 rows, native none; first top-up timing differs (web: when ≤3 left, native: on the last row). Seed rule (`radioSeed`, `radioContext`) ported.
 4. Proven by: fake `a_launch_plays_from_the_screens_answer_and_asks_nothing`.
+- Status (2026-12-23): **Different for good** — a launch asks nothing: the player asks for the next titles when it needs them, one request fewer. Seed rules same.
 
 ### S14 Pasted playlist link (Deezer/Spotify/…)
 Web `playlistLink(q)` → import offer, no `/search`, no YouTube. Native `link::playlist_link` + `Core::search` returns empty → 0 requests; import offer via `importOffer`. Status **SAME**. Proven by: fake `a_pasted_playlist_link_costs_no_request`.
@@ -239,6 +246,7 @@ Heart: web `toggleEntityFavorite` → `POST /api/favorite/album {title, artist, 
 2. Native: `ArtistModel.load` (ArtistModel.kt:147-157): after `Ready` → `loadDiscography` **first** (`GET /artist/<id>/discography`), then `if library → loadOnDeezer` (`GET /artist/<id>/on-deezer`) via `Core::discography(kind)` (entity/mod.rs:351). Both only on a successful page.
 3. Status: **DIFFERENT** — (a) request ORDER discography↔on-deezer reversed; (b) native sends no `/discography` when the page failed or never reached `Ready` (web does, harmlessly, with `disco = null`). Counts SAME (3 cold).
 4. Proven by: fake counts (`entity/mod.rs` header table: Artiste 3 / 0); `live.rs` "artist" (decode).
+- Status (2026-12-23): **Different for good** — the same requests, the two halves side by side once the page is there, so neither waits for the other; none when the page failed (the web still asks `/discography`, for a page it cannot draw).
 
 ### A4 Artist « Titres » tab
 Web: lazy `GET /api/artist/<id>/tracks` on first open (Artist.svelte:53), error → « Réessayer » (one request per press). Native `Core::artist_tracks` (entity/mod.rs:397) `GET /artist/<id>/tracks`, `ArtistModel` line 233. Status **SAME**. Proven by: fake; `live.rs` "artist tracks" (decode).
@@ -290,6 +298,8 @@ Web: `actions.js:859 startTrackRadio` → `GET /api/radio/track/<ref>` → queue
 2. Native: `NeedMore` only when the playing row is the **last** (state.rs:1148), once per row; same body keys (+ `n:null`), same caps (player/mod.rs:4194).
 3. Status: **DIFFERENT** — top-up trigger point (web: 3 rows before the end; native: on the last row ⇒ the answer may land after the song ends), no min gap/`exhausted` bookkeeping (UNSURE), `n:null` extra key. Seed rules SAME.
 4. Proven by: none real; fake `player/flow.rs`.
+- Status (2026-12-23): **SAME** — asked from three titles before the end, once per row (at most one per title played, where the web spaces them by 5 s); an empty answer is remembered for that queue. Proven by: `player/tests/parity.rs` `a_station_is_refilled_before_its_last_title`, `a_refill_that_brings_nothing_is_silent_and_not_repeated`.
+- Status (2026-12-23): **DIFFERENT**, in the player's files: the refill leaves on the LAST row (web: 3 rows before the end, 5 s apart at least), so on a slow link the music can stop before the answer.
 
 ---------------------------------------------------------------------------------------------------
 ## 6. NEW RELEASES / RECAP / MUTE / LINKS
@@ -328,15 +338,17 @@ Out of this area's screens but triggered silently from the player's analysis pat
 Actions inventoried: **53 action rows** (H1-H14 = 14, S1-S16 = 16, A1-A8 = 8, B1-B6 = 6, R1-R2 = 2, N1-N7 = 7), plus 6 cross-cutting HTTP-client rows (G1-G6, section 0) that apply to all of them.
 
 Counts per status (action rows only):
-- SAME: 40 (S12, H1, H2, H3, H4, H5, H6, H7, H8, H9, H12, H13, H14, S1, S2, S3, S5, S8, S9, S10, S14, S16, N1, N2, A1, A2, A4, A5, A6, A7, A8, B1, B2, B3, B4, B6, R1, N4, N5, N6). Caveats inside the rows: S8 scoring bodies not line-diffed; S9 storage scope; A2 `artist_id` value; N4 « latest » redirect not traced.
-- DIFFERENT: 8 (H10, H11, S4, S7, S11, S13, A3, R2)
-- MISSING: 1 (S6, YouTube link pasted in the search box)
+- SAME: 46 (H10, R2, S4, S6, S7, H11, S12, H1, H2, H3, H4, H5, H6, H7, H8, H9, H12, H13, H14, S1, S2, S3, S5, S8, S9, S10, S14, S16, N1, N2, A1, A2, A4, A5, A6, A7, A8, B1, B2, B3, B4, B6, R1, N4, N5, N6). Caveats inside the rows: S8 scoring bodies not line-diffed; S9 storage scope; A2 `artist_id` value; N4 « latest » redirect not traced.
+- DIFFERENT for good, better on a phone (2026-12-23): 3 (S11, S13, A3)
+- MISSING: 0
 - NATIVE-ONLY: 1 (S15, `bias=car`)
 - UNSURE: 3 (B5, N3, N7)
 G rows: G1 DIFFERENT, G2 DIFFERENT, G3 SAME, G4 DIFFERENT, final, G5 SAME, G6 n/a.
 Wire-contract proof of SEQUENCE (lot z5, 12 contracts): S1, S2, S3, S16, H1, H2-H4, H6, H9 (request), N1, N2. Real-server test touching it at all: `real_dislikes.rs` (N5 only); `live.rs` (shape only, ignored by default).
 
 ## 8. Top divergences by risk
+
+Written before the lots of 2026-12-21 to 2026-12-23: the « Status » lines of the rows are the truth. Nothing is left of this list.
 
 1. **Client timeouts/retries (G1+G2)** — native 12 s for everything (web 30 s, 120 s for YouTube searches) and timeouts retried 3×; 3 total tries vs web's 4. Direct cause of « the fallback/wide YouTube search always fails on the phone » and of slow failures on bad links (S4, S7, whole area).
 2. **Flow batch size / reserve (H9, H10, H11)** — start asks n=2 (web 3), refills n=1 (web 2) and only when the playing row is last, no reserve title, no « late » retry, no background batch prefetch: any slow `/flow/next` becomes an audible gap (web masks it).

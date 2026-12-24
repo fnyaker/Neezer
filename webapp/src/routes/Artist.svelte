@@ -125,6 +125,7 @@
       if (mine === loadSeq && data && onDeezer === null) onDeezer = [];
     }
     if (mine === loadSeq) loading = false;
+    if (mine !== loadSeq || !data) return; // no page: nothing to put a discography on
     api
       .discography(artistId)
       .then((r) => {

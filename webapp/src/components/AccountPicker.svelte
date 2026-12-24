@@ -108,9 +108,10 @@
   async function change(items, on) {
     items = items.filter((i) => i.on !== on && !pending.has(i.ref));
     if (!items.length) return;
-    const before = items.map((i) => [i, i.in_library]);
+    const before = items.map((i) => [i, i.in_library, i.disliked]);
     for (const i of items) {
       i.on = on;
+      if (on) i.disliked = false;
       if (!on) i.in_library = false;
     }
     pending = new Set([...pending, ...items.map((i) => i.ref)]);
@@ -119,8 +120,9 @@
       const r = await api.setAccountItems(account.id, kind, items.map((i) => i.ref), on);
       if (on && r.imported) for (const i of items) i.in_library = true;
     } catch (e) {
-      for (const [i, was] of before) {
+      for (const [i, was, disliked] of before) {
         i.on = !on;
+        i.disliked = disliked;
         i.in_library = was;
       }
       toasts.push(`Échec de la modification : ${said(e)}`, "error");
@@ -130,7 +132,9 @@
     lists = lists;
   }
   const toggle = (item) => change([item], !item.on);
-  const setAll = (on) => change(shown, on);
+  // « Tout cocher » is not a change of mind about an artist one dislikes: only
+  // its own row, ticked, follows it again.
+  const setAll = (on) => change(on ? shown.filter((i) => !i.disliked) : shown, on);
 
   const sub = (i) => {
     if (kind === "albums") return (i.artists || []).map((a) => a.name).join(", ");
@@ -209,7 +213,7 @@
             <span class="meta">
               <span class="t">{item.name || item.title || "Sans titre"}</span>
               <span class="s muted">
-                {#if item.in_library}<span class="here"><Icon name="check" size={12} />Dans ta bibliothèque</span>{/if}{#if item.in_library && sub(item)}{" · "}{/if}{sub(item)}
+                {#if item.in_library}<span class="here"><Icon name="check" size={12} />Dans ta bibliothèque</span>{/if}{#if item.in_library && sub(item)}{" · "}{/if}{sub(item)}{#if item.disliked}Tu n'aimes pas{/if}
               </span>
             </span>
             <span class="box">{#if item.on}<Icon name="check" size={14} />{/if}</span>

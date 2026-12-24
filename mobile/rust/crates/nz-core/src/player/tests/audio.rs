@@ -479,6 +479,103 @@ fn a_kept_loudness_is_applied_with_no_request() {
     player.shutdown();
 }
 
+/// [A9] The loudness learned once is kept on the device: after a restart the
+/// title plays at its level from its first sample, with nobody asked. Before,
+/// the measures died with the process: a tap started un-normalised, then moved
+/// by -10.4 dB when `POST /api/gains` answered (held here: it never does).
+#[test]
+fn a_loudness_learned_before_a_restart_is_applied_with_no_request() {
+    let dir = TempDir::new("gains-restart");
+    let bench = Bench::start();
+    let tone = Fixture::Tone440.write(dir.path());
+    bench.track("a", &tone);
+    bench.gains("a", Some(0.0));
+    let unity = rms(&reference_frames(&tone, 0.5));
+    let play = |player: &Arc<Player>| {
+        let mut audio = player.audio();
+        audio.normalization = crate::player::Normalization::High;
+        player.set_audio(audio);
+        player.command(
+            Command::PlayQueue {
+                tracks: vec![track_ref_of("a", 3)],
+                start: 0,
+                context: None,
+            },
+            1,
+        );
+    };
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    play(&player);
+    assert!(pump_until_gains(&mut sink, &bench, 1, 20.0));
+    // Applied: the answer was read before the process ends.
+    let level = |sink: &mut nz_audio::ExternalSink| 20.0 * (rms(&pump(sink, 0.3)) / unity).log10();
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let _ = pump_until(&mut sink, &player, 20.0, |_| {
+        player.engine.track_meta("a").loudness.is_some()
+    });
+    player.shutdown();
+    drop(player);
+
+    let gate = bench.hold("/api/gains");
+    let before = gains_asked(&bench);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    play(&player);
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let delta_db = level(&mut sink);
+    assert!(
+        (-11.5..=-9.5).contains(&delta_db),
+        "-10.4 dB for 0 LUFS at High from the start: {delta_db:+.2} dB"
+    );
+    assert_eq!(gains_asked(&bench) - before, 0, "nobody was asked");
+    gate.open();
+    player.shutdown();
+}
+
+/// [A10] So are the silence bounds (`edges.js`, `audio.edges.v3`): the play
+/// after a restart is trimmed and asks nothing.
+#[test]
+fn silence_bounds_learned_before_a_restart_are_not_asked_again() {
+    let dir = TempDir::new("edges-restart");
+    let bench = Bench::start();
+    let tone = Fixture::Tone440.write(dir.path());
+    bench.track("a", &tone);
+    bench.edges("a", 0.5, 2.5, 3.0);
+    let asked = || {
+        let requests = bench.recorded();
+        let edges = |target: &str| target.starts_with("/api/audio/edges/");
+        requests
+            .iter()
+            .filter(|request| edges(request.target()))
+            .count()
+    };
+    for (run, wanted) in [("first", 1), ("after a restart", 1)] {
+        let player = player_for(&dir, bench.base());
+        let (_, mut sink) = player.take_sink().expect("the sink");
+        let mut audio = player.audio();
+        audio.trim_silence = true;
+        player.set_audio(audio);
+        player.command(
+            Command::PlayQueue {
+                tracks: vec![track_ref_of("a", 3)],
+                start: 0,
+                context: None,
+            },
+            1,
+        );
+        let _ = pump_until(&mut sink, &player, 30.0, |snapshot| {
+            snapshot.state == PlayState::Playing
+                && player.engine.track_meta("a").edges.is_some()
+                && player.position().position_s > 0.6
+        });
+        let edges = player.engine.track_meta("a").edges;
+        assert_eq!(edges.map(|edges| edges.start), Some(0.5), "{run}");
+        assert_eq!(asked(), wanted, "{run}");
+        player.shutdown();
+    }
+}
+
 /// USER-VOLUME: the volume bar and the mute change the SOUND at once, not only
 /// the number on screen. Before, `SetVolume`/`ToggleMute` updated the machine
 /// and nothing pushed them to the mixer (measured: the level unchanged at 0.3).

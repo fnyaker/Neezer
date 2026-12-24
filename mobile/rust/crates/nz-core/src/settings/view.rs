@@ -260,6 +260,8 @@ pub struct AccountItemView {
     pub on: bool,
     /// Already starred here (the playlist exists here).
     pub in_library: bool,
+    /// An artist this person dislikes: off, and « Tout cocher » leaves it.
+    pub disliked: bool,
 }
 
 /// `GET /api/me/accounts/<id>/library/<kind>`, screen-shaped.
@@ -302,6 +304,10 @@ pub fn account_items_view(kind: &str, value: &serde_json::Value) -> AccountItems
                             .unwrap_or(true),
                         in_library: item
                             .get("in_library")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                        disliked: item
+                            .get("disliked")
                             .and_then(serde_json::Value::as_bool)
                             .unwrap_or(false),
                     })
@@ -608,7 +614,7 @@ mod tests {
                 {"ref": "12", "name": "Daft Punk", "cover_url": "https://c/1.jpg", "on": true, "in_library": true},
                 {"ref": 34, "title": "Discovery", "artists": [{"name": "Daft Punk"}, {"name": ""}], "on": false},
                 {"name": "sans id"},
-                {"ref": "56", "name": "", "tracks_count": 1}
+                {"ref": "56", "name": "", "tracks_count": 1, "disliked": true}
             ],
             "refreshing": true,
             "error": "Deezer n'a pas répondu."
@@ -622,6 +628,7 @@ mod tests {
         assert_eq!(view.items[1].detail.as_deref(), Some("Daft Punk"));
         assert!(!view.items[1].on);
         assert_eq!(view.items[2].title, "Sans titre");
+        assert!(view.items[2].disliked && !view.items[1].disliked);
         assert!(view.refreshing);
         assert_eq!(view.notice.as_deref(), Some("Deezer n'a pas répondu."));
 

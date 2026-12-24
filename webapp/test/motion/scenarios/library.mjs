@@ -339,9 +339,15 @@ export const scenarios = [
       await page.evaluate((playlist) => (location.hash = "#/playlist/" + playlist), String(id));
       await page.waitForSelector(".actions .btn", { timeout: 30000 });
       await settleTree(page);
+      // A phone folds it into « … » (CollectionActions.svelte).
+      if (!(await page.locator(".actions .btn", { hasText: "Modifier" }).count())) {
+        await page.getByRole("button", { name: /^Plus d'actions/ }).first().click();
+        await page.getByRole("menuitem", { name: "Modifier" }).waitFor();
+        await settleTree(page);
+      }
       await mark(page);
     },
-    act: (page) => act(page, { selector: ".actions .btn", text: "Modifier" }),
+    act: (page) => act(page, { selector: ".actions .btn, [role=menuitem]", text: "Modifier" }),
     async settle(page) {
       await report(page, "modifier (entrée en édition)");
       await settleTree(page);

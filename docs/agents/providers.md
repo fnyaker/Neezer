@@ -187,6 +187,9 @@ queued, not refused); the watcher runs the due accounts `DUE_AT_ONCE` = 2 at a t
 unlinked while a batch ran stops the run with `reason: "gone"` and nothing is written back for it. A YouTube channel is
 matched to an existing artist on a name lowered in PYTHON: SQLite's `LOWER` folds A–Z only, so an accented name never
 matched its own row and a second artist was created.
+The picker shows an artist the person dislikes as off (`disliked: true`), « Tout cocher » leaves it, and ONE artist ticked is a
+choice: the dislike goes and it is followed. The listing held in memory is what the ACCOUNT holds, so an import never drops it:
+it did, and the second item ticked in the open picker was then found nowhere and never imported.
 
 **Which Deezer serves a person (lot P3)** (`neezer/deezer/accounts.py`, `access.Snapshot.serving`,
 `webui._provider`, `api/media._deezer_for`). Per request and per feature, the first account that can: the person's

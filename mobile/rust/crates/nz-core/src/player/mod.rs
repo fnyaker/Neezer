@@ -52,6 +52,7 @@
 mod fault;
 mod flow;
 mod head;
+mod levels;
 mod listen;
 mod persist;
 pub mod public;
@@ -107,8 +108,8 @@ pub const READ_AHEAD_ON_BYTES: u64 = 2 * 1024 * 1024;
 /// trickling for four minutes (`docs/agents/mobile.md`, *Rule 1*).
 pub const READ_AHEAD_OFF_BYTES: u64 = 32 * 1024 * 1024;
 /// How many titles ahead the gains and the silence bounds are primed
-/// (`Player.svelte`'s `GAIN_WINDOW`).
-pub const PRIME_WINDOW: usize = 8;
+/// (`Player.svelte`'s `GAIN_WINDOW`: the row playing and the eight after it).
+pub const PRIME_WINDOW: usize = 9;
 /// How long after a row starts a loudness learned late may still be applied to
 /// it (`Player.svelte#GAIN_LATE_GRACE`, 2 s): inside it the level landing reads
 /// as part of the start, past it it would be an audible jump.
@@ -133,6 +134,13 @@ pub const PRELOAD_HOLD_S: f64 = 10.0;
 pub const DUCK_GAIN: f32 = 0.2;
 /// The housekeeping tick, when nothing else is due.
 const TICK: Duration = Duration::from_millis(1_000);
+/// How long a title waits for the phone's link before it pauses with its cause:
+/// a tunnel, a lift, a dead zone; past it the notification would hold the phone
+/// awake for a link that may not come back today.
+const LINK_WAIT_MS: u64 = 10 * 60 * 1_000;
+/// How many snapshots one thread hands to the listeners before the worker takes
+/// over ([`Player::deliver`]).
+const DELIVERIES: usize = 4;
 /// The tick while the sleep timer fades: 15 s in 150 steps, none audible.
 const FADE_TICK: Duration = Duration::from_millis(100);
 /// The engine's event thread is woken this often to notice a close.
@@ -777,6 +785,8 @@ pub struct Player {
     delivery: Mutex<()>,
     /// A change nobody has been told of yet (`emit_change`).
     undelivered: AtomicBool,
+    /// A [`Job::Deliver`] is on its way to the worker: one is enough.
+    delivering: AtomicBool,
     stopped: AtomicBool,
     /// The measured rate of the last streams, in bits of an `f64` (0 = none):
     /// what the Auto ladder reads without a lock.
@@ -1250,6 +1260,12 @@ enum Job {
     Answered(u64, Answered),
     Engine(EngineEvent),
     Audio,
+    /// The changes a thread left undelivered ([`Player::deliver`]).
+    Deliver,
+    /// The person chose another quality: the title playing follows.
+    Quality,
+    /// It could not follow ([`nz_audio::Switched::Failed`]).
+    QualityKept,
     Screen(bool),
     /// `warm.rs` published this row into the play cache.
     Warmed(String),
@@ -1305,10 +1321,9 @@ struct Work {
     /// The tracks whose gains and bounds are known, so a repeat play asks
     /// nothing.
     meta: HashMap<String, TrackMeta>,
-    /// The loudness the server answered (`None` = measured as absent, which is
-    /// not the same as "not asked").
-    loudness: HashMap<String, Option<f32>>,
-    edges: HashMap<(String, i32), nz_audio::Edges>,
+    /// The loudness and the silence bounds the server answered, kept on the
+    /// device.
+    levels: levels::Levels,
     edges_pending: std::collections::HashSet<(String, i32)>,
     /// The bounds answered by a MISS (`ready: false`, a failure) while the
     /// row's file was already on the device: nothing will have changed when its
@@ -1336,7 +1351,11 @@ struct Work {
     /// The Flow's reserve (`flow.js`'s `reserve`), for the session it belongs
     /// to: the title of a start past [`flow::FLOW_QUEUED`], or the second of a
     /// refill. Never queued until a refill fails or answers nothing.
-    flow_reserve: Option<(String, Entry)>,
+    /// With [`Core::flow_presses`] when it was asked: a press of the controls
+    /// since makes it a title chosen before that press.
+    flow_reserve: Option<(String, Entry, u64)>,
+    /// The last row of the queue one more pick was tried for, near its end.
+    late: Option<(u64, i64)>,
     /// The episode whose voice started last: where it is left is written when
     /// the row changes ([`Player::episode_left`]).
     episode: Option<Entry>,
@@ -1356,6 +1375,20 @@ struct Work {
     retry_at: Option<u64>,
     /// The row a fault is retrying.
     retrying: Option<String>,
+    /// The row that lost the link while it played, or that the queue reached
+    /// without one: it goes on by itself when the link is back, until then
+    /// ([`Player::wait_for_link`]).
+    waiting: Option<(String, u64)>,
+    /// The row restored (or reopened) PAUSED, not on the device: nothing is
+    /// asked for it before the person plays it ([`Player::unpark`]).
+    parked: Option<String>,
+    /// The person chose another quality while the title could not follow yet
+    /// ([`Player::follow_quality`]).
+    quality_due: bool,
+    /// The top-up that brought nothing new, and the queue's length then: not
+    /// asked again before the queue changes, or ends (`topup.js`'s
+    /// `exhausted`).
+    dry: Option<(u64, usize)>,
     progress_at: u64,
     /// Whether the app was in the foreground at the last tick: leaving it is
     /// the web's `pagehide`, which forces the episode's position out.
@@ -1622,6 +1655,7 @@ impl Player {
             listeners: Mutex::new(Vec::new()),
             delivery: Mutex::new(()),
             undelivered: AtomicBool::new(false),
+            delivering: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             rate,
             streaming,
@@ -1682,8 +1716,7 @@ impl Player {
                 reports,
                 account,
                 meta: HashMap::new(),
-                loudness: HashMap::new(),
-                edges: HashMap::new(),
+                levels: levels::Levels::load(&player.core.cache().kv()),
                 edges_pending: std::collections::HashSet::new(),
                 edges_missed: std::collections::HashSet::new(),
                 edges_asked: ((0, -1), std::collections::HashSet::new()),
@@ -1691,12 +1724,17 @@ impl Player {
                 preload_due: None,
                 last_manual_open: None,
                 flow_reserve: None,
+                late: None,
                 episode: None,
                 refill: None,
                 retry_at: None,
                 cut_at: None,
                 sounded: std::collections::VecDeque::new(),
                 retrying: None,
+                waiting: None,
+                parked: None,
+                quality_due: false,
+                dry: None,
                 progress_at: 0,
                 foreground: false,
                 persist_at: 0,
@@ -2286,17 +2324,22 @@ impl Player {
     /// never waits on the mixer.
     pub fn set_audio(&self, settings: AudioSettings) {
         let settings = settings.clamped();
-        {
+        let requalified = {
             let mut machine = self.lock();
             if machine.audio == settings {
                 return;
             }
+            let before = self.quality_locked(&machine);
             machine.audio = settings.clone();
             machine.bump();
-        }
+            before != self.quality_locked(&machine)
+        };
         Store::new(self.core.cache()).save_audio(&settings);
         self.apply_audio();
         let _ = self.jobs.send(Job::Audio);
+        if requalified {
+            let _ = self.jobs.send(Job::Quality);
+        }
         self.emit_change();
     }
 
@@ -2691,8 +2734,7 @@ impl Player {
             ),
             account: self.lock().account.clone(),
             meta: HashMap::new(),
-            loudness: HashMap::new(),
-            edges: HashMap::new(),
+            levels: levels::Levels::default(),
             edges_pending: std::collections::HashSet::new(),
             edges_missed: std::collections::HashSet::new(),
             edges_asked: ((0, -1), std::collections::HashSet::new()),
@@ -2700,12 +2742,17 @@ impl Player {
             preload_due: None,
             last_manual_open: None,
             flow_reserve: None,
+            late: None,
             episode: None,
             refill: None,
             retry_at: None,
             cut_at: None,
             sounded: std::collections::VecDeque::new(),
             retrying: None,
+            waiting: None,
+            parked: None,
+            quality_due: false,
+            dry: None,
             progress_at: 0,
             foreground: false,
             persist_at: 0,
@@ -2770,6 +2817,7 @@ impl Player {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
+        work.levels.keep(&self.core.cache().kv());
     }
 
     /// A command's effects, minus what a NEWER command superseded: its `Load`
@@ -2872,6 +2920,14 @@ impl Player {
                 self.apply_audio();
                 self.audio_changed(work);
             }
+            Job::Deliver => {
+                self.delivering.store(false, Ordering::SeqCst);
+                self.deliver();
+            }
+            Job::Quality => self.follow_quality(work),
+            Job::QualityKept => {
+                self.publish_fault("Qualité appliquée au prochain titre".to_owned());
+            }
             Job::Screen(on) => self.set_read_ahead(on),
             Job::Left(effects, now, episode) => {
                 if let Some((entry, at)) = episode.map(|left| *left)
@@ -2888,6 +2944,10 @@ impl Player {
                 work.flow_reserve = None;
                 work.retry_at = None;
                 work.retrying = None;
+                work.waiting = None;
+                work.parked = None;
+                work.quality_due = false;
+                work.dry = None;
                 work.cut_at = None;
                 work.preload_due = None;
                 work.archive_at = None;
@@ -2947,6 +3007,7 @@ impl Player {
                 self.core.set_queue_bytes(self.memory_bytes());
             }
         }
+        self.unpark(work);
         work.manual = false;
         // Every job that can move the transport (an advance, an end, a stall, a
         // sleep deadline) ends here, so the engine hears it in the same turn.
@@ -3186,7 +3247,23 @@ impl Player {
         if !collapses {
             self.aim(at, position);
         }
-        if collapses {
+        if let Some(work) = work.as_deref_mut() {
+            work.waiting = None;
+            work.quality_due = false;
+            // Nobody asked to hear it yet: the web's `preload="none"`. The row
+            // is shown where it was left, and its bytes (a whole FLAC, at every
+            // launch) are asked for by the press on play.
+            let parks = !autoplay
+                && !shared
+                && !same
+                && self.engine.current_id().is_none()
+                && !self.on_device(&reference);
+            work.parked = parks.then(|| reference.clone());
+        }
+        if work.as_deref().is_some_and(|work| work.parked.is_some()) {
+            tracing::debug!(id = %reference, position, "paused, not on the device: not opened");
+            self.forget_pending(&reference);
+        } else if collapses {
             tracing::debug!(id = %reference, position, "load collapsed into the pending one");
         } else if same && position > 0.0 {
             // A seek inside the row that is already playing. The engine rebuilds
@@ -3381,6 +3458,81 @@ impl Player {
             work.retrying = None;
         }
         tracing::debug!(id = %reference, autoplay, position, at = now, "load");
+    }
+
+    /// The person plays the row that was only shown ([`Work::parked`]): it is
+    /// opened where it was left. Any other row has a load of its own.
+    fn unpark(&self, work: &mut Work) {
+        let Some(parked) = work.parked.as_deref() else {
+            return;
+        };
+        let (playing, here) = {
+            let machine = self.lock();
+            let current = machine.state.current().and_then(|entry| entry.reference());
+            (machine.state.playing(), current == Some(parked))
+        };
+        if !here {
+            work.parked = None;
+        } else if playing {
+            work.parked = None;
+            self.retry_current(self.now_ms(), work);
+        }
+    }
+
+    /// The person chose another quality (`Player.svelte#switchQuality`): the
+    /// title playing goes on at it, and so does the next one. Not the Auto
+    /// ladder's doing: a link that weakened must not cost a second open.
+    fn follow_quality(&self, work: &mut Work) {
+        work.quality_due = false;
+        let wanted = to_audio_quality(self.effective_quality());
+        let (current, busy) = {
+            let machine = self.lock();
+            (
+                machine.state.current().cloned(),
+                machine.pending_load.is_some() || machine.presses_waiting > 0,
+            )
+        };
+        let Some(current) = current else { return };
+        if busy || self.on_head() {
+            // Its voice is on its way at the old quality, or its rest is: asked
+            // again when it sounds.
+            work.quality_due = true;
+            return;
+        }
+        // The next row's voice, unless it may play as it is.
+        let stale = match self.engine.preloaded_voice() {
+            Some((_, built)) => self.promotable(built, wanted).is_none(),
+            None => self.engine.preloading_id().is_some(),
+        };
+        if stale && !self.sleeps_at_track_end() {
+            self.drop_next_voice();
+            self.ensure_preload(work);
+        }
+        let Some(reference) = current.reference() else {
+            return;
+        };
+        let Some(playing) = self.engine.playing_quality().filter(|_| {
+            self.engine.current_id().as_deref() == Some(reference) && !current.is_podcast()
+        }) else {
+            return;
+        };
+        if playing == wanted
+            || public::is_public(&current)
+            || !self.core.network().is_online()
+            || source::downloaded_for(&self.core, reference, api_quality(wanted)).is_some()
+        {
+            return;
+        }
+        // Every byte of a better copy is here: nothing to save.
+        if rung_rank(wanted) < rung_rank(playing) && self.on_device(reference) {
+            return;
+        }
+        let jobs = self.jobs.clone();
+        self.engine.switch_quality(wanted, move |how| {
+            if how == nz_audio::Switched::Failed {
+                let _ = jobs.send(Job::QualityKept);
+            }
+        });
     }
 
     /// The load of `reference` was given up before anything opened: nothing is
@@ -3602,7 +3754,8 @@ impl Player {
     fn preload(&self, next: Option<&Entry>, work: &mut Work) {
         // On its head the engine's second voice is the rest of the row: the
         // next row is preloaded once the rest takes over (`ensure_preload`).
-        if self.on_head() {
+        // Nothing is, behind a row that is only shown.
+        if self.on_head() || work.parked.is_some() {
             return;
         }
         // A press is on its way: this is the row after a title flown over, never
@@ -3774,7 +3927,7 @@ impl Player {
     ///   sends them with no background flag.
     ///
     /// The loudness is asked once for the whole window (`lib/gaincache.js`'s
-    /// batching: the playing row and the seven after it, the ids not known), so
+    /// batching: the playing row and the eight after it, the ids not known), so
     /// a queue that plays on asks nothing per track.
     fn prime(&self, entry: &Entry, work: &mut Work, current: bool) {
         let Some(reference) = entry.reference().map(str::to_owned) else {
@@ -3804,8 +3957,8 @@ impl Player {
         // A download carries its loudness: applied with no link, asked of nobody
         // with one (`gaincache.js#gainFor`).
         self.recall_gains(work);
-        if let Some(loudness) = work.loudness.get(&reference).copied() {
-            work.meta.entry(reference.clone()).or_default().loudness = loudness;
+        if work.levels.has_gain(&reference) {
+            work.meta.entry(reference.clone()).or_default().loudness = work.levels.gain(&reference);
         }
 
         let Ok(api) = self.core.api() else {
@@ -3830,9 +3983,7 @@ impl Player {
         // before the voice is built is in it, a later one within
         // [`GAIN_LATE_GRACE_S`] of the start is applied live, after that the
         // row plays as it began and the value is kept for its next play.
-        if loudness
-            && !work.loudness.contains_key(&reference)
-            && !work.gains_pending.contains(&reference)
+        if loudness && !work.levels.has_gain(&reference) && !work.gains_pending.contains(&reference)
         {
             let ids: Vec<String> = {
                 let machine = self.lock();
@@ -3845,9 +3996,7 @@ impl Player {
                     .take(PRIME_WINDOW)
                     .filter_map(|row| row.reference().map(str::to_owned))
                     .filter(|id| public::mid_of(id).is_none())
-                    .filter(|id| {
-                        !work.loudness.contains_key(id) && !work.gains_pending.contains(id)
-                    })
+                    .filter(|id| !work.levels.has_gain(id) && !work.gains_pending.contains(id))
                     .collect()
             };
             if current && !ids.is_empty() {
@@ -3859,17 +4008,13 @@ impl Player {
                 // (a 503, a dropped link) says nothing about any row, and the
                 // next row asks again — at most once per load, never a loop.
                 if let Some(Ok(gains)) = answer {
-                    for id in ids {
-                        work.loudness.entry(id).or_insert(None);
-                    }
-                    for (id, gain) in gains.gains {
-                        work.loudness
-                            .insert(id.clone(), gain.map(|value| value as f32));
-                    }
+                    let gains = gains.gains.into_iter();
+                    let gains = gains.map(|(id, gain)| (id, gain.map(|value| value as f32)));
+                    work.levels.learn_gains(&ids, gains.collect());
                 }
             }
         }
-        let loudness = work.loudness.get(&reference).copied().flatten();
+        let loudness = work.levels.gain(&reference);
         work.meta.entry(reference.clone()).or_default().loudness = loudness;
 
         // The silence bounds, once each. The row being LOADED never waits for
@@ -3882,7 +4027,7 @@ impl Player {
         // asked like the web, with no background flag.
         if trim
             && !current
-            && !work.edges.contains_key(&edges_key)
+            && !work.levels.has_edges(&edges_key)
             && !work.edges_missed.contains(&edges_key)
             && work.edges_pending.insert(edges_key.clone())
         {
@@ -3896,8 +4041,8 @@ impl Player {
                 && let (Some(start), Some(end), Some(duration)) =
                     (edges.start, edges.end, edges.duration)
             {
-                work.edges.insert(
-                    edges_key.clone(),
+                work.levels.learn_edges(
+                    &edges_key,
                     nz_audio::Edges {
                         start,
                         end,
@@ -3909,9 +4054,8 @@ impl Player {
             }
         }
         let edges = work
-            .edges
-            .get(&edges_key)
-            .copied()
+            .levels
+            .edges(&edges_key)
             .and_then(|edges| edges.accepted(Some(f64::from(entry.duration))));
         work.meta.entry(reference).or_default().edges = edges;
     }
@@ -3949,7 +4093,7 @@ impl Player {
         let keys: Vec<(String, i32)> = rows
             .into_iter()
             .map(|id| (id, db))
-            .filter(|key| !work.edges.contains_key(key))
+            .filter(|key| !work.levels.has_edges(key))
             .filter(|key| !work.edges_asked.1.contains(key))
             .filter(|key| work.edges_pending.insert(key.clone()))
             .collect();
@@ -4015,10 +4159,10 @@ impl Player {
         let index = machine.state.index().max(0) as usize;
         for row in machine.state.queue().iter().skip(index).take(PRIME_WINDOW) {
             if let Some(id) = row.reference()
-                && !work.loudness.contains_key(id)
+                && !work.levels.has_gain(id)
                 && let Some(gain) = self.core.kept_gain(id)
             {
-                work.loudness.insert(id.to_owned(), Some(gain));
+                work.levels.learn_gain(id, Some(gain));
             }
         }
     }
@@ -4040,7 +4184,7 @@ impl Player {
                 .take(PRIME_WINDOW)
                 .filter(|entry| !public::is_public(entry))
                 .filter_map(|row| row.reference().map(str::to_owned))
-                .filter(|id| !work.loudness.contains_key(id) && !work.gains_pending.contains(id))
+                .filter(|id| !work.levels.has_gain(id) && !work.gains_pending.contains(id))
                 .collect();
             (machine.audio.wants_loudness(), ids)
         };
@@ -4070,7 +4214,7 @@ impl Player {
             self.edges_miss(key, work);
             return;
         };
-        work.edges.insert(key.clone(), edges);
+        work.levels.learn_edges(&key, edges);
         // The row heard (its end is trimmed live) or the next one (its lead-in
         // is what the party announces, [`Player::next_lead_in_s`]).
         let (row, trim_db) = {
@@ -4115,14 +4259,9 @@ impl Player {
         let Some(gains) = gains else {
             return;
         };
+        work.levels.learn_gains(&ids, gains);
         for id in &ids {
-            work.loudness.entry(id.clone()).or_insert(None);
-        }
-        for (id, gain) in gains {
-            work.loudness.insert(id, gain);
-        }
-        for id in &ids {
-            let loudness = work.loudness.get(id).copied().flatten();
+            let loudness = work.levels.gain(id);
             if let Some(meta) = work.meta.get_mut(id) {
                 meta.loudness = loudness;
                 let meta = *meta;
@@ -4133,7 +4272,7 @@ impl Player {
         if let Some(current) = current.filter(|current| ids.contains(current)) {
             // The voice's own clock: a seek still opening has not moved it.
             if self.engine.position() <= GAIN_LATE_GRACE_S {
-                let loudness = work.loudness.get(&current).copied().flatten();
+                let loudness = work.levels.gain(&current);
                 self.engine.set_current_loudness(&current, loudness);
             }
         }
@@ -4143,6 +4282,11 @@ impl Player {
     /// worker ([`Player::ask`]): a seek, a pause or a removal never waits
     /// behind it.
     fn need_more(&self, context: Context, work: &mut Work) {
+        // A page shared by link is its own list: none of the library's routes
+        // is the visitor's.
+        if self.lock().public_now() {
+            return;
+        }
         let Ok(api) = self.core.api() else {
             return;
         };
@@ -4171,9 +4315,35 @@ impl Player {
                 .position(|seen| seen == id)
                 .and_then(|at| artists[at].clone())
         };
-        let asked = (self.chosen(), self.lock().list);
+        let (asked, len, over) = {
+            let choice = self.chosen();
+            let machine = self.lock();
+            let over = !machine.state.playing() && !machine.held;
+            ((choice, machine.list), machine.state.len(), over)
+        };
+        // « Suivant » faster than the pick, or the title over before it: the
+        // reserve plays at once (`flow.js#setQueueEndHook`), and the pick still
+        // on its way is queued behind it.
+        let flow = context.kind == "flow";
+        if flow
+            && over
+            && (work.manual || self.lock().error.is_none())
+            && let Some(reserve) = self.take_flow_reserve(context.id.as_deref(), work)
+        {
+            let now = self.now_ms();
+            let effects = {
+                let mut machine = self.lock();
+                machine.queue_version += 1;
+                machine.state.auto_extend(vec![reserve], now)
+            };
+            self.perform(effects, now, Some(work));
+            return;
+        }
         if work.refill == Some(asked) {
             // On its way: its answer reads whether the queue ran out meanwhile.
+            return;
+        }
+        if work.dry == Some((asked.1, len)) && !over {
             return;
         }
         // The web's `nextBatch` (`Player.svelte`): a radio refills from its
@@ -4186,7 +4356,7 @@ impl Player {
         // follows the listener. It used to be the opening `GET` again,
         // filtered by the queue, so a station ran dry once its first draws
         // were all queued, and never heard a skip.
-        let flow = context.kind == "flow";
+        let presses = self.core.flow_presses();
         let flow_body = if flow {
             self.core
                 .flow_refill_body(context.id.as_deref(), &exclude, flow::FLOW_REFILL_N)
@@ -4217,6 +4387,7 @@ impl Player {
             artist,
         });
         let heard = work.heard.clone();
+        let core = Arc::clone(&self.core);
         work.refill = Some(asked);
         self.ask(
             api,
@@ -4227,14 +4398,39 @@ impl Player {
                 }
                 filler.exclude(exclude);
                 Ok(match (seed, station) {
-                    _ if flow => filler.flow(&flow_body),
+                    _ if flow => filler.flow(&core, &flow_body),
                     (Some(Seed::Genre(style)), _) => filler.genre_next(&style, &recent, &skipped),
                     (_, Some(station)) => filler.radio_next(&station, &recent, &skipped),
                     _ => Ok(Vec::new()),
                 })
             },
-            move |player, answer, work| player.refilled(asked, &context, answer, work),
+            move |player, answer, work| player.refilled(asked, presses, &context, answer, work),
         );
+    }
+
+    /// The last title nears its end with nothing behind it (the pick failed, or
+    /// answered nothing): one more try, once per title (`flow.js#tick`'s
+    /// `late`), before the music would stop.
+    fn last_try(&self, work: &mut Work) {
+        if work.refill.is_some() || !self.core.network().is_online() {
+            return;
+        }
+        let (row, context) = {
+            let machine = self.lock();
+            let state = &machine.state;
+            let last = state.index() >= 0 && state.index() + 1 == state.len() as i64;
+            let context = state.context().cloned().unwrap_or_else(|| Context::new(""));
+            let podcast = state.current().is_some_and(|entry| entry.is_podcast());
+            if !last || !state.playing() || !state.autoplay() || podcast || !context.wants_more() {
+                return;
+            }
+            ((machine.list, state.index()), context)
+        };
+        if work.late == Some(row) || self.left_s().is_none_or(|left| left > flow::LAST_TRY_S) {
+            return;
+        }
+        work.late = Some(row);
+        self.need_more(context, work);
     }
 
     /// What [`Player::need_more`] asked for came back, `asked` naming the
@@ -4242,6 +4438,7 @@ impl Player {
     fn refilled(
         &self,
         asked: (u64, u64),
+        presses: u64,
         context: &Context,
         answer: Result<Vec<Entry>, String>,
         work: &mut Work,
@@ -4266,10 +4463,15 @@ impl Player {
         let answer = if context.kind == "flow" {
             match answer {
                 Ok(mut rows) if !rows.is_empty() => {
-                    if rows.len() > 1
-                        && let Some(sid) = context.id.clone()
+                    // The reserve queued meanwhile may be one of them.
                     {
-                        work.flow_reserve = rows.drain(1..).next().map(|row| (sid, row));
+                        let machine = self.lock();
+                        let queue = machine.state.queue();
+                        rows.retain(|row| !queue.iter().any(|held| held.key() == row.key()));
+                    }
+                    let spare = (rows.len() > 1).then(|| rows.drain(1..).next()).flatten();
+                    if let (Some(row), Some(sid)) = (spare, context.id.clone()) {
+                        work.flow_reserve = Some((sid, row, presses));
                     }
                     Ok(rows)
                 }
@@ -4289,8 +4491,11 @@ impl Player {
                         return;
                     }
                     machine.queue_version += 1;
-                    // `NeedMore` is asked as soon as the playing row is the LAST
-                    // one — right after a « Pour toi » tap queued that one title.
+                    let len = machine.state.len();
+                    let last = machine.state.index() + 1 >= len as i64;
+                    // `NeedMore` is asked while titles are still to play, or as
+                    // soon as the playing row is the LAST one — right after a
+                    // « Pour toi » tap queued that one title.
                     // While it still plays, the station's rows are APPENDED and the
                     // playhead stays (`Player.svelte#ensureUpcoming` → `extend`);
                     // only a queue that already ran out moves on to them
@@ -4299,8 +4504,12 @@ impl Player {
                     // first row: the screen named David Guetta, the speaker played
                     // something else (v1.6.11, reported).
                     // Paused, it has not run out either: they come behind it.
-                    if machine.state.playing() || machine.held {
-                        machine.state.extend(rows, now).1
+                    if machine.state.playing() || machine.held || !last {
+                        let (added, effects) = machine.state.extend(rows, now);
+                        if added == 0 && context.kind != "flow" {
+                            work.dry = Some((asked.1, len));
+                        }
+                        effects
                     } else {
                         machine.state.auto_extend(rows, now)
                     }
@@ -4309,10 +4518,23 @@ impl Player {
             }
             // A top-up that answered nothing is a station that ran out: the
             // queue stops instead of asking again on every row.
-            Ok(_) => tracing::debug!("no more rows for this context"),
+            Ok(_) => {
+                tracing::debug!("no more rows for this context");
+                if context.kind != "flow" {
+                    work.dry = Some((asked.1, self.lock().state.len()));
+                }
+            }
+            // Nothing the person can hear while a title plays: the next one, or
+            // the end of the queue, asks again (`topup.js`).
             Err(cause) => {
                 tracing::debug!(%cause, "the top-up failed");
-                self.publish_fault(cause);
+                let over = {
+                    let machine = self.lock();
+                    !machine.state.playing() && !machine.held
+                };
+                if over {
+                    self.publish_fault(cause);
+                }
             }
         }
     }
@@ -4509,13 +4731,15 @@ impl Player {
             self.publish_fault("Hors ligne : le Flow ne peut pas démarrer".to_owned());
             return;
         };
+        let presses = self.core.flow_presses();
         // The home's own start (`Core::start_flow`): a new session, so the
         // refill that follows reads the same notch, level and styles.
         let (session, body) = self.core.flow_start_body(style.as_deref(), from);
+        let core = Arc::clone(&self.core);
         self.ask(
             api,
             choice,
-            move |filler| filler.flow(&body),
+            move |filler| filler.flow(&core, &body),
             move |player, mut rows, work| {
                 if rows.is_empty() {
                     player.publish_fault("Rien à proposer pour l'instant".to_owned());
@@ -4526,7 +4750,7 @@ impl Player {
                 let reserve = (rows.len() > flow::FLOW_QUEUED)
                     .then(|| rows.split_off(flow::FLOW_QUEUED))
                     .and_then(|rest| rest.into_iter().next());
-                work.flow_reserve = reserve.map(|row| (session.sid.clone(), row));
+                work.flow_reserve = reserve.map(|row| (session.sid.clone(), row, presses));
                 let context = Context {
                     kind: "flow".to_owned(),
                     id: Some(session.sid),
@@ -4546,13 +4770,19 @@ impl Player {
         // Disliked since it was held (`flow.js` drops its reserve the same way).
         let wanted =
             |id: Option<&str>| id.is_none_or(|id| self.core.artist_disliked(&[id]) != Some(true));
+        let presses = self.core.flow_presses();
+        work.flow_reserve.take_if(|(_, _, asked)| *asked != presses);
         match &work.flow_reserve {
-            Some((held, _)) if Some(held.as_str()) == sid => {
-                return work.flow_reserve.take().map(|(_, row)| row).filter(|row| {
-                    row.artist.as_ref().is_none_or(|artist| {
-                        wanted(artist.id.as_deref()) && wanted(artist.deezer_id.as_deref())
-                    })
-                });
+            Some((held, _, _)) if Some(held.as_str()) == sid => {
+                return work
+                    .flow_reserve
+                    .take()
+                    .map(|(_, row, _)| row)
+                    .filter(|row| {
+                        row.artist.as_ref().is_none_or(|artist| {
+                            wanted(artist.id.as_deref()) && wanted(artist.deezer_id.as_deref())
+                        })
+                    });
             }
             _ => {}
         }
@@ -4708,6 +4938,9 @@ impl Player {
                     }
                     tracing::debug!(id = %id, position_s, "head handed over to the stream");
                     self.ensure_preload(work);
+                    if work.quality_due {
+                        self.follow_quality(work);
+                    }
                     self.emit_change();
                     return;
                 }
@@ -4719,6 +4952,9 @@ impl Player {
                     *self.lock_head() = None;
                 }
                 self.on_started(&id, position_s, duration_s, now, work);
+                if work.quality_due {
+                    self.follow_quality(work);
+                }
             }
             EngineEvent::Ended { id, generation } => {
                 if generation <= self.stop_generation.load(Ordering::SeqCst) {
@@ -4806,12 +5042,37 @@ impl Player {
             EngineEvent::Seeked { position_s } => {
                 // NOT the end of the wait: the voice is built, not yet heard,
                 // and the clock still counts the old one until `Started`.
-                let mut machine = self.lock();
-                if machine.presses_waiting > 0 {
-                    return;
+                let given_up = self.engine.seek_given_up();
+                let moved_on = {
+                    let mut machine = self.lock();
+                    if machine.presses_waiting > 0 {
+                        return;
+                    }
+                    let pending = machine.pending_load.clone().filter(|_| given_up);
+                    if pending.is_some() {
+                        // The server could not answer it: the title goes on
+                        // where it is heard, and no `Started` will come.
+                        machine.pending_load = None;
+                        machine.retrying = false;
+                        self.target.store(NO_TARGET, Ordering::SeqCst);
+                    }
+                    let heard = self.engine.current_id();
+                    match pending {
+                        // The next title took over while the seek was chased.
+                        Some(row) if heard.as_deref() != Some(row.as_str()) => heard,
+                        _ => {
+                            machine.state.set_position(position_s);
+                            machine.bump();
+                            None
+                        }
+                    }
+                };
+                if given_up && let Some(id) = self.engine.current_id() {
+                    let _ = self.opener.failures().take(&id);
                 }
-                machine.state.set_position(position_s);
-                machine.bump();
+                if let Some(id) = moved_on {
+                    self.on_started(&id, position_s, None, now, work);
+                }
             }
             EngineEvent::Error { id, message } => {
                 let cause = id
@@ -5058,6 +5319,9 @@ impl Player {
             work.retrying = Some(id);
             return;
         }
+        if self.wait_for_link(&id, cause.as_ref(), now, work) {
+            return;
+        }
         // A CUT voice (it ran out long before its duration) retried at the
         // same spot and cut there AGAIN: the audio really ends here — the
         // catalogue's duration is what was wrong. That is the title's end, so
@@ -5141,26 +5405,100 @@ impl Player {
                 };
                 self.perform_advance(effects, &id, now, work);
             }
-            fault::Action::Stall => {
-                self.publish_fault(text.clone());
-                // The retries are over: nothing is in flight any more. Left
-                // `true`, the paused row read as BUFFERING for ever — the
-                // endless "chargement" of v1.6.10 (reported, reproduced against
-                // a real server answering `X-NS-Error`).
-                work.retry_at = None;
-                work.retrying = None;
-                let effects = {
-                    let mut machine = self.lock();
-                    if machine.outdated(&id) {
-                        return;
-                    }
-                    machine.retrying = false;
-                    machine.error = Some(text.clone());
-                    machine.fault = Some(text);
-                    machine.state.apply(nz_player::Command::pause(), now)
-                };
-                self.perform(effects, now, Some(work));
+            fault::Action::Stall => self.stall(&id, text, now, work),
+        }
+    }
+
+    /// The row stops, paused where it was, and says why.
+    fn stall(&self, id: &str, text: String, now: u64, work: &mut Work) {
+        self.publish_fault(text.clone());
+        // The retries are over: nothing is in flight any more. Left `true`, the
+        // paused row read as BUFFERING for ever — the endless "chargement" of
+        // v1.6.10 (reported, reproduced against a real server answering
+        // `X-NS-Error`).
+        work.retry_at = None;
+        work.retrying = None;
+        let effects = {
+            let mut machine = self.lock();
+            if machine.outdated(id) {
+                return;
             }
+            machine.retrying = false;
+            machine.error = Some(text.clone());
+            machine.fault = Some(text);
+            machine.state.apply(nz_player::Command::pause(), now)
+        };
+        self.perform(effects, now, Some(work));
+    }
+
+    /// The phone has no link at all (a tunnel) and the music was playing: the
+    /// row waits, its cause said, and goes on by itself where it was when the
+    /// link is back (`Player.svelte#recoverPlayback`'s `netWaiting`) — the
+    /// ladder ended in a pause 17 s into the tunnel. Not a title just tapped,
+    /// that never sounded: the person is looking at it, it answers at once.
+    fn wait_for_link(
+        &self,
+        id: &str,
+        cause: Option<&nz_audio::SourceError>,
+        now: u64,
+        work: &mut Work,
+    ) -> bool {
+        let tapped = work
+            .last_manual_open
+            .as_ref()
+            .is_some_and(|(row, _)| row == id)
+            && !work.sounded.iter().any(|row| row == id);
+        if tapped || !Faults::retryable(cause) || self.core.network().is_online() {
+            return false;
+        }
+        self.forget_pending(id);
+        {
+            let mut machine = self.lock();
+            if !machine.state.playing() {
+                return false;
+            }
+            machine.error = Some(Faults::cause_text(cause));
+            machine.retrying = true;
+            machine.bump();
+        }
+        work.retry_at = None;
+        work.retrying = None;
+        work.cut_at = None;
+        work.waiting = Some((id.to_owned(), now.saturating_add(LINK_WAIT_MS)));
+        self.emit_change();
+        true
+    }
+
+    /// [`Player::wait_for_link`], on every tick.
+    fn link_awaited(&self, now: u64, work: &mut Work) {
+        let Some((id, until)) = work.waiting.clone() else {
+            return;
+        };
+        let (here, playing) = {
+            let machine = self.lock();
+            if machine.presses_waiting > 0 {
+                return;
+            }
+            let current = machine.state.current().and_then(|entry| entry.reference());
+            (current == Some(id.as_str()), machine.state.playing())
+        };
+        if !here {
+            work.waiting = None;
+        } else if !playing {
+            // Paused meanwhile: opened again by the press on play.
+            work.waiting = None;
+            work.parked = Some(id);
+            self.lock().retrying = false;
+        } else if self.core.network().is_online() {
+            work.waiting = None;
+            self.lock().faults.reloaded();
+            self.retry_current(now, work);
+            self.emit_change();
+        } else if now >= until {
+            work.waiting = None;
+            let text = Faults::cause_text(Some(&nz_audio::SourceError::Offline));
+            self.stall(&id, text, now, work);
+            self.emit_change();
         }
     }
 
@@ -5243,6 +5581,8 @@ impl Player {
             // tick (`FADE_TICK`, 150 steps), on top of the person's volume.
             self.apply_volume();
         }
+        self.link_awaited(now, work);
+        self.last_try(work);
         if let Some(at) = work.retry_at
             && now >= at
         {
@@ -5280,6 +5620,7 @@ impl Player {
         }
         if now.saturating_sub(work.persist_at) >= PERSIST_EVERY_MS {
             self.persist_when(work, true);
+            work.levels.keep(&self.core.cache().kv());
             self.persist_checks.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -5699,20 +6040,37 @@ impl Player {
     /// to the holder, which looks again before it goes. So a press (the main
     /// thread) never waits for a listener, and a listener that sends a command
     /// from its own callback cannot deadlock.
+    ///
+    /// The holder looks again [`DELIVERIES`] times, then leaves the rest to the
+    /// worker: without a bound, changes coming faster than a listener takes them
+    /// held a press for as long as they came (measured: minutes).
     fn emit_change(&self) {
         self.undelivered.store(true, Ordering::SeqCst);
-        while self.undelivered.load(Ordering::SeqCst) {
-            let _delivery = match self.delivery.try_lock() {
-                Ok(held) => held,
-                Err(TryLockError::Poisoned(held)) => held.into_inner(),
-                Err(TryLockError::WouldBlock) => return,
-            };
-            while self.undelivered.swap(false, Ordering::SeqCst) {
-                let snapshot = self.snapshot();
-                for sink in self.listeners_snapshot() {
-                    sink.on_snapshot(snapshot.clone());
+        self.deliver();
+    }
+
+    fn deliver(&self) {
+        for _ in 0..DELIVERIES {
+            {
+                let _delivery = match self.delivery.try_lock() {
+                    Ok(held) => held,
+                    Err(TryLockError::Poisoned(held)) => held.into_inner(),
+                    Err(TryLockError::WouldBlock) => return,
+                };
+                if self.undelivered.swap(false, Ordering::SeqCst) {
+                    let snapshot = self.snapshot();
+                    for sink in self.listeners_snapshot() {
+                        sink.on_snapshot(snapshot.clone());
+                    }
                 }
             }
+            // Read once the lock is free: who found it taken had written before.
+            if !self.undelivered.load(Ordering::SeqCst) {
+                return;
+            }
+        }
+        if !self.delivering.swap(true, Ordering::SeqCst) {
+            let _ = self.jobs.send(Job::Deliver);
         }
     }
 
@@ -5768,7 +6126,7 @@ impl Player {
         };
         // Already asked (this row's own load, or an earlier change): nothing was
         // skipped, the voice carries it and the live level is enough.
-        if work.loudness.contains_key(&reference) {
+        if work.levels.has_gain(&reference) {
             return;
         }
         work.gen_at = self.loaded();
