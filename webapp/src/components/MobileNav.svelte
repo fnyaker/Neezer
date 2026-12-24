@@ -37,7 +37,7 @@
       {#key glyphKey(active("/"))}<span class="glyph" in:swap><Icon name="home" size={22} /></span>{/key}
     </span><span class="l">Accueil</span>
   </a>
-  <a use:link href="/search" class={active("/search")} aria-current={$location.startsWith("/search") ? "page" : undefined}>
+  <a use:link href="/search" data-tab="/search" class={active("/search")} aria-current={$location.startsWith("/search") ? "page" : undefined}>
     <span class="ico">
       {#key glyphKey(active("/search"))}<span class="glyph" in:swap><Icon name="compass" size={22} /></span>{/key}
     </span><span class="l">Explorer</span>

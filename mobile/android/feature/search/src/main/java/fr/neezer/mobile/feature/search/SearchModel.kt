@@ -404,6 +404,18 @@ class SearchModel(
         }
     }
 
+    /**
+     * « Explorer » tapped again while shown: the tab's first screen, its styles,
+     * whatever was asked (the web's `Search.svelte#goHome`). From another tab it
+     * is found as it was left: the page stays composed.
+     */
+    fun home() {
+        leave()
+        onQuery("")
+        chooseTab(SearchTab.All)
+        chooseScope(SearchScope.LIBRARY)
+    }
+
     /** [term] goes on top of « Récents », on the device and on the screen, which outlives its visits. */
     private fun remember(term: String) = kv {
         val recent = withContext(io) {

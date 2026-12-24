@@ -17,10 +17,12 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.NzBackHandler
+import fr.neezer.mobile.designsystem.NzTabReselect
 import fr.neezer.mobile.feature.discovery.rememberExplorerModel
 import fr.neezer.mobile.feature.trackactions.EntityActions
 import fr.neezer.mobile.feature.trackactions.EntityTarget
 import fr.neezer.mobile.feature.trackactions.TrackActions
+import kotlinx.coroutines.flow.filter
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.EntityKind
 import uniffi.nz_ffi.Screens
@@ -82,6 +84,14 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
             model.leave()
             focus.clearFocus()
             keyboard?.hide()
+        }
+    }
+
+    LaunchedEffect(model) {
+        NzTabReselect.reselections.filter { it == NzTabReselect.EXPLORE }.collect {
+            focus.clearFocus()
+            keyboard?.hide()
+            model.home()
         }
     }
 

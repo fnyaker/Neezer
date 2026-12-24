@@ -637,6 +637,8 @@ two library leaves had no search or sort at all.
   `TabReselect.kt`; the web's `lib/retap.js`). A tab page wires its list with ONE
   `NzScrollTopOnReselect(tab, state)` next to its state; before, `onPick` animated the pager to the
   page it was on, so the tap did nothing (`ShellTabsTest.reTappingTheShownTabAsksItsPageBackToTheTop`).
+  On Explorer it also empties the search, back to the styles (`SearchModel.home`, the web's `goHome`);
+  coming from another tab keeps it, the page staying composed.
 - A per-item « forget » with « Annuler » takes the previous list from the core
   (`search::forget_search` returns it) and puts it back with ONE write (`keep_recent_searches`), so
   the term returns to its own place, never re-inserted at the head (web `lib/recents.js`, same rule).
