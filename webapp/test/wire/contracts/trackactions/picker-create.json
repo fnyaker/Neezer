@@ -16,6 +16,13 @@
   ],
   "requests": [
     {
+      "m": "GET",
+      "p": "/api/track/1015e283-00ff-5d55-8dc7-91d2c78960bd/playlists",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
       "m": "POST",
       "p": "/api/playlists",
       "q": {},

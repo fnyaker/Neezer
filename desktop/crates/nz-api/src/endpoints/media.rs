@@ -11,7 +11,7 @@ use reqwest::Method;
 use crate::client::{Api, Quality, TrackId, encode};
 use crate::error::ApiError;
 use crate::lanes::Lane;
-use nz_model::{TrackShare, TrackShares};
+use nz_model::{TrackHolding, TrackShare, TrackShares};
 
 impl Api {
     /// `/api/stream/<id>?q=&start=` — the SPA's `api.streamUrl`.
@@ -82,6 +82,13 @@ impl Api {
         self.get(Lane::User, &format!("/share/waveform/{}", encode(id)))
             .await
             .map(|fresh| fresh.value)
+    }
+
+    /// `GET /api/track/<id>/playlists` — the writable playlists that already
+    /// hold the title, by id.
+    pub async fn track_playlists(&self, id: &str) -> Result<TrackHolding, ApiError> {
+        self.get_value(&format!("/track/{}/playlists", encode(id)))
+            .await
     }
 
     /// `GET /api/track/<id>/share` — the live public link, or `link: null`.

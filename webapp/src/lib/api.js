@@ -1156,6 +1156,8 @@ export const api = {
       body: body({ playlists }),
     }),
   // `at` gives a title removed by mistake its place back.
+  // Which of the person's own lists already hold a title (the picker's marks).
+  trackPlaylists: (id) => req("/track/" + encodeURIComponent(id) + "/playlists"),
   addToPlaylist: (id, tracks, version = null, at = null) =>
     req("/playlist/" + id + "/tracks", {
       method: "POST",

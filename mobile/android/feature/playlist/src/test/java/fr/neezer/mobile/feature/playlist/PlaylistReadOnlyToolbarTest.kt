@@ -94,4 +94,23 @@ class PlaylistReadOnlyToolbarTest {
         rule.onNodeWithText("Archiver sur le serveur").assertDoesNotExist()
         rule.onNodeWithText("Modifier").assertExists()
     }
+
+    /** « Modifier » is offered on an empty list too, as the web's menu. */
+    @Test
+    fun an_empty_list_can_be_edited_from_its_menu() {
+        val page = PlaylistFixtures.page(
+            rows = FakeRows(emptyList()),
+            meta = PlaylistFixtures.meta().copy(nbTracks = 0u),
+        )
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                PlaylistMoreSheet(
+                    PlaylistModel.State(id = "pl-1", page = page, rows = page.rows, more = true),
+                    PlaylistSheetActions(),
+                )
+            }
+        }
+        rule.onNodeWithText("Modifier").assertExists()
+        rule.onNodeWithText("Mélanger l'ordre des titres").assertDoesNotExist()
+    }
 }

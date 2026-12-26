@@ -549,6 +549,15 @@ impl Screens {
             .map_err(NzError::from)
     }
 
+    /// The ids of the writable playlists that already hold `key`: ONE request,
+    /// and only a mark — the caller ignores a failure.
+    pub async fn playlists_holding(&self, key: String) -> Result<Vec<String>, NzError> {
+        self.core()
+            .playlists_holding(&key)
+            .await
+            .map_err(NzError::from)
+    }
+
     /// `POST /api/playlist/<id>/tracks` — append `keys` (one request).
     pub async fn add_to_playlist(
         &self,

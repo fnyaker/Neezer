@@ -3,6 +3,9 @@ package fr.neezer.mobile.feature.playlist
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -74,9 +77,9 @@ class PlaylistLiveGoldenTest {
             }
         }
         val c = rule.composeRule
-        c.onNodeWithText("Modifié par camille · 18 nov. à 10:00").assertExists()
+        c.onNodeWithText("Modifié par camille").assertExists()
         rule.capture("playlist-partagee-vivante-360dp-f1.0.png")
-        c.onNodeWithText("Modifiée par camille — actualiser").performClick()
+        c.onNodeWithText("Modifiée par camille : actualiser").performClick()
         c.onNodeWithText("Dossier · Voyage").performClick()
         c.onNodeWithContentDescription("Plus d'actions : exporter, collaborateurs, renommer, supprimer")
             .performClick()
@@ -106,5 +109,70 @@ class PlaylistLiveGoldenTest {
         }
         rule.composeRule.onNodeWithText("3 titres privés ne seront pas visibles par les autres.").assertExists()
         rule.capture("playlist-collaborateurs-prives-360dp-f1.0.png")
+    }
+
+    /**
+     * « Ajouter des titres »: a title the list holds has the yellow box, and a
+     * tap still adds it; one ticked in this opening is in the accent and done.
+     */
+    @Test
+    fun theAddSheetAt360() {
+        var kind by mutableStateOf(NzThemeKind.Encre)
+        val added = mutableListOf<String>()
+        val hits = PlaylistFixtures.tracks(6)
+        val state = viewer().copy(
+            add = PlaylistModel.AddState(
+                term = "titre",
+                rows = hits,
+                added = setOf(hits[1].key),
+                existing = setOf(hits[1].key, hits[2].key),
+            ),
+        )
+        rule.setContent {
+            NzTheme(kind = kind, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    AddTracksSheet(state = state, onTerm = {}, onAdd = { added += it.key }, onDismiss = {})
+                }
+            }
+        }
+        val c = rule.composeRule
+        c.onNodeWithText("Titre 1").performClick()
+        c.onNodeWithText("Titre 2").performClick()
+        assertEquals(listOf(hits[2].key), added)
+        for (theme in listOf(NzThemeKind.Papier, NzThemeKind.Encre)) {
+            kind = theme
+            c.waitForIdle()
+            rule.capture("playlist-ajouter-360dp-${theme.name.lowercase()}.png")
+        }
+    }
+
+    /** The people, as the person who manages them sees them: roles, « Retirer », the invitation. */
+    @Test
+    fun theCollaboratorsAt360() {
+        val people = listOf(
+            PlaylistFixtures.owner(),
+            PlaylistMember("u2", "camille", PlaylistRole.EDITOR, null),
+            PlaylistMember("u3", "ines", PlaylistRole.VIEWER, null),
+        )
+        val state = viewer().copy(
+            members = PlaylistModel.MembersUi(
+                members = people,
+                membersVersion = 1,
+                role = PlaylistRole.OWNER,
+                canManage = true,
+                admin = false,
+                error = "Aucun compte ne s'appelle « zoé » sur ce serveur.",
+            ),
+        )
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    PlaylistMembersSheet(state, PlaylistSheetActions(), me = "bench")
+                }
+            }
+        }
+        rule.composeRule.onNodeWithText("TOI").assertExists()
+        rule.composeRule.onNodeWithContentDescription("Retirer camille").assertExists()
+        rule.capture("playlist-collaborateurs-360dp-f1.0.png")
     }
 }

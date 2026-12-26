@@ -44,6 +44,7 @@ fun <T> NzSelect(
     onSelect: (T) -> Unit,
     label: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = Sillon.colors
     var open by remember { mutableStateOf(false) }
@@ -59,7 +60,7 @@ fun <T> NzSelect(
                 .clip(pill)
                 .background(colors.s1, pill)
                 .border(1.dp, colors.ln, pill)
-                .clickable(role = Role.DropdownList) { open = true }
+                .clickable(enabled = enabled, role = Role.DropdownList) { open = true }
                 .semantics {
                     contentDescription = label
                     stateDescription = current
@@ -71,7 +72,7 @@ fun <T> NzSelect(
             Text(
                 text = current,
                 style = Sillon.type.body.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                color = colors.tx,
+                color = if (enabled) colors.tx else colors.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),

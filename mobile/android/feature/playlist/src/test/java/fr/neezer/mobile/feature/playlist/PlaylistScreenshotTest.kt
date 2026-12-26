@@ -7,13 +7,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.testkit.ScreenGoldenRule
-import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,6 +78,36 @@ class PlaylistGoldenTest {
             rule.composeRule.onNodeWithText("1:35").assertExists()
             rule.capture("playlist-reprendre-360dp-${theme.name.lowercase()}.png")
         }
+    }
+
+    /** Edit mode: the grip, « Monter » / « Descendre », the sleeve, « Retirer », every other row on `--s2`. */
+    @Test
+    fun theEditModeAt360() {
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    PlaylistScreen(state = twentyRows().copy(editing = true), actions = PlaylistActions(), wide = false)
+                }
+            }
+        }
+        rule.capture("playlist-edition-360dp-f1.0.png")
+    }
+
+    /** The name and the description, edited in the band. */
+    @Test
+    fun theRenameAt360() {
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    PlaylistScreen(
+                        state = twentyRows().copy(editingMeta = true, draftTitle = "Route du soir"),
+                        actions = PlaylistActions(),
+                        wide = false,
+                    )
+                }
+            }
+        }
+        rule.capture("playlist-renommer-360dp-f1.0.png")
     }
 
     /** The suggestions are rows of the list: heart, « + », the same margins. */

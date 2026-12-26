@@ -638,8 +638,14 @@
   /* Under the finger the names reach down to the row's edge; up would take the
      title's own tap. */
   @media (pointer: coarse) {
+    .anames {
+      padding-bottom: 9px;
+    }
+    /* The margin gives the padding back: the button still ends where its text
+       does, or « feat. » and the « … » after it stood 9 px too low. */
     .anames :global(.one) {
       padding-bottom: 9px;
+      margin-bottom: -9px;
     }
     .a {
       margin-bottom: -9px;

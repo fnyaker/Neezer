@@ -173,6 +173,9 @@ class PlaylistModel(
         val manualView: Boolean get() = sort == PlaylistSort.Position && !descending && query.isBlank()
         /** The number of rows the list draws NOW (after a filter). */
         val trackCount: Int get() = rows?.len() ?: 0
+        /** The list's own titles and seconds, whatever the search shows. */
+        val totalCount: Int get() = rows?.total() ?: 0
+        val totalSeconds: Int get() = rows?.seconds() ?: 0
         val displayTitle: String get() = title ?: page?.meta?.title.orEmpty()
         val displayDescription: String get() = description ?: page?.meta?.description.orEmpty()
         val ownerName: String get() = page?.meta?.owner.orEmpty()
@@ -212,7 +215,7 @@ class PlaylistModel(
         val rows: List<TrackRow> = emptyList(),
         val loading: Boolean = false,
         val failure: String? = null,
-        /** The keys already in the playlist: they are shown, not addable. */
+        /** The keys already in the playlist: a yellow box, still tickable. */
         val existing: Set<String> = emptySet(),
         /** The keys this opening added (ticked at the tap, `AddTracksSheet`'s `added`). */
         val added: Set<String> = emptySet(),
@@ -404,7 +407,7 @@ class PlaylistModel(
             throw e
         } catch (e: Exception) {
             lastProbeAt = now()
-            if (e is NzException.Server && e.status.toInt() == 404) _state.update { it.copy(gone = true) }
+            if (e is NzException.Server && e.status.toInt() == 404) lost(state.id)
         } finally {
             probing = false
         }
@@ -491,9 +494,9 @@ class PlaylistModel(
 
     fun cancelMeta() = _state.update { it.copy(editingMeta = false) }
 
-    fun onTitle(text: String) = _state.update { it.copy(draftTitle = text) }
+    fun onTitle(text: String) = _state.update { it.copy(draftTitle = text.take(META_MAX)) }
 
-    fun onDescription(text: String) = _state.update { it.copy(draftDescription = text) }
+    fun onDescription(text: String) = _state.update { it.copy(draftDescription = text.take(META_MAX)) }
 
     /** « Enregistrer »: the band changes at once, one `PATCH` follows. */
     fun saveMeta() {
@@ -507,11 +510,21 @@ class PlaylistModel(
         _state.update {
             it.copy(editingMeta = false, title = title, description = description)
         }
+        writeMeta(state.id, title, description, previousTitle, previousDescription)
+    }
+
+    private fun writeMeta(
+        id: String,
+        title: String,
+        description: String,
+        previousTitle: String,
+        previousDescription: String,
+    ) {
         writeScope.launch {
             // The PATCH carries the version too: read a change made elsewhere
             // first, then show the new name again (the read repainted the band).
-            if (freshen(state.id)) _state.update { it.copy(title = title, description = description) }
-            enqueueMeta(state.id, title, description, previousTitle, previousDescription)
+            if (freshen(id)) _state.update { it.copy(title = title, description = description) }
+            enqueueMeta(id, title, description, previousTitle, previousDescription)
         }
     }
 
@@ -526,14 +539,21 @@ class PlaylistModel(
             try {
                 val write = withContext(io) { service.edit(id, title, description) }
                 adopt(write.page)
-                if (write.conflict != null) conflicted(write.conflict)
+                if (write.conflict != null) conflicted(id, write.conflict)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.update {
                     it.copy(title = previousTitle, description = previousDescription)
                 }
-                toast("Le nom n'a pas été enregistré : ${NzErrors.text(e)}") { saveMeta() }
+                if (e is NzException.Server && e.status.toInt() == 400) {
+                    toast("Nom ou description invalide ($META_MAX caractères au plus).", null)
+                } else {
+                    failed(e, id, "Le nom n'a pas été enregistré") {
+                        if (_state.value.id == id) _state.update { it.copy(title = title, description = description) }
+                        writeMeta(id, title, description, previousTitle, previousDescription)
+                    }
+                }
             }
         }
     }
@@ -701,14 +721,14 @@ class PlaylistModel(
             }
             // « Terminé » may have given a sorted view back before the answer.
             if (!_state.value.manualView) applyProjection()
-            if (answer.conflict != null) conflicted(answer.conflict)
+            if (answer.conflict != null) conflicted(state.id, answer.conflict)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // The core never replays a reorder: it answers the order it holds, and
             // the person drags again from the truth.
             refreshRows()
-            toast("L'ordre n'a pas été enregistré : ${NzErrors.text(e)}") {
+            failed(e, state.id, "L'ordre n'a pas été enregistré") {
                 orderPending = true
                 flushOrder()
             }
@@ -802,12 +822,12 @@ class PlaylistModel(
                 try {
                     val write = withContext(io) { service.saveAppend(id) }
                     adopt(id, write.page)
-                    if (write.conflict != null) conflicted(write.conflict)
+                    if (write.conflict != null) conflicted(id, write.conflict)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     refreshRows(id)
-                    toast("$failed : ${NzErrors.text(e)}") { putBack(gone) }
+                    failed(e, id, failed) { putBack(gone) }
                 }
             }
         }
@@ -848,7 +868,7 @@ class PlaylistModel(
                     }
                     val back = answer.undo
                     if (answer.order.conflict != null) {
-                        conflicted(answer.order.conflict)
+                        conflicted(id, answer.order.conflict)
                     } else if (undo == null && back != null) {
                         undoable("Ordre des titres mélangé") { shuffleOrder(id, back) }
                     }
@@ -856,7 +876,7 @@ class PlaylistModel(
                     throw e
                 } catch (e: Exception) {
                     refreshRows(id)
-                    toast("Échec du mélange : ${NzErrors.text(e)}") { shuffleOrder(id, undo) }
+                    failed(e, id, "Échec du mélange") { shuffleOrder(id, undo) }
                 } finally {
                     if (_state.value.id == id) _state.update { it.copy(shuffling = false) }
                 }
@@ -900,12 +920,12 @@ class PlaylistModel(
         try {
             val write = withContext(io) { service.saveCut(id, listOf(index)) }
             adopt(id, write.page)
-            if (write.conflict != null) conflicted(write.conflict)
+            if (write.conflict != null) conflicted(id, write.conflict)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             refreshRows(id)
-            toast("Le titre n'a pas pu être retiré : ${NzErrors.text(e)}") { removeAgain(id, row) }
+            failed(e, id, "Le titre n'a pas pu être retiré") { removeAgain(id, row) }
         }
     }
 
@@ -960,7 +980,7 @@ class PlaylistModel(
                     adding.done(write.conflict == null)
                     if (write.conflict != null) {
                         // A `409`: nothing was applied, the page was read again.
-                        conflicted(write.conflict)
+                        conflicted(id, write.conflict)
                         if (adding.suggested && _state.value.id == id) retryRecommendations()
                     } else {
                         toast(adding.added, null)
@@ -971,7 +991,7 @@ class PlaylistModel(
                     adding.done(false)
                     refreshRows(id)
                     if (adding.suggested && _state.value.id == id) retryRecommendations()
-                    toast("${adding.failed} : ${NzErrors.text(e)}") { append(again) }
+                    failed(e, id, adding.failed) { append(again) }
                 }
             }
         }
@@ -998,9 +1018,11 @@ class PlaylistModel(
             done(false)
             return
         }
-        append(Adding(state.id, tracks, addedText(tracks.size), "L'ajout a échoué", done = done))
+        val said = if (tracks.size > 1) addedText(tracks.size) else "Ajouté à la playlist"
+        append(Adding(state.id, tracks, said, "L'ajout a échoué", done = done))
     }
 
+    /** `AddTracksSheet.svelte#add` says « Ajouté à la playlist » for its one title. */
     private fun addedText(count: Int): String =
         if (count > 1) "${nzNumber(count)} titres ajoutés à la playlist" else "Titre ajouté à la playlist"
 
@@ -1094,7 +1116,15 @@ class PlaylistModel(
 
     fun openMore() = _state.update { it.copy(more = true) }
 
-    fun closeMore() = _state.update { it.copy(more = false) }
+    /** Whichever of the page's own sheets is open leaves: « … », the people, the export. */
+    fun closeSheet() {
+        val state = _state.value
+        when {
+            state.more -> _state.update { it.copy(more = false) }
+            state.members != null -> closeMembers()
+            state.export != null -> closeExport()
+        }
+    }
 
     fun openMembers() {
         val state = _state.value
@@ -1115,7 +1145,7 @@ class PlaylistModel(
     fun closeMembers() = _state.update { it.copy(members = null) }
 
     fun onInviteName(text: String) = _state.update {
-        it.copy(members = it.members?.copy(username = text, error = null))
+        it.copy(members = it.members?.copy(username = text.take(NAME_MAX), error = null))
     }
 
     fun onInviteRole(role: PlaylistRole) = _state.update {
@@ -1133,8 +1163,8 @@ class PlaylistModel(
         if (sheet.busy.isNotEmpty() || !sheet.canManage) return
         _state.update { it.copy(members = sheet.copy(busy = "invite", error = null)) }
         writeScope.launch {
-            val answer = members { service.invite(state.id, name, sheet.newRole) }
-            if (answer != null && !answer.denied) {
+            val answer = members(name) { service.invite(state.id, name, sheet.newRole) }
+            if (answer != null && !answer.denied && answer.conflict == null) {
                 _state.update {
                     it.copy(
                         members = it.members?.copy(
@@ -1170,19 +1200,22 @@ class PlaylistModel(
             return
         }
         val state = _state.value
-        _state.update { it.copy(confirm = null) }
+        _state.update { it.copy(confirm = null, members = it.members?.copy(busy = "leave", error = null)) }
         writeScope.launch {
             try {
                 withContext(io) { service.leave(state.id) }
                 toast("Tu as quitté la playlist", null)
-                _state.update { it.copy(gone = true) }
+                leaveScreenOf(state.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (e is NzException.Conflict) {
+                _state.update { it.copy(members = it.members?.copy(busy = "")) }
+                if (e is NzException.Server && e.status.toInt() == 404) {
+                    leaveScreenOf(state.id)
+                } else if (e is NzException.Conflict) {
                     toast("Le propriétaire ne peut pas quitter sa playlist.", null)
                 } else {
-                    toast("Impossible de quitter la playlist : ${NzErrors.text(e)}") { leave(true) }
+                    failed(e, state.id, "Impossible de quitter la playlist") { leave(true) }
                 }
             }
         }
@@ -1199,15 +1232,16 @@ class PlaylistModel(
         writeScope.launch {
             try {
                 withContext(io) { service.delete(state.id) }
-                _state.update { it.copy(gone = true) }
+                toast("Playlist supprimée", null)
+                leaveScreenOf(state.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (e is NzException.Server && e.status.toInt() == 404) {
                     // Already gone: the screen leaves as if it had worked.
-                    _state.update { it.copy(gone = true) }
+                    leaveScreenOf(state.id)
                 } else {
-                    toast("La playlist n'a pas été supprimée : ${NzErrors.text(e)}") { delete(true) }
+                    failed(e, state.id, "La playlist n'a pas été supprimée") { delete(true) }
                 }
             }
         }
@@ -1324,7 +1358,7 @@ class PlaylistModel(
     /** A key in the sheet's own box: one settled term, one request (MB6's search). */
     fun onAddTerm(text: String) {
         val add = _state.value.add ?: return
-        _state.update { it.copy(add = add.copy(term = text)) }
+        _state.update { it.copy(add = add.copy(term = text, loading = text.isNotBlank(), failure = null)) }
         addAsked = null
         addJob?.cancel()
         addJob = scope.launch {
@@ -1350,7 +1384,6 @@ class PlaylistModel(
             _state.update { it.copy(add = add.copy(rows = emptyList(), loading = false, failure = null)) }
             return
         }
-        if (term.trim().length < 2) return
         addAsked = term.trim()
         addJob?.cancel()
         addJob = scope.launch {
@@ -1381,11 +1414,12 @@ class PlaylistModel(
      * A tap on a row of « Ajouter des titres »: THAT title is added now, one
      * `POST …/tracks {tracks:[ref], version}` per tap, and the sheet stays open
      * (`AddTracksSheet.svelte#add` → `Playlist.svelte#onAdded`). The row ticks at
-     * once; a refusal un-ticks it. A tap on a row already added does nothing.
+     * once; a refusal un-ticks it. A tap on a row this opening added does nothing;
+     * one the playlist already held is added again.
      */
     fun addFromSheet(row: TrackRow) {
         val sheet = _state.value.add ?: return
-        if (row.key in sheet.existing || row.key in sheet.added) return
+        if (row.key in sheet.added) return
         tick(row.key, on = true)
         addTracks(listOf(row)) { ok -> tick(row.key, on = ok) }
     }
@@ -1558,11 +1592,42 @@ class PlaylistModel(
         readLeft()
     }
 
-    /** A `409`: the state above is the server's, and the person is told. */
-    private fun conflicted(scope: PlaylistConflict) {
-        val what = if (scope == PlaylistConflict.MEMBERS) "les collaborateurs" else "la liste"
-        toast("La playlist a changé entre-temps : $what ont été rechargés.", null)
+    /** A `409`: the state above is the server's, and the person is told (`conflictNotice`). */
+    private suspend fun conflicted(id: String, scope: PlaylistConflict) {
+        toast(conflictNotice(id, scope), null)
     }
+
+    private suspend fun conflictNotice(id: String, scope: PlaylistConflict): String {
+        if (scope == PlaylistConflict.MEMBERS) return "La liste des collaborateurs a changé — rechargée."
+        // The core holds the page it has just read again: who moved it, 0 requests.
+        val by = withContext(io) { runCatching { service.cachedPlaylist(id) }.getOrNull() }?.meta?.lastEditedBy
+        return if (by.isNullOrBlank()) "La playlist a changé entre-temps — rechargée." else "Modifiée par $by — rechargée."
+    }
+
+    /**
+     * A write that failed, in the web's words (`Playlist.svelte#failed`): offline,
+     * and a right that went away — the page is read again, there is nothing to
+     * try — or [what] with its cause and « Réessayer ».
+     */
+    private fun failed(e: Exception, id: String, what: String, retry: () -> Unit) = when {
+        e is NzException.Offline -> toast(OFFLINE_EDIT, retry)
+        e is NzException.Server && e.status.toInt() == 403 -> {
+            toast("Tu n'as plus le droit de modifier cette playlist.", null)
+            if (_state.value.id == id) load()
+            Unit
+        }
+        else -> toast("$what : ${NzErrors.text(e)}", retry)
+    }
+
+    /** The access went away under the page (`Playlist.svelte#markGone`). */
+    private fun lost(id: String) {
+        if (_state.value.id != id || _state.value.gone) return
+        toast("Cette playlist ne t'est plus accessible.", null)
+        leaveScreenOf(id)
+    }
+
+    /** The page goes back to the library, unless another playlist is open by now. */
+    private fun leaveScreenOf(id: String) = _state.update { if (it.id == id) it.copy(gone = true) else it }
 
     /** A write's fresh page, unless the person opened another playlist meanwhile. */
     private fun adopt(id: String, page: PlaylistPage) {
@@ -1617,7 +1682,11 @@ class PlaylistModel(
     }
 
     /** The membership calls' common tail: adopt the answer, or say why. */
-    private suspend fun members(call: suspend () -> PlaylistMembersWrite): PlaylistMembersWrite? {
+    private suspend fun members(
+        username: String = "",
+        call: suspend () -> PlaylistMembersWrite,
+    ): PlaylistMembersWrite? {
+        val id = _state.value.id
         return try {
             val answer = withContext(io) { call() }
             _state.update { current ->
@@ -1646,14 +1715,18 @@ class PlaylistModel(
                 )
             }
             val race = answer.conflict
-            if (race != null) conflicted(race)
+            if (race != null) {
+                val notice = conflictNotice(id, race)
+                if (_state.value.members == null) toast(notice, null)
+                else _state.update { it.copy(members = it.members?.copy(error = notice)) }
+            }
             if (answer.denied) {
                 _state.update {
                     it.copy(
                         members = it.members?.copy(
                             denied = true,
                             busy = "",
-                            error = "Tu n'as plus le droit de modifier cette playlist.",
+                            error = "Tu n'as plus le droit de gérer les collaborateurs.",
                         ),
                     )
                 }
@@ -1662,11 +1735,9 @@ class PlaylistModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _state.update {
-                it.copy(
-                    members = it.members?.copy(busy = "", error = "Impossible : ${NzErrors.text(e)}"),
-                )
-            }
+            val gone = e is NzException.Server && e.status.toInt() == 404 && !e.detail.contains("unknown user")
+            if (gone) lost(id)
+            _state.update { it.copy(members = it.members?.copy(busy = "", error = memberError(e, username))) }
             null
         }
     }
@@ -1687,6 +1758,10 @@ class PlaylistModel(
     companion object {
         /** `Playlist.svelte`'s coalescing window for a burst of drags. */
         const val ORDER_DEBOUNCE_MS = 400L
+
+        /** The server's own limits: a name or a description, and an account's name. */
+        const val META_MAX = 256
+        const val NAME_MAX = 64
 
         /** What another queue leaves the core to write a playlist's place down. */
         const val LEFT_SETTLES_MS = 500L
@@ -1723,4 +1798,36 @@ internal fun PlaylistRows.indexOfKey(key: String): Int {
         start += page.size
     }
     return -1
+}
+
+/** What an edit that found no network says, wherever it was made. */
+internal const val OFFLINE_EDIT = "Hors ligne : la modification n'a pas été enregistrée."
+
+/** Why a membership call failed, in words a person can act on (`actions.js#memberError`). */
+internal fun memberError(e: Exception, username: String = ""): String = when (e) {
+    is NzException.Offline -> OFFLINE_EDIT
+    is NzException.NotReady -> "Trop d'invitations d'un coup — réessaie dans ${maxOf(1, e.retryAfterS.toInt())} s."
+    is NzException.Conflict -> when {
+        "owner" in e.detail -> "Cette personne est déjà propriétaire de la playlist."
+        "member limit" in e.detail -> "Cette playlist a atteint sa limite de 100 collaborateurs."
+        "playlist limit" in e.detail -> "Ce compte a atteint sa limite de playlists."
+        else -> "La playlist a changé entre-temps — réessaie."
+    }
+    is NzException.Server -> when (e.status.toInt()) {
+        400 -> when {
+            "self" in e.detail -> "C'est ton propre compte."
+            "invalid role" in e.detail -> "Rôle invalide."
+            "invalid username" in e.detail -> "Indique un nom d'utilisateur."
+            else -> "Demande invalide."
+        }
+        403 -> "Tu n'as plus le droit de gérer les collaborateurs."
+        404 -> if ("unknown user" in e.detail) {
+            "Aucun compte ne s'appelle « $username » sur ce serveur."
+        } else {
+            "Cette playlist ne t'est plus accessible."
+        }
+        429 -> "Trop d'invitations d'un coup — réessaie dans un instant."
+        else -> "Impossible de modifier les collaborateurs."
+    }
+    else -> "Impossible de modifier les collaborateurs."
 }

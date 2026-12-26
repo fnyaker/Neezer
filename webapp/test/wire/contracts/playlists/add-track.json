@@ -14,8 +14,15 @@
   "ignore": [],
   "requests": [
     {
+      "m": "GET",
+      "p": "/api/track/1015e283-00ff-5d55-8dc7-91d2c78960bd/playlists",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
       "m": "POST",
-      "p": "/api/playlist/a7d47242-9b18-48bf-a036-896baf4c1758/tracks",
+      "p": "/api/playlist/2c69ccab-ddf3-4b67-9431-f71243767d07/tracks",
       "q": {},
       "b": [
         "tracks"

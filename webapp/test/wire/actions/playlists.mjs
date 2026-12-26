@@ -185,8 +185,8 @@ export const actions = [
   },
   {
     // [14] A title's ⋯ on a playlist page → « Ajouter à une playlist… » →
-    // tick the other playlist. The picker reads nothing (the list is in the
-    // store since boot); the add is followed by the debounced list refetch.
+    // tick the other playlist. The picker has the list (in the store since
+    // boot) and asks once which ones hold the title; the add is followed by the debounced list refetch.
     name: "add-track",
     web: "webapp/src/lib/actions.js:903 addTrackToPlaylist (PlaylistPicker.svelte tick, from lib/trackmenu.js « Ajouter à une playlist… »)",
     async setup({ page, base, ids }) {
@@ -194,7 +194,9 @@ export const actions = [
     },
     async run({ page, ids }) {
       await page.getByRole("main").getByRole("button", { name: "Plus d'options" }).first().click();
+      const holding = answered(page, "GET", /^\/api\/track\/[^/]+\/playlists$/);
       await menuItem(page, "Ajouter à une playlist…").click();
+      await holding;
       const picker = page.getByRole("dialog", { name: "Ajouter à une playlist" });
       const added = answered(page, "POST", `/playlist/${ids.big}/tracks`);
       const refetch = answered(page, "GET", "/me/playlists");

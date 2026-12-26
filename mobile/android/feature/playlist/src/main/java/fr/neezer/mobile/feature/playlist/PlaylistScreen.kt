@@ -1,15 +1,18 @@
 package fr.neezer.mobile.feature.playlist
 
-import fr.neezer.mobile.designsystem.NzArt
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,7 +23,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,16 +36,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
@@ -47,6 +61,7 @@ import fr.neezer.mobile.designsystem.ListWindow
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzActionLine
 import fr.neezer.mobile.designsystem.NzAppear
+import fr.neezer.mobile.designsystem.NzArt
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzDragGrip
@@ -56,6 +71,7 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzListTools
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzNameKeyboard
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzRowDrag
 import fr.neezer.mobile.designsystem.NzRowSleeve
@@ -74,7 +90,9 @@ import fr.neezer.mobile.designsystem.nzDragSlot
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzHold
 import fr.neezer.mobile.designsystem.nzIsPlaying
+import fr.neezer.mobile.designsystem.nzKeyboardActions
 import fr.neezer.mobile.designsystem.nzPaneEnter
+import fr.neezer.mobile.designsystem.nzSpan
 import fr.neezer.mobile.designsystem.rememberListWindow
 import fr.neezer.mobile.designsystem.rememberNzRowDrag
 import fr.neezer.mobile.designsystem.rememberPaneEnter
@@ -217,7 +235,14 @@ data class PlaylistActions(
     val sort: (PlaylistSort) -> Unit = {},
     val direction: () -> Unit = {},
     val openMore: () -> Unit = {},
+    /** The faces on the band: who is on the list. */
+    val openMembers: () -> Unit = {},
+    /** The name and the description, edited where they stand. */
     val openMeta: () -> Unit = {},
+    val metaTitle: (String) -> Unit = {},
+    val metaDescription: (String) -> Unit = {},
+    val saveMeta: () -> Unit = {},
+    val cancelMeta: () -> Unit = {},
     val addTracks: () -> Unit = {},
     val addRecommendation: (TrackRow) -> Unit = {},
     /** A suggestion's tap: THAT title, then its radio — never the playlist's row 0. */
@@ -226,7 +251,7 @@ data class PlaylistActions(
     val retryRecommendations: () -> Unit = {},
     val toggleFavorite: (() -> Unit)? = null,
     val staleRefresh: () -> Unit = {},
-    /** « Modifiée par … — actualiser » (the live probe's pill). */
+    /** « Modifiée par … : actualiser » (the live probe's pill). */
     val refreshChanged: () -> Unit = {},
     /** The folder the person filed it in (`myFolder`), and its link to the library. */
     val folder: String? = null,
@@ -257,94 +282,33 @@ private fun SkeletonBand(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * The phone's band (`Playlist.svelte`'s `.banner` under 640 px): a 96 dp sleeve,
+ * and beside it everything there is to say about the list. Renamed, that column
+ * holds the two fields and nothing else.
+ */
 @Composable
 private fun Band(state: PlaylistModel.State, actions: PlaylistActions) {
     val colors = Sillon.colors
-    val meta = state.page?.meta
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             CoverImage(
-                url = meta?.cover,
-                sizeDp = if (state.editing) 80.dp else 96.dp,
+                url = state.page?.meta?.cover,
+                sizeDp = 96.dp,
                 seed = state.id,
                 art = NzArt.Playlist,
                 modifier = nzHold(actions.openMore)
                     .semantics { contentDescription = "Pochette de ${state.displayTitle}" },
             )
-            Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs), modifier = Modifier.weight(1f)) {
-                NzFacts(factsLine(state))
-                // The name of a list the person may manage is the way to rename it (Spotify's
-                // « Modifier les infos » opens on the title too); anyone else reads plain text.
-                Text(
-                    text = state.displayTitle,
-                    style = Sillon.type.displaySmall,
-                    color = colors.tx,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = if (state.canManage) {
-                        Modifier.combinedClickable(
-                            onClickLabel = PLAYLIST_RENAME_LABEL,
-                            role = Role.Button,
-                            onLongClickLabel = PLAYLIST_MENU_LABEL,
-                            onLongClick = actions.openMore,
-                            onClick = actions.openMeta,
-                        )
-                    } else {
-                        nzHold(actions.openMore)
-                    },
-                )
-            }
-        }
-        if (state.displayDescription.isNotEmpty()) {
-            Text(
-                text = state.displayDescription,
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (state.collaborative) {
-            MembersStack(state, actions)
-        }
-        val editedBy = state.lastEditedBy
-        if (!editedBy.isNullOrEmpty()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-            ) {
-                Icon(glyph = NzGlyph.Edit, size = 13.dp, tint = colors.dim, contentDescription = null)
-                val moment = state.lastEditedAt?.let(::editMoment).orEmpty()
-                Text(
-                    text = if (moment.isEmpty()) "Modifié par $editedBy" else "Modifié par $editedBy · $moment",
-                    style = Sillon.type.mono,
-                    color = colors.dim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        actions.folder?.let { folder ->
-            Row(
-                modifier = Modifier
-                    .heightIn(min = NzMinTouchTarget)
-                    .clip(RoundedCornerShape(NzRadius.chip))
-                    .clickable(role = Role.Button, onClick = actions.openFolder)
-                    .padding(end = NzSpacing.s),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-            ) {
-                Icon(glyph = NzGlyph.Folder, size = 14.dp, tint = colors.acText, contentDescription = null)
-                Text(
-                    text = "Dossier · $folder",
-                    style = Sillon.type.labelSmall,
-                    color = colors.acText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            NzSwap(
+                targetState = state.editingMeta,
+                label = "playlist-meta",
+                modifier = Modifier.weight(1f),
+            ) { renaming ->
+                if (renaming == true) MetaFields(state, actions) else Meta(state, actions)
             }
         }
         if (state.stale) {
@@ -364,6 +328,159 @@ private fun Band(state: PlaylistModel.State, actions: PlaylistActions) {
     }
 }
 
+/** The facts, the name, the description, the people, who edited it last, its folder. */
+@Composable
+private fun Meta(state: PlaylistModel.State, actions: PlaylistActions) {
+    val colors = Sillon.colors
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        NzFacts(remember(state.page, state.rows, state.wake) { factsLine(state) })
+        // The name of a list the person may manage is the way to rename it (Spotify's
+        // « Modifier les infos » opens on the title too); anyone else reads plain text.
+        Text(
+            text = state.displayTitle,
+            style = Sillon.type.displaySmall,
+            color = colors.tx,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (state.canManage) {
+                Modifier.combinedClickable(
+                    onClickLabel = PLAYLIST_RENAME_LABEL,
+                    role = Role.Button,
+                    onLongClickLabel = PLAYLIST_MENU_LABEL,
+                    onLongClick = actions.openMore,
+                    onClick = actions.openMeta,
+                )
+            } else {
+                nzHold(actions.openMore)
+            },
+        )
+        if (state.displayDescription.isNotEmpty()) {
+            Text(
+                text = state.displayDescription,
+                style = Sillon.type.body.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                color = colors.dim,
+            )
+        }
+        if (state.collaborative) MembersStack(state, actions)
+        val small = Sillon.type.mono.copy(fontSize = 11.sp, lineHeight = 16.sp)
+        val editedBy = state.lastEditedBy
+        if (!editedBy.isNullOrEmpty()) {
+            // The moment is the web's tooltip on a wide screen: the name is what
+            // fits in this column.
+            Text(
+                text = "Modifié par $editedBy",
+                style = small,
+                color = colors.dim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        actions.folder?.let { folder ->
+            Box(
+                modifier = Modifier
+                    .heightIn(min = NzMinTouchTarget)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button, onClick = actions.openFolder),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = "Dossier · $folder",
+                    style = small,
+                    color = colors.acText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** `.title-input`, `.desc-input`, `.meta-actions`: the name renamed where it stands. */
+@Composable
+private fun MetaFields(state: PlaylistModel.State, actions: PlaylistActions) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        MetaField(
+            value = state.draftTitle,
+            onValueChange = actions.metaTitle,
+            label = "Nom de la playlist",
+            style = Sillon.type.displaySmall.copy(fontSize = 26.sp, lineHeight = 31.sp),
+            singleLine = true,
+            onDone = actions.saveMeta,
+        )
+        MetaField(
+            value = state.draftDescription,
+            onValueChange = actions.metaDescription,
+            label = "Description (optionnel)",
+            style = Sillon.type.body,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            NzButton(
+                text = "Enregistrer",
+                onClick = actions.saveMeta,
+                glyph = NzGlyph.Check,
+                enabled = state.draftTitle.isNotBlank(),
+                pad = NzSpacing.m,
+            )
+            NzButton(
+                text = "Annuler",
+                onClick = actions.cancelMeta,
+                kind = NzButtonKind.Secondary,
+                pad = NzSpacing.m,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetaField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    style: TextStyle,
+    singleLine: Boolean = false,
+    onDone: () -> Unit = {},
+) {
+    val colors = Sillon.colors
+    val shape = RoundedCornerShape(NzRadius.field)
+    var focused by remember { mutableStateOf(false) }
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = singleLine,
+        minLines = if (singleLine) 1 else 2,
+        maxLines = if (singleLine) 1 else 6,
+        textStyle = style.copy(color = colors.tx),
+        cursorBrush = SolidColor(colors.acText),
+        keyboardOptions = if (singleLine) {
+            NzNameKeyboard
+        } else {
+            KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
+        },
+        keyboardActions = if (singleLine) nzKeyboardActions(onDone) else KeyboardActions.Default,
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { focused = it.isFocused }
+            .semantics { contentDescription = label },
+        decorationBox = { inner ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = NzMinTouchTarget)
+                    .clip(shape)
+                    .background(colors.s1)
+                    .border(1.dp, if (focused) colors.acText else colors.ln, shape)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(label, style = style, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                inner()
+            }
+        },
+    )
+}
+
 /** What a reader hears on the title: held, it opens what « … » opens. */
 internal const val PLAYLIST_MENU_LABEL = "Options de la playlist"
 
@@ -372,42 +489,64 @@ internal fun factsLine(state: PlaylistModel.State): String {
     val parts = ArrayList<String>(5)
     parts += "Playlist"
     if (state.ownerName.isNotEmpty()) parts += state.ownerName
-    val count = state.trackCount
-    parts += nzCount(count, "titre")
+    parts += nzCount(state.totalCount, "titre")
     val members = state.page?.members?.size ?: 0
     if (members > 1) parts += "$members collaborateurs"
+    if (state.totalSeconds > 0) parts += nzSpan(state.totalSeconds)
     if (state.readOnlyNote) parts += "Lecture seule"
     return parts.joinToString(" · ")
 }
 
+/**
+ * Who is on the list (`.members-stack`): three faces, how many more, and the
+ * whole row opens the people. The facts line already says the number in words.
+ */
 @Composable
 private fun MembersStack(state: PlaylistModel.State, actions: PlaylistActions) {
     val colors = Sillon.colors
     val members = state.page?.members.orEmpty()
-    val faces = members.take(3)
-    val extra = (members.size - faces.size).coerceAtLeast(0)
+    val extra = (members.size - FACES).coerceAtLeast(0)
     Row(
         modifier = Modifier
             .heightIn(min = NzMinTouchTarget)
             .clip(RoundedCornerShape(NzRadius.pill))
-            .clickable(role = Role.Button, onClick = actions.openMore)
+            .clickable(role = Role.Button, onClick = actions.openMembers)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Voir les collaborateurs (${members.size})"
+            }
             .padding(end = NzSpacing.m),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        faces.forEach { member ->
-            Avatar(name = member.name, sizeDp = 22.dp)
+        Row(
+            modifier = Modifier.clearAndSetSemantics { },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            members.take(FACES).forEach { member -> Avatar(name = member.name, sizeDp = 22.dp) }
+            if (extra > 0) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .background(colors.s1, CircleShape)
+                        .border(1.dp, colors.ln, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "+$extra",
+                        style = Sillon.type.mono.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                        color = colors.dim,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
-        if (extra > 0) {
-            Text("+$extra", style = Sillon.type.mono, color = colors.dim)
-        }
-        Text(
-            text = "Collaborateurs",
-            style = Sillon.type.label,
-            color = colors.dim,
-        )
     }
 }
+
+/** How many faces the band shows before « +N ». */
+private const val FACES = 3
 
 /** Every member reaches it: « Exporter » and « Collaborateurs » are a viewer's too. */
 internal const val PLAYLIST_MORE_LABEL = "Plus d'actions : exporter, collaborateurs, renommer, supprimer"
@@ -424,12 +563,16 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
         NzSwap(targetState = state.editing, label = "playlist-actions") { editing ->
             if (editing == true) {
-                NzActionLine(
-                    play = {
-                        NzButton(text = "Terminé", onClick = actions.toggleEdit, glyph = NzGlyph.Check)
-                    },
-                    second = NzSecondAct("Ajouter des titres", NzGlyph.Plus, actions.addTracks),
-                )
+                // `mode`: « Ajouter des titres », then « Terminé » in the accent.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                    NzButton(
+                        text = "Ajouter des titres",
+                        onClick = actions.addTracks,
+                        glyph = NzGlyph.Plus,
+                        kind = NzButtonKind.Secondary,
+                    )
+                    NzButton(text = "Terminé", onClick = actions.toggleEdit, glyph = NzGlyph.Check)
+                }
             } else {
                 NzActionLine(
                     // « Pause » while THIS playlist plays: `PlaylistModel.play`'s context.
@@ -460,7 +603,7 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
         if (by != null) lastBy = by
         NzAppear(visible = by != null) {
             NzButton(
-                text = if (lastBy.isNotEmpty()) "Modifiée par $lastBy — actualiser" else "La playlist a changé — actualiser",
+                text = if (lastBy.isNotEmpty()) "Modifiée par $lastBy : actualiser" else "La playlist a changé : actualiser",
                 onClick = actions.refreshChanged,
                 glyph = NzGlyph.Refresh,
                 kind = NzButtonKind.Ghost,
@@ -582,7 +725,7 @@ private fun Tracks(
     val colors = Sillon.colors
     // The order being drawn: the list steps back until the new one is there.
     val held by animateFloatAsState(if (state.shuffling) 0.4f else 1f, Sillon.motion.fast(), label = "playlist-shuffling")
-    val editHeight = nzDragRowHeight()
+    val editHeight = nzDragRowHeight(min = 96.dp, padding = 24.dp)
     val drag = rememberNzRowDrag(
         list = listState,
         rowHeight = editHeight,
@@ -668,7 +811,10 @@ private fun Tracks(
                         index = index,
                         drag = drag.takeIf { state.manualView },
                         height = editHeight,
+                        last = state.trackCount - 1,
+                        onMove = actions.move,
                         onRemove = { actions.remove(index) },
+                        onMore = { actions.more(row, index) },
                         modifier = motion.nzDragSlot(drag, index),
                     )
                 } else {
@@ -808,9 +954,10 @@ private fun PlaylistRow(
 }
 
 /**
- * One edit-mode row: the grip, the sleeve, the names, « Retirer ». Its height is the
- * drag's ([NzRowDrag]); « Monter » / « Descendre » are the grip's TalkBack actions.
- * Off the manual order (a sort, a search) a place means nothing, so no grip.
+ * One edit-mode row (`PlaylistTracks.svelte`'s `.list.editing .row` on a phone):
+ * the grip, « Monter » / « Descendre », the sleeve and the names, « Retirer ».
+ * Every other row stands on `--s2`. Its height is the drag's ([NzRowDrag]); a
+ * long press on the title opens its menu, as in the list.
  */
 @Composable
 private fun EditRow(
@@ -820,33 +967,88 @@ private fun EditRow(
     height: Dp,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    last: Int = 0,
+    onMove: (Int, Int) -> Unit = { _, _ -> },
+    onMore: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .padding(horizontal = NzSpacing.s),
+            .padding(horizontal = NzSpacing.s)
+            .clip(RoundedCornerShape(NzRadius.field))
+            .background(if (index % 2 == 0) colors.s2 else Color.Transparent)
+            .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        if (drag != null) NzDragGrip(drag, index, row.title)
+        if (drag != null) {
+            NzDragGrip(drag, index, row.title, glyphSize = 22.dp, steps = false)
+            Column(modifier = Modifier.width(NzMinTouchTarget).fillMaxHeight()) {
+                Step(NzGlyph.ChevronUp, "Monter le titre", index > 0, Alignment.BottomCenter) { onMove(index, index - 1) }
+                Step(NzGlyph.ChevronDown, "Descendre le titre", index < last, Alignment.TopCenter) { onMove(index, index + 1) }
+            }
+        }
         val playing = nzIsPlaying(row.key)
-        NzRowSleeve(row = row, playing = playing)
-        Column(modifier = Modifier.weight(1f)) {
-            NzRowTitle(row = row, playing = playing)
-            Text(
-                text = row.artists,
-                style = Sillon.type.rowSub,
-                color = colors.dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .then(nzHold(onMore, label = "Plus d'actions pour ${row.title}"))
+                // Said even when the row is cut by the list's edge.
+                .semantics { contentDescription = "${row.title}, ${row.artists}" }
+                .padding(start = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+        ) {
+            NzRowSleeve(row = row, playing = playing, size = 44.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                NzRowTitle(row = row, playing = playing)
+                Text(
+                    text = row.artists,
+                    style = Sillon.type.rowSub,
+                    color = colors.dim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         NzIconButton(
             glyph = NzGlyph.MinusCircle,
             contentDescription = "Retirer ${row.title} de la playlist",
             onClick = onRemove,
+            size = 24.dp,
+            tint = colors.dim,
+        )
+    }
+}
+
+/**
+ * One place up or down. The glyphs sit 32 dp apart as on the web, and each owns
+ * its whole half of the row: 48 dp under a finger, never the neighbour's.
+ */
+@Composable
+private fun ColumnScope.Step(
+    glyph: NzGlyph,
+    label: String,
+    enabled: Boolean,
+    side: Alignment,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label }
+            .padding(vertical = 10.dp),
+        contentAlignment = side,
+    ) {
+        Icon(
+            glyph = glyph,
+            size = 20.dp,
+            tint = Sillon.colors.dim.copy(alpha = if (enabled) 1f else 0.3f),
+            contentDescription = null,
         )
     }
 }
@@ -992,21 +1194,4 @@ internal const val PLAYLIST_HEAD_ITEMS = 1
 internal fun visibleRowRange(firstLazy: Int, shownItems: Int): Pair<Int, Int> {
     val from = (firstLazy - PLAYLIST_HEAD_ITEMS).coerceAtLeast(0)
     return from to from + maxOf(shownItems, VISIBLE_ROWS)
-}
-
-/**
- * `Playlist.svelte#editMoment`: « aujourd'hui à 14:02 », else « 18 nov. à
- * 10:00 ». A stamp without an offset is the device's local time, as
- * `new Date(iso)` reads it; an unreadable one says nothing.
- */
-internal fun editMoment(iso: String, now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()): String {
-    val zone = now.zone
-    val at = runCatching { java.time.OffsetDateTime.parse(iso).atZoneSameInstant(zone) }.getOrNull()
-        ?: runCatching { java.time.LocalDateTime.parse(iso).atZone(zone) }.getOrNull()
-        ?: return ""
-    val locale = java.util.Locale.FRANCE
-    val time = at.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm", locale))
-    if (at.toLocalDate() == now.toLocalDate()) return "aujourd'hui à $time"
-    val day = at.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", locale))
-    return "$day à $time"
 }

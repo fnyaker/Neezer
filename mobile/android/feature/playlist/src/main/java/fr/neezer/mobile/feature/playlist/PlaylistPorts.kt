@@ -68,6 +68,11 @@ interface PlaylistRows {
 
     fun len(): Int
 
+    /** The whole list's titles and seconds, whatever the filter: the page's facts. */
+    fun total(): Int
+
+    fun seconds(): Int
+
     /** Changes on every filter, sort or patch: the UI re-windows when it moves. */
     fun version(): Long
 
@@ -101,6 +106,10 @@ class HandleRows(private val list: ListHandle) : PlaylistRows {
     override val source: NzRowSource = list.asRowSource()
 
     override fun len(): Int = list.len().toInt()
+
+    override fun total(): Int = list.sourceLen().toInt()
+
+    override fun seconds(): Int = list.sourceSeconds().toInt()
 
     override fun version(): Long = list.version().toLong()
 

@@ -169,6 +169,31 @@ class RoleMatrixTestCase(_CollabCase):
         self.assertEqual(rv.status_code, 200)
         self.assertEqual(rv.get_json()["version"], 2)
 
+    def _holding(self, client, track):
+        rv = client.get(f"/api/track/{track}/playlists")
+        self.assertEqual(rv.status_code, 200)
+        return rv.get_json()["playlists"]
+
+    def test_the_picker_learns_which_writable_lists_hold_a_title(self):
+        twice = self._playlist(owner=self.bob, name="Bob's")
+        self._fill(twice, [self.t1, self.t1])
+        # The owner's own list; an editor's; never a list only read, nor a stranger's.
+        self.assertEqual(self._holding(self.client, self.t1.id), [str(self.pl.id)])
+        self.assertEqual(
+            self._holding(self.bob_client, self.t1.id), sorted([str(self.pl.id), str(twice.id)])
+        )
+        self.assertEqual(self._holding(self.chloe_client, self.t1.id), [])
+        self.assertEqual(self._holding(self.dave_client, self.t1.id), [])
+        # By its Deezer id too; an unknown or broken id is in no list.
+        self.assertEqual(self._holding(self.client, "1"), [str(self.pl.id)])
+        self.assertEqual(self._holding(self.client, "999999"), [])
+        self.assertEqual(self._holding(self.client, "not-an-id"), [])
+        self.assertEqual(self._holding(self.client, uuid.uuid4()), [])
+        # Held is not refused: the same title goes in a second time.
+        rv = self.client.post(f"/api/playlist/{self.pl.id}/tracks", json={"tracks": ["1"]})
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(rv.get_json()["nb_tracks"], 3)
+
     def test_a_viewer_only_reads(self):
         data = self._titles(self.chloe_client, self.pl, as_json=True)["playlist"]
         self.assertEqual(data["role"], "viewer")

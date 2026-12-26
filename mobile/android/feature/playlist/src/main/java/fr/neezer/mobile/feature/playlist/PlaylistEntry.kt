@@ -103,7 +103,9 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     DisposableEffect(model) { onDispose { model.leaveScreen() } }
 
     val state by model.state.collectAsState()
-    val admin = remember { runCatching { NzBridge.core?.settings()?.identity()?.admin == true }.getOrDefault(false) }
+    val identity = remember { runCatching { NzBridge.core?.settings()?.identity() }.getOrNull() }
+    val admin = identity?.admin == true
+    val me = identity?.name.orEmpty()
     var tagging by remember { mutableStateOf(false) }
     // The library's folders and this device's car pins (`Playlist.svelte#playlistMenu`).
     val folders = remember(screens, scope, context) {
@@ -120,21 +122,20 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     // A playlist that is gone (deleted, access revoked) takes the person back to
     // the library, exactly as the SPA pushes `/library` (`#markGone`).
     LaunchedEffect(state.gone) {
-        if (state.gone) {
-            NzToasts.show("Cette playlist ne t'est plus accessible.")
-            nav.back()
+        if (state.gone) nav.back()
+    }
+
+    // Back leaves the rename, the edit mode or the filter first, then the page.
+    NzBackHandler(enabled = state.editingMeta || state.editing || state.query.isNotEmpty()) {
+        when {
+            state.editingMeta -> model.cancelMeta()
+            state.editing -> model.toggleEdit()
+            else -> model.onQuery("")
         }
     }
 
-    // Back leaves the edit mode or the filter first, then the page.
-    NzBackHandler(enabled = state.editing || state.query.isNotEmpty()) {
-        if (state.editing) model.toggleEdit() else model.onQuery("")
-    }
-
     val sheetActions = PlaylistSheetActions(
-        close = {
-            if (state.members != null) model.closeMembers() else model.closeExport()
-        },
+        close = model::closeSheet,
         openMembers = model::openMembers,
         openExport = model::openExport,
         openRename = model::openMeta,
@@ -170,9 +171,6 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         revokeLink = { model.revokeLink(false) },
         downloadArchive = archive.download,
         cancelArchive = archive.cancel,
-        renameTitle = model::onTitle,
-        renameDescription = model::onDescription,
-        saveRename = model::saveMeta,
         tagGenre = if (admin) ({ tagging = true }) else null,
         moveToFolder = if (folderState?.entry != null) ({ folders.openMove() }) else null,
         removeFromFolder = if (folderState?.current != null) ({ folders.removeFromFolder() }) else null,
@@ -225,7 +223,12 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             sort = model::chooseSort,
             direction = model::toggleDirection,
             openMore = model::openMore,
+            openMembers = model::openMembers,
             openMeta = model::openMeta,
+            metaTitle = model::onTitle,
+            metaDescription = model::onDescription,
+            saveMeta = model::saveMeta,
+            cancelMeta = model::cancelMeta,
             addTracks = model::openAddTracks,
             addRecommendation = model::addRecommendation,
             addAllRecommendations = model::addAllRecommendations,
@@ -242,11 +245,8 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     if (state.more) {
         PlaylistMoreSheet(state, sheetActions)
     }
-    if (state.editingMeta) {
-        PlaylistRenameSheet(state, sheetActions)
-    }
     if (state.members != null) {
-        PlaylistMembersSheet(state, sheetActions)
+        PlaylistMembersSheet(state, sheetActions, me = me)
     }
     if (state.export != null) {
         PlaylistExportSheet(state, sheetActions, archive.job)

@@ -233,9 +233,10 @@ async fn an_artist_dislike_undone_sends_what_the_web_sends() {
 
 /// [10] ⋯ → « Ajouter à une playlist… »: `TrackActionsModel.openPicker` →
 /// `cachedPlaylists()` then `playlists()` — the list this process holds,
-/// 0 requests (the SPA's store).
+/// 0 requests (the SPA's store) — and `playlistsHolding(key)`: the ONE read that
+/// says which of them already hold the title (`loadHolding`, the yellow box).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_picker_opens_without_a_request_like_the_web() {
+async fn the_picker_opens_with_one_request_like_the_web() {
     let bench = Bench::start(&[]);
     let (core, dir, page) = on_the_page(&bench, 2).await;
     let row = page.rows[0].clone();
@@ -245,6 +246,14 @@ async fn the_picker_opens_without_a_request_like_the_web() {
     let _ = core.cached_menu_playlists();
     let choices = core.menu_playlists().await.expect("the picker's list");
     assert_eq!(choices.len(), 2);
+    let holding = core
+        .playlists_holding(&row.key)
+        .await
+        .expect("which lists hold it");
+    assert!(
+        holding.contains(&bench.small_playlist()),
+        "the title comes from this very list: {holding:?}"
+    );
     bench.assert_wire(mark, "trackactions/picker-open");
     done(core, dir);
 }
@@ -293,6 +302,9 @@ async fn a_playlist_made_from_the_picker_sends_what_the_web_sends() {
     open_menu(&core, &row);
     let _ = core.cached_menu_playlists();
     core.menu_playlists().await.expect("the picker's list");
+    core.playlists_holding(&row.key)
+        .await
+        .expect("which lists hold it");
     let made = core
         .create_playlist("Contrat", std::slice::from_ref(&row.key))
         .await

@@ -4304,6 +4304,7 @@ NDK 30.0.16248370; emulator API 35 x86_64 `-no-window -no-audio` on port 5660):
 | A like | the same, two open `ListHandle`s | **1 POST** /2favorite; **both** rows flip before the answer; the list `version` moved; the meter holds 1 |
 | The picker, cold | `menu_playlists()` | **1 GET** `/me/playlists` = **485 B** (asserted against the fake's own body) |
 | The picker, warm | `cached_menu_playlists()` | **0 requests**, the meter unchanged |
+| The lists that hold the title (the yellow boxes) | `playlists_holding(key)` | **1 GET** `/api/track/<id>/playlists` per opening, the web's own; ids only, asked while the list is already on screen |
 | Adding / creating | `add_to_playlist`, `create_playlist` | **1 POST** each; the append carries **no `version`** |
 | The replacement sheet | `replace_candidates` | **1 GET**; a typed search **1 GET** with `q=` and `fallbacks=1`; `replace` **1 POST** then the job's status |
 | A bulk deletion | `delete_tracks` | **1 POST** + status, and each kept title with its cause (`playable`) |
@@ -11545,3 +11546,19 @@ Verdict per row: `docs/parity/04-playback.md`. Tests: `player/tests/parity.rs`, 
 - **A thread tells its listeners a few changes, never everybody's** (`Player::deliver`, 4, then `Job::Deliver`): the
   holder of the delivery used to go on for as long as others changed something, and a press on the main thread was held
   for minutes under a test that changes in a loop. `sync.rs` `a_press_is_not_held_by_the_changes_of_others`: 501 → ≤ 16.
+
+## Editing a playlist is the web's, act for act (2026-12-26)
+
+`Playlist.svelte` under 640 px is the model; `PlaylistScreen.kt`, `PlaylistSheets.kt` and `PlaylistModel.kt` port it.
+
+- **A title a list already holds has a YELLOW box, and the box still ticks** (`NzTickBox(on, has)`, `Sillon.colors.have`),
+  in the picker (rows are lists) and in « Ajouter des titres » (rows are titles). A list may hold a title twice: the mark
+  informs, it never blocks. Only a box ticked in THIS opening is done. A server too old to say leaves plain boxes, no toast.
+- **An edit row has both ways to move**: the grip, and « Monter » / « Descendre » one place at a time (each a 48 dp half of
+  a 96 dp row, dim at either end; the web has 44 px of 88). The queue keeps the grip alone (`NzDragGrip(steps = true)` carries the two acts for TalkBack).
+- **A name is edited where it stands** (`MetaFields`), never in a sheet: 256 characters at most, Enter saves, Back cancels.
+- **The band's facts count the whole list**, never what the search shows: `ListHandle.source_len` / `source_seconds`.
+- **`closeSheet()` closes whichever sheet is open.** It knew the people and the export only, so « … » stayed up after a tap
+  on any of its entries. A new sheet of the page is added there.
+- **A failure speaks the web's words**: `failed()` (offline, a right that left: the page is read again, else the cause and
+  « Réessayer ») and `memberError()` (`lib/actions.js`, sentence for sentence). A new write goes through one of them.

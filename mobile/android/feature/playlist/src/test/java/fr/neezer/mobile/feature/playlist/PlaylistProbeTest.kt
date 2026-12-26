@@ -187,12 +187,7 @@ class PlaylistProbeTest {
     }
 
     @Test
-    fun theEditMomentReadsLikeTheWeb() {
-        val now = java.time.ZonedDateTime.of(2026, 12, 3, 18, 0, 0, 0, java.time.ZoneId.of("Europe/Paris"))
-        assertEquals("aujourd'hui à 14:02", editMoment("2026-12-03T14:02:00", now))
-        assertEquals("18 nov. à 10:00", editMoment("2026-11-18T10:00:00", now))
-        assertEquals("aujourd'hui à 11:00", editMoment("2026-12-03T10:00:00Z", now))
-        assertEquals("", editMoment("hier", now))
+    fun thePrivateNoteAgreesInNumber() {
         assertEquals("1 titre privé ne sera pas visible par les autres.", privateNote(1))
         assertEquals("3 titres privés ne seront pas visibles par les autres.", privateNote(3))
     }

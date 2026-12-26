@@ -1,19 +1,23 @@
 package fr.neezer.mobile.feature.playlist
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
@@ -23,13 +27,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.Avatar
+import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
+import fr.neezer.mobile.designsystem.NzArt
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
@@ -38,19 +53,26 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzMoreRow
+import fr.neezer.mobile.designsystem.NzNameField
 import fr.neezer.mobile.designsystem.NzNameKeyboard
 import fr.neezer.mobile.designsystem.NzRadius
-import fr.neezer.mobile.designsystem.NzSearchKeyboard
+import fr.neezer.mobile.designsystem.NzRowTitle
+import fr.neezer.mobile.designsystem.NzSearchField
 import fr.neezer.mobile.designsystem.NzSegmented
+import fr.neezer.mobile.designsystem.NzSelect
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSheetActions
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
+import fr.neezer.mobile.designsystem.NzTickBox
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzDangerInk
-import fr.neezer.mobile.designsystem.nzKeyboardActions
-import fr.neezer.mobile.designsystem.nzSearchActions
+import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzItems
+import fr.neezer.mobile.designsystem.nzKeyboardActions
+import fr.neezer.mobile.designsystem.nzMix
+import fr.neezer.mobile.designsystem.nzSearchActions
+import java.util.Locale
 import uniffi.nz_ffi.PlaylistMember
 import uniffi.nz_ffi.PlaylistRole
 
@@ -92,9 +114,6 @@ data class PlaylistSheetActions(
     val revokeLink: () -> Unit = {},
     val downloadArchive: () -> Unit = {},
     val cancelArchive: () -> Unit = {},
-    val renameTitle: (String) -> Unit = {},
-    val renameDescription: (String) -> Unit = {},
-    val saveRename: () -> Unit = {},
     /** « Donner un genre » — an administrator's only, on a list with titles. */
     val tagGenre: (() -> Unit)? = null,
     /** « Déplacer vers un dossier… » — only for a list of the person's library (`myEntry`). */
@@ -123,18 +142,16 @@ data class PlaylistSheetActions(
 @Composable
 fun PlaylistMoreSheet(state: PlaylistModel.State, actions: PlaylistSheetActions) {
     NzSheet(visible = state.more, onDismiss = actions.close, scrolls = true) {
-        Text("Playlist", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
         if (state.editable) {
             NzMoreRow("Ajouter des titres", NzGlyph.Plus) {
                 actions.close()
                 actions.addTracks()
             }
-            if (state.trackCount > 0) {
-                NzMoreRow("Modifier", NzGlyph.Edit) {
-                    actions.close()
-                    actions.toggleEdit()
-                }
+            NzMoreRow("Modifier", NzGlyph.Edit) {
+                actions.close()
+                actions.toggleEdit()
             }
+            SheetRule()
         }
         // The queue first, as in Spotify's and Apple Music's playlist menu; only
         // a list with titles has something to queue.
@@ -224,145 +241,266 @@ fun PlaylistMoreSheet(state: PlaylistModel.State, actions: PlaylistSheetActions)
     }
 }
 
+/** The hairline between the acts of the list being drawn and the rest. */
+@Composable
+private fun SheetRule() {
+    Box(Modifier.fillMaxWidth().padding(vertical = NzSpacing.xs).height(1.dp).background(Sillon.colors.ln))
+}
+
+/** A sheet's head as the web draws it: the 24/700 title, its line, a badge, the cross. */
+@Composable
+private fun SheetHead(title: String, onClose: () -> Unit, sub: String? = null, badge: String? = null) {
+    val colors = Sillon.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+            Text(
+                text = title,
+                style = Sillon.type.title.copy(
+                    fontSize = 24.sp,
+                    lineHeight = 26.4.sp,
+                    fontWeight = FontWeight.W700,
+                    letterSpacing = (-0.02).em,
+                ),
+                color = colors.tx,
+            )
+            if (!sub.isNullOrBlank()) {
+                Text(
+                    text = sub,
+                    style = Sillon.type.bodySmall,
+                    color = colors.dim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (badge != null) SheetTag(badge)
+        }
+        NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = onClose)
+    }
+}
+
+/** `.badge` / `.you`: 10 px mono capitals in a hairline pill. */
+@Composable
+private fun SheetTag(text: String, modifier: Modifier = Modifier) {
+    val colors = Sillon.colors
+    Text(
+        text = text.uppercase(Locale.FRANCE),
+        style = Sillon.type.labelMono.copy(fontSize = 10.sp, lineHeight = 12.sp),
+        color = colors.dim,
+        maxLines = 1,
+        modifier = modifier
+            .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.chip))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
 /**
- * The collaborators (`PlaylistMembersSheet.svelte`): who is on it, and — for an
- * owner or an admin — one exact account name to invite, a role per member, and
- * « Retirer ». A viewer sees the list and can leave.
+ * The collaborators (`PlaylistMembersSheet.svelte`): who is on it, the owner
+ * first; for an owner or an admin a role and « Retirer » per person, then one
+ * exact account name to invite. Everyone else sees the list and can leave.
+ * [me] is the person's own account name, marked « Toi ».
  */
 @Composable
-fun PlaylistMembersSheet(state: PlaylistModel.State, actions: PlaylistSheetActions) {
+fun PlaylistMembersSheet(state: PlaylistModel.State, actions: PlaylistSheetActions, me: String = "") {
     val sheet = state.members ?: return
     val colors = Sillon.colors
+    val owner = sheet.members.firstOrNull { it.role == PlaylistRole.OWNER } ?: sheet.members.firstOrNull()
+    val others = sheet.members.filter { it !== owner }
+    val managed = sheet.canManage && !sheet.denied
+    val idle = sheet.busy.isEmpty()
     NzSheet(visible = true, onDismiss = actions.close) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Collaborateurs", style = Sillon.type.titleSmall, color = colors.tx)
-            Spacer(Modifier.weight(1f))
-            NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = actions.close)
-        }
-        if (sheet.canManage) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            ) {
-                PlaylistField(
-                    value = sheet.username,
-                    onValueChange = actions.inviteName,
-                    placeholder = "Nom d'utilisateur",
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        imeAction = ImeAction.Done,
-                        capitalization = KeyboardCapitalization.None,
-                    ),
-                    onDone = { if (sheet.busy.isEmpty() && sheet.username.isNotBlank()) actions.invite() },
-                )
-                NzButton(
-                    text = if (sheet.busy == "invite") "…" else "Inviter",
-                    onClick = actions.invite,
-                    enabled = sheet.busy.isEmpty() && sheet.username.isNotBlank(),
-                )
+        SheetHead(
+            title = "Collaborateurs",
+            onClose = actions.close,
+            sub = state.displayTitle,
+            badge = when {
+                sheet.role == PlaylistRole.VIEWER && !sheet.canManage -> "Lecture seule"
+                sheet.admin && sheet.role == PlaylistRole.ADMIN -> "Administrateur"
+                else -> null
+            },
+        )
+        LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+            if (owner != null) {
+                item(key = "owner") {
+                    MemberRow(owner, me, trailing = { RoleWord("Propriétaire") })
+                    SheetRule()
+                }
             }
-            NzSegmented(
-                options = listOf("Éditeur", "Lecteur"),
-                selectedIndex = if (sheet.newRole == PlaylistRole.VIEWER) 1 else 0,
-                onSelect = { index ->
-                    actions.inviteRole(if (index == 1) PlaylistRole.VIEWER else PlaylistRole.EDITOR)
-                },
-            )
-        }
-        if (sheet.error != null) {
-            Text(sheet.error, style = Sillon.type.bodySmall, color = nzDangerInk())
-        }
-        LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-            nzItems(sheet.members, key = { it.id }) { member ->
-                MemberRow(
-                    member = member,
-                    canManage = sheet.canManage,
-                    busy = sheet.busy == "member:${member.id}",
-                    onRole = { role -> actions.setRole(member, role) },
-                    onRemove = { actions.removeMember(member) },
-                )
+            nzItems(others, key = { it.id }) { member ->
+                MemberRow(member, me) {
+                    if (managed) {
+                        NzSelect(
+                            options = MEMBER_ROLES,
+                            selected = member.role,
+                            onSelect = { role -> actions.setRole(member, role) },
+                            label = "Rôle de ${member.name}",
+                            modifier = Modifier.width(140.dp),
+                            enabled = idle,
+                        )
+                        NzIconButton(
+                            glyph = NzGlyph.Trash,
+                            contentDescription = "Retirer ${member.name}",
+                            onClick = { actions.removeMember(member) },
+                            size = 17.dp,
+                            tint = colors.dim,
+                            enabled = idle,
+                        )
+                    } else {
+                        RoleWord(roleLabel(member.role))
+                    }
+                }
             }
-        }
-        // `PlaylistMembersSheet.svelte`'s note: the titles only this person can
-        // play (their uploads) stay theirs on a shared list.
-        val private = state.page?.meta?.privateTracks?.toInt() ?: 0
-        if (private > 0) {
-            Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            ) {
-                Icon(
-                    glyph = NzGlyph.Eye,
-                    size = 15.dp,
-                    tint = colors.dim,
-                    contentDescription = null,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                Text(privateNote(private), style = Sillon.type.bodySmall, color = colors.dim)
+            if (sheet.members.isEmpty()) {
+                item(key = "nobody") {
+                    Text(
+                        "La liste des collaborateurs est vide.",
+                        style = Sillon.type.bodySmall,
+                        color = colors.dim,
+                        modifier = Modifier.padding(top = NzSpacing.l),
+                    )
+                }
             }
-        }
-        if (sheet.role == PlaylistRole.EDITOR || sheet.role == PlaylistRole.VIEWER) {
-            NzButton(
-                text = "Quitter la playlist",
-                onClick = actions.leave,
-                kind = NzButtonKind.Ghost,
-                glyph = NzGlyph.LogOut,
-            )
+            if (managed) item(key = "invite") { InviteForm(sheet, actions) }
+            // The titles only this person can play (their uploads) stay theirs on a shared list.
+            val private = state.page?.meta?.privateTracks?.toInt() ?: 0
+            if (private > 0) {
+                item(key = "private") {
+                    Row(
+                        modifier = Modifier.padding(top = NzSpacing.l),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                    ) {
+                        Icon(
+                            glyph = NzGlyph.Eye,
+                            size = 15.dp,
+                            tint = colors.dim,
+                            contentDescription = null,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                        Text(privateNote(private), style = Sillon.type.bodySmall, color = colors.dim)
+                    }
+                }
+            }
+            if (sheet.role == PlaylistRole.EDITOR || sheet.role == PlaylistRole.VIEWER) {
+                item(key = "leave") {
+                    NzButton(
+                        text = if (sheet.busy == "leave") "Départ…" else "Quitter la playlist",
+                        onClick = actions.leave,
+                        kind = NzButtonKind.Secondary,
+                        glyph = NzGlyph.LogOut,
+                        enabled = idle,
+                        modifier = Modifier.padding(top = 18.dp),
+                    )
+                }
+            }
+            if (sheet.error != null) {
+                item(key = "error") { SheetError(sheet.error) }
+            }
         }
     }
 }
 
+/** What a member can be given (`PlaylistMembersSheet.svelte`'s two options). */
+private val MEMBER_ROLES = listOf(PlaylistRole.EDITOR, PlaylistRole.VIEWER).map { it to roleLabel(it) }
+
 @Composable
-private fun MemberRow(
-    member: PlaylistMember,
-    canManage: Boolean,
-    busy: Boolean,
-    onRole: (PlaylistRole) -> Unit,
-    onRemove: () -> Unit,
-) {
-    val colors = Sillon.colors
-    val owner = member.role == PlaylistRole.OWNER
+private fun RoleWord(text: String) {
+    Text(text, style = Sillon.type.mono.copy(fontSize = 11.sp, lineHeight = 14.sp), color = Sillon.colors.dim, maxLines = 1)
+}
+
+/** `.person`: a 40 dp face, the name, « Toi », then what may be done with them. */
+@Composable
+private fun MemberRow(member: PlaylistMember, me: String, trailing: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+    ) {
+        Avatar(name = member.name, sizeDp = 40.dp)
+        // « Toi » under the name: beside it, the role and « Retirer » left a
+        // five-letter name two letters at 360 dp.
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                member.name,
+                style = Sillon.type.rowTitle,
+                color = Sillon.colors.tx,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (me.isNotEmpty() && member.name == me) SheetTag("Toi")
+        }
+        trailing()
+    }
+}
+
+/** `.invite`: the exact account name, the right it gets, « Inviter ». */
+@Composable
+private fun InviteForm(sheet: PlaylistModel.MembersUi, actions: PlaylistSheetActions) {
+    val ready = sheet.busy.isEmpty() && sheet.username.isNotBlank()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = NzSpacing.xs),
-        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+            .padding(top = 18.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Sillon.colors.s2)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-        ) {
-            Avatar(name = member.name, sizeDp = 32.dp)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(member.name, style = Sillon.type.body, color = colors.tx, maxLines = 1)
-                Text(roleLabel(member.role), style = Sillon.type.labelSmall, color = colors.dim)
-            }
-            if (busy) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-            } else if (canManage && !owner) {
-                NzIconButton(
-                    glyph = NzGlyph.Trash,
-                    contentDescription = "Retirer ${member.name}",
-                    onClick = onRemove,
+        Text("INVITER UN COMPTE", style = Sillon.type.labelMono, color = Sillon.colors.dim)
+        NzNameField(
+            value = sheet.username,
+            onValueChange = actions.inviteName,
+            label = "Nom d'utilisateur",
+            keyboardOptions = KeyboardOptions(
+                imeAction = ImeAction.Done,
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+            ),
+            onDone = { if (ready) actions.invite() },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MEMBER_ROLES.forEach { (role, word) ->
+                NzChip(
+                    text = word,
+                    selected = sheet.newRole == role,
+                    onClick = { actions.inviteRole(role) },
+                    modifier = Modifier.weight(1f),
+                    onSheet = true,
                 )
             }
         }
-        if (canManage && !owner) {
-            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                NzChip(
-                    text = "Éditeur",
-                    selected = member.role == PlaylistRole.EDITOR,
-                    onClick = { onRole(PlaylistRole.EDITOR) },
-                )
-                NzChip(
-                    text = "Lecteur",
-                    selected = member.role == PlaylistRole.VIEWER,
-                    onClick = { onRole(PlaylistRole.VIEWER) },
-                )
-            }
-        }
+        NzButton(
+            text = if (sheet.busy == "invite") "Invitation…" else "Inviter",
+            onClick = actions.invite,
+            enabled = ready,
+            modifier = Modifier.align(Alignment.End).widthIn(min = 120.dp),
+        )
     }
+}
+
+/** `.err`: what went wrong, in a box of its own. */
+@Composable
+private fun SheetError(text: String) {
+    val colors = Sillon.colors
+    val shape = RoundedCornerShape(12.dp)
+    val red = Color(0xFFFF6B6B)
+    Text(
+        text = text,
+        style = Sillon.type.bodySmall,
+        color = colors.tx,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 14.dp)
+            .background(nzMix(red, colors.s1, 0.10f), shape)
+            .border(1.dp, nzMix(red, colors.ln, 0.45f), shape)
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    )
 }
 
 /**
@@ -398,8 +536,8 @@ internal fun PlaylistField(
 /** The role in French (`actions.js#roleLabel`). */
 internal fun roleLabel(role: PlaylistRole): String = when (role) {
     PlaylistRole.OWNER -> "Propriétaire"
-    PlaylistRole.EDITOR -> "Éditeur"
-    PlaylistRole.VIEWER -> "Lecteur"
+    PlaylistRole.EDITOR -> "Peut modifier"
+    PlaylistRole.VIEWER -> "Lecture seule"
     PlaylistRole.ADMIN -> "Administrateur"
     PlaylistRole.PUBLIC -> "Lien public"
 }
@@ -842,7 +980,7 @@ fun PlaylistConfirmSheet(state: PlaylistModel.State, actions: PlaylistSheetActio
     val confirm = state.confirmForDialog() ?: return
     NzSheet(visible = true, onDismiss = actions.cancelConfirm) {
         Text(confirm.title, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-        Text(confirm.body, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
+        if (confirm.body != null) Text(confirm.body, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
         NzSheetActions(onCancel = actions.cancelConfirm) {
             NzButton(text = confirm.action, onClick = actions.confirm, kind = NzButtonKind.Danger)
         }
@@ -850,19 +988,19 @@ fun PlaylistConfirmSheet(state: PlaylistModel.State, actions: PlaylistSheetActio
 }
 
 /** A confirmation as the sheet draws it. */
-internal data class Confirmation(val title: String, val body: String, val action: String)
+internal data class Confirmation(val title: String, val body: String?, val action: String)
 
 internal fun PlaylistModel.State.confirmForDialog(): Confirmation? {
     val title = displayTitle
     return when (confirm) {
         PlaylistModel.Confirm.Delete -> Confirmation(
             title = "Supprimer la playlist « $title » ?",
-            body = "Les titres ne sont pas supprimés : seule la playlist disparaît.",
+            body = null,
             action = "Supprimer",
         )
         PlaylistModel.Confirm.Leave -> Confirmation(
             title = "Quitter la playlist « $title » ?",
-            body = "Tu pourras y revenir si quelqu'un t'y invite de nouveau.",
+            body = null,
             action = "Quitter",
         )
         PlaylistModel.Confirm.RevokeLink -> Confirmation(
@@ -874,41 +1012,11 @@ internal fun PlaylistModel.State.confirmForDialog(): Confirmation? {
     }
 }
 
-/** The band's rename fields, drawn in the header when the person edits it. */
-@Composable
-fun PlaylistRenameSheet(state: PlaylistModel.State, actions: PlaylistSheetActions) {
-    if (!state.editingMeta) return
-    NzSheet(visible = true, onDismiss = actions.close) {
-        Text("Renommer la playlist", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-        PlaylistField(
-            value = state.draftTitle,
-            onValueChange = actions.renameTitle,
-            placeholder = "Nom de la playlist",
-            singleLine = true,
-            keyboardOptions = NzNameKeyboard,
-        )
-        PlaylistField(
-            value = state.draftDescription,
-            onValueChange = actions.renameDescription,
-            placeholder = "Description (optionnel)",
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-        )
-        NzSheetActions(onCancel = actions.close) {
-            NzButton(
-                text = "Enregistrer",
-                onClick = actions.saveRename,
-                glyph = NzGlyph.Check,
-                enabled = state.draftTitle.isNotBlank(),
-            )
-        }
-    }
-}
-
 /**
- * « Ajouter des titres » (`AddTracksSheet.svelte`): the library searched, the rows
- * already in the playlist marked, and a tap on a row IS the add — one request per
- * title, the row ticked at once, the sheet left open for the next one (the
- * picker's grammar: dismissing it never loses a pick).
+ * « Ajouter des titres » (`AddTracksSheet.svelte`): the library searched, and a
+ * tap on a row IS the add — one request per title, its box ticked at once, the
+ * sheet left open for the next one. A title the playlist already holds has a
+ * yellow box that still ticks: a list may hold a title twice.
  *
  * The sheet asks MB6's own search (`searchTracks`), never a copy of the library:
  * a 4 000-row playlist plus an 8 000-row library is not something a phone holds
@@ -926,77 +1034,87 @@ fun AddTracksSheet(
     val add = state.add ?: return
     val colors = Sillon.colors
     NzSheet(visible = true, onDismiss = onDismiss, modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Ajouter des titres", style = Sillon.type.titleSmall, color = colors.tx)
-            Spacer(Modifier.weight(1f))
-            NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = onDismiss)
-        }
-        PlaylistField(
+        SheetHead(title = "Ajouter des titres", onClose = onDismiss)
+        NzSearchField(
             value = add.term,
             onValueChange = onTerm,
-            placeholder = "Rechercher dans la bibliothèque…",
-            singleLine = true,
-            keyboardOptions = NzSearchKeyboard,
-            onSearch = onSearch,
+            placeholder = "Rechercher un titre…",
+            label = "Rechercher un titre",
+            modifier = Modifier.fillMaxWidth(),
+            onSubmit = onSearch,
         )
-        when {
-            add.failure != null -> Text(
-                "La recherche a échoué : ${add.failure}",
-                style = Sillon.type.bodySmall,
-                color = nzDangerInk(),
-            )
-
-            add.loading -> Text("Recherche…", style = Sillon.type.bodySmall, color = colors.dim)
-
-            // Nothing typed (or one letter, which is not searched): no verdict yet.
-            add.term.trim().length < ADD_MIN_TERM -> Unit
-
-            add.rows.isEmpty() -> Text(
-                "Aucun titre ne correspond à « ${add.term} ».",
-                style = Sillon.type.bodySmall,
+        val said = when {
+            add.failure != null -> null
+            add.rows.isNotEmpty() || add.term.isBlank() -> null
+            add.loading -> "Recherche…"
+            else -> "Aucun résultat pour « ${add.term.trim()} »."
+        }
+        if (said != null) {
+            Text(
+                said,
+                style = Sillon.type.body.copy(fontSize = 14.sp, lineHeight = 20.sp),
                 color = colors.dim,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
             )
         }
-        LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-            nzItems(add.rows, key = { it.key }) { row ->
-                val already = row.key in add.existing
-                val chosen = row.key in add.added
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = NzMinTouchTarget)
-                        .clip(RoundedCornerShape(NzRadius.field))
-                        .background(if (chosen) colors.s2 else colors.s1)
-                        .clickable(enabled = !already && !chosen, role = Role.Checkbox) { onAdd(row) }
-                        .padding(horizontal = NzSpacing.s),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-                ) {
-                    Icon(
-                        glyph = if (chosen) NzGlyph.Check else NzGlyph.Plus,
-                        size = 18.dp,
-                        tint = if (already) colors.dim else colors.acText,
-                        contentDescription = null,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            row.title,
-                            style = Sillon.type.body,
-                            color = if (already) colors.dim else colors.tx,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            if (already) "Déjà dans la playlist" else row.artists,
-                            style = Sillon.type.bodySmall,
-                            color = colors.dim,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+        if (add.failure != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = NzSpacing.s),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            ) {
+                Text(
+                    "La recherche a échoué : ${add.failure}",
+                    style = Sillon.type.bodySmall,
+                    color = colors.dim,
+                    textAlign = TextAlign.Center,
+                )
+                NzButton(
+                    text = "Réessayer",
+                    onClick = onSearch,
+                    glyph = NzGlyph.Refresh,
+                    kind = NzButtonKind.Secondary,
+                )
             }
         }
+        LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+            nzItems(add.rows, key = { it.key }) { row ->
+                val on = row.key in add.added
+                AddRow(row = row, on = on, has = !on && row.key in add.existing, onAdd = { onAdd(row) })
+            }
+        }
+    }
+}
+
+/** `.res`: the sleeve, the title over « artiste · album », the length, the box. */
+@Composable
+private fun AddRow(row: uniffi.nz_ffi.TrackRow, on: Boolean, has: Boolean, onAdd: () -> Unit) {
+    val colors = Sillon.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(value = on, enabled = !on, role = Role.Checkbox) { onAdd() }
+            .semantics { if (has) stateDescription = "Déjà dans la playlist" }
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+    ) {
+        CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id, art = NzArt.Track)
+        Column(modifier = Modifier.weight(1f)) {
+            NzRowTitle(row = row, playing = false)
+            Text(
+                if (row.album.isBlank()) row.artists else "${row.artists} · ${row.album}",
+                style = Sillon.type.rowSub,
+                color = colors.dim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(nzDuration(row.durationS.toInt()), style = Sillon.type.mono, color = colors.dim)
+        NzTickBox(on = on, has = has, size = 30.dp)
     }
 }
 
@@ -1007,6 +1125,3 @@ internal fun privateNote(count: Int): String =
     } else {
         "$count titre privé ne sera pas visible par les autres."
     }
-
-/** The shortest term « Ajouter des titres » searches (`PlaylistModel.searchTracks`). */
-internal const val ADD_MIN_TERM = 2

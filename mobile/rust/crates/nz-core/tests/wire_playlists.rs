@@ -145,7 +145,8 @@ async fn open_sends_what_the_web_sends() {
 /// `TrackActionsModel.openPicker` → `readPicker(withCopy = true)`
 /// (TrackActionsModel.kt:525-563: the copy, then `service.playlists()`), then
 /// `addToPlaylist` (:608-619). The picker reads the list in memory (the SPA's
-/// store): 0 requests; the add carries no `version`; its refresh follows.
+/// store): 0 requests, and asks once which lists hold the title; the add carries
+/// no `version`; its refresh follows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn add_track_sends_what_the_web_sends() {
     let bench = Bench::start(&[]);
@@ -160,6 +161,7 @@ async fn add_track_sends_what_the_web_sends() {
         .iter()
         .find(|choice| choice.id == bench.big_playlist())
         .expect("« Playlist 0 » is a target");
+    core.playlists_holding(&key).await.expect("the yellow boxes");
     core.add_to_playlist(&target.id, &target.title, &[key])
         .await
         .expect("added");

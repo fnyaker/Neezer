@@ -204,6 +204,15 @@ class TrackActionsModelTest {
             return lists
         }
 
+        /** Which lists already hold the title; `null` is a server that cannot say. */
+        var holding: Set<String>? = emptySet()
+        val holdingAsked = mutableListOf<String>()
+
+        override suspend fun playlistsHolding(key: String): Set<String> {
+            holdingAsked += key
+            return holding ?: throw TrackActionsFixtures.offline()
+        }
+
         override suspend fun addToPlaylist(
             playlistId: String,
             title: String,
@@ -963,6 +972,29 @@ class TrackActionsModelTest {
         assertTrue(
             refused.model.state.value.picker!!.added.contains(TrackActionsFixtures.OTHER_PLAYLIST_ID),
         )
+    }
+
+    /// A list that already holds the title is marked (ONE request per opening) and
+    /// still takes it; a server that cannot say leaves plain boxes and no message.
+    @Test
+    fun a_list_that_holds_the_title_is_marked_and_still_takes_it() {
+        val service = FakeService()
+        service.holding = setOf(TrackActionsFixtures.PLAYLIST_ID)
+        val harness = Harness(service = service)
+        harness.model.openPicker()
+        assertEquals(listOf(TrackActionsFixtures.KEY), service.holdingAsked)
+        assertEquals(setOf(TrackActionsFixtures.PLAYLIST_ID), harness.model.state.value.picker!!.holding)
+        harness.model.addToPlaylist(TrackActionsFixtures.PLAYLIST_ID, "Route du soir")
+        assertEquals("a held title is added again", 1, service.adds.size)
+        assertEquals(setOf(TrackActionsFixtures.PLAYLIST_ID), harness.model.state.value.picker!!.added)
+
+        val old = FakeService()
+        old.holding = null
+        val plain = Harness(service = old)
+        plain.model.openPicker()
+        assertEquals(emptySet<String>(), plain.model.state.value.picker!!.holding)
+        assertEquals(3, plain.model.state.value.picker!!.lists?.size)
+        assertTrue("a mark that is missing is not a failure to tell", plain.toasts.entries.isEmpty())
     }
 
     /// The create form: the suggested name is the next "Ma playlist N", and only

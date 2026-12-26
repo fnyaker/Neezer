@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,7 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSearchKeyboard
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzTickBox
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzCount
 import fr.neezer.mobile.designsystem.nzKeyboardActions
@@ -71,8 +73,8 @@ private const val LIST_MAX = 200
  *   dead link keeps it — « Hors ligne · version mémorisée » — instead of an empty
  *   sheet;
  * * **a tick is an action, not a membership**: the box shows what THIS opening
- *   added, and a refusal unticks it (the SPA's own note — a playlist's tracklist
- *   is not on this screen, so nothing is fetched per list);
+ *   added, and a refusal unticks it. A list that already held the title has a
+ *   yellow box, which still ticks: ONE read says which ones (`loadHolding`);
  * * the filter only appears past six lists, and a list the person may not write
  *   to is never a target;
  * * the create form is one request, and only the server's answer closes it.
@@ -203,6 +205,7 @@ fun PlaylistPickerSheet(
                                     PlaylistRow(
                                         choice = choice,
                                         added = picker.added.contains(choice.id),
+                                        holds = picker.holding.contains(choice.id),
                                         onClick = { onPick(choice) },
                                     )
                                 }
@@ -262,6 +265,7 @@ private fun NewPlaylistButton(onClick: () -> Unit) {
 private fun PlaylistRow(
     choice: PlaylistChoice,
     added: Boolean,
+    holds: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = Sillon.colors
@@ -276,6 +280,7 @@ private fun PlaylistRow(
             .fillMaxWidth()
             .sizeIn(minHeight = NzMinTouchTarget + 8.dp)
             .selectable(selected = added, role = Role.Checkbox, onClick = onClick)
+            .semantics { if (holds && !added) stateDescription = "Titre déjà dedans" }
             .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
@@ -307,19 +312,7 @@ private fun PlaylistRow(
             }
             Text(text = subtitle, style = Sillon.type.mono, color = colors.dim, maxLines = 1)
         }
-        // The web's `.box`: a 2 dp dim outline, filled with the accent once ticked.
-        val box = RoundedCornerShape(7.dp)
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .then(if (added) Modifier.background(colors.ac, box) else Modifier)
-                .border(2.dp, if (added) colors.acText else colors.dim, box),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (added) {
-                Icon(glyph = NzGlyph.Check, size = 14.dp, tint = colors.onac, contentDescription = null)
-            }
-        }
+        NzTickBox(on = added, has = holds)
     }
 }
 

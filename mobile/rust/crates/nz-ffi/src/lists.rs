@@ -241,6 +241,12 @@ impl ListHandle {
         self.list.source_len().min(u32::MAX as usize) as u32
     }
 
+    /// The length of the whole list in seconds, whatever the filter: a page's
+    /// facts are the list's, not the search's.
+    pub fn source_seconds(&self) -> u32 {
+        self.list.source_seconds().min(u64::from(u32::MAX)) as u32
+    }
+
     /// [`ListHandle::window`] in the order the list was OPENED in, ignoring the
     /// filter and the sort: what « Tout lire » plays (the web passes the list
     /// itself, not the toolbar's projection). Clamped to [`MAX_WINDOW`] too.
@@ -405,6 +411,7 @@ mod tests {
         assert_eq!(handle.seconds_after(i32::MIN), 360);
         handle.filter("d".into());
         assert_eq!(handle.seconds_after(-1), 100, "what the screen shows");
+        assert_eq!(handle.source_seconds(), 360, "the list itself");
         drop(core);
         std::fs::remove_dir_all(path).ok();
     }

@@ -512,6 +512,11 @@ The sheet has ONE busy flag (`""` | `invite` | `leave` | `member:<id>`) and it d
 mutating control (invite, every role select, every remove, leave), not only the one pressed: each
 handler already returns while `busy`, so a control left enabled was a button that did nothing.
 
+**A title already in a playlist has a yellow box that still ticks** (owner's rule; `--have`, `--have-ln`, darker on
+Papier for contrast), in `PlaylistPicker.svelte` (`api.trackPlaylists`, 1 GET per opening, the list never waits for it)
+and in `AddTracksSheet.svelte` (0 requests, the open page's ids). Never disable such a row: a list may hold a title twice.
+`test/playlist/run.mjs` holds both, desktop and phone. Leaving a shared list asks first from the sheet as from the menu.
+
 **The invitation page** (`routes/Invite.svelte`, `lib/invite.js`) is public and renders before
 the login and before the app shell, exactly like a public playlist: `#/invite/<token>` keeps the
 token in the fragment and sends it only in the JSON body of `POST /api/invites/inspect|redeem`.

@@ -443,6 +443,12 @@ impl List {
         state.rows.len()
     }
 
+    /// Seconds of the whole list, whatever the filter.
+    pub fn source_seconds(&self) -> u64 {
+        let state = self.state.read().unwrap_or_else(|err| err.into_inner());
+        state.rows.iter().map(|row| u64::from(row.duration_s)).sum()
+    }
+
     /// The display position of the row carrying `key`, or `None` when the
     /// filter hid it (or the list never had it).
     pub fn index_of(&self, key: &str) -> Option<u32> {

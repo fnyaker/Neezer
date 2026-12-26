@@ -88,8 +88,10 @@ fun NzButton(
     kind: NzButtonKind = NzButtonKind.Primary,
     glyph: NzGlyph? = null,
     enabled: Boolean = true,
+    /** The side padding: 12 dp where two pills share a narrow column. */
+    pad: Dp = NzSpacing.l,
 ) {
-    NzButton(onClick = onClick, modifier = modifier, kind = kind, glyph = glyph, enabled = enabled) {
+    NzButton(onClick = onClick, modifier = modifier, kind = kind, glyph = glyph, enabled = enabled, pad = pad) {
         // One line, always: a wrapped label made a three-button row look broken
         // at 360 dp (measured), and a pill that grows to two lines is a bug.
         Text(text, style = Sillon.type.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -104,6 +106,7 @@ fun NzButton(
     kind: NzButtonKind = NzButtonKind.Primary,
     glyph: NzGlyph? = null,
     enabled: Boolean = true,
+    pad: Dp = NzSpacing.l,
     content: @Composable RowScope.() -> Unit,
 ) {
     val motion = Sillon.motion
@@ -146,7 +149,7 @@ fun NzButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = NzSpacing.l),
+            .padding(horizontal = pad),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s, Alignment.CenterHorizontally),
     ) {

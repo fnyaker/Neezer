@@ -6,8 +6,10 @@
   //
   // A checked box is an ACTION, not a stored membership: the API adds a track
   // but a playlist's tracklist is not on this screen (fetching one per playlist
-  // on a phone link would be the fan-out rule 3 forbids), so the box shows what
-  // THIS opening has already added. Ticking twice never adds twice.
+  // on a phone link would be the fan-out rule 3 forbids), so a tick is what THIS
+  // opening has added. A list that already held the title is asked for once, by
+  // ids only, and its box is yellow: it can still be ticked, a title may be in a
+  // list twice. Ticking twice in one opening never adds twice.
   import { tick } from "svelte";
   import { get } from "svelte/store";
   import { sheet as sheetIn, veil } from "../lib/motion.js";
@@ -21,6 +23,7 @@
     playlists,
     player,
   } from "../lib/stores.js";
+  import { api } from "../lib/api.js";
   import {
     userPlaylists,
     addTrackToPlaylist,
@@ -36,6 +39,7 @@
   let creating = false; // inline create form, in track mode
   let busy = false; // a create is in flight
   let added = new Set(); // playlist ids added during THIS opening
+  let holding = new Set(); // playlist ids that already held the title when it opened
   let listFailed = false;
   const LIST_MAX = 200; // rows mounted at most (a sheet, not a library page)
 
@@ -87,6 +91,7 @@
     // The trigger, to hand the focus back to on the way out.
     returnFocus = typeof document !== "undefined" ? document.activeElement : null;
     loadList();
+    loadHolding();
     tick().then(() => {
       const target = creating ? nameEl : sheet;
       target?.focus?.({ preventScroll: true });
@@ -105,6 +110,7 @@
     queueRefs = (get(player).queue || []).map(trackRef).filter(Boolean);
     pinned = get(lastPlaylist);
     loadList();
+    loadHolding();
     tick().then(() => (creating ? nameEl : sheet)?.focus?.({ preventScroll: true }));
   }
 
@@ -128,6 +134,20 @@
         if ($playlists === null) listFailed = true;
       })
       .catch(() => (listFailed = true));
+  }
+
+  // Which lists already hold the title. Only a mark: a failure (offline, an
+  // older server) leaves the boxes plain and every one of them usable.
+  function loadHolding() {
+    holding = new Set();
+    if (!track) return;
+    const mine = picker;
+    api
+      .trackPlaylists(trackRef(track))
+      .then((r) => {
+        if (picker === mine) holding = new Set((r?.playlists || []).map(String));
+      })
+      .catch(() => {});
   }
 
   function filterList(list, term, last) {
@@ -163,6 +183,10 @@
   function isAdded(p) {
     return added.has(String(p.id));
   }
+
+  // Named, so the row is drawn again when either set moves.
+  const boxLabel = (p, on, has) =>
+    on ? `Ajouté à « ${p.title} »` : `Ajouter à « ${p.title} »${has ? " (titre déjà dedans)" : ""}`;
 
   // Ticking adds NOW (the action helper toasts and optimistically bumps the
   // count; a failure comes back as its own toast with "Réessayer").
@@ -312,12 +336,14 @@
             </p>
           {:else}
             {#each visible as p (p.id)}
+              {@const on = added.has(String(p.id))}
+              {@const has = !on && holding.has(String(p.id))}
               <button
                 type="button"
                 class="row"
                 role="checkbox"
-                aria-checked={isAdded(p)}
-                aria-label={isAdded(p) ? `Ajouté à « ${p.title} »` : `Ajouter à « ${p.title} »`}
+                aria-checked={on}
+                aria-label={boxLabel(p, on, has)}
                 on:click={() => toggle(p)}
                 disabled={busy}
               >
@@ -331,8 +357,8 @@
                   </span>
                   <span class="count mono">{subtitleOf(p)}</span>
                 </span>
-                <span class="box" class:on={isAdded(p)} aria-hidden="true">
-                  {#if isAdded(p)}<Icon name="check" size={14} />{/if}
+                <span class="box" class:on class:has aria-hidden="true">
+                  {#if on || has}<Icon name="check" size={14} />{/if}
                 </span>
               </button>
             {/each}
@@ -585,6 +611,14 @@
     border-radius: 7px;
     border: 2px solid var(--dim);
     color: var(--onac);
+    transition:
+      background-color var(--dur-fast) var(--ease-standard),
+      border-color var(--dur-fast) var(--ease-standard);
+  }
+  /* Already in the playlist, and still a box to tick: yellow, not the accent. */
+  .box.has {
+    background: var(--have);
+    border-color: var(--have-ln);
   }
   .box.on {
     background: var(--ac);

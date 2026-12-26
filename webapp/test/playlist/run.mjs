@@ -10,7 +10,9 @@
 //   · « Mélanger l'ordre des titres »: one request, the page shows the stored
 //     order, « Annuler » gives the former one back;
 //   · the playlist goes on where it was left, from the page and from a card,
-//     and « Depuis le début » starts it again. The way there costs one PUT.
+//     and « Depuis le début » starts it again. The way there costs one PUT;
+//   · a title already there has a yellow box that still adds it;
+//   · « Quitter la playlist » asks first, from the people's sheet too.
 //
 //   npm run build && node test/playlist/run.mjs        (SHOTS=<dir> keeps pictures)
 import { mkdirSync } from "node:fs";
@@ -18,7 +20,7 @@ import { join } from "node:path";
 import { checker, deezerHost, login, loadPlaywright, pathOn, silence, startServer } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
-const { base, ids, stop } = await startServer();
+const { base, ids, stop } = await startServer(["--member-playlist"]);
 const SHOTS = process.env.SHOTS || null;
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const WAV = silence(300);
@@ -178,6 +180,51 @@ async function run(width, height, phone) {
   await until(async () => (await stored(mine)).at(-1) === suggested[2].title, "its « + » adds it to this playlist");
   check((await page.locator("main .recs .vrow").count()) === suggested.length - 1, `${tag}: and it leaves the suggestions`);
 
+  // -- adding: a title already there has a yellow box, and it still adds -------
+  const box = (el) =>
+    el.evaluate((e) => {
+      const probe = document.createElement("i");
+      const read = (v) => ((probe.style.color = `var(${v})`), getComputedStyle(probe).color);
+      document.body.append(probe);
+      const [have, accent] = [read("--have"), read("--ac")];
+      probe.remove();
+      // The box settles at the end of its transition.
+      const bg = getComputedStyle(e).backgroundColor;
+      return bg === have ? "yellow" : bg === accent ? "accent" : "plain";
+    });
+  const held = (await stored(mine)).filter((t) => t === names[0]).length;
+  await menuOf(names[0]);
+  await pick("Ajouter à une playlist…");
+  const picker = page.getByRole("dialog", { name: "Ajouter à une playlist" });
+  await picker.getByLabel("Filtrer les playlists").fill(`Voiture ${tag}`);
+  const target = picker.getByRole("checkbox").first();
+  await until(async () => (await box(target.locator(".box"))) === "yellow", "the picker's box is yellow on a list that holds the title");
+  await shot("picker-held");
+  check((await target.getAttribute("aria-checked")) === "false" && (await target.isEnabled()), `${tag}: and can still be ticked`);
+  await target.click();
+  await until(async () => (await box(target.locator(".box"))) === "accent", "ticked, it is the accent's");
+  await until(async () => (await stored(mine)).filter((t) => t === names[0]).length === held + 1, "the title is there once more");
+  await picker.getByRole("button", { name: "Terminé" }).click();
+
+  await open(mine);
+  if (phone) {
+    await page.locator("main .actions .more").first().click();
+    await pick("Ajouter des titres");
+  } else await page.locator("main .actions").getByRole("button", { name: "Ajouter des titres" }).click();
+  const adding = page.getByRole("dialog", { name: "Ajouter des titres" });
+  // Search asks the catalogue, out of reach here: it answers the list's own title.
+  const rows = (await (await page.request.get(`${base}/api/playlist/${mine}`)).json()).tracks;
+  await page.route(pathOn("/api/search"), (r) => r.fulfill({ json: { tracks: rows.filter((t) => t.title === names[1]) } }));
+  await adding.getByLabel("Rechercher un titre").fill(names[1]);
+  const known = adding.getByRole("checkbox", { name: `Ajouter « ${names[1]} » (déjà dans la playlist)`, exact: true }).first();
+  await known.waitFor();
+  check((await box(known)) === "yellow" && (await known.isEnabled()), `${tag}: « Ajouter des titres » shows it the same way`);
+  await shot("add-held");
+  await known.click();
+  await until(async () => (await stored(mine)).filter((t) => t === names[1]).length === 2, "and adds it again");
+  await page.keyboard.press("Escape");
+  await adding.waitFor({ state: "detached" });
+
   // -- the order shuffled for good --------------------------------------------
   const before = await stored(mine);
   await page.locator("main .actions .more").first().click();
@@ -228,6 +275,31 @@ async function run(width, height, phone) {
   await shot("resumed");
   await page.getByRole("button", { name: "Depuis le début" }).click();
   await until(() => page.locator("main .list .track.active", { hasText: names[0] }).count(), "« Depuis le début » is one tap away");
+
+  // -- a shared list: leaving it asks first, wherever it is asked from ---------
+  await open(ids.member.id);
+  await page.locator(".members-stack").click();
+  const people = page.getByRole("dialog", { name: "Collaborateurs" });
+  await people.waitFor();
+  await shot("people");
+  const cut = await people.locator(".nm").evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent));
+  check(!cut.length, `${tag}: every collaborator's name is whole`, cut.join(", "));
+  const wrote = seen.length;
+  await people.getByRole("button", { name: "Quitter la playlist" }).click();
+  const ask = page.getByRole("alertdialog");
+  await ask.waitFor();
+  await page.keyboard.press("Escape");
+  await ask.waitFor({ state: "detached" });
+  check(seen.length === wrote && (await people.isVisible()), `${tag}: « Quitter » asks first, and Échap answers the question alone`);
+  await page.keyboard.press("Escape");
+  await people.waitFor({ state: "detached" });
+  // « A feat. B » stands on one line: the finger's padding under a name had
+  // pushed what follows it 9 px down.
+  const off = await page.locator("main .list .anames, main .anames").evaluateAll((els) => {
+    const box = (n) => { const r = document.createRange(); r.selectNodeContents(n); return r.getBoundingClientRect(); };
+    return els.filter((e) => e.querySelector(".sep")).map((e) => Math.abs(box(e.querySelector(".one")).bottom - box(e.querySelector(".sep")).bottom));
+  });
+  check(off.length > 0 && off.every((d) => d < 1.5), `${tag}: « feat. » stands on the artist's own line`, off.join(", "));
 
   // -- a playlist the person only reads ---------------------------------------
   await ctx.route(new RegExp(`/api/playlist/${mine}$`), async (r) => {

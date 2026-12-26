@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.nz_ffi.TrackRow
 
@@ -66,9 +67,9 @@ internal fun playingShare(playing: Boolean): State<Float> = animateFloatAsState(
 
 /** A row's 40 dp sleeve, with the accent triangle while its title is heard. */
 @Composable
-fun NzRowSleeve(row: TrackRow, playing: Boolean, modifier: Modifier = Modifier, seed: String = row.id) {
+fun NzRowSleeve(row: TrackRow, playing: Boolean, modifier: Modifier = Modifier, seed: String = row.id, size: Dp = 40.dp) {
     Box(modifier, contentAlignment = Alignment.Center) {
-        CoverImage(url = row.cover, sizeDp = 40.dp, seed = seed)
+        CoverImage(url = row.cover, sizeDp = size, seed = seed)
         val share by playingShare(playing)
         if (playing || share > 0f) {
             Box(
