@@ -11,10 +11,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import fr.neezer.mobile.designsystem.NzMotionLevel
@@ -100,14 +104,30 @@ class PlaylistReorderTest {
         rule.onNodeWithText("Titre 40").assertExists()
     }
 
-    /** N12: no pair of chevrons squeezed in a row. */
+    /**
+     * The web phone's row: « Monter » and « Descendre » beside the grip, one place
+     * a tap, dim at either end; 96 dp tall, each arrow a whole 48 dp half of it.
+     */
     @Test
-    fun noChevronIsDrawnBesideTheGrip() {
+    fun anArrowMovesATitleOnePlace() {
         host(editing = true)
-        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(5)
+        val up = rule.onAllNodesWithContentDescription("Monter le titre")
+        val down = rule.onAllNodesWithContentDescription("Descendre le titre")
+        up[0].assertIsNotEnabled()
+        down[0].assertIsEnabled().performClick()
         rule.waitForIdle()
-        assertTrue(rule.onAllNodesWithContentDescription("Monter", substring = true).fetchSemanticsNodes().isEmpty())
-        assertTrue(rule.onAllNodesWithContentDescription("Descendre", substring = true).fetchSemanticsNodes().isEmpty())
+        assertEquals(listOf(0 to 1), moves)
+        assertEquals(listOf("Titre 1", "Titre 0"), rows.all.take(2).map { it.title })
+        up[1].performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(0 to 1, 1 to 0), moves)
+        val half = down[0].getUnclippedBoundsInRoot()
+        assertEquals(48f, (half.bottom - half.top).value, 0.5f)
+
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(4_000)
+        rule.waitForIdle()
+        val last = rule.onAllNodesWithContentDescription("Descendre le titre")
+        last[last.fetchSemanticsNodes().lastIndex].assertIsNotEnabled()
     }
 
     /** N10: the title that plays is marked, and the mark follows it. */

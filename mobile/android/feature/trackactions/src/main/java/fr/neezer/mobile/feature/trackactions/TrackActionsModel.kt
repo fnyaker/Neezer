@@ -129,6 +129,8 @@ class TrackActionsModel(
         val query: String = "",
         /** The ids this opening added: the tick, and the "never twice" rule. */
         val added: Set<String> = emptySet(),
+        /** The lists that already held the title: a yellow box, still tickable. */
+        val holding: Set<String> = emptySet(),
         val creating: Boolean = false,
         val name: String = "",
         val busy: Boolean = false,
@@ -256,6 +258,7 @@ class TrackActionsModel(
     }
 
     private var pickerJob: Job? = null
+    private var holdingJob: Job? = null
     private var replaceJob: Job? = null
     private var jobWatch: Job? = null
 
@@ -328,6 +331,7 @@ class TrackActionsModel(
      */
     fun close() {
         pickerJob?.cancel()
+        holdingJob?.cancel()
         replaceJob?.cancel()
         stopAudition()
         _state.update { it.copy(closed = true) }
@@ -595,6 +599,7 @@ class TrackActionsModel(
     fun openPicker() {
         _state.update { it.copy(sheet = Sheet.Picker, picker = Picker()) }
         readPicker(withCopy = true)
+        readHolding()
     }
 
     /**
@@ -608,8 +613,30 @@ class TrackActionsModel(
         readPicker(withCopy = true)
     }
 
+    /**
+     * `PlaylistPicker.svelte#loadHolding` — one request, and only a mark: a
+     * failure (offline, a server without the route) leaves plain boxes.
+     */
+    private fun readHolding() {
+        val key = _state.value.row.key
+        holdingJob?.cancel()
+        holdingJob = scope.launch {
+            val holding = try {
+                withContext(io) { service.playlistsHolding(key) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            _state.update { state -> state.copy(picker = state.picker?.copy(holding = holding)) }
+        }
+    }
+
     /** `PlaylistPicker.svelte#loadList` — one request, or the copy kept with a cause. */
-    fun loadPicker() = readPicker(withCopy = false)
+    fun loadPicker() {
+        readPicker(withCopy = false)
+        if (_state.value.picker?.queue == null) readHolding()
+    }
 
     /**
      * The device's copy first when [withCopy] (a disk read: on [io], never on

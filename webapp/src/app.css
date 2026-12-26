@@ -48,6 +48,9 @@
   --dim: #a09d92;
   --ac: #d2ff3c;
   --onac: #0c0c0b;
+  /* A box whose title is already there: yellow in every theme, never the accent. */
+  --have: #ffc53d;
+  --have-ln: #ffc53d;
   /* The accent used as TEXT/MARK, distinct from the accent used as a
      SURFACE: on Papier the lemon is a highlighter, never ink (1.16:1). */
   --ac-text: #d2ff3c;
@@ -88,6 +91,7 @@
   --dim: #5f5b4f;
   --ac: #d2ff3c;
   --onac: #14130f;
+  --have-ln: #7a4a00;
   --ac-text: #14130f;
   --ac-mark: #14130f;
   --btn: #14130f;

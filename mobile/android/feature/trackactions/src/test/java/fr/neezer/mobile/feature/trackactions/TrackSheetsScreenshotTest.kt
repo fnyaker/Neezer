@@ -78,7 +78,12 @@ class TrackSheetsScreenshotTest {
         val state = TrackActionsModel.State(
             row = TrackActionsFixtures.row(title = "Sinnerman"),
             sheet = TrackActionsModel.Sheet.Picker,
-            picker = TrackActionsModel.Picker(lists = lists, added = setOf(TrackActionsFixtures.OTHER_PLAYLIST_ID)),
+            // The three boxes: plain, ticked in this opening, already holding the title.
+            picker = TrackActionsModel.Picker(
+                lists = lists,
+                added = setOf(TrackActionsFixtures.OTHER_PLAYLIST_ID),
+                holding = setOf("33333333-3333-4333-8333-333333333333"),
+            ),
         )
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {

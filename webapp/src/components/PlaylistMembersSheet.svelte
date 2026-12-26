@@ -8,6 +8,7 @@
   import { toBody } from "../lib/portal.js";
   import { api } from "../lib/api.js";
   import { conflictOf, memberError, resyncOnce, roleLabel } from "../lib/actions.js";
+  import { confirmDialog, dialogRequest } from "../lib/dialog.js";
   import { online } from "../lib/net.js";
   import { REMOTE } from "../lib/remote/mode.js";
   import Avatar from "./Avatar.svelte";
@@ -65,6 +66,7 @@
   }
 
   function onKey(e) {
+    if ($dialogRequest) return; // the question over this sheet has the keyboard
     if (e.key === "Escape") {
       e.preventDefault();
       close();
@@ -189,9 +191,12 @@
 
   async function leave() {
     if (!canLeave || busy) return;
+    const mine = id;
+    // The page's own question: one tap must not lose somebody's access.
+    if (!(await confirmDialog({ title: `Quitter la playlist « ${title} » ?`, confirm: "Quitter", danger: true }))) return;
+    if (mine !== id || busy) return;
     busy = "leave";
     error = "";
-    const mine = id;
     try {
       await api.leavePlaylist(mine);
       onleave?.(mine);
@@ -584,6 +589,7 @@
   }
   .seg .chip {
     flex: 1 1 0;
+    justify-content: center;
     min-height: 40px;
   }
   .hint {
@@ -681,6 +687,15 @@
     }
     .person {
       min-height: 60px;
+    }
+    /* « Toi » under the name: beside it, a five-letter name kept two at 360 px. */
+    .who {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+    }
+    .nm {
+      max-width: 100%;
     }
     .rolesel {
       max-width: 128px;

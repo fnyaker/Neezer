@@ -1312,6 +1312,10 @@ never deletes one. A container holds 2 000 ids, a person 500 folders; only own o
 can be filed. `/rest` is untouched. The blueprint installs its own same-origin guard (a Flask
 blueprint does not inherit `webapi`'s).
 
+**Which of my lists hold this title** (`GET /api/track/<id>/playlists`, `webui/playlist_members.py`) answers ids only,
+the caller's writable lists, for the yellow boxes of « Ajouter à une playlist ». It is asked per opening, never folded
+into `/me/playlists`, which is read at every start and would pay for it each time.
+
 **Collaborative playlists** (`playlist_access.py`, `webui/playlist_members.py`, schema `20261115`):
 roles are `owner` / `editor` / `viewer`, plus the admin override. The owner is computed from
 `Playlist.user_id` **first**, so a missing member row can never lock them out; `role_for` is the

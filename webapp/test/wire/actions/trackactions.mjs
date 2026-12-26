@@ -201,7 +201,7 @@ export const actions = [
   },
   {
     // [10] ⋯ → « Ajouter à une playlist… »: the picker reads the `playlists`
-    // store, filled at boot: 0 requests.
+    // store, filled at boot, and asks once which lists already hold the title.
     name: "picker-open",
     web: "webapp/src/components/PlaylistPicker.svelte loadList → actions.js:93 userPlaylists(false)",
     ignore: ["/api/cover/"],
@@ -210,8 +210,10 @@ export const actions = [
     },
     async run({ page }) {
       await firstRowMenu(page);
+      const holding = answered(page, "GET", /^\/api\/track\/[^/]+\/playlists$/);
       await menuItem(page, "Ajouter à une playlist…").click();
       await page.getByRole("dialog", { name: "Ajouter à une playlist" }).getByRole("checkbox").first().waitFor();
+      await holding;
     },
   },
   {

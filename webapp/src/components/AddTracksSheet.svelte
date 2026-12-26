@@ -18,8 +18,9 @@
   // covers both Deezer and the local library (the /search endpoint merges them),
   // so a single box adds either kind. Adds are fully optimistic: the box ticks
   // instantly and the parent page performs (and sequences) the actual API call.
-  // Same grammar as PlaylistPicker: a ticked box IS the add, and adding twice
-  // is impossible here (`added` + the playlist's own `existingIds`).
+  // Same grammar as PlaylistPicker: a ticked box IS the add, once per opening.
+  // A title the playlist already held (`existingIds`) has a yellow box that can
+  // still be ticked: a list may hold a title twice.
   export let existingIds = new Set();
   export let onclose = null;
   export let onadd = null; // (track) => void — owns the API call
@@ -34,6 +35,8 @@
   function onInput() {
     clearTimeout(timer);
     searchError = null;
+    // No verdict before the answer: « Aucun résultat » flashed at the first key.
+    loading = !!q.trim();
     timer = setTimeout(search, 280);
   }
 
@@ -81,10 +84,8 @@
     }
   }
 
-  function isIn(track) {
-    const id = trackKey(track);
-    return added.has(id) || existingIds.has(id);
-  }
+  const boxLabel = (t, on, has) =>
+    on ? `« ${t.title} » ajouté à la playlist` : `Ajouter « ${t.title} »${has ? " (déjà dans la playlist)" : ""}`;
 
   function onKey(e) {
     if (e.key === "Escape") onclose?.();
@@ -129,7 +130,7 @@
     </label>
 
     <div class="results">
-      {#if loading}
+      {#if loading && !results.length}
         <p class="state">Recherche…</p>
       {:else if searchError}
         <LoadFailed error={searchError} inline on:retry={() => search()} />
@@ -138,6 +139,8 @@
       {/if}
 
       {#each keyed(results, trackKey) as { item: t, rowKey } (rowKey)}
+        {@const on = added.has(trackKey(t))}
+        {@const has = !on && existingIds.has(trackKey(t))}
         <div class="res">
           <span class="thumb"><Cover src={t.album?.cover} alt={t.title} size={40} kind="track" fallbackId={trackRef(t)} /></span>
           <span class="meta">
@@ -151,14 +154,15 @@
           <button
             type="button"
             class="box"
-            class:on={isIn(t)}
+            class:on
+            class:has
             role="checkbox"
-            aria-checked={isIn(t)}
-            aria-label={isIn(t) ? `« ${t.title} » déjà dans la playlist` : `Ajouter « ${t.title} »`}
-            disabled={isIn(t)}
+            aria-checked={on}
+            aria-label={boxLabel(t, on, has)}
+            disabled={on}
             on:click={() => add(t)}
           >
-            {#if isIn(t)}<Icon name="check" size={14} />{/if}
+            {#if on || has}<Icon name="check" size={14} />{/if}
           </button>
         </div>
       {/each}
@@ -337,9 +341,17 @@
     border-radius: 7px;
     border: 2px solid var(--dim);
     color: var(--onac);
+    transition:
+      background-color var(--dur-fast) var(--ease-standard),
+      border-color var(--dur-fast) var(--ease-standard);
   }
   .box:hover:not(:disabled) {
     border-color: var(--tx);
+  }
+  /* Already in the playlist, and still a box to tick: yellow, not the accent. */
+  .box.has {
+    background: var(--have);
+    border-color: var(--have-ln);
   }
   .box.on {
     background: var(--ac);

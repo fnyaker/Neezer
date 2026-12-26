@@ -1143,7 +1143,7 @@
       items.push({ label: "Collaborateurs", icon: "users", action: () => (showMembers = true) });
     if (canManage) {
       items.push({ label: "Renommer", icon: "edit", action: openMeta });
-      items.push({ label: "Supprimer la playlist", icon: "trash", action: deletePlaylist });
+      items.push({ label: "Supprimer la playlist", icon: "trash", danger: true, action: deletePlaylist });
     }
     if (!REMOTE && (role === "editor" || role === "viewer"))
       items.push({ label: "Quitter la playlist", icon: "logOut", action: leavePlaylist });

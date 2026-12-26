@@ -1804,6 +1804,7 @@ def main():
         ("POST", "/api/gains", {"ids": ids["ids"]}),
         ("GET", f"/api/lyrics/{ids['track']}", None),
         ("GET", f"/api/track/{ids['track']}/credits", None),
+        ("GET", f"/api/track/{ids['track']}/playlists", None),
         ("GET", "/api/credits/person?name=" + ids["writer"].replace(" ", "%20"), None),
         ("GET", "/api/me/local", None),
         ("GET", "/api/podcasts", None),

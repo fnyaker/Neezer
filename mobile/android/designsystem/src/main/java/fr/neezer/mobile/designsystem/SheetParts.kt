@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -49,6 +50,7 @@ fun NzNameField(
     onValueChange: (String) -> Unit,
     label: String,
     modifier: Modifier = Modifier,
+    keyboardOptions: KeyboardOptions = NzNameKeyboard,
     onDone: () -> Unit = {},
 ) {
     val colors = Sillon.colors
@@ -59,7 +61,7 @@ fun NzNameField(
         singleLine = true,
         textStyle = Sillon.type.body.copy(color = colors.tx),
         cursorBrush = SolidColor(colors.acText),
-        keyboardOptions = NzNameKeyboard,
+        keyboardOptions = keyboardOptions,
         keyboardActions = nzKeyboardActions(onDone),
         modifier = modifier
             .fillMaxWidth()

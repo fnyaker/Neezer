@@ -45,8 +45,8 @@ class PlaylistScreenMotionTest {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
-    /** Edit mode's row height: `nzDragRowHeight()` at 1.0. */
-    private val editRowDp = 56f
+    /** Edit mode's row height: two 48 dp steps at 1.0. */
+    private val editRowDp = 96f
 
     private fun rows(count: Int = 200): FakeRows = FakeRows(PlaylistFixtures.tracks(count))
 

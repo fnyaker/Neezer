@@ -53,17 +53,17 @@ import kotlinx.coroutines.launch
 
 /**
  * The height of a row that is dragged: its two lines at the person's font scale,
- * 56 dp at the least. Computed ONCE for a list, because a drag turns a distance
+ * [min] at the least. Computed ONCE for a list, because a drag turns a distance
  * into a number of rows: every row has to have this height, to the pixel. Fixed
  * at 56 dp, the artist was cut on every row at 200 %.
  */
 @Composable
-fun nzDragRowHeight(): Dp {
+fun nzDragRowHeight(min: Dp = 56.dp, padding: Dp = 12.dp): Dp {
     val type = Sillon.type
     return with(LocalDensity.current) {
         val lines = type.rowTitle.lineHeight.toDp() + type.rowSub.lineHeight.toDp()
         // Whole pixels, as the layout rounds each row.
-        maxOf(56.dp, lines + 12.dp).roundToPx().toDp()
+        maxOf(min, lines + padding).roundToPx().toDp()
     }
 }
 
@@ -375,11 +375,18 @@ fun <T : Any> NzDragLift(drag: NzRowDrag, rowAt: (Int) -> T?, content: @Composab
 }
 
 /**
- * The grip. A finger drags it; TalkBack gets « Monter » and « Descendre », which
- * is why no chevron is drawn beside it.
+ * The grip. A finger drags it; TalkBack gets « Monter » and « Descendre », for a
+ * row that draws no chevron ([steps]).
  */
 @Composable
-fun NzDragGrip(drag: NzRowDrag, index: Int, title: String, modifier: Modifier = Modifier) {
+fun NzDragGrip(
+    drag: NzRowDrag,
+    index: Int,
+    title: String,
+    modifier: Modifier = Modifier,
+    glyphSize: Dp = 18.dp,
+    steps: Boolean = true,
+) {
     val at by rememberUpdatedState(index)
     val haptics = LocalHapticFeedback.current
     val pins = LocalPinnableContainer.current
@@ -394,7 +401,7 @@ fun NzDragGrip(drag: NzRowDrag, index: Int, title: String, modifier: Modifier = 
             // A node of its own: merged in the row, its name replaced the title's.
             .semantics(mergeDescendants = true) {
                 contentDescription = "Déplacer « $title »"
-                customActions = listOfNotNull(
+                if (steps) customActions = listOfNotNull(
                     if (at - 1 in drag.range) step("Monter") { drag.onMove(at, at - 1) } else null,
                     if (at + 1 in drag.range) step("Descendre") { drag.onMove(at, at + 1) } else null,
                 )
@@ -414,7 +421,7 @@ fun NzDragGrip(drag: NzRowDrag, index: Int, title: String, modifier: Modifier = 
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph = NzGlyph.Grip, size = 18.dp, tint = Sillon.colors.dim, contentDescription = null)
+        Icon(glyph = NzGlyph.Grip, size = glyphSize, tint = Sillon.colors.dim, contentDescription = null)
     }
 }
 

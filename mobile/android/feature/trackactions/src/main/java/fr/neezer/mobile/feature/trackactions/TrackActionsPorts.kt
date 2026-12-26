@@ -44,6 +44,9 @@ interface TrackActionsService {
     /** `GET /api/me/playlists` — one request. */
     suspend fun playlists(): List<PlaylistChoice>
 
+    /** `GET /api/track/<id>/playlists` — the ids of the lists that already hold [key]. */
+    suspend fun playlistsHolding(key: String): Set<String> = emptySet()
+
     /** `POST /api/playlist/<id>/tracks` — one request; answers how many were added. */
     suspend fun addToPlaylist(playlistId: String, title: String, keys: List<String>): Int
 
@@ -121,6 +124,8 @@ class NzTrackActionsService(private val screens: Screens) : TrackActionsService 
     override fun cachedPlaylists(): List<PlaylistChoice>? = screens.cachedMenuPlaylists()
 
     override suspend fun playlists(): List<PlaylistChoice> = screens.menuPlaylists()
+
+    override suspend fun playlistsHolding(key: String): Set<String> = screens.playlistsHolding(key).toSet()
 
     override suspend fun addToPlaylist(
         playlistId: String,

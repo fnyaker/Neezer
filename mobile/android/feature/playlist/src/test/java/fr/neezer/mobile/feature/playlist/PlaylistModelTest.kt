@@ -15,9 +15,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.HeartOutcome
 import uniffi.nz_ffi.HeartState
-import uniffi.nz_ffi.TrackRow
+import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.PlaylistConflict
 import uniffi.nz_ffi.PlaylistRole
+import uniffi.nz_ffi.TrackRow
 
 /**
  * The playlist's state machine, proven on the JVM (lot MB9).
@@ -599,10 +600,12 @@ class PlaylistModelTest {
         model.start("pl-1")
         advanceUntilIdle()
         harness.service.writeConflict = PlaylistConflict.CONTENT
+        // The core kept the page it has just read again: who moved it.
+        harness.service.cachedPage = PlaylistFixtures.page()
         model.addAllRecommendations()
         advanceUntilIdle()
         assertTrue(harness.toasts.toString(), harness.toasts.none { it.contains("titres ajoutés") })
-        assertTrue(harness.toasts.toString(), harness.toasts.any { it.contains("a changé entre-temps") })
+        assertTrue(harness.toasts.toString(), harness.toasts.any { it == "Modifiée par bench — rechargée." })
     }
 
     /** MOBILEKT06-X: « Ajouter des titres » knows the keys of the whole page. */
@@ -709,7 +712,7 @@ class PlaylistModelTest {
         assertTrue(sheet.denied)
         assertFalse(sheet.canManage)
         assertEquals(
-            "Tu n'as plus le droit de modifier cette playlist.",
+            "Tu n'as plus le droit de gérer les collaborateurs.",
             sheet.error,
         )
     }
@@ -838,6 +841,7 @@ class PlaylistModelTest {
         advanceUntilIdle()
         assertTrue(harness.service.calls.contains("delete"))
         assertTrue(model.state.value.gone)
+        assertEquals("Playlist supprimée", harness.toasts.last())
     }
 
     /** Play and shuffle hand the playlist's context to the player. */
@@ -945,10 +949,125 @@ class PlaylistModelTest {
         advanceUntilIdle()
         assertEquals("the box's beat was dropped", 2, harness.service.calls.count { it.startsWith("search:") })
 
-        // The fake's hit is already in the 4 000-row page: shown, not addable.
-        model.addFromSheet(model.state.value.add!!.rows.first())
+        // One letter is a search too, as on the web.
+        model.onAddTerm("m")
+        model.submitAddTerm()
         advanceUntilIdle()
-        assertEquals("a title already in the playlist is not sent", 0, harness.service.appends)
+        assertEquals(3, harness.service.calls.count { it.startsWith("search:") })
+
+        // The fake's hit is already in the 4 000-row page: marked, and it still adds.
+        val held = model.state.value.add!!.rows.first()
+        assertTrue(held.key in model.state.value.add!!.existing)
+        model.addFromSheet(held)
+        model.addFromSheet(held) // ticked now: a double tap is one add
+        advanceUntilIdle()
+        assertEquals("a held title is added once more", 1, harness.service.appends)
+        assertEquals("Ajouté à la playlist", harness.toasts.last())
+    }
+
+    /** « Recherche… » stands from the first key: « Aucun résultat » never flashes before an answer. */
+    @Test
+    fun a_term_not_yet_asked_is_a_search_on_its_way() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.openAddTracks()
+        model.onAddTerm("daft")
+        assertTrue(model.state.value.add!!.loading)
+        model.onAddTerm("")
+        assertFalse(model.state.value.add!!.loading)
+    }
+
+    /**
+     * The one « Fermer » of the page's sheets closes whichever is open. It only
+     * knew the people and the export: « … » stayed over the page after a tap
+     * on any of its entries.
+     */
+    @Test
+    fun closing_a_sheet_closes_the_one_that_is_open() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.openMore()
+        assertTrue(model.state.value.more)
+        model.closeSheet()
+        assertFalse(model.state.value.more)
+        model.openMembers()
+        assertNotNull(model.state.value.members)
+        model.closeSheet()
+        assertEquals(null, model.state.value.members)
+        model.openExport()
+        advanceUntilIdle()
+        model.closeSheet()
+        assertEquals(null, model.state.value.export)
+    }
+
+    /** The server's 256 characters are the field's: a longer paste is cut, never a refused save. */
+    @Test
+    fun a_name_stops_at_the_servers_length() = runTest {
+        val model = harness().model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.openMeta()
+        model.onTitle("a".repeat(300))
+        model.onDescription("b".repeat(300))
+        assertEquals(256, model.state.value.draftTitle.length)
+        assertEquals(256, model.state.value.draftDescription.length)
+    }
+
+    /** What a failed write says, in the web's words, and the right that left re-reads the page. */
+    @Test
+    fun a_failed_edit_names_its_cause() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        suspend fun rename(failure: Exception) {
+            harness.service.writeFailure = failure
+            model.openMeta()
+            model.onTitle("Autre nom")
+            model.saveMeta()
+            advanceUntilIdle()
+        }
+        rename(NzException.Offline())
+        assertEquals("Hors ligne : la modification n'a pas été enregistrée.", harness.toasts.last())
+        rename(NzException.Server(400u, "invalid title"))
+        assertEquals("Nom ou description invalide (256 caractères au plus).", harness.toasts.last())
+        val reads = harness.service.calls.count { it == "playlist" }
+        rename(NzException.Server(403u, "forbidden"))
+        assertEquals("Tu n'as plus le droit de modifier cette playlist.", harness.toasts.last())
+        assertEquals("the page is read again", reads + 1, harness.service.calls.count { it == "playlist" })
+    }
+
+    /** `lib/actions.js#memberError`, sentence for sentence. */
+    @Test
+    fun a_membership_refusal_says_what_to_do() {
+        fun server(status: Int, detail: String) = memberError(NzException.Server(status.toUShort(), detail), "zoé")
+        assertEquals("Aucun compte ne s'appelle « zoé » sur ce serveur.", server(404, "unknown user"))
+        assertEquals("Cette playlist ne t'est plus accessible.", server(404, "unknown playlist"))
+        assertEquals("C'est ton propre compte.", server(400, "self"))
+        assertEquals("Indique un nom d'utilisateur.", server(400, "invalid username"))
+        assertEquals("Tu n'as plus le droit de gérer les collaborateurs.", server(403, "forbidden"))
+        assertEquals("Hors ligne : la modification n'a pas été enregistrée.", memberError(NzException.Offline()))
+        assertEquals("Impossible de modifier les collaborateurs.", server(500, "boom"))
+    }
+
+    /** Leaving asks first, says nothing of an access « lost », and goes back once. */
+    @Test
+    fun leaving_goes_back_without_an_alarm() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.leave(confirmed = false)
+        assertEquals(PlaylistModel.Confirm.Leave, model.state.value.confirm)
+        assertFalse(harness.service.calls.contains("leave"))
+        model.leave(confirmed = true)
+        advanceUntilIdle()
+        assertTrue(model.state.value.gone)
+        assertTrue(harness.toasts.toString(), harness.toasts.none { it.contains("plus accessible") })
     }
 
     /**

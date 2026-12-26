@@ -62,7 +62,7 @@ Format: **N. Action** — web entry · web requests · native · status · prove
 - Status (2026-12-24): the one-tap add closes the menu and says « Ajouté à « X » » at the tap, a tick in the picker leaves it open. Kept: the last playlist is remembered once the server took the title and forgotten on 403/404, so the menu never offers a list that refused.
 
 **10. « Ajouter à une playlist… » (opening the picker)** — trackmenu.js:180-184 → PlaylistPicker.svelte `loadList` → `userPlaylists(force=false)` actions.js:93-124.
-- Status (2026-12-21, lot 2a): **SAME** — 0 request on a warm store. Proven by: contract `trackactions/picker-open`, `the_picker_opens_without_a_request_like_the_web`.
+- Status (2026-12-21, lot 2a): **SAME** — 0 request for the lists on a warm store; since 2026-12-26 one `GET /api/track/<id>/playlists` marks those that hold the title. Proven by: contract `trackactions/picker-open`, `the_picker_opens_with_one_request_like_the_web`.
 - Web: **0 requests when the `playlists` store is already loaded** (returns the store), else **1 `GET /api/me/playlists`** (shared in-flight; also refreshed on tab focus ≤ 1/min, actions.js:149-155); result also feeds `playlistFolders` and `warmPlaylists`. Failure: store stays null ⇒ `listFailed` + retry.
 
 **11. « Créer et ajouter » (new playlist containing this title)** — PlaylistPicker.svelte:205-215 → `createPlaylistFrom` actions.js:967-984 → `postNewPlaylist` 945-960.

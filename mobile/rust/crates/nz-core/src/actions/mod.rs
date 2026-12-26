@@ -361,6 +361,15 @@ impl Core {
         Ok(self.choices(list.playlists.clone()))
     }
 
+    /// `PlaylistPicker.svelte#loadHolding`: the ids of the writable playlists that
+    /// already hold `key`, ONE request per opening of the picker. Only a mark
+    /// (the yellow box): a failure — offline, a server without the route — is
+    /// the caller's to ignore, every box stays usable.
+    pub async fn playlists_holding(&self, key: &str) -> Result<Vec<String>, CoreError> {
+        self.spend(|api| async move { wire::playlists_holding(&api, reference_of(key)).await })
+            .await
+    }
+
     /// `POST /api/favorite` — star or unstar one title. **The rows flip before the
     /// request**, and flip back if the server refuses.
     pub async fn set_track_favorite(&self, key: &str, on: bool) -> Result<(), CoreError> {

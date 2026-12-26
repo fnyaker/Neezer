@@ -244,6 +244,12 @@ data class NzColors(
     /** A custom accent whose ink had to be lifted or darkened. */
     val accentAdjusted: Boolean = false,
 ) {
+    /** Already there, and still a box to tick: `--have`, yellow in every theme. */
+    val have: Color get() = Color(0xFFFFC53D)
+
+    /** Its outline (`--have-ln`): the fill itself, a dark ochre on Papier. */
+    val haveLn: Color get() = if (isDark) have else Color(0xFF7A4A00)
+
     /** Glass tier 2's blur: a popover. */
     val glassBlur2: Dp get() = 14.dp
 

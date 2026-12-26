@@ -15,6 +15,8 @@ on the wire:
 * ``GET  /api/playlist/<id>/version`` — the 30 s poll's answer. Counters and
   the author hint only (a few hundred bytes), never the tracklist; a public
   reader gets it without the two ``last_edited_*`` fields.
+* ``GET  /api/track/<id>/playlists`` — which of the caller's writable lists
+  already hold a title (the picker's yellow boxes).
 * ``GET  /api/playlist/<id>/members`` — the collaborators, the caller's role
   and capabilities. 404 for a public reader (a public link carries no member
   names).
@@ -46,7 +48,7 @@ import uuid
 from flask import jsonify, request
 from peewee import IntegrityError
 
-from ..db import PlaylistMember, User, db, now
+from ..db import Playlist, PlaylistMember, PlaylistTrack, User, db, now
 from .. import playlist_access as placcess
 
 from . import (
@@ -59,6 +61,7 @@ from . import (
     _visible_playlist_count,
     _window_limiter,
     login_required,
+    refs,
     webapi,
 )
 
@@ -113,6 +116,35 @@ def _role_from_body(data):
     if role not in ASSIGNABLE_ROLES:
         return None, (jsonify({"error": "invalid role"}), 400)
     return role, None
+
+
+@webapi.route("/track/<track_id>/playlists")
+@login_required
+def playlists_holding(track_id):
+    """The ids of the caller's WRITABLE playlists that already hold this title.
+
+    The picker marks them; a title can still be added twice. One id-only query
+    per opened sheet, never a tracklist: the targets are the ones the picker
+    offers (their own lists and the ones they edit). A title the database does
+    not know is in no playlist: an empty list, and no provider is asked.
+    """
+    track = refs.resolve_track(track_id)
+    user = request.webuser
+    if track is None or not track.readable_by(user):
+        return jsonify({"playlists": []})
+    edited = PlaylistMember.select(PlaylistMember.playlist).where(
+        (PlaylistMember.user == user) & (PlaylistMember.role == "editor")
+    )
+    held = (
+        PlaylistTrack.select(PlaylistTrack.playlist)
+        .join(Playlist, on=(PlaylistTrack.playlist == Playlist.id))
+        .where(
+            (PlaylistTrack.track == track.id)
+            & ((Playlist.user == user) | (Playlist.id << edited))
+        )
+        .distinct()
+    )
+    return jsonify({"playlists": sorted(str(row.playlist_id) for row in held)})
 
 
 @webapi.route("/playlist/<playlist_id>/version")

@@ -289,6 +289,10 @@ class FakeRows(
 
     override fun len(): Int = visible().size
 
+    override fun total(): Int = all.size
+
+    override fun seconds(): Int = all.sumOf { it.durationS.toInt() }
+
     override fun version(): Long = version
 
     override fun filter(query: String): Int {

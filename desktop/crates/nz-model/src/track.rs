@@ -345,6 +345,14 @@ pub struct TrackShare {
     pub link: Option<TrackShareLink>,
 }
 
+/// `/api/track/<id>/playlists` — the writable playlists that already hold the
+/// title, by id (`neezer/webui/playlist_members.py#playlists_holding`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackHolding {
+    #[serde(default)]
+    pub playlists: Vec<String>,
+}
+
 /// `/api/track-shares` — every live link the caller holds, newest first
 /// (`neezer/webui/trackshare.py#track_shares_list`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

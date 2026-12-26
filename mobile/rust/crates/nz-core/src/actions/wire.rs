@@ -9,6 +9,7 @@
 //! | [`dislike`] | `lib/actions.js#toggleDislike` → `api.dislike` |
 //! | [`playlists`] | `PlaylistPicker.svelte#loadList` → `userPlaylists()` → `api.myPlaylists` |
 //! | [`add_to_playlist`] | `lib/actions.js#addTrackToPlaylist` |
+//! | [`playlists_holding`] | `PlaylistPicker.svelte#loadHolding` → `api.trackPlaylists` |
 //! | [`create_playlist`] | `PlaylistPicker.svelte#submit` → `createPlaylistFrom` |
 //! | [`replace_candidates`] | `ReplaceSheet.svelte#load` |
 //! | [`best_replacements`] | `UnavailableList.svelte#pump` (`?best=2`) |
@@ -207,6 +208,15 @@ pub(super) async fn playlist_share_link(api: &Api, id: &str) -> Result<String, C
         });
     }
     Ok(absolute_hint(&link.url, &link.token))
+}
+
+/// `GET /api/track/<id>/playlists` — the ids of the writable playlists that
+/// already hold the title: one request, never one per list.
+pub(super) async fn playlists_holding(
+    api: &Api,
+    reference: &str,
+) -> Result<Vec<String>, CoreError> {
+    Ok(api.track_playlists(reference).await?.playlists)
 }
 
 /// `GET /api/track/<id>/share` then, only when there is no live link, `POST`
