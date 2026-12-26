@@ -136,14 +136,15 @@ class PlaylistLiveGoldenTest {
             }
         }
         val c = rule.composeRule
-        c.onNodeWithText("Titre 1").performClick()
-        c.onNodeWithText("Titre 2").performClick()
-        assertEquals(listOf(hits[2].key), added)
         for (theme in listOf(NzThemeKind.Papier, NzThemeKind.Encre)) {
             kind = theme
             c.waitForIdle()
             rule.capture("playlist-ajouter-360dp-${theme.name.lowercase()}.png")
         }
+        // After the pictures: the light of a tap was still fading in one of them.
+        c.onNodeWithText("Titre 1").performClick()
+        c.onNodeWithText("Titre 2").performClick()
+        assertEquals(listOf(hits[2].key), added)
     }
 
     /** The people, as the person who manages them sees them: roles, « Retirer », the invitation. */
