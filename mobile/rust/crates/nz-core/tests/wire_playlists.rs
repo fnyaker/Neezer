@@ -161,7 +161,9 @@ async fn add_track_sends_what_the_web_sends() {
         .iter()
         .find(|choice| choice.id == bench.big_playlist())
         .expect("« Playlist 0 » is a target");
-    core.playlists_holding(&key).await.expect("the yellow boxes");
+    core.playlists_holding(&key)
+        .await
+        .expect("the yellow boxes");
     core.add_to_playlist(&target.id, &target.title, &[key])
         .await
         .expect("added");
